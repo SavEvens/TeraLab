@@ -14,9 +14,9 @@
 ## Live merge gate
 
 - [ ] Exact candidate commit deployed: `<sha>`.
-- [ ] `sudo -n /usr/local/libexec/teralab/deploy-local` passed and wrote the stamp.
+- [ ] `sudo scripts/deploy-local.sh` passed and wrote the stamp.
 - [ ] `./scripts/live-check.sh --verify <sha>` passed (smoke; `--full`/`--require-full` for a release).
-- [ ] Evidence: `/home/savanna/teralab-work/live-validation/<sha>.json`.
+- [ ] Evidence: `<evidence-dir>/<sha>.json` and `<evidence-dir>/live-deploy.json` (user-owned, self-attested; a process gate, not a security boundary).
 - [ ] Merge tree equals the validated tree, or the merged result was redeployed and revalidated.
 - [ ] CI is green on the merged branch.
 

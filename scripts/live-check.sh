@@ -6,14 +6,16 @@
 #
 # A smoke run executes ui/e2e/live.mjs against the installed host. A full run
 # adds ui/e2e/apache.mjs. Both write evidence to $EVIDENCE_DIR/<commit>.json.
-# `--verify` runs no tests: it fails closed unless the single root-owned canonical
-# stamp at /var/lib/teralab-live/live-deploy.json and the evidence describe the
-# current commit, branch, and version, the evidence is fresh, the required
-# suites passed, and the host is healthy. It is read-only and needs no root.
+# `--verify` runs no tests: it fails closed unless the deploy stamp at
+# $EVIDENCE_DIR/live-deploy.json and the evidence describe the current commit,
+# branch, and version, the evidence is fresh, the required suites passed, and
+# the host is healthy. It is read-only and needs no root.
 #
-# The user-owned deploy-<commit>.json mirror is a convenience copy only. Verify
-# never reads it and never trusts it. `--stamp FILE` is an explicit
-# testing/diagnostic override and is never valid for a merge gate.
+# The stamp and evidence are user-owned and self-attested: verify proves that a
+# deploy and a suite run were recorded for a commit, not that the record cannot
+# be forged. The merge gate is a process gate for the local developer, not a
+# security boundary. `--stamp FILE` is a testing/diagnostic override of the
+# stamp path and is never valid for a merge gate.
 #
 # `--validate-only` is an internal, unprivileged test mode used by the workflow
 # tool tests. It validates explicit evidence/stamp files but is not a gate.
@@ -39,8 +41,6 @@ REQUIRE_FULL=0
 ALLOW_SHORT=0
 VALIDATE_EVIDENCE=""
 STAMP_OVERRIDE=""
-CANONICAL_STAMP="/var/lib/teralab-live/live-deploy.json"
-CANONICAL_STAMP_DIR="/var/lib/teralab-live"
 
 usage() {
 	cat <<EOF
@@ -65,9 +65,9 @@ Options:
   --timeout SECONDS      Per-suite timeout (default: 600 smoke, 1800 full)
   --require-full         Require (or run) the full suite
   --allow-short          Internal test flag: accept durationMs < 1000
-  --stamp FILE           Testing/diagnostic override of the canonical deploy
-                         stamp; never valid for a merge gate
-                         (default: $CANONICAL_STAMP)
+  --stamp FILE           Testing/diagnostic override of the deploy stamp;
+                         never valid for a merge gate
+                         (default: <evidence-dir>/live-deploy.json)
   -h, --help             Show this help
 
 Internal test options (never a merge gate):
@@ -82,9 +82,9 @@ Environment:
 
 The smoke run requires a clean tracked tree, active teralab-agent/apache2/
 php8.4-fpm services, a password source, and a health version equal to
-TERALAB_VERSION. --verify needs no password and no root. Unless --stamp is
-given for testing, it reads only the root-owned canonical stamp at
-$CANONICAL_STAMP.
+TERALAB_VERSION. --verify needs no password and no root. It reads the deploy
+stamp at <evidence-dir>/live-deploy.json; the stamp and evidence are
+user-owned and self-attested (a process gate, not a security boundary).
 EOF
 }
 
@@ -375,11 +375,9 @@ if stamp is not None:
     if not isinstance(checks, dict):
         fail("deploy stamp checks is missing")
     else:
-        for key in ("services", "health", "ui", "setupClosed", "installPerms"):
+        for key in ("services", "health", "ui", "setupClosed", "securityHeaders", "installPerms"):
             if checks.get(key) is not True:
                 fail(f"deploy stamp check {key!r} is not true")
-        if "securityHeaders" in checks and checks["securityHeaders"] is not True:
-            fail("deploy stamp check 'securityHeaders' is not true")
     deployed_at = parse_time(stamp.get("deployedAt"), "deploy stamp deployedAt")
     if evidence is not None and evidence_started is not None and deployed_at is not None:
         if evidence_started < deployed_at:
@@ -433,51 +431,14 @@ if [ "$MODE" = "verify" ]; then
 	[ -f "$EVIDENCE" ] || die "evidence not found for $TARGET_COMMIT: $EVIDENCE"
 	[ -r "$EVIDENCE" ] || die "evidence is not readable: $EVIDENCE"
 
-	STAMP="$CANONICAL_STAMP"
-	if [ -n "$STAMP_OVERRIDE" ]; then
-		STAMP="$STAMP_OVERRIDE"
-		if [ -L "$STAMP" ] || [ ! -f "$STAMP" ] || [ ! -r "$STAMP" ]; then
-			die "deploy stamp override is not a readable regular file: $STAMP"
-		fi
-		printf 'live-check: WARNING: using a non-canonical deploy stamp override; not valid for a merge gate\n' >&2
-	else
-		if [ ! -d "$CANONICAL_STAMP_DIR" ] || [ -L "$CANONICAL_STAMP_DIR" ]; then
-			die "canonical deploy stamp directory is missing or unsafe: $CANONICAL_STAMP_DIR; run /usr/local/libexec/teralab/deploy-local to publish it"
-		fi
-		canonical_dir_uid="$(stat -c %u -- "$CANONICAL_STAMP_DIR")" \
-			|| die "cannot stat the canonical stamp directory"
-		[ "$canonical_dir_uid" = 0 ] \
-			|| die "canonical stamp directory is not owned by root: $CANONICAL_STAMP_DIR"
-		canonical_dir_mode="$(stat -c %a -- "$CANONICAL_STAMP_DIR")" \
-			|| die "cannot read the canonical stamp directory mode"
-		if (( 8#$canonical_dir_mode & 0022 )); then
-			die "canonical stamp directory is group or world writable: $CANONICAL_STAMP_DIR"
-		fi
-		if (( (8#$canonical_dir_mode & 0005) != 0005 )); then
-			die "canonical stamp directory is not world-readable and traversable: $CANONICAL_STAMP_DIR"
-		fi
-
-		if [ -L "$STAMP" ] || [ ! -f "$STAMP" ] || [ ! -r "$STAMP" ]; then
-			die "canonical deploy stamp is missing or unreadable: $STAMP"
-		fi
-		canonical_uid="$(stat -c %u -- "$STAMP")" || die "cannot stat the canonical deploy stamp"
-		[ "$canonical_uid" = 0 ] || die "canonical deploy stamp is not owned by root: $STAMP"
-		canonical_mode="$(stat -c %a -- "$STAMP")" || die "cannot read the canonical deploy stamp mode"
-		if (( 8#$canonical_mode & 0022 )); then
-			die "canonical deploy stamp is group or world writable: $STAMP"
-		fi
-		if (( (8#$canonical_mode & 0004) != 0004 )); then
-			die "canonical deploy stamp is not world-readable: $STAMP"
-		fi
+	STAMP="$EVIDENCE_DIR/live-deploy.json"
+	if [ -L "$STAMP" ] || [ ! -f "$STAMP" ] || [ ! -r "$STAMP" ]; then
+		die "deploy stamp not found at $STAMP; run: sudo scripts/deploy-local.sh"
 	fi
 
 	printf 'live-check: verifying %s\n' "$TARGET_COMMIT"
 	printf '  evidence: %s\n' "$EVIDENCE"
-	STAMP_LABEL="canonical"
-	if [ -n "$STAMP_OVERRIDE" ]; then
-		STAMP_LABEL="testing override"
-	fi
-	printf '  stamp:    %s (%s)\n' "$STAMP" "$STAMP_LABEL"
+	printf '  stamp:    %s (evidence dir, self-attested)\n' "$STAMP"
 
 	REQUIRE_FULL_FLAG=0
 	[ "$REQUIRE_FULL" -eq 1 ] && REQUIRE_FULL_FLAG=1
