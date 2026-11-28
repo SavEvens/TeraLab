@@ -126,9 +126,15 @@ fi
 #    when this diagnostics run is root; an unprivileged run cannot read the
 #    data matrix and must not execute a source script with elevated intent.
 if [ "$(id -u)" -eq 0 ]; then
-	perms="$ROOT/scripts/check-install-perms.sh"
-	if [ -L "$perms" ] || [ ! -f "$perms" ]; then
-		skip "install perms: $perms is missing or a symlink"
+	perms=""
+	for candidate in "$(dirname "$0")/check-install-perms.sh" "$(dirname "$0")/../scripts/check-install-perms.sh"; do
+		if [ ! -L "$candidate" ] && [ -f "$candidate" ]; then
+			perms="$candidate"
+			break
+		fi
+	done
+	if [ -z "$perms" ]; then
+		skip "install perms: no check-install-perms.sh beside $0"
 	elif output="$(bash "$perms" --root "$ROOT" --data "$DATA" --etc "$ETC_DIR" 2>&1)"; then
 		ok "install perms: $(printf '%s' "$output" | redact | tail -n 1)"
 	else

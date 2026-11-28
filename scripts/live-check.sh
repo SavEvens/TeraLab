@@ -65,7 +65,7 @@ Options:
   --timeout SECONDS      Per-suite timeout (default: 600 smoke, 1800 full)
   --require-full         Require (or run) the full suite
   --allow-short          Internal test flag: accept durationMs < 1000
-  --stamp FILE           Testing/diagnostic override of the deploy stamp;
+  --stamp FILE           --validate-only fixture stamp override;
                          never valid for a merge gate
                          (default: <evidence-dir>/live-deploy.json)
   -h, --help             Show this help
@@ -195,7 +195,7 @@ if [ "$MODE" = "validate-only" ] && { [ -z "$VALIDATE_EVIDENCE" ] || [ -z "$STAM
 	die "--validate-only requires --evidence and --stamp"
 fi
 if [ "$ALLOW_SHORT" -eq 1 ] && { [ "$MODE" = "smoke" ] || [ "$MODE" = "full" ]; }; then
-	die "--allow-short is a verify/validate-only test flag"
+	die "--allow-short is a validate-only test flag"
 fi
 
 case "$URL" in
