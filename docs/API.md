@@ -716,10 +716,11 @@ snapshot is created (see [Per-lab demo limits](#per-lab-demo-limits)).
 `GET /api/v2/labs/{id}` includes `lock` when the lab is running. While a lab is
 locked, saves from another user return 409 with the owner and expiry.
 
-Create, save and import enforce the link invariant: a network must have at least
-two attached interfaces. Deleting a node detaches the remaining end, and any
-network left with fewer than two attachments is removed from `network_list` (and
-dangling `network_id` references are cleared). The `.unl` format is unchanged.
+Declared networks are standalone objects. A network is kept with zero, one or
+many attached interfaces until it is explicitly deleted; deleting a node
+detaches only that node's own interfaces and leaves the network in
+`network_list`. Only `network_id` references to networks the lab does not
+declare are cleared. The `.unl` format is unchanged.
 
 A demo guest additionally passes the per-lab caps described in
 [Per-lab demo limits](#per-lab-demo-limits); a violation answers `422`.
@@ -792,8 +793,8 @@ It returns HTTP 200 even when the document is invalid; `yaml` is required
 ```
 
 `counts.links` counts cabled interface ends (a point-to-point entry contributes
-2), and `counts.networks` is pre-prune: the link invariant can drop a declared
-network with fewer than two attachments when the lab is actually stored.
+2), and `counts.networks` counts every declared/generated network; standalone
+networks are retained when the lab is stored.
 
 `POST /api/v2/labs/{id}/apply` (editor role, CSRF, lab access) replaces a
 stopped lab's name, description, body, tags, nodes and networks from YAML:
@@ -948,10 +949,11 @@ ids, like lab and image ids, must match
   `409 Built-in template IDs are reserved.` when the id exists under
   `api/templates/builtin/`. Duplicating a built-in produces a non-reserved
   `<id>-copy` custom template and never overwrites the built-in.
-- Template and lab `icon` values are allowlisted: `""` or exactly one existing
-  basename from `html/images/icons/` (names may contain spaces, e.g.
-  `Cisco ACS.png`). Paths, `..`, `/`, `\`, control characters, URLs, and
-  unknown names answer `422`.
+- Template, node and network `icon` values are allowlisted: `""` or exactly one
+  existing basename from `html/images/icons/` (names may contain spaces, e.g.
+  `Cisco ACS.png`; the shipped network icons include `lan.png`,
+  `lan-segment.png` and `cloud.png`). Paths, `..`, `/`, `\`, control
+  characters, URLs, and unknown names answer `422`.
 - Picture annotations (`type: picture`) accept only `""`, a
   `data:image/(png|jpeg|gif|webp|svg+xml);base64,...` URI whose base64 payload
   is at most 512 KiB (`PicturePolicy::MAX_ENCODED_BYTES`), or a same-origin

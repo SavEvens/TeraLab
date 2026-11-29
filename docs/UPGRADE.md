@@ -3,6 +3,16 @@
 
 # Upgrading TeraLab
 
+## v1.6-dev: network objects and network icons
+
+No database or `.unl` migration is required. Existing labs render their declared
+networks and start after the updated icon assets are installed; the shipped LAN
+and cloud icons now live in `html/images/icons/` (`lan.png`, `lan-segment.png`,
+`cloud.png`), so a source install or package upgrade provides them. Declared
+networks are retained with zero, one or many attachments. Imported `pnet*`,
+`nat0`, `internal` and `cloud` types are preserved and run as isolated bridges,
+and `visibility` remains metadata only.
+
 ## v1.6-dev security release: service identities and file modes
 
 This release changes who runs the API and how the runtime state is owned. Plan

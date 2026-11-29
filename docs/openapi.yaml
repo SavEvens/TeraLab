@@ -93,6 +93,43 @@ components:
               type: { type: string }
               network_id: { type: string }
               attributes: { type: object, additionalProperties: { type: string } }
+    Network:
+      type: object
+      required: [id, name, type]
+      additionalProperties: true
+      description: |
+        A standalone lab network. Declared networks are retained with zero, one
+        or many attached interfaces until they are explicitly deleted. Deleting
+        a node detaches its own interfaces but keeps the network. Imported
+        cloud/NAT/pnet/internal types are preserved and run as isolated bridges;
+        the editor only creates `bridge` and `ovs` networks.
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type:
+          type: string
+          description: |
+            `bridge` and `ovs` are offered by the editor. Imported cloud, NAT,
+            pnet and internal types are preserved as stored.
+        left: { type: integer }
+        top: { type: integer }
+        attributes:
+          type: object
+          additionalProperties: { type: string }
+          properties:
+            icon:
+              type: string
+              description: |
+                Empty or an existing basename from `html/images/icons/`, the
+                same allowlist as node and template icons (`lan.png`,
+                `lan-segment.png` and `cloud.png` are shipped). Paths, `..`,
+                `/`, `\`, URLs, control characters and unknown names are
+                rejected with 422.
+            visibility:
+              type: string
+              description: |
+                Preserved metadata (`0` or `1`); it does not hide the network in
+                the editor.
     Image:
       type: object
       properties:
@@ -161,7 +198,7 @@ components:
         nodes: { type: integer }
         networks: { type: integer }
         node_list: { type: array, items: { $ref: '#/components/schemas/Node' } }
-        network_list: { type: array, items: { type: object } }
+        network_list: { type: array, items: { $ref: '#/components/schemas/Network' } }
         lock: { type: object, nullable: true }
         running: { type: boolean }
         running_nodes: { type: integer }
@@ -209,7 +246,7 @@ components:
         networks:
           type: integer
           minimum: 0
-          description: Compiled network count before the link invariant prunes networks with fewer than two attachments
+          description: Compiled network count, including declared standalone networks
         links:
           type: integer
           minimum: 0
@@ -884,10 +921,10 @@ paths:
                 description: { type: string }
                 body: { type: string }
                 nodes: { type: array, items: { $ref: '#/components/schemas/Node' } }
-                networks: { type: array, items: { type: object } }
+                networks: { type: array, items: { $ref: '#/components/schemas/Network' } }
       responses:
         '201': { description: Created }
-        '422': { description: "Validation error, link invariant, or guest demo limit (lab count, total lab bytes, node count, template, or RAM)" }
+        '422': { description: "Validation error or guest demo limit (lab count, total lab bytes, node count, template, or RAM)" }
   /api/v2/labs/import:
     post:
       tags: [labs]
@@ -957,8 +994,8 @@ paths:
         Requires the editor role and CSRF. Compiles and resolves templates but
         writes nothing. Returns HTTP 200 even for an invalid document; `valid`
         is false and `errors` holds the first compile error. `counts.networks`
-        is the compiled count before the link invariant prunes networks with
-        fewer than two attachments.
+        counts every compiled network; declared standalone networks are
+        retained on import and apply.
       requestBody:
         required: true
         content:
@@ -1010,10 +1047,14 @@ paths:
                 - type: object
                   properties:
                     revision: { type: integer }
+                    networks:
+                      type: array
+                      items: { $ref: '#/components/schemas/Network' }
+                      description: "Replaces network_list when present; standalone networks are kept"
       responses:
         '200': { description: Saved }
         '409': { description: Revision conflict or running-lab lock }
-        '422': { description: "Validation error, link invariant, or a guest demo limit (lab bytes, node count, template, or RAM) when nodes are sent" }
+        '422': { description: "Validation error or a guest demo limit (lab bytes, node count, template, or RAM) when nodes are sent" }
     delete:
       tags: [labs]
       summary: Move a stopped lab to trash

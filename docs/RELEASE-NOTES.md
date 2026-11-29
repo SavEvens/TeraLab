@@ -22,6 +22,68 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 - Source installs are unchanged: `packaging/teralab/install.sh` still produces
   the same layout and remains the upgrade path for existing checkouts.
 
+# TeraLab v1.6-dev release notes
+
+- Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause
+
+v1.6 adds standalone network objects to the editor and fixes the network icon
+regression that stopped YAML labs such as `lan-a` from saving. There is no
+database migration and no `.unl` format change.
+
+## Network icons are part of the static set
+
+The shipped LAN and cloud images are now copied into `html/images/icons/` as
+`lan.png`, `lan-segment.png` and `cloud.png`. Network icons use the same
+`IconPolicy` allowlist as node and template icons, so the compiler's default
+network icon (`lan.png`) is accepted when a parsed lab is saved again. A lab
+whose network uses `lan.png` or `cloud.png` saves normally, and the editor's
+Start button can save before starting it.
+
+The legacy HTML UI keeps using `/images/lan.png` and `/images/cloud.png`; the
+editor renders the same assets from `/images/icons/<name>`.
+
+## Standalone network objects
+
+- A declared network is kept with zero, one or many attached interfaces until it
+  is explicitly deleted. Standalone networks survive create, save, import and
+  apply.
+- Deleting a node detaches only that node's interfaces. Deleting a link edge
+  detaches only that interface. Deleting a network detaches every interface that
+  used it.
+- A node interface belongs to at most one network; attaching or moving it
+  replaces its previous attachment.
+- Imported `pnet*`, `nat0`, `internal` and `cloud` networks are preserved and
+  rendered, and still run as isolated bridges. The Add network dialog offers
+  only `bridge` and `ovs`.
+- `visibility` is preserved metadata; it never hides a network in the editor.
+
+## Editor network workflow
+
+- **+ Add network** in the top bar and **Add network** on the canvas context
+  menu open a picker with an optional name, a count and the `bridge`/`ovs` type.
+  The picker enforces the 64-network cap and warns that OVS runs as an isolated
+  Linux bridge.
+- **Attach to network…** on a node and **Attach node…** on a network open the
+  same dialog, defaulting to a free interface. An already-attached interface can
+  be moved to another network.
+- Network nodes are selectable, draggable, undoable, and included in fit,
+  presentation and the minimap. Each attached interface is drawn as a spoke edge
+  with its port tag beside the device.
+- The network inspector edits the name and type (an imported type stays visible
+  and preserved), shows the attachment count, and deletes the network.
+- Deleting a device no longer deletes its networks.
+- Adding a link between two devices is unchanged: zero attached ends create a
+  network at the midpoint, one end attaches the peer, and two different networks
+  merge the target into the source.
+- Attachment is dialog-first; there are no per-interface drag handles.
+
+## API and format
+
+- `counts.networks` and the lab `network_list` describe every declared network;
+  standalone networks are no longer pruned.
+- The `.unl` format is unchanged. Only `network_id` references to networks the
+  lab does not declare are cleared.
+
 # TeraLab v1.5.8 release notes
 
 - Release date: 2026-11-21

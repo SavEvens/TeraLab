@@ -50,7 +50,7 @@ networks:               # ids 1..N in declaration order
   lan-a: {}
   lan-b:
     name: Branch LAN    # optional display name
-    visibility: 0       # hidden in the editor
+    visibility: 0       # preserved metadata; it does not hide the network
   mgmt: {}
 
 links:                  # p2p: one auto-created network per entry
@@ -141,7 +141,7 @@ editor.
 | `serial` | no | Serial port count; clamped to 0–8. |
 | `nvram` | no | NVRAM size; clamped to 0–4096. |
 | `delay` | no | Start delay; clamped to 0–3600. |
-| `icon` | no | Icon file name. Falls back to the template's icon. |
+| `icon` | no | Icon file name: a basename from the shared `html/images/icons/` allowlist. Falls back to the template's icon. |
 | `position` | no | `{left, top}` in pixels. Each missing axis is filled by auto-layout; negative values become 0. |
 | `config` | no | Inline startup config text (see [Configs](#configs)). |
 | `links` | no | Mapping of interface name → declared network key. |
@@ -173,8 +173,8 @@ networks:
   lan-b:
     name: Branch LAN        # optional display name
     type: bridge            # default; non-bridge types only warn (see Warnings)
-    visibility: 0           # 0 hides the network in the editor; 1 shows it
-    icon: lan.png           # optional icon
+    visibility: 0           # preserved metadata (0/1); it does not hide the network
+    icon: lan.png           # basename from html/images/icons/ (lan.png, lan-segment.png, cloud.png shipped)
     position: {left: 300, top: 120}
 ```
 
@@ -182,8 +182,8 @@ networks:
 |---|---|---|
 | `name` | no | Display name; defaults to the network key. |
 | `type` | no | Network type; defaults to `bridge`. TeraLab currently runs every network as an isolated Linux bridge, so other types produce `network_unsupported`. |
-| `visibility` | no | `0` or `1` (booleans are accepted). `0` hides the network in the editor. |
-| `icon` | no | Icon file name. |
+| `visibility` | no | `0` or `1` (booleans are accepted). Preserved metadata only: it does **not** hide the network in the editor. |
+| `icon` | no | Icon file name: a basename from the shared `html/images/icons/` allowlist (`lan.png`, `lan-segment.png` and `cloud.png` are shipped). |
 | `position` | no | `{left, top}`; missing axes are placed at the centroid of the member nodes. |
 
 Declared networks receive ids `1..N` in declaration order. Point-to-point
@@ -293,20 +293,22 @@ Limits and rules:
 - An unparseable interface name is an error naming the node and interface.
 - Serial interfaces are not supported by this format.
 
-## Networks and links: the link invariant
+## Networks and links: standalone network objects
 
-After compilation, the normal lab normalization applies the same link
-invariant as create/save/import: **a network with fewer than two attached
-interfaces is removed**, and any interface that referenced it becomes
-unconnected. A declared network therefore needs at least two attached
-interfaces to survive; use a point-to-point `links` entry for a guaranteed
-two-endpoint network. This pruning happens at import/apply time. The validate
-endpoint's `counts` describe the compiled document before pruning.
+Declared networks are standalone objects. A declared network is stored even
+when no interface uses it, and a network with zero, one or many attached
+interfaces stays in `network_list` until it is explicitly deleted. Deleting a
+node detaches only that node's interfaces; the network object remains. Only
+`network_id` references to networks the lab does not declare are cleared.
 
-A network can be referenced from any number of node interfaces, subject to the
-64-network and 16-port caps. A node interface can be attached to only one
-network. A lab of unlinked nodes is legal (it is what the editor can produce),
-but a network without two attachments will not be stored.
+A point-to-point `links` entry is sugar for a two-endpoint network: it still
+creates a network with exactly the two endpoints named in the entry. A node
+interface can be attached to only one network; moving an interface to another
+network replaces its attachment. The 64-network and 16-port caps are unchanged.
+
+`visibility` is preserved metadata and never hides a network in the editor.
+Imported `pnet*`, `nat0`, `internal` and `cloud` networks are rendered and
+retained, but the editor's Add network dialog offers only `bridge` and `ovs`.
 
 ## Caps and clamps
 
@@ -440,8 +442,8 @@ Response, always HTTP 200 for a well-formed request:
   error message and `counts` are all zero.
 - `counts.links` is the number of cabled interface ends, not the number of
   `links` entries: a point-to-point entry contributes 2.
-- `counts.networks` describes the compiled document before the link invariant
-  removes networks with fewer than two attachments.
+- `counts.networks` describes the compiled document: declared networks and
+  generated point-to-point networks, including unused standalone networks.
 
 The **Create project → From YAML** dialog and the editor's **YAML** panel use
 this endpoint for their Validate button.

@@ -60,6 +60,15 @@ Import accepts all three. Save always writes v2.
 
 - **Networks are numbered from 1.** `network_id="0"` means “not connected”.
   (A legacy file that defines a real network with id `0` keeps that meaning.)
+- **Network objects are standalone.** A declared `<network>` may have zero, one
+  or many attached interfaces and stays in the file until it is explicitly
+  deleted. Deleting a node detaches that node's interfaces but does not delete
+  the network.
+- **Network icons** use the same allowlist as node and template icons: `""` or
+  exactly one existing basename from `html/images/icons/` (`lan.png`,
+  `lan-segment.png` and `cloud.png` are shipped). The editor renders
+  `/images/icons/<name>`; the legacy HTML UI keeps its `/images/lan.png` and
+  `/images/cloud.png` paths.
 - **`ethernet`**: for IOL it is the number of four-port adapters
   (`ceil(ports / 4)`); for other engines it is the number of interfaces.
 - **Interface ids**: IOL uses Cisco's encoding `slot | port << 4`
