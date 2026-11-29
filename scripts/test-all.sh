@@ -19,6 +19,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PATH="$HOME/.local/go/bin:$HOME/.local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
 
+# Keep Python bytecode out of the checkout (the licence gate scans tests/).
+export PYTHONDONTWRITEBYTECODE=1
+
 MODE=full
 ACTION=run
 
@@ -35,8 +38,10 @@ Options:
 
 The full gate runs the policy gates, PHP lint, the API validate/lint/PHPStan/
 PHPUnit/audit suites, the Go format/vet/test/build suites, the UI unit/build/
-mock-E2E suites, shellcheck, the workflow-tool tests, and the read-only
-install-permission checker when the data directory is readable.
+mock-E2E suites, shellcheck, the workflow-tool tests, the Phase 0 stability
+harness (tests/ci/run-all.sh --phase 0), the shared evidence-module unit
+tests, and the read-only install-permission checker when the data directory is
+readable.
 
 Missing prerequisites (api/vendor, ui/node_modules, Go, Node) are reported
 with the install command; the script never installs dependencies silently.
@@ -85,6 +90,8 @@ ui/build                 (cd ui) npm run build (output in a temp dir)
 ui/e2e                   (cd ui) npm run e2e (artifacts in a temp dir)
 shellcheck               shellcheck <project scripts>
 tests/workflow-tools     bash tests/ci/workflow-tools.sh
+tests/evidence-module    python3 -m unittest tests/ci/live_evidence_test.py
+tests/phase-0            bash tests/ci/run-all.sh --phase 0
 install/perms            ./scripts/check-install-perms.sh (skipped when unprivileged)
 EOF
 	if [ "$MODE" = fast ]; then
@@ -109,11 +116,7 @@ record() {
 	SUITE_DETAILS+=("$detail")
 }
 
-if [ -d /tmp/opencode ]; then
-	WORK_PARENT=/tmp/opencode
-else
-	WORK_PARENT="${TMPDIR:-/tmp}"
-fi
+WORK_PARENT="${TERALAB_TEST_TMP:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "$WORK_PARENT/t.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$WORK/logs" "$WORK/phpunit-cache" "$WORK/phpstan-cache"
@@ -183,6 +186,7 @@ run_argv_retry() {
 	local log="$WORK/logs/${id//[^A-Za-z0-9_.-]/_}.log"
 	local rc=0 attempt=1
 	while [ "$attempt" -le 2 ]; do
+		rc=0
 		printf '\n== %s: %s (attempt %d) ==\n' "$id" "$desc" "$attempt"
 		if [ "$workdir" = "." ]; then
 			( cd "$ROOT" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
@@ -296,12 +300,39 @@ if command -v shellcheck >/dev/null 2>&1; then
 		packaging/teralab/teralab-firewall \
 		packaging/teralab/fpm-socket-acl \
 		scripts/tests/prune-tree-test.sh \
-		tests/ci/workflow-tools.sh
+		tests/ci/workflow-tools.sh \
+		tests/ci/lib.sh \
+		tests/ci/run-all.sh \
+		tests/ci/phase0/harness.sh \
+		tests/ci/phase0/equivalence.sh \
+		tests/ci/phase0/static.sh \
+		tests/ci/phase0/run.sh \
+		tests/ci/shims/* \
+		tests/ci/phase*/shims/* \
+		tests/ci/phase*/bin/npm \
+		tests/ci/phase*/bin/iptables \
+		tests/vm/provision.sh \
+		tests/vm/run-scenarios.sh
 else
 	skip_suite "shellcheck" "ShellCheck project scripts" "shellcheck is not installed (CI runs it)"
 fi
 
 run_argv "tests/workflow-tools" "Workflow tool unit tests" . bash tests/ci/workflow-tools.sh
+run_argv "tests/evidence-module" "Shared evidence module unit tests" . \
+	python3 -m unittest tests/ci/live_evidence_test.py
+run_argv "tests/phase-0" "Stability Phase 0 harness" . \
+	bash tests/ci/run-all.sh --phase 0
+
+if [ "$MODE" = fast ]; then
+	skip_suite "tests/stability-fast" "Stability fast layer" "--fast (CI runs it)"
+	skip_suite "tests/stability-mock" "Stability mock layer" "--fast (CI runs it)"
+else
+	run_argv "tests/stability-fast" "Stability fast layer (phases 0,1,2,4,6,7)" . \
+		bash tests/ci/run-all.sh --fast
+	run_argv "tests/stability-mock" "Stability mock layer (live harness)" . \
+		env PATH="$HOME/.local/node/bin:/usr/local/bin:/usr/bin:/bin:$PATH" \
+		node --test tests/ci/live-mjs.test.mjs
+fi
 
 if install_perms_skippable; then
 	skip_suite "install/perms" "install permission matrix" \

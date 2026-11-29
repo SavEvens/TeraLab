@@ -1,0 +1,128 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Phase 2 case inventory (deploy-local preflight and refusals).
+# Columns: ID, phase, group, title, layer, runtime (seconds),
+# requirement/risk, mutation note, owner.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P2-SRC-001	2	SRC	missing source tree is refused	L2	1.0	REL-SRC-001	delete the [ -d "$SOURCE" ] guard in do_deploy	deploy
+P2-SRC-002	2	SRC	non-git source is refused	L2	1.0	REL-SRC-002	treat a failing rev-parse --git-dir as success	deploy
+P2-SRC-003	2	SRC	detached HEAD is refused	L2	1.0	REL-SRC-003	accept BRANCH == HEAD	deploy
+P2-SRC-004	2	SRC	dirty tracked tree is refused	L2	1.0	REL-SRC-004	drop the tracked dirty-tree check	deploy
+P2-SRC-005	2	SRC	untracked build file is refused	L2	1.0	REL-SRC-005	drop check_untracked_build_files	deploy
+P2-SRC-006	2	SRC	untracked non-build file is allowed	L2	1.0	REL-SRC-006	scan the whole tree for untracked files	deploy
+P2-SRC-007	2	SRC	wrong expected commit is refused	L2	1.0	REL-SRC-007	ignore an --expected-commit mismatch	deploy
+P2-SRC-008	2	SRC	matching expected commit is accepted	L2	1.0	REL-SRC-008	reject a matching --expected-commit	deploy
+P2-SRC-009	2	SRC	missing TERALAB_VERSION is refused	L2	1.0	REL-SRC-009	treat a missing version file as empty	deploy
+P2-SRC-010	2	SRC	empty TERALAB_VERSION is refused	L2	1.0	REL-SRC-010	skip the empty-version check	deploy
+P2-SRC-011	2	SRC	unreadable TERALAB_VERSION is refused	L2	1.0	REL-SRC-011	treat a failed version read as success	deploy
+P2-SRC-012	2	SRC	untracked TERALAB_VERSION is refused	L2	1.0	REL-SRC-012	skip git ls-files --error-unmatch	deploy
+P2-SRC-013	2	SRC	version whitespace is trimmed	L2	1.0	REL-SRC-013	stop trimming whitespace from the version	deploy
+P2-SRC-014	2	SRC	tracked version symlink is read	L2	1.0	REL-SRC-014	reject a symlinked version file	deploy
+P2-SRC-015	2	SRC	branch name with a slash is accepted	L2	1.0	REL-SRC-015	reject branch names containing a slash	deploy
+P2-SRC-016	2	SRC	branch name with unicode is accepted	L2	1.0	REL-SRC-016	reject non-ASCII ref names	deploy
+P2-SRC-017	2	SRC	shallow clone is accepted	L2	1.0	REL-SRC-017	add an --is-shallow-repository refusal	deploy
+P2-SRC-018	2	SRC	worktree checkout is accepted	L2	1.0	REL-SRC-018	reject a .git file (worktree) checkout	deploy
+P2-SRC-019	2	SRC	repository without commits is refused	L2	1.0	REL-SRC-019	cannot determine the current commit	deploy
+P2-SRC-020	2	SRC	symlinked source path is resolved	L2	1.0	REL-SRC-020	stop resolving --source with realpath	deploy
+P2-HELP-001	2	HELP	package payload has no installed deploy helper	L2	1.0	REL-HELP-001	add an nfpm or deb rule installing deploy-local	deploy
+P2-HELP-002	2	HELP	no reference to the old installed helper path	L2	1.0	REL-HELP-002	document or call /usr/local/libexec/teralab/deploy-local	deploy
+P2-HELP-003	2	HELP	packaging does not ship deploy-local.sh	L2	1.0	REL-HELP-003	add deploy-local to the package payload	deploy
+P2-HELP-004	2	HELP	helper contains no history-writing command	L2	1.0	REL-HELP-004	add git tag or git push to the helper	deploy
+P2-HELP-005	2	HELP	helper never restores the data backup	L2	1.0	REL-HELP-005	extract DATA_TAR over $DATA	deploy
+P2-HELP-006	2	HELP	non-root real run is refused	L2	1.0	REL-HELP-006	allow a non-root real deploy	deploy
+P2-HELP-007	2	HELP	dirty source helper is refused	L2	1.0	REL-HELP-007	remove the tracked dirty-tree check	deploy
+P2-HELP-008	2	HELP	untracked helper copy is ignored	L2	1.0	REL-HELP-008	make untracked files anywhere fatal	deploy
+P2-HELP-009	2	HELP	install-perms helper refuses a writable tree	L2	1.0	REL-HELP-009	drop the group/world-writable scan	deploy
+P2-HELP-010	2	HELP	non-executable helper needs an explicit interpreter	L2	1.0	REL-HELP-010	mark the helper executable in the checkout	deploy
+P2-HELP-011	2	HELP	missing evidence module refuses the stamp	L2	1.0	REL-HELP-011	drop the EVIDENCE_PY existence check	deploy
+P2-HELP-012	2	HELP	post_install_perms refuses a symlinked helper	L2	1.0	REL-HELP-012	accept a symlinked check-install-perms.sh	deploy
+P2-HELP-013	2	HELP	post_install_perms refuses a missing helper	L2	1.0	REL-HELP-013	treat a missing check-install-perms.sh as success	deploy
+P2-HELP-014	2	HELP	post_install_perms passes --root/--data	L2	1.0	REL-HELP-014	call check-install-perms.sh without --root/--data	deploy
+P2-HELP-015	2	HELP	sha256_of matches sha256sum	L2	1.0	REL-HELP-015	return the file size instead of the digest	deploy
+P2-HELP-016	2	HELP	sha256_of fails for a missing file	L2	1.0	REL-HELP-016	return success for a missing artifact	deploy
+P2-HELP-017	2	HELP	default stamp path is evidence/live-deploy.json	L2	1.0	REL-HELP-017	change the default stamp path	deploy
+P2-HELP-018	2	HELP	a writable source helper is refused	L2	1.0	REL-HELP-018	accept a group/world-writable source helper	deploy
+P2-HELP-019	2	HELP	helper documents that nothing is installed	L2	1.0	REL-HELP-019	remove the nothing-is-installed statement	deploy
+P2-HELP-020	2	HELP	helper is independent of the current directory	L2	1.0	REL-HELP-020	require cwd == source before preflight	deploy
+P2-RUN-001	2	RUN	qemu under DATA blocks the deploy	L2	1.0	REL-RUN-001	remove qemu from the comm match	deploy
+P2-RUN-002	2	RUN	vpcs under DATA blocks the deploy	L2	1.0	REL-RUN-002	remove vpcs from the comm match	deploy
+P2-RUN-003	2	RUN	dynamips under DATA blocks the deploy	L2	1.0	REL-RUN-003	remove dynamips from the comm match	deploy
+P2-RUN-004	2	RUN	iouyap under DATA blocks the deploy	L2	1.0	REL-RUN-004	remove iouyap from the comm match	deploy
+P2-RUN-005	2	RUN	IOL binary under DATA blocks the deploy	L2	1.0	REL-RUN-005	remove i86bi* from the comm match	deploy
+P2-RUN-006	2	RUN	engine cwd equal to DATA blocks the deploy	L2	1.0	REL-RUN-006	drop the exact DATA cwd match	deploy
+P2-RUN-007	2	RUN	engine outside DATA is ignored	L2	1.0	REL-RUN-007	match any cwd prefix instead of DATA/	deploy
+P2-RUN-008	2	RUN	DATA sibling prefix is not under DATA	L2	1.0	REL-RUN-008	compare raw string prefixes without the / boundary	deploy
+P2-RUN-009	2	RUN	symlinked engine cwd is resolved and detected	L2	1.0	REL-RUN-009	stop resolving cwd with realpath	deploy
+P2-RUN-010	2	RUN	all matching engines are listed	L2	1.0	REL-RUN-010	report only the first hit	deploy
+P2-RUN-011	2	RUN	unreadable comm is skipped	L2	1.0	REL-RUN-011	read comm without the read permission check	deploy
+P2-RUN-012	2	RUN	unreadable /proc root is treated as empty	L2	1.0	REL-RUN-012	make an unreadable /proc root fatal	deploy
+P2-RUN-013	2	RUN	missing DATA skips the engine scan	L2	1.0	REL-RUN-013	scan even when DATA is missing	deploy
+P2-RUN-014	2	RUN	missing Docker skips the container guard	L2	1.0	REL-RUN-014	make a missing docker fatal	deploy
+P2-RUN-015	2	RUN	denied docker ps is skipped	L2	1.0	REL-RUN-015	make a denied docker ps fatal	deploy
+P2-RUN-016	2	RUN	lab container blocks the deploy	L2	1.0	REL-RUN-016	ignore the teralab.lab label	deploy
+P2-RUN-017	2	RUN	node container blocks the deploy	L2	1.0	REL-RUN-017	ignore the teralab.node label	deploy
+P2-RUN-018	2	RUN	unlabelled docker container is ignored	L2	1.0	REL-RUN-018	word-split the docker fields again	deploy
+P2-RUN-019	2	RUN	malformed docker line is ignored	L2	1.0	REL-RUN-019	lower the awk field threshold from NF>=3 to NF>=2	deploy
+P2-RUN-020	2	RUN	multiple labelled containers are reported	L2	1.0	REL-RUN-020	report only the first labelled container	deploy
+P2-FS-001	2	FS	read-only backup directory is refused	L2	1.0	REL-FS-001	make check_dir_writable ignore the write bit	deploy
+P2-FS-002	2	FS	read-only evidence directory is refused	L2	1.0	REL-FS-002	skip the evidence writability check	deploy
+P2-FS-003	2	FS	missing installed tree is refused	L2	1.0	REL-FS-003	drop the [ -d "$ROOT" ] build-stage check	deploy
+P2-FS-004	2	FS	missing runtime data directory is refused	L2	1.0	REL-FS-004	drop the [ -d "$DATA" ] build-stage check	deploy
+P2-FS-005	2	FS	data under root is refused	L2	1.0	REL-FS-005	drop the DATA-under-ROOT case	deploy
+P2-FS-006	2	FS	traversal into root is refused	L2	1.0	REL-FS-006	compare paths before realpath normalization	deploy
+P2-FS-007	2	FS	evidence inside source is refused	L2	1.0	REL-FS-007	drop the EVIDENCE_DIR-in-source case	deploy
+P2-FS-008	2	FS	evidence inside root is refused	L2	1.0	REL-FS-008	drop the EVIDENCE_DIR-under-ROOT case	deploy
+P2-FS-009	2	FS	stamp inside root is refused	L2	1.0	REL-FS-009	drop the STAMP-under-ROOT case	deploy
+P2-FS-010	2	FS	symlinked evidence directory is refused	L2	1.0	REL-FS-010	drop the [ -L "$EVIDENCE_DIR" ] check	deploy
+P2-FS-011	2	FS	symlinked stamp directory is refused	L2	1.0	REL-FS-011	drop the stamp-directory symlink check	deploy
+P2-FS-012	2	FS	symlinked stamp file is refused	L2	1.0	REL-FS-012	drop the stamp-file symlink check	deploy
+P2-FS-013	2	FS	non-regular stamp is refused	L2	1.0	REL-FS-013	accept a non-regular stamp path	deploy
+P2-FS-014	2	FS	dangerous root path is refused	L2	1.0	REL-FS-014	remove /opt from the dangerous-root list	deploy
+P2-FS-015	2	FS	backup directory equal to source is refused	L2	1.0	REL-FS-015	allow BACKUP_DIR == SOURCE	deploy
+P2-FS-016	2	FS	backup directory equal to root is refused	L2	1.0	REL-FS-016	allow BACKUP_DIR == ROOT	deploy
+P2-FS-017	2	FS	low free space is refused	L2	1.0	REL-FS-017	ignore the 256 MiB reserve	deploy
+P2-FS-018	2	FS	required free space boundary is accepted	L2	1.0	REL-FS-018	require available > required instead of >=	deploy
+P2-FS-019	2	FS	unparseable df output is refused	L2	1.0	REL-FS-019	treat an empty df result as enough space	deploy
+P2-FS-020	2	FS	du failure is tolerated as zero usage	L2	1.0	REL-FS-020	die when du fails instead of using zero	deploy
+P2-CLI-001	2	CLI	--source without a value is refused	L2	1.0	REL-CLI-001	make need_value accept a missing value	deploy
+P2-CLI-002	2	CLI	--expected-commit without a value is refused	L2	1.0	REL-CLI-002	skip need_value for --expected-commit	deploy
+P2-CLI-003	2	CLI	--rollback without a value is refused	L2	1.0	REL-CLI-003	skip need_value for --rollback	deploy
+P2-CLI-004	2	CLI	unknown option is refused	L2	1.0	REL-CLI-004	treat unknown options as positional arguments	deploy
+P2-CLI-005	2	CLI	extra positional argument is refused	L2	1.0	REL-CLI-005	accept a trailing positional argument	deploy
+P2-CLI-006	2	CLI	empty --source value is refused	L2	1.0	REL-CLI-006	treat an empty option value as valid	deploy
+P2-CLI-007	2	CLI	relative source path is refused	L2	1.0	REL-CLI-007	drop absolute_path for --source	deploy
+P2-CLI-008	2	CLI	relative root path is refused	L2	1.0	REL-CLI-008	drop absolute_path for --root	deploy
+P2-CLI-009	2	CLI	relative data path is refused	L2	1.0	REL-CLI-009	drop absolute_path for --data	deploy
+P2-CLI-010	2	CLI	relative evidence path is refused	L2	1.0	REL-CLI-010	drop absolute_path for --evidence-dir	deploy
+P2-CLI-011	2	CLI	relative backup path is refused	L2	1.0	REL-CLI-011	drop absolute_path for --backup-dir	deploy
+P2-CLI-012	2	CLI	relative stamp path is refused	L2	1.0	REL-CLI-012	drop absolute_path for --stamp	deploy
+P2-CLI-013	2	CLI	non-HTTP live URL is refused	L2	1.0	REL-CLI-013	accept a non-HTTP live URL	deploy
+P2-CLI-014	2	CLI	--rollback with --dry-run is refused	L2	1.0	REL-CLI-014	allow --rollback with --dry-run	deploy
+P2-CLI-015	2	CLI	non-root rollback is refused	L2	1.0	REL-CLI-015	allow a non-root rollback	deploy
+P2-CLI-016	2	CLI	rollback with a path override is refused	L2	1.0	REL-CLI-016	allow rollback path overrides	deploy
+P2-CLI-017	2	CLI	--skip-tests is announced in dry-run	L2	1.0	REL-CLI-017	ignore --skip-tests	deploy
+P2-CLI-018	2	CLI	--help exits 0	L2	1.0	REL-CLI-018	make --help require root and path checks	deploy
+P2-CLI-019	2	CLI	short expected commit is refused	L2	1.0	REL-CLI-019	accept an expected commit shorter than 40 hex	deploy
+P2-CLI-020	2	CLI	repeated --source takes the last value	L2	1.0	REL-CLI-020	make the first duplicate option win	deploy
+P2-ART-001	2	ART	missing artifact is refused	L2	1.0	REL-ART-001	accept a missing artifact	deploy
+P2-ART-002	2	ART	artifact version mismatch is refused	L2	1.0	REL-ART-002	skip the artifact Version comparison	deploy
+P2-ART-003	2	ART	artifact package mismatch is refused	L2	1.0	REL-ART-003	skip the artifact Package comparison	deploy
+P2-ART-004	2	ART	corrupt deb is refused	L2	1.0	REL-ART-004	treat an unreadable deb as the teralab package	deploy
+P2-ART-005	2	ART	stale artifact is refused	L2	1.0	REL-ART-005	skip the artifact mtime check	deploy
+P2-ART-006	2	ART	HEAD moved during the build is refused	L2	1.0	REL-ART-006	skip the post-build HEAD check	deploy
+P2-ART-007	2	ART	tracked change during the build is refused	L2	1.0	REL-ART-007	skip the post-build dirty check	deploy
+P2-ART-008	2	ART	untracked build file during the build is refused	L2	1.0	REL-ART-008	skip the post-build untracked check	deploy
+P2-ART-009	2	ART	missing build helper is refused	L2	1.0	REL-ART-009	allow a missing build-deb.sh	deploy
+P2-ART-010	2	ART	non-executable build helper is refused	L2	1.0	REL-ART-010	allow a non-executable build-deb.sh	deploy
+P2-ART-011	2	ART	package build failure is refused	L2	1.0	REL-ART-011	ignore the build exit status	deploy
+P2-ART-012	2	ART	test gate failure stops the deploy	L2	1.0	REL-ART-012	ignore the test-gate exit status	deploy
+P2-ART-013	2	ART	missing composer is refused	L2	1.0	REL-ART-013	drop require_tool composer	deploy
+P2-ART-014	2	ART	missing npm is refused	L2	1.0	REL-ART-014	drop require_tool npm	deploy
+P2-ART-015	2	ART	missing Go is refused	L2	1.0	REL-ART-015	drop require_tool go	deploy
+P2-ART-016	2	ART	missing PHP is refused	L2	1.0	REL-ART-016	drop require_tool php	deploy
+P2-ART-017	2	ART	missing curl is refused	L2	1.0	REL-ART-017	drop require_tool curl	deploy
+P2-ART-018	2	ART	wrong artifact architecture is refused	L2	1.0	REL-ART-018	drop the Architecture check in build-deb	deploy
+P2-ART-019	2	ART	incomplete dependency list is refused	L2	1.0	REL-ART-019	drop the Depends membership and count checks	deploy
+P2-ART-020	2	ART	unresolvable source owner is refused	L2	1.0	REL-ART-020	default an unknown getent result to a home directory	deploy
+P2-HELP-021	2	HELP	a vanished database side file is not a permission failure	L2	1.0	REL-HELP-021	fail when a -wal/-shm file disappears between the existence test and stat	deploy

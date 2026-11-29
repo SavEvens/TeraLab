@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Phase 1 case inventory: evidence and stamp contract.
+# Columns: ID, phase, group, title, layer, runtime, requirement
+# (risk mapping), mutation (branch inversion that must fail the case), owner.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P1-EV-001	1	EV	valid evidence and stamp pass both schemas and the pair verifier	L1	<1s	REL-EVID-001	n/a	evidence
+P1-EV-002	1	EV	commit made of 40 decimal digits is accepted as 40-hex	L1	<1s	REL-EVID-002	n/a	evidence
+P1-EV-003	1	EV	branch name with slashes is accepted	L1	<1s	REL-EVID-003	n/a	evidence
+P1-EV-004	1	EV	version with prerelease and build metadata is accepted	L1	<1s	REL-EVID-004	n/a	evidence
+P1-EV-005	1	EV	https URL with an IPv6 host and port is accepted	L1	<1s	REL-EVID-005	n/a	evidence
+P1-EV-006	1	EV	startedAt with a Z suffix parses as UTC	L1	<1s	REL-EVID-006	n/a	evidence
+P1-EV-007	1	EV	startedAt with a +02:00 offset parses to the same instant	L1	<1s	REL-EVID-007	n/a	evidence
+P1-EV-008	1	EV	startedAt without an offset is treated as UTC	L1	<1s	REL-EVID-008	n/a	evidence
+P1-EV-009	1	EV	durationMs of exactly 1000 passes the floor	L1	<1s	REL-EVID-009	n/a	evidence
+P1-EV-010	1	EV	non-empty pageErrors list is accepted	L1	<1s	REL-EVID-010	n/a	evidence
+P1-EV-011	1	EV	wrong evidence tool name is rejected	L1	<1s	REL-EVID-011	delete the evidence tool check	evidence
+P1-EV-012	1	EV	evidence pass false is rejected	L1	<1s	REL-EVID-012	drop the evidence pass:true check	evidence
+P1-EV-013	1	EV	string evidence pass is rejected by the schema	L1	<1s	REL-EVID-013	accept a non-boolean evidence pass	evidence
+P1-EV-014	1	EV	uppercase hex commit fails the 40-hex schema	L1	<1s	REL-EVID-014	relax the evidence commit regex to any 40 characters	evidence
+P1-EV-015	1	EV	null evidence commit fails the 40-hex schema	L1	<1s	REL-EVID-015	skip the isinstance commit check	evidence
+P1-EV-016	1	EV	empty branch is rejected by the schema	L1	<1s	REL-EVID-016	allow an empty evidence branch	evidence
+P1-EV-017	1	EV	numeric branch is rejected by the schema	L1	<1s	REL-EVID-017	accept a non-string evidence branch	evidence
+P1-EV-018	1	EV	empty version is rejected by the schema	L1	<1s	REL-EVID-018	allow an empty evidence version	evidence
+P1-EV-019	1	EV	boolean version is rejected by the schema	L1	<1s	REL-EVID-019	accept a non-string evidence version	evidence
+P1-EV-020	1	EV	missing url is rejected by the verifier	L1	<1s	REL-EVID-020	drop the evidence url requirement	evidence
+P1-EV-021	1	EV	non-http url scheme is rejected by schema and verifier	L1	<1s	REL-EVID-021	accept any url scheme	evidence
+P1-EV-022	1	EV	unparseable startedAt is rejected	L1	<1s	REL-EVID-022	ignore an unparseable startedAt	evidence
+P1-EV-023	1	EV	missing startedAt is rejected	L1	<1s	REL-EVID-023	default a missing startedAt	evidence
+P1-EV-024	1	EV	durationMs 999 fails the 1000 ms floor	L1	<1s	REL-EVID-024	remove the 1000 ms duration floor	evidence
+P1-EV-025	1	EV	negative durationMs is rejected	L1	<1s	REL-EVID-025	remove the negative duration check	evidence
+P1-EV-026	1	EV	boolean durationMs is rejected by the schema	L1	<1s	REL-EVID-026	treat a boolean durationMs as an int	evidence
+P1-EV-027	1	EV	string durationMs is rejected by the schema	L1	<1s	REL-EVID-027	coerce a string durationMs to int	evidence
+P1-EV-028	1	EV	missing pageErrors is rejected	L1	<1s	REL-EVID-028	drop the pageErrors list check	evidence
+P1-EV-029	1	EV	missing suites map is rejected	L1	<1s	REL-EVID-029	treat a missing suites map as passing	evidence
+P1-EV-030	1	EV	missing smoke suite is rejected	L1	<1s	REL-EVID-030	make the smoke suite optional	evidence
+P1-EV-031	1	EV	smoke suite reporting failure is rejected	L1	<1s	REL-EVID-031	ignore the smoke suite pass flag	evidence
+P1-EV-032	1	EV	failing extra suite is rejected by name	L1	<1s	REL-EVID-032	stop checking non-smoke suites	evidence
+P1-EV-033	1	EV	non-canonical deployStamp name is rejected	L1	<1s	REL-EVID-033	ignore the deployStamp name	evidence
+P1-EV-034	1	EV	unknown evidence key is rejected by schema and verifier	L1	<1s	REL-EVID-034	drop the strict unknown-key check	evidence
+P1-EV-035	1	EV	non-object suite entry is rejected by the schema	L1	<1s	REL-EVID-035	skip non-dict suite entries	evidence
+P1-EV-036	1	EV	non-boolean suite pass is rejected by the schema	L1	<1s	REL-EVID-036	accept a non-boolean suite pass	evidence
+P1-EV-037	1	EV	non-list suite checks is rejected by the schema	L1	<1s	REL-EVID-037	accept a non-list suite checks	evidence
+P1-EV-038	1	EV	missing deployStamp is rejected	L1	<1s	REL-EVID-038	default a missing deployStamp to live-deploy.json	evidence
+P1-EV-039	1	EV	missing durationMs is rejected	L1	<1s	REL-EVID-039	default a missing durationMs to 0	evidence
+P1-EV-040	1	EV	missing tool is rejected	L1	<1s	REL-EVID-040	default a missing tool to teralab-live-check	evidence
+P1-ST-001	1	ST	valid deploy stamp passes the schema and the verifier	L1	<1s	REL-STAMP-001	n/a	evidence
+P1-ST-002	1	ST	deployedAt in Z form is accepted when not older than evidence	L1	<1s	REL-STAMP-002	n/a	evidence
+P1-ST-003	1	ST	wrong stamp tool name is rejected	L1	<1s	REL-STAMP-003	delete the deploy stamp tool check	evidence
+P1-ST-004	1	ST	stamp pass false is rejected	L1	<1s	REL-STAMP-004	drop the stamp pass:true check	evidence
+P1-ST-005	1	ST	string stamp pass is rejected by the schema	L1	<1s	REL-STAMP-005	accept a non-boolean stamp pass	evidence
+P1-ST-006	1	ST	uppercase hex stamp commit fails the 40-hex schema	L1	<1s	REL-STAMP-006	relax the stamp commit regex to any 40 characters	evidence
+P1-ST-007	1	ST	null stamp commit fails the 40-hex schema	L1	<1s	REL-STAMP-007	skip the isinstance stamp commit check	evidence
+P1-ST-008	1	ST	empty stamp branch is rejected by the schema	L1	<1s	REL-STAMP-008	allow an empty stamp branch	evidence
+P1-ST-009	1	ST	empty stamp version is rejected by the schema	L1	<1s	REL-STAMP-009	allow an empty stamp version	evidence
+P1-ST-010	1	ST	missing installedVersion is rejected by schema and verifier	L1	<1s	REL-STAMP-010	default a missing installedVersion	evidence
+P1-ST-011	1	ST	unparseable deployedAt is rejected	L1	<1s	REL-STAMP-011	ignore an unparseable deployedAt	evidence
+P1-ST-012	1	ST	missing deployedAt is rejected	L1	<1s	REL-STAMP-012	default a missing deployedAt	evidence
+P1-ST-013	1	ST	non-string artifact is rejected by schema and verifier	L1	<1s	REL-STAMP-013	accept a non-string artifact	evidence
+P1-ST-014	1	ST	uppercase artifactSha256 fails schema and verifier	L1	<1s	REL-STAMP-014	relax the sha256 regex to any 64 characters	evidence
+P1-ST-015	1	ST	short artifactSha256 fails schema and verifier	L1	<1s	REL-STAMP-015	relax the sha256 length to any hex string	evidence
+P1-ST-016	1	ST	null artifactSha256 fails schema and verifier	L1	<1s	REL-STAMP-016	accept a null artifactSha256	evidence
+P1-ST-017	1	ST	non-string backup is rejected by schema and verifier	L1	<1s	REL-STAMP-017	accept a non-string backup	evidence
+P1-ST-018	1	ST	non-string codeBackup is rejected by schema and verifier	L1	<1s	REL-STAMP-018	accept a non-string codeBackup	evidence
+P1-ST-019	1	ST	tests.ran false is rejected by the verifier	L1	<1s	REL-STAMP-019	ignore tests.ran	evidence
+P1-ST-020	1	ST	tests.skipped true is rejected by the verifier	L1	<1s	REL-STAMP-020	ignore tests.skipped	evidence
+P1-ST-021	1	ST	string tests.ran is rejected by the schema	L1	<1s	REL-STAMP-021	accept a non-boolean tests.ran	evidence
+P1-ST-022	1	ST	missing tests map is rejected	L1	<1s	REL-STAMP-022	treat a missing tests map as tested	evidence
+P1-ST-023	1	ST	missing checks map is rejected	L1	<1s	REL-STAMP-023	treat a missing checks map as all true	evidence
+P1-ST-024	1	ST	services check false is rejected	L1	<1s	REL-STAMP-024	drop the services check	evidence
+P1-ST-025	1	ST	health check false is rejected	L1	<1s	REL-STAMP-025	drop the health check	evidence
+P1-ST-026	1	ST	ui check false is rejected	L1	<1s	REL-STAMP-026	drop the ui check	evidence
+P1-ST-027	1	ST	setupClosed check false is rejected	L1	<1s	REL-STAMP-027	drop the setupClosed check	evidence
+P1-ST-028	1	ST	securityHeaders check false is rejected	L1	<1s	REL-STAMP-028	drop the securityHeaders check	evidence
+P1-ST-029	1	ST	installPerms check false is rejected	L1	<1s	REL-STAMP-029	drop the installPerms check	evidence
+P1-ST-030	1	ST	unknown stamp key is rejected by schema and verifier	L1	<1s	REL-STAMP-030	drop the strict unknown-key check	evidence
+P1-PAIR-001	1	PAIR	verify_pair: valid evidence and stamp pair is accepted	L1	<1s	REL-PAIR-001	n/a	evidence
+P1-PAIR-002	1	PAIR	deploy stamp commit differs from the expected commit	L1	<1s	REL-PAIR-002	drop the stamp commit comparison	evidence
+P1-PAIR-003	1	PAIR	evidence commit differs from the expected commit	L1	<1s	REL-PAIR-003	drop the evidence commit comparison	evidence
+P1-PAIR-004	1	PAIR	deploy stamp branch differs from the expected branch	L1	<1s	REL-PAIR-004	drop the stamp branch comparison	evidence
+P1-PAIR-005	1	PAIR	evidence branch differs from the expected branch	L1	<1s	REL-PAIR-005	drop the evidence branch comparison	evidence
+P1-PAIR-006	1	PAIR	deploy stamp version differs from the expected version	L1	<1s	REL-PAIR-006	drop the stamp version comparison	evidence
+P1-PAIR-007	1	PAIR	evidence version differs from the expected version	L1	<1s	REL-PAIR-007	drop the evidence version comparison	evidence
+P1-PAIR-008	1	PAIR	verify_pair: evidence older than the deploy stamp is rejected	L1	<1s	REL-PAIR-008	invert the startedAt/deployedAt ordering	evidence
+P1-PAIR-009	1	PAIR	equal startedAt and deployedAt is accepted	L1	<1s	REL-PAIR-009	n/a	evidence
+P1-PAIR-010	1	PAIR	evidence exactly at max_age is accepted	L1	<1s	REL-PAIR-010	n/a	evidence
+P1-PAIR-011	1	PAIR	evidence one second past max_age is rejected	L1	<1s	REL-PAIR-011	ignore the max_age limit	evidence
+P1-PAIR-012	1	PAIR	future startedAt is rejected	L1	<1s	REL-PAIR-012	remove the future-age check	evidence
+P1-PAIR-013	1	PAIR	max_age override of zero rejects fresh evidence	L1	<1s	REL-PAIR-013	ignore the max_age argument	evidence
+P1-PAIR-014	1	PAIR	require_full without a full suite is rejected	L1	<1s	REL-PAIR-014	ignore require_full	evidence
+P1-PAIR-015	1	PAIR	require_full with a passing full suite is accepted	L1	<1s	REL-PAIR-015	n/a	evidence
+P1-PAIR-016	1	PAIR	require_full with a failing full suite is rejected	L1	<1s	REL-PAIR-016	accept a failing required full suite	evidence
+P1-PAIR-017	1	PAIR	extra passing full suite is accepted when not required	L1	<1s	REL-PAIR-017	n/a	evidence
+P1-PAIR-018	1	PAIR	failing smoke with a passing full suite is rejected	L1	<1s	REL-PAIR-018	make the smoke suite optional when full passes	evidence
+P1-PAIR-019	1	PAIR	both missing evidence and stamp files are rejected	L2	<1s	REL-PAIR-019	treat a load error as a pass	evidence
+P1-PAIR-020	1	PAIR	valid evidence with a missing stamp file is rejected	L2	<1s	REL-PAIR-020	treat a missing stamp as a pass	evidence
+P1-MAL-001	1	MAL	invalid evidence JSON is rejected as unreadable	L2	<1s	REL-MAL-001	catch JSON errors and continue	evidence
+P1-MAL-002	1	MAL	invalid stamp JSON is rejected as unreadable	L2	<1s	REL-MAL-002	catch stamp JSON errors and continue	evidence
+P1-MAL-003	1	MAL	duplicate pass keys cannot smuggle a pass through JSON	L2	<1s	REL-MAL-003	resolve duplicate keys first-wins	evidence
+P1-MAL-004	1	MAL	symlinked stamp path is refused by the strict writer	L2	<1s	REL-MAL-004	remove the symlink and regular-file guards in the strict writer	evidence
+P1-MAL-005	1	MAL	unreadable evidence path is rejected	L2	<1s	REL-MAL-005	treat OSError as readable	evidence
+P1-MAL-006	1	MAL	path traversal commit is rejected by schema and verifier	L2	<1s	REL-MAL-006	drop the 40-hex commit regex	evidence
+P1-MAL-007	1	MAL	oversized evidence cannot pass on a truncated prefix	L2	<2s	REL-MAL-007	parse only the first 1 MiB of the evidence file	evidence
+P1-MAL-008	1	MAL	raw NUL byte in evidence JSON is rejected	L2	<1s	REL-MAL-008	strip NUL bytes before parsing	evidence
+P1-MAL-009	1	MAL	swapped evidence and stamp documents are rejected	L2	<1s	REL-MAL-009	accept either tool name in either document	evidence
+P1-MAL-010	1	MAL	trailing garbage after valid evidence JSON is rejected	L2	<1s	REL-MAL-010	ignore trailing bytes after the JSON object	evidence

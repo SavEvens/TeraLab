@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Fake systemctl for the Phase 3 deploy lifecycle tests.
+#
+# Records the invocation, keeps the semantic order log, and reports a unit as
+# inactive when it is named in TERALAB_TEST_INACTIVE (space separated). The
+# service start/stop/restart ordering is asserted from the order log.
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+sub="${1:-}"
+[ "$#" -gt 0 ] && shift
+p3_call systemctl "$sub $*"
+p3_order systemctl "$sub $*"
+
+case "$sub" in
+	is-active)
+		unit="${*: -1}"
+		p3_stamp_sentinel "systemctl-is-active:$unit"
+		for inactive in ${TERALAB_TEST_INACTIVE:-}; do
+			[ "$inactive" = "$unit" ] && exit 3
+		done
+		exit 0
+		;;
+	stop)
+		p3_pause stop
+		exit 0
+		;;
+	start)
+		p3_pause start
+		exit 0
+		;;
+	restart)
+		p3_pause restart
+		exit 0
+		;;
+	enable)
+		exit 0
+		;;
+	*)
+		exit 0
+		;;
+esac

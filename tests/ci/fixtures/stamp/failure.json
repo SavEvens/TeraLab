@@ -1,0 +1,11 @@
+{
+  "backup": "/tmp/data.tgz",
+  "codeBackup": "/tmp/code.tgz",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "error": "one or more post-install checks failed",
+  "failedAt": "2026-01-01T00:05:00+00:00",
+  "pass": false,
+  "rollback": "sudo /opt/teralab/scripts/deploy-local.sh --rollback /tmp/code.tgz",
+  "stage": "verify",
+  "tool": "teralab-deploy-local"
+}

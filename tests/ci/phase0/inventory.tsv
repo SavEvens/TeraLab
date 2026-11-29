@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P0-EQ-001	0	EQ	valid evidence and stamp pair is accepted	L1	0.1	REL-EVID-1	accept without checking the suite pass flag	evidence
+P0-EQ-002	0	EQ	missing evidence file is rejected	L1	0.1	REL-EVID-2	treat a load error as a pass	evidence
+P0-EQ-003	0	EQ	malformed evidence JSON is rejected	L1	0.1	REL-EVID-3	ignore JSON decode errors	evidence
+P0-EQ-004	0	EQ	evidence with the wrong tool name is rejected	L1	0.1	REL-EVID-4	drop the evidence tool check	evidence
+P0-EQ-005	0	EQ	evidence with pass false is rejected	L1	0.1	REL-EVID-5	drop the evidence pass check	evidence
+P0-EQ-006	0	EQ	evidence commit mismatch is rejected	L1	0.1	REL-EVID-6	drop the evidence commit comparison	evidence
+P0-EQ-007	0	EQ	evidence branch mismatch is rejected	L1	0.1	REL-EVID-7	drop the evidence branch comparison	evidence
+P0-EQ-008	0	EQ	evidence version mismatch is rejected	L1	0.1	REL-EVID-8	drop the evidence version comparison	evidence
+P0-EQ-009	0	EQ	evidence older than the deploy stamp is rejected	L1	0.1	REL-EVID-9	invert the startedAt/deployedAt ordering	evidence
+P0-EQ-010	0	EQ	future evidence is rejected	L1	0.1	REL-EVID-10	remove the negative-age check	evidence
+P0-EQ-011	0	EQ	require-full without a full suite is rejected	L1	0.1	REL-EVID-11	ignore require_full	evidence
+P0-EQ-012	0	EQ	implausibly short duration is rejected unless allow-short	L1	0.1	REL-EVID-12	remove the 1000 ms floor	evidence
+P0-EQ-013	0	EQ	timestamp parsing accepts Z and offsets and rejects garbage	L1	0.1	REL-EVID-13	drop the naive-to-UTC attachment	evidence
+P0-EQ-014	0	EQ	schema validator flags bad commit, digest, checks, and extra keys	L1	0.1	REL-EVID-14	return no errors from assert_schema	evidence
+P0-EQ-015	0	EQ	redaction removes password token csrf and cookie values	L1	0.1	REL-SEC-1	shrink the secret alternation	evidence
+P0-EQ-016	0	EQ	atomic write replaces content and refuses symlinks	L1	0.2	REL-EVID-15	write through the symlink instead of refusing	evidence
+P0-EQ-017	0	EQ	committed fixtures parse and match their schema	L1	0.1	REL-EVID-16	relax the fixture schema check	evidence
+P0-EQ-018	0	EQ	TERALAB_TEST_NOW is honoured only in test mode	L1	0.1	REL-ISO-3	read the injected clock in production mode	evidence
+P0-HARN-001	0	HARN	assertion pass prints ok and increments the pass count	L1	0.05	REL-GATE-1	invert the ok/fail counters	harness
+P0-HARN-002	0	HARN	assertion fail prints not ok and fails the summary	L1	0.05	REL-GATE-2	make ci_summary ignore CI_FAILED	harness
+P0-HARN-003	0	HARN	assertion skip is counted separately and non-fatal	L1	0.05	REL-GATE-3	count skips as failures	harness
+P0-HARN-004	0	HARN	temp directory is removed by the EXIT trap	L1	0.2	REL-ISO-1	remove the ci_cleanup rm -rf	harness
+P0-HARN-005	0	HARN	fake command records argv to TERALAB_TEST_CALLS	L1	0.1	REL-SHIM-1	stop appending to the calls file	harness
+P0-HARN-006	0	HARN	ordered expectation mismatch fails the call with 98	L1	0.1	REL-SHIM-2	ignore TERALAB_TEST_EXPECT in the dispatcher	harness
+P0-HARN-007	0	HARN	forbidden command fails the call with 97 and is recorded	L1	0.1	REL-SHIM-3	remove the TERALAB_TEST_FORBIDDEN check	harness
+P0-HARN-008	0	HARN	JSON mutation helpers set, read, and delete fields	L1	0.2	REL-TOOL-1	make ci_json_set ignore the dotted path	harness
+P0-HARN-009	0	HARN	TAP plan and summary lines have the documented shape	L1	0.1	REL-TAP-1	change the summary format	harness
+P0-HARN-010	0	HARN	timeout helper kills the whole process group	L1	1.5	REL-ISO-2	signal only the direct child	harness
+P0-HARN-011	0	HARN	sourced scan_lab_engines detects qemu under DATA	L1	0.2	REL-GUARD-1	drop the cwd prefix match	harness
+P0-HARN-012	0	HARN	sourced check_free_space honours the df and du shims	L1	0.2	REL-GUARD-2	read the real df instead of the override	harness
+P0-STAT-001	0	STAT	shellcheck is clean on the new and changed shell files	L0	1.0	REL-L0-1	reintroduce a quoting bug	harness
+P0-STAT-002	0	STAT	bash -n parses every shell file	L0	0.5	REL-L0-2	truncate a here-document terminator	static
+P0-STAT-003	0	STAT	Python sources compile without writing bytecode	L0	0.2	REL-L0-3	insert a syntax error	static
+P0-STAT-004	0	STAT	every committed JSON fixture parses	L0	0.2	REL-L0-4	delete a closing brace in a fixture	static
+P0-STAT-005	0	STAT	inventory has nine columns and unique well-formed IDs	L0	0.2	REL-L0-5	duplicate a case id	static
+P0-STAT-006	0	STAT	Phase 0 meets its planned minimum of 30 cases	L0	0.1	REL-L0-6	declare a minimum above the row count	static
+P0-STAT-007	0	STAT	every new file carries the AGPL SPDX header	L0	0.1	REL-LIC-1	remove a header	static
+P0-STAT-008	0	STAT	tracked-file artifact policy still passes	L0	0.5	REL-L0-7	add a forbidden artifact path	static
+P0-STAT-009	0	STAT	no secret-shaped string in the new test files	L0	0.3	REL-SEC-2	add a private-key marker to a fixture	static
+P0-STAT-010	0	STAT	phase runner is wired into test-all and CI	L0	0.1	REL-L0-8	remove the run-all line from test-all	static

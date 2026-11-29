@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Phase 4 inventory: live-check modes, suites, and verify (100 cases).
+# Columns match tests/ci/inventory.tsv.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P4-CLI-001	4	CLI	default mode runs the smoke suite	L2	0.3	REL-LIVE-CLI-01	make the default mode full	live-gate
+P4-CLI-002	4	CLI	--smoke selects the smoke suite explicitly	L2	0.3	REL-LIVE-CLI-02	drop the --smoke branch	live-gate
+P4-CLI-003	4	CLI	--full runs the smoke and full suites	L2	0.3	REL-LIVE-CLI-03	stop running the full suite under --full	live-gate
+P4-CLI-004	4	CLI	the last mode flag wins (--full --smoke is smoke)	L2	0.3	REL-LIVE-CLI-04	let the first mode flag win	live-gate
+P4-CLI-005	4	CLI	--require-full is accepted with --full	L2	0.3	REL-LIVE-CLI-05	reject --require-full in full mode	live-gate
+P4-CLI-006	4	CLI	--require-full escalates a smoke run to full	L2	0.3	REL-LIVE-CLI-06	ignore --require-full in smoke mode	live-gate
+P4-CLI-007	4	CLI	--timeout accepts a positive integer	L2	0.3	REL-LIVE-CLI-07	reject a numeric --timeout	live-gate
+P4-CLI-008	4	CLI	--timeout rejects a non-numeric value	L2	0.3	REL-LIVE-CLI-08	accept a non-numeric --timeout	live-gate
+P4-CLI-009	4	CLI	--timeout without a value exits 2 before host contact	L2	0.3	REL-LIVE-CLI-09	let a missing --timeout value fall through	live-gate
+P4-CLI-010	4	CLI	--out writes evidence to an absolute override path	L2	0.3	REL-LIVE-CLI-10	always use the default evidence path	live-gate
+P4-CLI-011	4	CLI	--out rejects a relative path	L2	0.3	REL-LIVE-CLI-11	accept a relative --out	live-gate
+P4-CLI-012	4	CLI	--out rejects a path inside the repository	L2	0.3	REL-LIVE-CLI-12	allow --out inside the repository	live-gate
+P4-CLI-013	4	CLI	--url strips the trailing slash in the evidence URL	L2	0.3	REL-LIVE-CLI-13	keep the trailing slash in the evidence URL	live-gate
+P4-CLI-014	4	CLI	--url rejects a non-http(s) scheme	L2	0.3	REL-LIVE-CLI-14	accept any URL scheme	live-gate
+P4-CLI-015	4	CLI	the password file supplies the suite password	L2	0.3	REL-LIVE-CLI-15	ignore --password-file	live-gate
+P4-CLI-016	4	CLI	TERALAB_ADMIN_PASSWORD supplies the suite password	L2	0.3	REL-LIVE-CLI-16	ignore TERALAB_ADMIN_PASSWORD	live-gate
+P4-CLI-017	4	CLI	the password file wins over the environment password	L2	0.3	REL-LIVE-CLI-17	prefer the environment password	live-gate
+P4-CLI-018	4	CLI	a missing password source is rejected	L2	0.3	REL-LIVE-CLI-18	allow an empty password	live-gate
+P4-CLI-019	4	CLI	--help documents the modes and exits 0	L2	0.3	REL-LIVE-CLI-19	make --help exit 1	live-gate
+P4-CLI-020	4	CLI	an unknown option exits 2 and prints usage	L2	0.3	REL-LIVE-CLI-20	accept an unknown option	live-gate
+P4-PRE-001	4	PRE	a dirty tracked tree is rejected	L2	0.3	REL-LIVE-PRE-01	skip the dirty-tree check	live-gate
+P4-PRE-002	4	PRE	a detached HEAD is rejected	L2	0.3	REL-LIVE-PRE-02	accept a detached HEAD	live-gate
+P4-PRE-003	4	PRE	an inactive teralab-agent is rejected	L2	0.3	REL-LIVE-PRE-03	skip the teralab-agent active check	live-gate
+P4-PRE-004	4	PRE	an inactive php8.4-fpm is rejected	L2	0.3	REL-LIVE-PRE-04	skip the php8.4-fpm active check	live-gate
+P4-PRE-005	4	PRE	a health version mismatch is rejected	L2	0.3	REL-LIVE-PRE-05	accept a health version mismatch	live-gate
+P4-PRE-006	4	PRE	a health status other than ok is rejected	L2	0.3	REL-LIVE-PRE-06	accept a non-ok health status	live-gate
+P4-PRE-007	4	PRE	an unreachable health endpoint is rejected	L2	0.3	REL-LIVE-PRE-07	treat a failed health request as healthy	live-gate
+P4-PRE-008	4	PRE	an empty --url is rejected before host contact	L2	0.3	REL-LIVE-PRE-08	allow an empty --url value	live-gate
+P4-PRE-009	4	PRE	an open setup flow fails the suite with fail evidence	L3	0.9	REL-LIVE-PRE-09	accept an open setup flow	live-gate
+P4-PRE-010	4	PRE	a password path that is a directory is rejected	L2	0.3	REL-LIVE-PRE-10	treat a password directory as readable	live-gate
+P4-PRE-011	4	PRE	an unreadable password file is rejected	L2	0.3	REL-LIVE-PRE-11	treat an unreadable password file as readable	live-gate
+P4-PRE-012	4	PRE	an empty password file is rejected	L2	0.3	REL-LIVE-PRE-12	accept an empty password file	live-gate
+P4-PRE-013	4	PRE	the password file uses the first line and trims CR	L2	0.3	REL-LIVE-PRE-13	use the whole password file instead of the first line	live-gate
+P4-PRE-014	4	PRE	a world-readable password file is refused	L2	0.3	REL-LIVE-PRE-14	add the password-file mode check (this gap case must then change)	live-gate
+P4-PRE-015	4	PRE	a non-writable evidence directory is rejected	L2	0.3	REL-LIVE-PRE-15	accept a non-writable evidence directory	live-gate
+P4-PRE-016	4	PRE	a missing npm on PATH is rejected	L2	0.3	REL-LIVE-PRE-16	fall back to a real npm when missing	live-gate
+P4-PRE-017	4	PRE	--full without an image is rejected	L2	0.3	REL-LIVE-PRE-17	run --full without an image	live-gate
+P4-PRE-018	4	PRE	--full with an unreadable image is rejected	L2	0.3	REL-LIVE-PRE-18	accept an unreadable image	live-gate
+P4-PRE-019	4	PRE	--full without an ISO is rejected	L2	0.3	REL-LIVE-PRE-19	run --full without an ISO	live-gate
+P4-PRE-020	4	PRE	--full with an unreadable ISO is rejected	L2	0.3	REL-LIVE-PRE-20	accept an unreadable ISO	live-gate
+P4-SUI-001	4	SUI	a passing smoke suite exits 0 with a PASS line	L2	0.3	REL-LIVE-SUI-01	treat a suite failure as success	live-gate
+P4-SUI-002	4	SUI	a passing smoke run writes pass evidence	L2	0.3	REL-LIVE-SUI-02	write pass evidence after a failed suite	live-gate
+P4-SUI-003	4	SUI	a failing smoke suite exits 1 with a FAILED line	L2	0.3	REL-LIVE-SUI-03	exit 0 on a suite failure	live-gate
+P4-SUI-004	4	SUI	a failing smoke run writes fail evidence	L2	0.3	REL-LIVE-SUI-04	write pass evidence when the smoke suite fails	live-gate
+P4-SUI-005	4	SUI	evidence startedAt uses the injected test clock	L2	0.3	REL-LIVE-SUI-05	use the wall clock instead of TERALAB_TEST_NOW	live-gate
+P4-SUI-006	4	SUI	the failing suite exit code is reported	L2	0.3	REL-LIVE-SUI-06	discard the suite exit code	live-gate
+P4-SUI-007	4	SUI	a passing full run records both suites	L2	0.3	REL-LIVE-SUI-07	record only the smoke suite in full mode	live-gate
+P4-SUI-008	4	SUI	a failing full suite fails the run and the evidence	L2	0.3	REL-LIVE-SUI-08	report pass when the full suite fails	live-gate
+P4-SUI-009	4	SUI	suite stdout is captured in the smoke log	L2	0.3	REL-LIVE-SUI-09	send suite stdout to /dev/null	live-gate
+P4-SUI-010	4	SUI	suite stderr is captured in the smoke log	L2	0.3	REL-LIVE-SUI-10	send suite stderr to /dev/null	live-gate
+P4-SUI-011	4	SUI	the full run writes the full suite log	L2	0.3	REL-LIVE-SUI-11	skip the full log	live-gate
+P4-SUI-012	4	SUI	evidence is written only after the suites complete	L2	0.3	REL-LIVE-SUI-12	write evidence before running the suites	live-gate
+P4-SUI-013	4	SUI	an existing evidence file is replaced atomically	L2	0.3	REL-LIVE-SUI-13	rewrite evidence in place	live-gate
+P4-SUI-014	4	SUI	no temporary evidence file is left behind	L2	0.3	REL-LIVE-SUI-14	leave the temporary evidence file	live-gate
+P4-SUI-015	4	SUI	the evidence file mode is 0644	L2	0.3	REL-LIVE-SUI-15	write evidence with mode 0600	live-gate
+P4-SUI-016	4	SUI	a suite timeout fails the run and writes fail evidence	L2	1.6	REL-LIVE-SUI-16	ignore the suite timeout	live-gate
+P4-SUI-017	4	SUI	a suite timeout kills the suite process group	L2	2.2	REL-LIVE-SUI-17	signal only the direct child on timeout	live-gate
+P4-SUI-018	4	SUI	a suite run writes no deploy stamp	L2	0.3	REL-LIVE-SUI-18	write a deploy stamp after a suite run	live-gate
+P4-SUI-019	4	SUI	suite detail checks are propagated to evidence	L2	0.3	REL-LIVE-SUI-19	drop the detail checks	live-gate
+P4-SUI-020	4	SUI	suite detail pageErrors are propagated to evidence	L2	0.3	REL-LIVE-SUI-20	drop the detail pageErrors	live-gate
+P4-VER-001	4	VER	a valid evidence and stamp pair passes verify read-only	L2	0.3	REL-LIVE-VER-01	allow verify to write evidence	live-gate
+P4-VER-002	4	VER	verify without an explicit commit uses HEAD	L2	0.3	REL-LIVE-VER-02	require an explicit commit	live-gate
+P4-VER-003	4	VER	a missing evidence file is rejected	L2	0.3	REL-LIVE-VER-03	accept missing evidence	live-gate
+P4-VER-004	4	VER	a missing evidence directory is rejected	L2	0.3	REL-LIVE-VER-04	accept a missing evidence directory	live-gate
+P4-VER-005	4	VER	a missing deploy stamp is rejected	L2	0.3	REL-LIVE-VER-05	accept a missing deploy stamp	live-gate
+P4-VER-006	4	VER	a symlinked deploy stamp is rejected	L2	0.3	REL-LIVE-VER-06	follow a symlinked deploy stamp	live-gate
+P4-VER-007	4	VER	evidence without a smoke suite is rejected	L2	0.3	REL-LIVE-VER-07	accept evidence without a smoke suite	live-gate
+P4-VER-008	4	VER	a failed smoke suite is rejected	L2	0.3	REL-LIVE-VER-08	accept a failed smoke suite	live-gate
+P4-VER-009	4	VER	--require-full without a full suite is rejected	L2	0.3	REL-LIVE-VER-09	ignore --require-full	live-gate
+P4-VER-010	4	VER	--require-full with a full suite passes	L2	0.3	REL-LIVE-VER-10	reject a valid full suite under --require-full	live-gate
+P4-VER-011	4	VER	stale evidence is rejected	L2	0.3	REL-LIVE-VER-11	remove the max-age check	live-gate
+P4-VER-012	4	VER	live-check --verify: future evidence is rejected	L2	0.3	REL-LIVE-VER-12	remove the future check	live-gate
+P4-VER-013	4	VER	a skipped-test deploy stamp is rejected	L2	0.3	REL-LIVE-VER-13	accept a skipped-test stamp	live-gate
+P4-VER-014	4	VER	a false deploy check is rejected	L2	0.3	REL-LIVE-VER-14	ignore the deploy checks	live-gate
+P4-VER-015	4	VER	a wrong evidence branch is rejected	L2	0.3	REL-LIVE-VER-15	drop the evidence branch comparison	live-gate
+P4-VER-016	4	VER	a wrong stamp version is rejected	L2	0.3	REL-LIVE-VER-16	drop the stamp version comparison	live-gate
+P4-VER-017	4	VER	a wrong evidence commit is rejected	L2	0.3	REL-LIVE-VER-17	drop the evidence commit comparison	live-gate
+P4-VER-018	4	VER	--out pointing at another evidence file is rejected	L2	0.3	REL-LIVE-VER-18	ignore --out in verify	live-gate
+P4-VER-019	4	VER	--stamp is refused for the merge gate	L2	0.3	REL-LIVE-VER-19	accept --stamp for the merge gate	live-gate
+P4-VER-020	4	VER	--allow-short is refused for the merge gate	L2	0.3	REL-LIVE-VER-20	accept --allow-short for the merge gate	live-gate
+P4-CLN-001	4	CLN	rerunning the same commit succeeds	L2	0.3	REL-LIVE-CLN-01	make a rerun fail	live-gate
+P4-CLN-002	4	CLN	rerunning replaces the evidence inode	L2	0.3	REL-LIVE-CLN-02	reuse the evidence file instead of replacing it	live-gate
+P4-CLN-003	4	CLN	a stale fail evidence file is overwritten by a pass	L2	0.3	REL-LIVE-CLN-03	keep the stale fail evidence	live-gate
+P4-CLN-004	4	CLN	the artifacts smoke directory is created	L2	0.3	REL-LIVE-CLN-04	skip the smoke artifact directory	live-gate
+P4-CLN-005	4	CLN	the artifacts full directory is created in full mode	L2	0.3	REL-LIVE-CLN-05	skip the full artifact directory	live-gate
+P4-CLN-006	4	CLN	no docker command is invoked	L2	0.3	REL-LIVE-CLN-06	call docker in the runner	live-gate
+P4-CLN-007	4	CLN	no ip command is invoked	L2	0.3	REL-LIVE-CLN-07	call ip in the runner	live-gate
+P4-CLN-008	4	CLN	no iptables command is invoked	L2	0.3	REL-LIVE-CLN-08	call iptables in the runner	live-gate
+P4-CLN-009	4	CLN	the run invokes only read-only host commands	L2	0.3	REL-LIVE-CLN-09	add a mutating host command	live-gate
+P4-CLN-010	4	CLN	the password is absent from evidence	L2	0.3	REL-LIVE-CLN-10	write the password into evidence	live-gate
+P4-CLN-011	4	CLN	the password is absent from stdout and stderr	L2	0.3	REL-LIVE-CLN-11	print the password	live-gate
+P4-CLN-012	4	CLN	the password is absent from the suite logs	L2	0.3	REL-LIVE-CLN-12	write the password into the suite log	live-gate
+P4-CLN-013	4	CLN	evidence contains no secret-shaped fragments	L2	0.3	REL-LIVE-CLN-13	write a token= fragment into evidence	live-gate
+P4-CLN-014	4	CLN	no .live-check temporary file remains	L2	0.3	REL-LIVE-CLN-14	leave the .live-check temp file	live-gate
+P4-CLN-015	4	CLN	no temporary file remains in the evidence directory	L2	0.3	REL-LIVE-CLN-15	leave a .tmp file	live-gate
+P4-CLN-016	4	CLN	no suite process survives the run	L2	1.4	REL-LIVE-CLN-16	leave the suite child running	live-gate
+P4-CLN-017	4	CLN	SIGTERM during a suite leaves no pass evidence and no child	L2	0.8	REL-LIVE-CLN-17	ignore SIGTERM and finish the run	live-gate
+P4-CLN-018	4	CLN	a SIGTERM run leaves no partial evidence, temporary files, or child	L2	0.8	REL-LIVE-CLN-18	write partial evidence before the interrupt	live-gate
+P4-CLN-019	4	CLN	evidence stays outside the repository	L2	0.3	REL-LIVE-CLN-19	put evidence inside the repository	live-gate
+P4-CLN-020	4	CLN	the repository tree is unchanged by a run	L2	0.3	REL-LIVE-CLN-20	write into the repository during a run	live-gate

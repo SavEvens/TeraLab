@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+# unittest method -> inventory ID for the Phase 0 equivalence cases.
+# Keep in step with tests/ci/live_evidence_test.py and phase0/inventory.tsv.
+test_valid_pair_accepted	P0-EQ-001
+test_missing_evidence_file_rejected	P0-EQ-002
+test_malformed_json_rejected	P0-EQ-003
+test_wrong_evidence_tool_rejected	P0-EQ-004
+test_evidence_pass_false_rejected	P0-EQ-005
+test_evidence_commit_mismatch_rejected	P0-EQ-006
+test_evidence_branch_mismatch_rejected	P0-EQ-007
+test_evidence_version_mismatch_rejected	P0-EQ-008
+test_evidence_before_stamp_rejected	P0-EQ-009
+test_future_evidence_rejected	P0-EQ-010
+test_require_full_mismatch_rejected	P0-EQ-011
+test_short_duration_and_allow_short	P0-EQ-012
+test_timestamp_parsing_variants	P0-EQ-013
+test_schema_shapes	P0-EQ-014
+test_redaction_removes_secrets	P0-EQ-015
+test_atomic_write_is_atomic_and_refuses_symlink	P0-EQ-016
+test_committed_fixtures_parse	P0-EQ-017
+test_test_clock_injection_is_gated	P0-EQ-018

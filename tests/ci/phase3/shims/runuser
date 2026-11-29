@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Fake runuser for the Phase 3 deploy lifecycle tests.
+#
+# The deploy helper runs the test gate and the package build as the source
+# owner:  runuser -u OWNER -- env HOME=... bash -c '...' bash SOURCE CMD...
+# The sandbox is already the right identity, so the shim records the call and
+# executes the command instead of switching users (no PAM, no host account).
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+p3_call runuser "$*"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+	shift
+done
+[ "$#" -gt 0 ] && shift
+[ "$#" -gt 0 ] || exit 2
+exec "$@"

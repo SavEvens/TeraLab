@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Stat shim used only by rollback-unit.sh (which prepends the world bin to
+# PATH). Inside the private user namespace every file is owned by root, so a
+# "not owned by root" rollback archive cannot exist; this shim reports the
+# configured foreign owner for exactly one path and delegates everything else
+# to the real stat. The invocation is recorded so the test can prove the
+# ownership branch was reached.
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+p3_call stat "$*"
+if [ "${1:-}" = "-c" ] && [ "${2:-}" = "%u" ] &&
+	[ -n "${TERALAB_TEST_FAKE_OWNER_PATH:-}" ] &&
+	[ "${*: -1}" = "$TERALAB_TEST_FAKE_OWNER_PATH" ]; then
+	p3_order stat "fake-owner $(basename "$TERALAB_TEST_FAKE_OWNER_PATH")"
+	printf '%s\n' "${TERALAB_TEST_FAKE_OWNER_UID:-1000}"
+	exit 0
+fi
+exec /usr/bin/stat "$@"

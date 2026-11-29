@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Recording `iptables` shim for the no-bridge/no-firewall assertions. It
+# delegates to the shared dispatcher so a call is recorded and then returns the
+# configured status; it never touches the host.
+set -u
+exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_dispatch.sh" iptables "$@"

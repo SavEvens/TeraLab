@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Phase 6 inventory: diagnostics, redaction, and security.
+# Columns: ID, phase, group, title, layer, runtime, requirement, mutation, owner.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P6-RED-001	6	RED	password= value is redacted	L1	<1s	SEC-REDACT-001	remove password from the redact() alternation	tl-tooling
+P6-RED-002	6	RED	Password= is redacted case-insensitively	L1	<1s	SEC-REDACT-002	drop the /I flag	tl-tooling
+P6-RED-003	6	RED	token= value is redacted	L1	<1s	SEC-REDACT-003	remove token from the redact() alternation	tl-tooling
+P6-RED-004	6	RED	secret= value is redacted	L1	<1s	SEC-REDACT-004	remove secret from the redact() alternation	tl-tooling
+P6-RED-005	6	RED	csrf= value is redacted	L1	<1s	SEC-REDACT-005	remove csrf from the redact() alternation	tl-tooling
+P6-RED-006	6	RED	colon separator before a secret is redacted	L1	<1s	SEC-REDACT-006	restrict the separator class to =	tl-tooling
+P6-RED-007	6	RED	spaces around the assignment are redacted	L1	<1s	SEC-REDACT-007	drop the optional space class around the separator	tl-tooling
+P6-RED-008	6	RED	Authorization Bearer token is redacted	L1	<1s	SEC-REDACT-008	remove the Bearer substitution	tl-tooling
+P6-RED-009	6	RED	lowercase authorization bearer token is redacted	L1	<1s	SEC-REDACT-009	make the Bearer substitution case-sensitive	tl-tooling
+P6-RED-010	6	RED	cookie value is redacted	L1	<1s	SEC-REDACT-010	remove cookie from the redact() alternation	tl-tooling
+P6-RED-011	6	RED	every secret on a line is redacted	L1	<1s	SEC-REDACT-011	stop the sed /g substitution after the first match	tl-tooling
+P6-RED-012	6	RED	URL query token is redacted	L1	<1s	SEC-REDACT-012	drop the URL query substitution	tl-tooling
+P6-RED-013	6	RED	URL query csrf is redacted	L1	<1s	SEC-REDACT-013	drop csrf from the URL query substitution	tl-tooling
+P6-RED-014	6	RED	URL query secret is redacted	L1	<1s	SEC-REDACT-014	drop secret from the URL query substitution	tl-tooling
+P6-RED-015	6	RED	agent_secret value is redacted	L1	<1s	SEC-REDACT-015	anchor the keyword to the start of the line	tl-tooling
+P6-RED-016	6	RED	multiline output is redacted line by line	L1	<1s	SEC-REDACT-016	read only the first input line	tl-tooling
+P6-RED-017	6	RED	Unicode secret value is redacted, context kept	L1	<1s	SEC-REDACT-017	treat input as ASCII only	tl-tooling
+P6-RED-018	6	RED	binary line loses the ASCII secret value	L1	<1s	SEC-REDACT-018	abort on non-UTF-8 bytes	tl-tooling
+P6-RED-019	6	RED	PASSWORD= is redacted in upper case	L1	<1s	SEC-REDACT-019	make the keyword alternation lower-case only	tl-tooling
+P6-RED-020	6	RED	URL query password is redacted	L1	<1s	SEC-REDACT-020	drop password from the URL query substitution	tl-tooling
+P6-RED-021	6	RED	quoted JSON token value is redacted	L1	<1s	SEC-REDACT-021	drop the quote handling	tl-tooling
+P6-RED-022	6	RED	quoted assignment token value is redacted	L1	<1s	SEC-REDACT-022	drop the quote handling	tl-tooling
+P6-RED-023	6	RED	quoted JSON password value is redacted	L1	<1s	SEC-REDACT-023	drop the quote handling	tl-tooling
+P6-MUT-001	6	MUT	no mutating systemctl verb is invoked	L2	2s	OPS-READONLY-001	call systemctl restart before probing	tl-tooling
+P6-MUT-002	6	MUT	systemctl is only queried with show	L2	2s	OPS-READONLY-002	probe with systemctl is-active instead of show	tl-tooling
+P6-MUT-003	6	MUT	no ip link add or delete is invoked	L2	2s	OPS-READONLY-003	add ip link add for a bridge probe	tl-tooling
+P6-MUT-004	6	MUT	no ip address, route, or link deletion is invoked	L2	2s	OPS-READONLY-004	add ip route add for a probe	tl-tooling
+P6-MUT-005	6	MUT	ip is queried once with -br link show	L2	2s	OPS-READONLY-005	add a second ip invocation	tl-tooling
+P6-MUT-006	6	MUT	no docker run is invoked	L2	2s	OPS-READONLY-006	add docker run for image discovery	tl-tooling
+P6-MUT-007	6	MUT	no docker exec is invoked	L2	2s	OPS-READONLY-007	add docker exec for a version probe	tl-tooling
+P6-MUT-008	6	MUT	no destructive docker verb is invoked	L2	2s	OPS-READONLY-008	add docker pull before ps	tl-tooling
+P6-MUT-009	6	MUT	docker is only queried with ps	L2	2s	OPS-READONLY-009	add docker inspect for labels	tl-tooling
+P6-MUT-010	6	MUT	no apt command is invoked	L2	2s	OPS-READONLY-010	add apt-get update before probing	tl-tooling
+P6-MUT-011	6	MUT	no dpkg command is invoked	L2	2s	OPS-READONLY-011	add dpkg -l for package inventory	tl-tooling
+P6-MUT-012	6	MUT	no rm command is invoked	L2	2s	OPS-READONLY-012	remove a temp file with rm	tl-tooling
+P6-MUT-013	6	MUT	no tar command is invoked	L2	2s	OPS-READONLY-013	extract the checker with tar	tl-tooling
+P6-MUT-014	6	MUT	no other host-changing command is invoked	L2	2s	OPS-READONLY-014	add chmod/chown before the mode matrix	tl-tooling
+P6-MUT-015	6	MUT	an unprivileged run never executes the permission checker	L2	2s	OPS-READONLY-015	run the checker in the unprivileged branch	tl-tooling
+P6-MUT-016	6	MUT	the sandbox tree is byte-identical after a run	L2	2s	OPS-READONLY-016	write a cache file under the sandbox	tl-tooling
+P6-MUT-017	6	MUT	the failure path is still read-only and exits 0	L2	2s	OPS-READONLY-017	skip the read-only path when a probe fails	tl-tooling
+P6-MUT-018	6	MUT	a second run repeats the same read-only call sequence	L2	2s	OPS-READONLY-018	append a timestamp to the report	tl-tooling
+P6-MUT-019	6	MUT	neither the product helper nor the sandbox copy is modified	L2	2s	OPS-READONLY-019	open the product helper for append	tl-tooling
+P6-MUT-020	6	MUT	the helper runs with a read-only sandbox tree	L2	2s	OPS-READONLY-020	write a temp file under TMPDIR	tl-tooling
+P6-OUT-001	6	OUT	active services are reported with state and PID	L2	2s	OPS-DIAG-001	drop the active branch and always FAIL	tl-tooling
+P6-OUT-002	6	OUT	an inactive service is reported as FAIL	L2	2s	OPS-DIAG-002	treat any non-empty state as active	tl-tooling
+P6-OUT-003	6	OUT	missing unit state is reported for every service	L2	2s	OPS-DIAG-003	invent a default state when systemctl is silent	tl-tooling
+P6-OUT-004	6	OUT	an absent systemd produces one clear SKIP	L2	2s	OPS-DIAG-004	remove the systemd-absent SKIP	tl-tooling
+P6-OUT-005	6	OUT	the journal section is bounded, prefixed, and redacted	L2	2s	OPS-DIAG-005	drop the line prefix before redaction	tl-tooling
+P6-OUT-006	6	OUT	an unreadable journal is a SKIP, not a crash	L2	2s	OPS-DIAG-006	allow journal errors to abort the report	tl-tooling
+P6-OUT-007	6	OUT	an absent journalctl is a SKIP	L2	2s	OPS-DIAG-007	remove the journalctl availability check	tl-tooling
+P6-OUT-008	6	OUT	health ok reports the status and version	L2	2s	OPS-DIAG-008	print the health body without parsing it	tl-tooling
+P6-OUT-009	6	OUT	a non-ok health status is a FAIL	L2	2s	OPS-DIAG-009	accept any status value	tl-tooling
+P6-OUT-010	6	OUT	an unreachable health endpoint is a FAIL	L2	2s	OPS-DIAG-010	treat an empty body as healthy	tl-tooling
+P6-OUT-011	6	OUT	a non-JSON health body is a FAIL, not invented data	L2	2s	OPS-DIAG-011	fall back to status=ok when parsing fails	tl-tooling
+P6-OUT-012	6	OUT	UI 200 and all three security headers are OK	L2	2s	OPS-DIAG-012	stop checking X-Frame-Options	tl-tooling
+P6-OUT-013	6	OUT	a non-200 UI status is a FAIL	L2	2s	OPS-DIAG-013	treat 500 as reachable	tl-tooling
+P6-OUT-014	6	OUT	a missing security header is a FAIL	L2	2s	OPS-DIAG-014	ignore missing headers	tl-tooling
+P6-OUT-015	6	OUT	an unreachable UI is a FAIL	L2	2s	OPS-DIAG-015	treat an empty UI body as 200	tl-tooling
+P6-OUT-016	6	OUT	install perms is a SKIP for an unprivileged run	L2	2s	OPS-DIAG-016	run the checker without root	tl-tooling
+P6-OUT-017	6	OUT	root install perms OK is reported	L2	2s	OPS-DIAG-017	always report the checker as SKIP	tl-tooling
+P6-OUT-018	6	OUT	root install perms failure is a FAIL	L2	2s	OPS-DIAG-018	always report the checker as OK	tl-tooling
+P6-OUT-019	6	OUT	present inventory state is listed for modes, containers, and links	L2	2s	OPS-DIAG-019	print only the first inventory row	tl-tooling
+P6-OUT-020	6	OUT	absent trees and empty inventories are marked SKIP/OK	L2	2s	OPS-DIAG-020	invent a mode line for an absent directory	tl-tooling
+P6-SEC-001	6	SEC	the agent secret file is never read	L2	2s	SEC-ACCESS-001	cat agent.secret before probing	tl-tooling
+P6-SEC-002	6	SEC	the first-run setup token is never read	L2	2s	SEC-ACCESS-002	read setup.token for the install check	tl-tooling
+P6-SEC-003	6	SEC	the database file is never read	L2	2s	SEC-ACCESS-003	open teralab.db for a size probe	tl-tooling
+P6-SEC-004	6	SEC	lab and image contents are never read	L2	2s	SEC-ACCESS-004	summarise a file from DATA/labs	tl-tooling
+P6-SEC-005	6	SEC	container environments are never inspected	L2	2s	SEC-ACCESS-005	use docker exec env for node state	tl-tooling
+P6-SEC-006	6	SEC	journal content is read only through unit-scoped journalctl	L2	2s	SEC-ACCESS-006	pass --file to journalctl	tl-tooling
+P6-SEC-007	6	SEC	stat permission denial is a FAIL and does not crash	L2	2s	SEC-ACCESS-007	abort when stat is denied	tl-tooling
+P6-SEC-008	6	SEC	find permission denial is a SKIP	L2	2s	SEC-ACCESS-008	abort when find is denied	tl-tooling
+P6-SEC-009	6	SEC	journal permission denial is a SKIP without leaking errors	L2	2s	SEC-ACCESS-009	print the raw journalctl stderr	tl-tooling
+P6-SEC-010	6	SEC	docker permission denial is a SKIP	L2	2s	SEC-ACCESS-010	abort when docker is denied	tl-tooling
+P6-SEC-011	6	SEC	ip permission denial is a SKIP	L2	2s	SEC-ACCESS-011	abort when ip is denied	tl-tooling
+P6-SEC-012	6	SEC	an unprivileged run is the normal path and skips the checker	L2	2s	SEC-ACCESS-012	run the checker whenever it is present	tl-tooling
+P6-SEC-013	6	SEC	the root checker gets only the three path options	L2	2s	SEC-ACCESS-013	pass DATA/agent.secret to the checker	tl-tooling
+P6-SEC-014	6	SEC	an absent systemd leaves a complete, useful report	L2	2s	SEC-ACCESS-014	require systemd for every section	tl-tooling
+P6-SEC-015	6	SEC	an absent Docker client is a SKIP	L2	2s	SEC-ACCESS-015	require Docker for every section	tl-tooling
+P6-SEC-016	6	SEC	secret environment variables are not printed	L2	2s	SEC-ACCESS-016	print the whole environment on failure	tl-tooling
+P6-SEC-017	6	SEC	no seeded secret value appears in stdout or stderr	L2	2s	SEC-ACCESS-017	skip redaction on the journal path	tl-tooling
+P6-SEC-018	6	SEC	checker output is redacted on the FAIL path	L2	2s	SEC-ACCESS-018	skip redaction of checker output	tl-tooling
+P6-SEC-019	6	SEC	an unreadable secret file does not change the report	L2	2s	SEC-ACCESS-019	fail when a secret file is unreadable	tl-tooling
+P6-SEC-020	6	SEC	the sandbox copy differs from the product only in the three paths	L2	2s	SEC-ACCESS-020	substitute more than the three path lines	tl-tooling

@@ -1,0 +1,739 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P0-EQ-001	0	EQ	valid evidence and stamp pair is accepted	L1	0.1	REL-EVID-1	accept without checking the suite pass flag	evidence
+P0-EQ-002	0	EQ	missing evidence file is rejected	L1	0.1	REL-EVID-2	treat a load error as a pass	evidence
+P0-EQ-003	0	EQ	malformed evidence JSON is rejected	L1	0.1	REL-EVID-3	ignore JSON decode errors	evidence
+P0-EQ-004	0	EQ	evidence with the wrong tool name is rejected	L1	0.1	REL-EVID-4	drop the evidence tool check	evidence
+P0-EQ-005	0	EQ	evidence with pass false is rejected	L1	0.1	REL-EVID-5	drop the evidence pass check	evidence
+P0-EQ-006	0	EQ	evidence commit mismatch is rejected	L1	0.1	REL-EVID-6	drop the evidence commit comparison	evidence
+P0-EQ-007	0	EQ	evidence branch mismatch is rejected	L1	0.1	REL-EVID-7	drop the evidence branch comparison	evidence
+P0-EQ-008	0	EQ	evidence version mismatch is rejected	L1	0.1	REL-EVID-8	drop the evidence version comparison	evidence
+P0-EQ-009	0	EQ	evidence older than the deploy stamp is rejected	L1	0.1	REL-EVID-9	invert the startedAt/deployedAt ordering	evidence
+P0-EQ-010	0	EQ	future evidence is rejected	L1	0.1	REL-EVID-10	remove the negative-age check	evidence
+P0-EQ-011	0	EQ	require-full without a full suite is rejected	L1	0.1	REL-EVID-11	ignore require_full	evidence
+P0-EQ-012	0	EQ	implausibly short duration is rejected unless allow-short	L1	0.1	REL-EVID-12	remove the 1000 ms floor	evidence
+P0-EQ-013	0	EQ	timestamp parsing accepts Z and offsets and rejects garbage	L1	0.1	REL-EVID-13	drop the naive-to-UTC attachment	evidence
+P0-EQ-014	0	EQ	schema validator flags bad commit, digest, checks, and extra keys	L1	0.1	REL-EVID-14	return no errors from assert_schema	evidence
+P0-EQ-015	0	EQ	redaction removes password token csrf and cookie values	L1	0.1	REL-SEC-1	shrink the secret alternation	evidence
+P0-EQ-016	0	EQ	atomic write replaces content and refuses symlinks	L1	0.2	REL-EVID-15	write through the symlink instead of refusing	evidence
+P0-EQ-017	0	EQ	committed fixtures parse and match their schema	L1	0.1	REL-EVID-16	relax the fixture schema check	evidence
+P0-EQ-018	0	EQ	TERALAB_TEST_NOW is honoured only in test mode	L1	0.1	REL-ISO-3	read the injected clock in production mode	evidence
+P0-HARN-001	0	HARN	assertion pass prints ok and increments the pass count	L1	0.05	REL-GATE-1	invert the ok/fail counters	harness
+P0-HARN-002	0	HARN	assertion fail prints not ok and fails the summary	L1	0.05	REL-GATE-2	make ci_summary ignore CI_FAILED	harness
+P0-HARN-003	0	HARN	assertion skip is counted separately and non-fatal	L1	0.05	REL-GATE-3	count skips as failures	harness
+P0-HARN-004	0	HARN	temp directory is removed by the EXIT trap	L1	0.2	REL-ISO-1	remove the ci_cleanup rm -rf	harness
+P0-HARN-005	0	HARN	fake command records argv to TERALAB_TEST_CALLS	L1	0.1	REL-SHIM-1	stop appending to the calls file	harness
+P0-HARN-006	0	HARN	ordered expectation mismatch fails the call with 98	L1	0.1	REL-SHIM-2	ignore TERALAB_TEST_EXPECT in the dispatcher	harness
+P0-HARN-007	0	HARN	forbidden command fails the call with 97 and is recorded	L1	0.1	REL-SHIM-3	remove the TERALAB_TEST_FORBIDDEN check	harness
+P0-HARN-008	0	HARN	JSON mutation helpers set, read, and delete fields	L1	0.2	REL-TOOL-1	make ci_json_set ignore the dotted path	harness
+P0-HARN-009	0	HARN	TAP plan and summary lines have the documented shape	L1	0.1	REL-TAP-1	change the summary format	harness
+P0-HARN-010	0	HARN	timeout helper kills the whole process group	L1	1.5	REL-ISO-2	signal only the direct child	harness
+P0-HARN-011	0	HARN	sourced scan_lab_engines detects qemu under DATA	L1	0.2	REL-GUARD-1	drop the cwd prefix match	harness
+P0-HARN-012	0	HARN	sourced check_free_space honours the df and du shims	L1	0.2	REL-GUARD-2	read the real df instead of the override	harness
+P0-STAT-001	0	STAT	shellcheck is clean on the new and changed shell files	L0	1.0	REL-L0-1	reintroduce a quoting bug	harness
+P0-STAT-002	0	STAT	bash -n parses every shell file	L0	0.5	REL-L0-2	truncate a here-document terminator	static
+P0-STAT-003	0	STAT	Python sources compile without writing bytecode	L0	0.2	REL-L0-3	insert a syntax error	static
+P0-STAT-004	0	STAT	every committed JSON fixture parses	L0	0.2	REL-L0-4	delete a closing brace in a fixture	static
+P0-STAT-005	0	STAT	inventory has nine columns and unique well-formed IDs	L0	0.2	REL-L0-5	duplicate a case id	static
+P0-STAT-006	0	STAT	Phase 0 meets its planned minimum of 30 cases	L0	0.1	REL-L0-6	declare a minimum above the row count	static
+P0-STAT-007	0	STAT	every new file carries the AGPL SPDX header	L0	0.1	REL-LIC-1	remove a header	static
+P0-STAT-008	0	STAT	tracked-file artifact policy still passes	L0	0.5	REL-L0-7	add a forbidden artifact path	static
+P0-STAT-009	0	STAT	no secret-shaped string in the new test files	L0	0.3	REL-SEC-2	add a private-key marker to a fixture	static
+P0-STAT-010	0	STAT	phase runner is wired into test-all and CI	L0	0.1	REL-L0-8	remove the run-all line from test-all	static
+P1-EV-001	1	EV	valid evidence and stamp pass both schemas and the pair verifier	L1	<1s	REL-EVID-001	n/a	evidence
+P1-EV-002	1	EV	commit made of 40 decimal digits is accepted as 40-hex	L1	<1s	REL-EVID-002	n/a	evidence
+P1-EV-003	1	EV	branch name with slashes is accepted	L1	<1s	REL-EVID-003	n/a	evidence
+P1-EV-004	1	EV	version with prerelease and build metadata is accepted	L1	<1s	REL-EVID-004	n/a	evidence
+P1-EV-005	1	EV	https URL with an IPv6 host and port is accepted	L1	<1s	REL-EVID-005	n/a	evidence
+P1-EV-006	1	EV	startedAt with a Z suffix parses as UTC	L1	<1s	REL-EVID-006	n/a	evidence
+P1-EV-007	1	EV	startedAt with a +02:00 offset parses to the same instant	L1	<1s	REL-EVID-007	n/a	evidence
+P1-EV-008	1	EV	startedAt without an offset is treated as UTC	L1	<1s	REL-EVID-008	n/a	evidence
+P1-EV-009	1	EV	durationMs of exactly 1000 passes the floor	L1	<1s	REL-EVID-009	n/a	evidence
+P1-EV-010	1	EV	non-empty pageErrors list is accepted	L1	<1s	REL-EVID-010	n/a	evidence
+P1-EV-011	1	EV	wrong evidence tool name is rejected	L1	<1s	REL-EVID-011	delete the evidence tool check	evidence
+P1-EV-012	1	EV	evidence pass false is rejected	L1	<1s	REL-EVID-012	drop the evidence pass:true check	evidence
+P1-EV-013	1	EV	string evidence pass is rejected by the schema	L1	<1s	REL-EVID-013	accept a non-boolean evidence pass	evidence
+P1-EV-014	1	EV	uppercase hex commit fails the 40-hex schema	L1	<1s	REL-EVID-014	relax the evidence commit regex to any 40 characters	evidence
+P1-EV-015	1	EV	null evidence commit fails the 40-hex schema	L1	<1s	REL-EVID-015	skip the isinstance commit check	evidence
+P1-EV-016	1	EV	empty branch is rejected by the schema	L1	<1s	REL-EVID-016	allow an empty evidence branch	evidence
+P1-EV-017	1	EV	numeric branch is rejected by the schema	L1	<1s	REL-EVID-017	accept a non-string evidence branch	evidence
+P1-EV-018	1	EV	empty version is rejected by the schema	L1	<1s	REL-EVID-018	allow an empty evidence version	evidence
+P1-EV-019	1	EV	boolean version is rejected by the schema	L1	<1s	REL-EVID-019	accept a non-string evidence version	evidence
+P1-EV-020	1	EV	missing url is rejected by the verifier	L1	<1s	REL-EVID-020	drop the evidence url requirement	evidence
+P1-EV-021	1	EV	non-http url scheme is rejected by schema and verifier	L1	<1s	REL-EVID-021	accept any url scheme	evidence
+P1-EV-022	1	EV	unparseable startedAt is rejected	L1	<1s	REL-EVID-022	ignore an unparseable startedAt	evidence
+P1-EV-023	1	EV	missing startedAt is rejected	L1	<1s	REL-EVID-023	default a missing startedAt	evidence
+P1-EV-024	1	EV	durationMs 999 fails the 1000 ms floor	L1	<1s	REL-EVID-024	remove the 1000 ms duration floor	evidence
+P1-EV-025	1	EV	negative durationMs is rejected	L1	<1s	REL-EVID-025	remove the negative duration check	evidence
+P1-EV-026	1	EV	boolean durationMs is rejected by the schema	L1	<1s	REL-EVID-026	treat a boolean durationMs as an int	evidence
+P1-EV-027	1	EV	string durationMs is rejected by the schema	L1	<1s	REL-EVID-027	coerce a string durationMs to int	evidence
+P1-EV-028	1	EV	missing pageErrors is rejected	L1	<1s	REL-EVID-028	drop the pageErrors list check	evidence
+P1-EV-029	1	EV	missing suites map is rejected	L1	<1s	REL-EVID-029	treat a missing suites map as passing	evidence
+P1-EV-030	1	EV	missing smoke suite is rejected	L1	<1s	REL-EVID-030	make the smoke suite optional	evidence
+P1-EV-031	1	EV	smoke suite reporting failure is rejected	L1	<1s	REL-EVID-031	ignore the smoke suite pass flag	evidence
+P1-EV-032	1	EV	failing extra suite is rejected by name	L1	<1s	REL-EVID-032	stop checking non-smoke suites	evidence
+P1-EV-033	1	EV	non-canonical deployStamp name is rejected	L1	<1s	REL-EVID-033	ignore the deployStamp name	evidence
+P1-EV-034	1	EV	unknown evidence key is rejected by schema and verifier	L1	<1s	REL-EVID-034	drop the strict unknown-key check	evidence
+P1-EV-035	1	EV	non-object suite entry is rejected by the schema	L1	<1s	REL-EVID-035	skip non-dict suite entries	evidence
+P1-EV-036	1	EV	non-boolean suite pass is rejected by the schema	L1	<1s	REL-EVID-036	accept a non-boolean suite pass	evidence
+P1-EV-037	1	EV	non-list suite checks is rejected by the schema	L1	<1s	REL-EVID-037	accept a non-list suite checks	evidence
+P1-EV-038	1	EV	missing deployStamp is rejected	L1	<1s	REL-EVID-038	default a missing deployStamp to live-deploy.json	evidence
+P1-EV-039	1	EV	missing durationMs is rejected	L1	<1s	REL-EVID-039	default a missing durationMs to 0	evidence
+P1-EV-040	1	EV	missing tool is rejected	L1	<1s	REL-EVID-040	default a missing tool to teralab-live-check	evidence
+P1-MAL-001	1	MAL	invalid evidence JSON is rejected as unreadable	L2	<1s	REL-MAL-001	catch JSON errors and continue	evidence
+P1-MAL-002	1	MAL	invalid stamp JSON is rejected as unreadable	L2	<1s	REL-MAL-002	catch stamp JSON errors and continue	evidence
+P1-MAL-003	1	MAL	duplicate pass keys cannot smuggle a pass through JSON	L2	<1s	REL-MAL-003	resolve duplicate keys first-wins	evidence
+P1-MAL-004	1	MAL	symlinked stamp path is refused by the strict writer	L2	<1s	REL-MAL-004	remove the symlink and regular-file guards in the strict writer	evidence
+P1-MAL-005	1	MAL	unreadable evidence path is rejected	L2	<1s	REL-MAL-005	treat OSError as readable	evidence
+P1-MAL-006	1	MAL	path traversal commit is rejected by schema and verifier	L2	<1s	REL-MAL-006	drop the 40-hex commit regex	evidence
+P1-MAL-007	1	MAL	oversized evidence cannot pass on a truncated prefix	L2	<2s	REL-MAL-007	parse only the first 1 MiB of the evidence file	evidence
+P1-MAL-008	1	MAL	raw NUL byte in evidence JSON is rejected	L2	<1s	REL-MAL-008	strip NUL bytes before parsing	evidence
+P1-MAL-009	1	MAL	swapped evidence and stamp documents are rejected	L2	<1s	REL-MAL-009	accept either tool name in either document	evidence
+P1-MAL-010	1	MAL	trailing garbage after valid evidence JSON is rejected	L2	<1s	REL-MAL-010	ignore trailing bytes after the JSON object	evidence
+P1-PAIR-001	1	PAIR	verify_pair: valid evidence and stamp pair is accepted	L1	<1s	REL-PAIR-001	n/a	evidence
+P1-PAIR-002	1	PAIR	deploy stamp commit differs from the expected commit	L1	<1s	REL-PAIR-002	drop the stamp commit comparison	evidence
+P1-PAIR-003	1	PAIR	evidence commit differs from the expected commit	L1	<1s	REL-PAIR-003	drop the evidence commit comparison	evidence
+P1-PAIR-004	1	PAIR	deploy stamp branch differs from the expected branch	L1	<1s	REL-PAIR-004	drop the stamp branch comparison	evidence
+P1-PAIR-005	1	PAIR	evidence branch differs from the expected branch	L1	<1s	REL-PAIR-005	drop the evidence branch comparison	evidence
+P1-PAIR-006	1	PAIR	deploy stamp version differs from the expected version	L1	<1s	REL-PAIR-006	drop the stamp version comparison	evidence
+P1-PAIR-007	1	PAIR	evidence version differs from the expected version	L1	<1s	REL-PAIR-007	drop the evidence version comparison	evidence
+P1-PAIR-008	1	PAIR	verify_pair: evidence older than the deploy stamp is rejected	L1	<1s	REL-PAIR-008	invert the startedAt/deployedAt ordering	evidence
+P1-PAIR-009	1	PAIR	equal startedAt and deployedAt is accepted	L1	<1s	REL-PAIR-009	n/a	evidence
+P1-PAIR-010	1	PAIR	evidence exactly at max_age is accepted	L1	<1s	REL-PAIR-010	n/a	evidence
+P1-PAIR-011	1	PAIR	evidence one second past max_age is rejected	L1	<1s	REL-PAIR-011	ignore the max_age limit	evidence
+P1-PAIR-012	1	PAIR	future startedAt is rejected	L1	<1s	REL-PAIR-012	remove the future-age check	evidence
+P1-PAIR-013	1	PAIR	max_age override of zero rejects fresh evidence	L1	<1s	REL-PAIR-013	ignore the max_age argument	evidence
+P1-PAIR-014	1	PAIR	require_full without a full suite is rejected	L1	<1s	REL-PAIR-014	ignore require_full	evidence
+P1-PAIR-015	1	PAIR	require_full with a passing full suite is accepted	L1	<1s	REL-PAIR-015	n/a	evidence
+P1-PAIR-016	1	PAIR	require_full with a failing full suite is rejected	L1	<1s	REL-PAIR-016	accept a failing required full suite	evidence
+P1-PAIR-017	1	PAIR	extra passing full suite is accepted when not required	L1	<1s	REL-PAIR-017	n/a	evidence
+P1-PAIR-018	1	PAIR	failing smoke with a passing full suite is rejected	L1	<1s	REL-PAIR-018	make the smoke suite optional when full passes	evidence
+P1-PAIR-019	1	PAIR	both missing evidence and stamp files are rejected	L2	<1s	REL-PAIR-019	treat a load error as a pass	evidence
+P1-PAIR-020	1	PAIR	valid evidence with a missing stamp file is rejected	L2	<1s	REL-PAIR-020	treat a missing stamp as a pass	evidence
+P1-ST-001	1	ST	valid deploy stamp passes the schema and the verifier	L1	<1s	REL-STAMP-001	n/a	evidence
+P1-ST-002	1	ST	deployedAt in Z form is accepted when not older than evidence	L1	<1s	REL-STAMP-002	n/a	evidence
+P1-ST-003	1	ST	wrong stamp tool name is rejected	L1	<1s	REL-STAMP-003	delete the deploy stamp tool check	evidence
+P1-ST-004	1	ST	stamp pass false is rejected	L1	<1s	REL-STAMP-004	drop the stamp pass:true check	evidence
+P1-ST-005	1	ST	string stamp pass is rejected by the schema	L1	<1s	REL-STAMP-005	accept a non-boolean stamp pass	evidence
+P1-ST-006	1	ST	uppercase hex stamp commit fails the 40-hex schema	L1	<1s	REL-STAMP-006	relax the stamp commit regex to any 40 characters	evidence
+P1-ST-007	1	ST	null stamp commit fails the 40-hex schema	L1	<1s	REL-STAMP-007	skip the isinstance stamp commit check	evidence
+P1-ST-008	1	ST	empty stamp branch is rejected by the schema	L1	<1s	REL-STAMP-008	allow an empty stamp branch	evidence
+P1-ST-009	1	ST	empty stamp version is rejected by the schema	L1	<1s	REL-STAMP-009	allow an empty stamp version	evidence
+P1-ST-010	1	ST	missing installedVersion is rejected by schema and verifier	L1	<1s	REL-STAMP-010	default a missing installedVersion	evidence
+P1-ST-011	1	ST	unparseable deployedAt is rejected	L1	<1s	REL-STAMP-011	ignore an unparseable deployedAt	evidence
+P1-ST-012	1	ST	missing deployedAt is rejected	L1	<1s	REL-STAMP-012	default a missing deployedAt	evidence
+P1-ST-013	1	ST	non-string artifact is rejected by schema and verifier	L1	<1s	REL-STAMP-013	accept a non-string artifact	evidence
+P1-ST-014	1	ST	uppercase artifactSha256 fails schema and verifier	L1	<1s	REL-STAMP-014	relax the sha256 regex to any 64 characters	evidence
+P1-ST-015	1	ST	short artifactSha256 fails schema and verifier	L1	<1s	REL-STAMP-015	relax the sha256 length to any hex string	evidence
+P1-ST-016	1	ST	null artifactSha256 fails schema and verifier	L1	<1s	REL-STAMP-016	accept a null artifactSha256	evidence
+P1-ST-017	1	ST	non-string backup is rejected by schema and verifier	L1	<1s	REL-STAMP-017	accept a non-string backup	evidence
+P1-ST-018	1	ST	non-string codeBackup is rejected by schema and verifier	L1	<1s	REL-STAMP-018	accept a non-string codeBackup	evidence
+P1-ST-019	1	ST	tests.ran false is rejected by the verifier	L1	<1s	REL-STAMP-019	ignore tests.ran	evidence
+P1-ST-020	1	ST	tests.skipped true is rejected by the verifier	L1	<1s	REL-STAMP-020	ignore tests.skipped	evidence
+P1-ST-021	1	ST	string tests.ran is rejected by the schema	L1	<1s	REL-STAMP-021	accept a non-boolean tests.ran	evidence
+P1-ST-022	1	ST	missing tests map is rejected	L1	<1s	REL-STAMP-022	treat a missing tests map as tested	evidence
+P1-ST-023	1	ST	missing checks map is rejected	L1	<1s	REL-STAMP-023	treat a missing checks map as all true	evidence
+P1-ST-024	1	ST	services check false is rejected	L1	<1s	REL-STAMP-024	drop the services check	evidence
+P1-ST-025	1	ST	health check false is rejected	L1	<1s	REL-STAMP-025	drop the health check	evidence
+P1-ST-026	1	ST	ui check false is rejected	L1	<1s	REL-STAMP-026	drop the ui check	evidence
+P1-ST-027	1	ST	setupClosed check false is rejected	L1	<1s	REL-STAMP-027	drop the setupClosed check	evidence
+P1-ST-028	1	ST	securityHeaders check false is rejected	L1	<1s	REL-STAMP-028	drop the securityHeaders check	evidence
+P1-ST-029	1	ST	installPerms check false is rejected	L1	<1s	REL-STAMP-029	drop the installPerms check	evidence
+P1-ST-030	1	ST	unknown stamp key is rejected by schema and verifier	L1	<1s	REL-STAMP-030	drop the strict unknown-key check	evidence
+P2-ART-001	2	ART	missing artifact is refused	L2	1.0	REL-ART-001	accept a missing artifact	deploy
+P2-ART-002	2	ART	artifact version mismatch is refused	L2	1.0	REL-ART-002	skip the artifact Version comparison	deploy
+P2-ART-003	2	ART	artifact package mismatch is refused	L2	1.0	REL-ART-003	skip the artifact Package comparison	deploy
+P2-ART-004	2	ART	corrupt deb is refused	L2	1.0	REL-ART-004	treat an unreadable deb as the teralab package	deploy
+P2-ART-005	2	ART	stale artifact is refused	L2	1.0	REL-ART-005	skip the artifact mtime check	deploy
+P2-ART-006	2	ART	HEAD moved during the build is refused	L2	1.0	REL-ART-006	skip the post-build HEAD check	deploy
+P2-ART-007	2	ART	tracked change during the build is refused	L2	1.0	REL-ART-007	skip the post-build dirty check	deploy
+P2-ART-008	2	ART	untracked build file during the build is refused	L2	1.0	REL-ART-008	skip the post-build untracked check	deploy
+P2-ART-009	2	ART	missing build helper is refused	L2	1.0	REL-ART-009	allow a missing build-deb.sh	deploy
+P2-ART-010	2	ART	non-executable build helper is refused	L2	1.0	REL-ART-010	allow a non-executable build-deb.sh	deploy
+P2-ART-011	2	ART	package build failure is refused	L2	1.0	REL-ART-011	ignore the build exit status	deploy
+P2-ART-012	2	ART	test gate failure stops the deploy	L2	1.0	REL-ART-012	ignore the test-gate exit status	deploy
+P2-ART-013	2	ART	missing composer is refused	L2	1.0	REL-ART-013	drop require_tool composer	deploy
+P2-ART-014	2	ART	missing npm is refused	L2	1.0	REL-ART-014	drop require_tool npm	deploy
+P2-ART-015	2	ART	missing Go is refused	L2	1.0	REL-ART-015	drop require_tool go	deploy
+P2-ART-016	2	ART	missing PHP is refused	L2	1.0	REL-ART-016	drop require_tool php	deploy
+P2-ART-017	2	ART	missing curl is refused	L2	1.0	REL-ART-017	drop require_tool curl	deploy
+P2-ART-018	2	ART	wrong artifact architecture is refused	L2	1.0	REL-ART-018	drop the Architecture check in build-deb	deploy
+P2-ART-019	2	ART	incomplete dependency list is refused	L2	1.0	REL-ART-019	drop the Depends membership and count checks	deploy
+P2-ART-020	2	ART	unresolvable source owner is refused	L2	1.0	REL-ART-020	default an unknown getent result to a home directory	deploy
+P2-CLI-001	2	CLI	--source without a value is refused	L2	1.0	REL-CLI-001	make need_value accept a missing value	deploy
+P2-CLI-002	2	CLI	--expected-commit without a value is refused	L2	1.0	REL-CLI-002	skip need_value for --expected-commit	deploy
+P2-CLI-003	2	CLI	--rollback without a value is refused	L2	1.0	REL-CLI-003	skip need_value for --rollback	deploy
+P2-CLI-004	2	CLI	unknown option is refused	L2	1.0	REL-CLI-004	treat unknown options as positional arguments	deploy
+P2-CLI-005	2	CLI	extra positional argument is refused	L2	1.0	REL-CLI-005	accept a trailing positional argument	deploy
+P2-CLI-006	2	CLI	empty --source value is refused	L2	1.0	REL-CLI-006	treat an empty option value as valid	deploy
+P2-CLI-007	2	CLI	relative source path is refused	L2	1.0	REL-CLI-007	drop absolute_path for --source	deploy
+P2-CLI-008	2	CLI	relative root path is refused	L2	1.0	REL-CLI-008	drop absolute_path for --root	deploy
+P2-CLI-009	2	CLI	relative data path is refused	L2	1.0	REL-CLI-009	drop absolute_path for --data	deploy
+P2-CLI-010	2	CLI	relative evidence path is refused	L2	1.0	REL-CLI-010	drop absolute_path for --evidence-dir	deploy
+P2-CLI-011	2	CLI	relative backup path is refused	L2	1.0	REL-CLI-011	drop absolute_path for --backup-dir	deploy
+P2-CLI-012	2	CLI	relative stamp path is refused	L2	1.0	REL-CLI-012	drop absolute_path for --stamp	deploy
+P2-CLI-013	2	CLI	non-HTTP live URL is refused	L2	1.0	REL-CLI-013	accept a non-HTTP live URL	deploy
+P2-CLI-014	2	CLI	--rollback with --dry-run is refused	L2	1.0	REL-CLI-014	allow --rollback with --dry-run	deploy
+P2-CLI-015	2	CLI	non-root rollback is refused	L2	1.0	REL-CLI-015	allow a non-root rollback	deploy
+P2-CLI-016	2	CLI	rollback with a path override is refused	L2	1.0	REL-CLI-016	allow rollback path overrides	deploy
+P2-CLI-017	2	CLI	--skip-tests is announced in dry-run	L2	1.0	REL-CLI-017	ignore --skip-tests	deploy
+P2-CLI-018	2	CLI	--help exits 0	L2	1.0	REL-CLI-018	make --help require root and path checks	deploy
+P2-CLI-019	2	CLI	short expected commit is refused	L2	1.0	REL-CLI-019	accept an expected commit shorter than 40 hex	deploy
+P2-CLI-020	2	CLI	repeated --source takes the last value	L2	1.0	REL-CLI-020	make the first duplicate option win	deploy
+P2-FS-001	2	FS	read-only backup directory is refused	L2	1.0	REL-FS-001	make check_dir_writable ignore the write bit	deploy
+P2-FS-002	2	FS	read-only evidence directory is refused	L2	1.0	REL-FS-002	skip the evidence writability check	deploy
+P2-FS-003	2	FS	missing installed tree is refused	L2	1.0	REL-FS-003	drop the [ -d "$ROOT" ] build-stage check	deploy
+P2-FS-004	2	FS	missing runtime data directory is refused	L2	1.0	REL-FS-004	drop the [ -d "$DATA" ] build-stage check	deploy
+P2-FS-005	2	FS	data under root is refused	L2	1.0	REL-FS-005	drop the DATA-under-ROOT case	deploy
+P2-FS-006	2	FS	traversal into root is refused	L2	1.0	REL-FS-006	compare paths before realpath normalization	deploy
+P2-FS-007	2	FS	evidence inside source is refused	L2	1.0	REL-FS-007	drop the EVIDENCE_DIR-in-source case	deploy
+P2-FS-008	2	FS	evidence inside root is refused	L2	1.0	REL-FS-008	drop the EVIDENCE_DIR-under-ROOT case	deploy
+P2-FS-009	2	FS	stamp inside root is refused	L2	1.0	REL-FS-009	drop the STAMP-under-ROOT case	deploy
+P2-FS-010	2	FS	symlinked evidence directory is refused	L2	1.0	REL-FS-010	drop the [ -L "$EVIDENCE_DIR" ] check	deploy
+P2-FS-011	2	FS	symlinked stamp directory is refused	L2	1.0	REL-FS-011	drop the stamp-directory symlink check	deploy
+P2-FS-012	2	FS	symlinked stamp file is refused	L2	1.0	REL-FS-012	drop the stamp-file symlink check	deploy
+P2-FS-013	2	FS	non-regular stamp is refused	L2	1.0	REL-FS-013	accept a non-regular stamp path	deploy
+P2-FS-014	2	FS	dangerous root path is refused	L2	1.0	REL-FS-014	remove /opt from the dangerous-root list	deploy
+P2-FS-015	2	FS	backup directory equal to source is refused	L2	1.0	REL-FS-015	allow BACKUP_DIR == SOURCE	deploy
+P2-FS-016	2	FS	backup directory equal to root is refused	L2	1.0	REL-FS-016	allow BACKUP_DIR == ROOT	deploy
+P2-FS-017	2	FS	low free space is refused	L2	1.0	REL-FS-017	ignore the 256 MiB reserve	deploy
+P2-FS-018	2	FS	required free space boundary is accepted	L2	1.0	REL-FS-018	require available > required instead of >=	deploy
+P2-FS-019	2	FS	unparseable df output is refused	L2	1.0	REL-FS-019	treat an empty df result as enough space	deploy
+P2-FS-020	2	FS	du failure is tolerated as zero usage	L2	1.0	REL-FS-020	die when du fails instead of using zero	deploy
+P2-HELP-001	2	HELP	package payload has no installed deploy helper	L2	1.0	REL-HELP-001	add an nfpm or deb rule installing deploy-local	deploy
+P2-HELP-002	2	HELP	no reference to the old installed helper path	L2	1.0	REL-HELP-002	document or call /usr/local/libexec/teralab/deploy-local	deploy
+P2-HELP-003	2	HELP	packaging does not ship deploy-local.sh	L2	1.0	REL-HELP-003	add deploy-local to the package payload	deploy
+P2-HELP-004	2	HELP	helper contains no history-writing command	L2	1.0	REL-HELP-004	add git tag or git push to the helper	deploy
+P2-HELP-005	2	HELP	helper never restores the data backup	L2	1.0	REL-HELP-005	extract DATA_TAR over $DATA	deploy
+P2-HELP-006	2	HELP	non-root real run is refused	L2	1.0	REL-HELP-006	allow a non-root real deploy	deploy
+P2-HELP-007	2	HELP	dirty source helper is refused	L2	1.0	REL-HELP-007	remove the tracked dirty-tree check	deploy
+P2-HELP-008	2	HELP	untracked helper copy is ignored	L2	1.0	REL-HELP-008	make untracked files anywhere fatal	deploy
+P2-HELP-009	2	HELP	install-perms helper refuses a writable tree	L2	1.0	REL-HELP-009	drop the group/world-writable scan	deploy
+P2-HELP-010	2	HELP	non-executable helper needs an explicit interpreter	L2	1.0	REL-HELP-010	mark the helper executable in the checkout	deploy
+P2-HELP-011	2	HELP	missing evidence module refuses the stamp	L2	1.0	REL-HELP-011	drop the EVIDENCE_PY existence check	deploy
+P2-HELP-012	2	HELP	post_install_perms refuses a symlinked helper	L2	1.0	REL-HELP-012	accept a symlinked check-install-perms.sh	deploy
+P2-HELP-013	2	HELP	post_install_perms refuses a missing helper	L2	1.0	REL-HELP-013	treat a missing check-install-perms.sh as success	deploy
+P2-HELP-014	2	HELP	post_install_perms passes --root/--data	L2	1.0	REL-HELP-014	call check-install-perms.sh without --root/--data	deploy
+P2-HELP-015	2	HELP	sha256_of matches sha256sum	L2	1.0	REL-HELP-015	return the file size instead of the digest	deploy
+P2-HELP-016	2	HELP	sha256_of fails for a missing file	L2	1.0	REL-HELP-016	return success for a missing artifact	deploy
+P2-HELP-017	2	HELP	default stamp path is evidence/live-deploy.json	L2	1.0	REL-HELP-017	change the default stamp path	deploy
+P2-HELP-018	2	HELP	a writable source helper is refused	L2	1.0	REL-HELP-018	accept a group/world-writable source helper	deploy
+P2-HELP-019	2	HELP	helper documents that nothing is installed	L2	1.0	REL-HELP-019	remove the nothing-is-installed statement	deploy
+P2-HELP-020	2	HELP	helper is independent of the current directory	L2	1.0	REL-HELP-020	require cwd == source before preflight	deploy
+P2-HELP-021	2	HELP	a vanished database side file is not a permission failure	L2	1.0	REL-HELP-021	fail when a -wal/-shm file disappears between the existence test and stat	deploy
+P2-RUN-001	2	RUN	qemu under DATA blocks the deploy	L2	1.0	REL-RUN-001	remove qemu from the comm match	deploy
+P2-RUN-002	2	RUN	vpcs under DATA blocks the deploy	L2	1.0	REL-RUN-002	remove vpcs from the comm match	deploy
+P2-RUN-003	2	RUN	dynamips under DATA blocks the deploy	L2	1.0	REL-RUN-003	remove dynamips from the comm match	deploy
+P2-RUN-004	2	RUN	iouyap under DATA blocks the deploy	L2	1.0	REL-RUN-004	remove iouyap from the comm match	deploy
+P2-RUN-005	2	RUN	IOL binary under DATA blocks the deploy	L2	1.0	REL-RUN-005	remove i86bi* from the comm match	deploy
+P2-RUN-006	2	RUN	engine cwd equal to DATA blocks the deploy	L2	1.0	REL-RUN-006	drop the exact DATA cwd match	deploy
+P2-RUN-007	2	RUN	engine outside DATA is ignored	L2	1.0	REL-RUN-007	match any cwd prefix instead of DATA/	deploy
+P2-RUN-008	2	RUN	DATA sibling prefix is not under DATA	L2	1.0	REL-RUN-008	compare raw string prefixes without the / boundary	deploy
+P2-RUN-009	2	RUN	symlinked engine cwd is resolved and detected	L2	1.0	REL-RUN-009	stop resolving cwd with realpath	deploy
+P2-RUN-010	2	RUN	all matching engines are listed	L2	1.0	REL-RUN-010	report only the first hit	deploy
+P2-RUN-011	2	RUN	unreadable comm is skipped	L2	1.0	REL-RUN-011	read comm without the read permission check	deploy
+P2-RUN-012	2	RUN	unreadable /proc root is treated as empty	L2	1.0	REL-RUN-012	make an unreadable /proc root fatal	deploy
+P2-RUN-013	2	RUN	missing DATA skips the engine scan	L2	1.0	REL-RUN-013	scan even when DATA is missing	deploy
+P2-RUN-014	2	RUN	missing Docker skips the container guard	L2	1.0	REL-RUN-014	make a missing docker fatal	deploy
+P2-RUN-015	2	RUN	denied docker ps is skipped	L2	1.0	REL-RUN-015	make a denied docker ps fatal	deploy
+P2-RUN-016	2	RUN	lab container blocks the deploy	L2	1.0	REL-RUN-016	ignore the teralab.lab label	deploy
+P2-RUN-017	2	RUN	node container blocks the deploy	L2	1.0	REL-RUN-017	ignore the teralab.node label	deploy
+P2-RUN-018	2	RUN	unlabelled docker container is ignored	L2	1.0	REL-RUN-018	word-split the docker fields again	deploy
+P2-RUN-019	2	RUN	malformed docker line is ignored	L2	1.0	REL-RUN-019	lower the awk field threshold from NF>=3 to NF>=2	deploy
+P2-RUN-020	2	RUN	multiple labelled containers are reported	L2	1.0	REL-RUN-020	report only the first labelled container	deploy
+P2-SRC-001	2	SRC	missing source tree is refused	L2	1.0	REL-SRC-001	delete the [ -d "$SOURCE" ] guard in do_deploy	deploy
+P2-SRC-002	2	SRC	non-git source is refused	L2	1.0	REL-SRC-002	treat a failing rev-parse --git-dir as success	deploy
+P2-SRC-003	2	SRC	detached HEAD is refused	L2	1.0	REL-SRC-003	accept BRANCH == HEAD	deploy
+P2-SRC-004	2	SRC	dirty tracked tree is refused	L2	1.0	REL-SRC-004	drop the tracked dirty-tree check	deploy
+P2-SRC-005	2	SRC	untracked build file is refused	L2	1.0	REL-SRC-005	drop check_untracked_build_files	deploy
+P2-SRC-006	2	SRC	untracked non-build file is allowed	L2	1.0	REL-SRC-006	scan the whole tree for untracked files	deploy
+P2-SRC-007	2	SRC	wrong expected commit is refused	L2	1.0	REL-SRC-007	ignore an --expected-commit mismatch	deploy
+P2-SRC-008	2	SRC	matching expected commit is accepted	L2	1.0	REL-SRC-008	reject a matching --expected-commit	deploy
+P2-SRC-009	2	SRC	missing TERALAB_VERSION is refused	L2	1.0	REL-SRC-009	treat a missing version file as empty	deploy
+P2-SRC-010	2	SRC	empty TERALAB_VERSION is refused	L2	1.0	REL-SRC-010	skip the empty-version check	deploy
+P2-SRC-011	2	SRC	unreadable TERALAB_VERSION is refused	L2	1.0	REL-SRC-011	treat a failed version read as success	deploy
+P2-SRC-012	2	SRC	untracked TERALAB_VERSION is refused	L2	1.0	REL-SRC-012	skip git ls-files --error-unmatch	deploy
+P2-SRC-013	2	SRC	version whitespace is trimmed	L2	1.0	REL-SRC-013	stop trimming whitespace from the version	deploy
+P2-SRC-014	2	SRC	tracked version symlink is read	L2	1.0	REL-SRC-014	reject a symlinked version file	deploy
+P2-SRC-015	2	SRC	branch name with a slash is accepted	L2	1.0	REL-SRC-015	reject branch names containing a slash	deploy
+P2-SRC-016	2	SRC	branch name with unicode is accepted	L2	1.0	REL-SRC-016	reject non-ASCII ref names	deploy
+P2-SRC-017	2	SRC	shallow clone is accepted	L2	1.0	REL-SRC-017	add an --is-shallow-repository refusal	deploy
+P2-SRC-018	2	SRC	worktree checkout is accepted	L2	1.0	REL-SRC-018	reject a .git file (worktree) checkout	deploy
+P2-SRC-019	2	SRC	repository without commits is refused	L2	1.0	REL-SRC-019	cannot determine the current commit	deploy
+P2-SRC-020	2	SRC	symlinked source path is resolved	L2	1.0	REL-SRC-020	stop resolving --source with realpath	deploy
+P3-IDEM-001	3	IDEM	two dry runs print the same plan and write nothing	L2	1.0	REL-IDEM-1	make the second dry run append state	tl-deploy
+P3-IDEM-002	3	IDEM	a dry run leaves the evidence directory empty	L2	1.0	REL-IDEM-2	write a placeholder stamp	tl-deploy
+P3-IDEM-003	3	IDEM	a second deploy of the same commit succeeds	L2	3.6	REL-IDEM-3	refuse a redeploy	tl-deploy
+P3-IDEM-004	3	IDEM	the second deploy overwrites the canonical stamp	L2	0.1	REL-IDEM-4	keep the first stamp	tl-deploy
+P3-IDEM-005	3	IDEM	the commit keeps exactly one evidence mirror	L2	0.1	REL-IDEM-5	write a second timestamped mirror	tl-deploy
+P3-IDEM-006	3	IDEM	a new commit gets its own mirror and canonical stamp	L2	3.6	REL-IDEM-6	reuse the old mirror name	tl-deploy
+P3-IDEM-007	3	IDEM	the previous commit's mirror is preserved	L2	0.1	REL-IDEM-7	delete the old mirror	tl-deploy
+P3-IDEM-008	3	IDEM	a corrupt mirror is overwritten with a valid document	L2	1.8	REL-IDEM-8	append to the mirror	tl-deploy
+P3-IDEM-009	3	IDEM	a stale canonical stamp is replaced atomically	L2	1.8	REL-IDEM-9	merge the old stamp	tl-deploy
+P3-IDEM-010	3	IDEM	a success leaves only the stamp and one mirror	L2	1.8	REL-IDEM-10	leave the temp file behind	tl-deploy
+P3-IDEM-011	3	IDEM	no concurrency lock is claimed or left behind	L2	0.1	REL-IDEM-11	add a lock without updating the test	tl-deploy
+P3-IDEM-012	3	IDEM	every deploy writes a fresh pair of backups	L2	3.6	REL-IDEM-12	reuse the backup name	tl-deploy
+P3-IDEM-013	3	IDEM	the artifact is rebuilt on the second deploy	L2	0.1	REL-IDEM-13	reuse the first artifact	tl-deploy
+P3-IDEM-014	3	IDEM	a failed redeploy removes the pass stamp and verify refuses	L2	1.8	REL-IDEM-14	keep the stale stamp on failure	tl-deploy
+P3-IDEM-015	3	IDEM	a later success replaces the stamp and keeps the failure record	L2	1.8	REL-IDEM-15	delete the failure record on success	tl-deploy
+P3-POST-001	3	POST	inactive teralab-agent fails the post-install service check	L2	1.8	REL-POST-1	ignore is-active for the agent (teralab-agent is not active)	tl-deploy
+P3-POST-002	3	POST	inactive apache2 fails the post-install service check	L2	1.8	REL-POST-2	skip the Apache unit (apache2 is not active)	tl-deploy
+P3-POST-003	3	POST	inactive php8.4-fpm fails the post-install service check	L2	1.8	REL-POST-3	skip the PHP-FPM unit (php8.4-fpm is not active)	tl-deploy
+P3-POST-004	3	POST	all services inactive names the first failing unit	L2	1.8	REL-POST-4	report the last unit instead of the first (agent first)	tl-deploy
+P3-POST-005	3	POST	unreachable health endpoint fails the deploy	L2	1.8	REL-POST-5	treat a curl error as ok (health unreachable)	tl-deploy
+P3-POST-006	3	POST	non-JSON health body fails the deploy	L2	1.8	REL-POST-6	default the parse failure to ok (non-JSON)	tl-deploy
+P3-POST-007	3	POST	health status other than ok fails the deploy	L2	1.8	REL-POST-7	accept any status (status degraded)	tl-deploy
+P3-POST-008	3	POST	health version mismatch fails the deploy	L2	1.8	REL-POST-8	drop the version comparison (version 1.5.7)	tl-deploy
+P3-POST-009	3	POST	health without a version fails the deploy	L2	1.8	REL-POST-9	default the missing version (no version)	tl-deploy
+P3-POST-010	3	POST	health without a status fails the deploy	L2	1.8	REL-POST-10	default the missing status (no status)	tl-deploy
+P3-POST-011	3	POST	empty health body fails the deploy	L2	1.8	REL-POST-11	accept an empty body (empty body)	tl-deploy
+P3-POST-012	3	POST	UI 401 fails the deploy	L2	1.8	REL-POST-12	accept 401 as up (UI 401)	tl-deploy
+P3-POST-013	3	POST	UI 500 fails the deploy	L2	1.8	REL-POST-13	accept 5xx as up (UI 500)	tl-deploy
+P3-POST-014	3	POST	UI timeout fails the deploy	L2	1.8	REL-POST-14	ignore the curl exit status (UI timeout)	tl-deploy
+P3-POST-015	3	POST	UI redirect is not accepted as a pass	L2	1.8	REL-POST-15	accept 3xx as up (UI 302)	tl-deploy
+P3-POST-016	3	POST	empty UI status fails the deploy	L2	1.8	REL-POST-16	default an empty code (empty status)	tl-deploy
+P3-POST-017	3	POST	open first-run setup fails the deploy	L2	1.8	REL-POST-17	accept 200 from setup (setup 200)	tl-deploy
+P3-POST-018	3	POST	setup 401 is not an accepted closed status	L2	1.8	REL-POST-18	add 401 to the closed set (setup 401)	tl-deploy
+P3-POST-019	3	POST	setup 500 fails the deploy	L2	1.8	REL-POST-19	accept any 4xx/5xx (setup 500)	tl-deploy
+P3-POST-020	3	POST	setup without a status fails the deploy	L2	1.8	REL-POST-20	accept an empty code (empty setup status)	tl-deploy
+P3-POST-021	3	POST	a missing Content-Security-Policy fails the deploy	L2	1.8	REL-POST-21	drop the CSP grep (no CSP header)	tl-deploy
+P3-POST-022	3	POST	a missing X-Content-Type-Options fails the deploy	L2	1.8	REL-POST-22	drop the XCTO grep (no XCTO header)	tl-deploy
+P3-POST-023	3	POST	X-Content-Type-Options must be nosniff	L2	1.8	REL-POST-23	match any XCTO value (XCTO sniff)	tl-deploy
+P3-POST-024	3	POST	a missing X-Frame-Options fails the deploy	L2	1.8	REL-POST-24	drop the XFO grep (no XFO header)	tl-deploy
+P3-POST-025	3	POST	a failing install-permission check fails the deploy	L2	1.8	REL-POST-25	ignore the helper exit status (perms helper exits 1)	tl-deploy
+P3-POST-026	3	POST	a symlinked source helper is refused at preflight	L2	1.8	REL-POST-26	follow the symlink (helper is a symlink)	tl-deploy
+P3-POST-027	3	POST	a writable installed path fails the ownership check	L2	1.8	REL-POST-27	drop -perm /022 (chmod 0777 installed file)	tl-deploy
+P3-POST-028	3	POST	an apt failure is stage install and restarts the services	L2	1.8	REL-POST-28	do not restart after the install failure (apt exits 1)	tl-deploy
+P3-POST-029	3	POST	the failure record names the failed check, error and rollback archive	L2	1.8	REL-POST-29	omit the rollback field (health version 9.9.9)	tl-deploy
+P3-POST-030	3	POST	a post-check failure preserves both backups and the data	L2	1.8	REL-POST-30	remove the backups on failure (UI 503)	tl-deploy
+P3-RB-001	3	RB	a non-root rollback is refused	L2	0.3	REL-RB-1	drop the euid check	tl-deploy
+P3-RB-002	3	RB	test mode refuses a real rollback on production paths	L2	0.4	REL-RB-2	allow test mode on the default paths	tl-deploy
+P3-RB-003	3	RB	rollback refuses --root	L2	0.4	REL-RB-3	accept path overrides for rollback	tl-deploy
+P3-RB-004	3	RB	a missing archive is refused	L2	0.5	REL-RB-4	skip the readable-file check	tl-deploy
+P3-RB-005	3	RB	a symlinked archive is refused	L2	0.6	REL-RB-5	follow symlinks	tl-deploy
+P3-RB-006	3	RB	a directory is not an archive	L2	0.5	REL-RB-6	accept a directory as a file	tl-deploy
+P3-RB-007	3	RB	an archive outside the backup directory is refused	L2	0.6	REL-RB-7	drop the /var/backups prefix	tl-deploy
+P3-RB-008	3	RB	a corrupt archive is refused	L2	0.7	REL-RB-8	ignore the tar listing failure	tl-deploy
+P3-RB-009	3	RB	an empty archive is refused	L2	0.7	REL-RB-9	accept an empty listing	tl-deploy
+P3-RB-010	3	RB	an archive entry with .. is refused	L2	0.6	REL-RB-10	drop the .. check	tl-deploy
+P3-RB-011	3	RB	an archive entry outside the root is refused	L2	0.6	REL-RB-11	drop the entry prefix check	tl-deploy
+P3-RB-012	3	RB	a world-writable archive is refused	L2	0.6	REL-RB-12	drop the mode check	tl-deploy
+P3-RB-013	3	RB	a group-writable archive is refused	L2	0.6	REL-RB-13	mask only 0002	tl-deploy
+P3-RB-014	3	RB	an archive not owned by root is refused	L2	0.6	REL-RB-14	drop the owner check	tl-deploy
+P3-RB-015	3	RB	a valid code archive restores the installed tree	L2	0.8	REL-RB-15	skip the tar extraction of a member	tl-deploy
+P3-RB-016	3	RB	a code rollback leaves the database and labs untouched	L2	0.8	REL-RB-16	extract a data archive too	tl-deploy
+P3-RB-017	3	RB	the services restart in order after the restore	L2	0.8	REL-RB-17	restart the agent first	tl-deploy
+P3-RB-018	3	RB	a database backup cannot be used as a code rollback	L2	0.7	REL-RB-18	accept var/lib entries	tl-deploy
+P3-RB-019	3	RB	a rollback writes no stamp and no failure record	L2	0.8	REL-RB-19	call write_stamp after a rollback	tl-deploy
+P3-RB-020	3	RB	a failed deploy leaves the code installed until the printed rollback runs	L2	2.5	REL-RB-20	auto-restore on failure or print the wrong path	tl-deploy
+P3-SIG-001	3	SIG	SIGINT during the test gate exits 130 before the build	L2	1.0	REL-SIG-1	trap and ignore SIGINT	tl-deploy
+P3-SIG-002	3	SIG	SIGTERM during the test gate exits 143 without a stamp	L2	1.0	REL-SIG-2	continue after SIGTERM	tl-deploy
+P3-SIG-003	3	SIG	SIGINT during the build exits 130 before any host change	L2	1.2	REL-SIG-3	ignore SIGINT during the build	tl-deploy
+P3-SIG-004	3	SIG	SIGTERM during the build exits 143 without a stamp	L2	1.2	REL-SIG-4	write a stamp in the signal path	tl-deploy
+P3-SIG-005	3	SIG	SIGTERM during the data backup exits 143 with no partial archive	L2	1.2	REL-SIG-5	ignore SIGTERM while tar runs	tl-deploy
+P3-SIG-006	3	SIG	SIGINT during the code backup exits 130 keeping the data archive	L2	1.2	REL-SIG-6	remove the data archive on signal	tl-deploy
+P3-SIG-007	3	SIG	SIGTERM during the install exits 143 keeping both backups	L2	1.4	REL-SIG-7	delete the backups on signal	tl-deploy
+P3-SIG-008	3	SIG	SIGINT during the install exits 130 without a stamp	L2	1.4	REL-SIG-8	finish the deploy after a signal	tl-deploy
+P3-SIG-009	3	SIG	SIGTERM during a post-install check exits 143 without a stamp	L2	1.4	REL-SIG-9	write the stamp before the checks finish	tl-deploy
+P3-SIG-010	3	SIG	SIGINT during a post-install check exits 130 without a stamp	L2	1.4	REL-SIG-10	ignore SIGINT during the checks	tl-deploy
+P3-SIG-011	3	SIG	a timeout during the build exits 124 without a stamp	L2	3.0	REL-SIG-11	catch the timeout and continue	tl-deploy
+P3-SIG-012	3	SIG	a timeout during the install exits 124 without a stamp	L2	3.0	REL-SIG-12	leave a green stamp after a timeout	tl-deploy
+P3-SIG-013	3	SIG	a signal leaves no temporary deploy directory or document	L2	1.4	REL-SIG-13	remove the EXIT trap	tl-deploy
+P3-SIG-014	3	SIG	the signal restores the services it found stopped	L2	0.1	REL-SIG-14	leave the stopped services stopped	tl-deploy
+P3-SIG-015	3	SIG	no signal or timeout run writes a green stamp	L2	0.1	REL-SIG-15	write a stamp when interrupted	tl-deploy
+P3-SUC-001	3	SUC	the test gate runs before the build	L2	0.1	REL-DEPLOY-1	run the build first	tl-deploy
+P3-SUC-002	3	SUC	the build completes before any service is stopped	L2	0.1	REL-DEPLOY-2	stop before the build	tl-deploy
+P3-SUC-003	3	SUC	the services stop before the data backup	L2	0.1	REL-DEPLOY-3	back up before the stop	tl-deploy
+P3-SUC-004	3	SUC	the data backup precedes the code backup	L2	0.1	REL-DEPLOY-4	swap the backup order	tl-deploy
+P3-SUC-005	3	SUC	both backups follow the documented naming scheme	L2	0.1	REL-DEPLOY-5	use one archive name for both	tl-deploy
+P3-SUC-006	3	SUC	the backups are private and root-owned	L2	0.2	REL-DEPLOY-6	chmod 0644 the archives	tl-deploy
+P3-SUC-007	3	SUC	the code backup contains the installed tree	L2	0.2	REL-DEPLOY-7	archive the data dir instead	tl-deploy
+P3-SUC-008	3	SUC	the data backup contains configuration and database state	L2	0.2	REL-DEPLOY-8	skip the config path in the backup list	tl-deploy
+P3-SUC-009	3	SUC	the stop order is agent, Apache, PHP-FPM in one call	L2	0.1	REL-DEPLOY-9	stop in reverse order or one call per unit	tl-deploy
+P3-SUC-010	3	SUC	apt-get reinstalls the artifact with --force-confold	L2	0.1	REL-DEPLOY-10	drop --reinstall	tl-deploy
+P3-SUC-011	3	SUC	the install runs with DEBIAN_FRONTEND=noninteractive	L2	0.1	REL-DEPLOY-11	unset the frontend	tl-deploy
+P3-SUC-012	3	SUC	the start order is enable, FPM, Apache, agent restart	L2	0.1	REL-DEPLOY-12	start Apache before FPM	tl-deploy
+P3-SUC-013	3	SUC	the pass stamp is written last, after every check	L2	0.1	REL-DEPLOY-13	write the stamp before the checks	tl-deploy
+P3-SUC-014	3	SUC	the canonical stamp and the per-commit mirror agree	L2	0.1	REL-DEPLOY-14	write the mirror with other content	tl-deploy
+P3-SUC-015	3	SUC	the mirror is deploy-<commit>.json	L2	0.1	REL-DEPLOY-15	name the mirror after the branch	tl-deploy
+P3-SUC-016	3	SUC	the stamp records pass with all six checks and the test gate	L2	0.1	REL-DEPLOY-16	write checks.services false	tl-deploy
+P3-SUC-017	3	SUC	the stamp identity matches the deployed commit	L2	0.1	REL-DEPLOY-17	stamp the previous commit	tl-deploy
+P3-SUC-018	3	SUC	the stamp digests the artifact it installed	L2	0.2	REL-DEPLOY-18	reuse a stale digest	tl-deploy
+P3-SUC-019	3	SUC	the stamp names the two backups that were created	L2	0.1	REL-DEPLOY-19	stamp a path that does not exist	tl-deploy
+P3-SUC-020	3	SUC	the summary, evidence modes and host sentinels are correct	L2	0.2	REL-DEPLOY-20	make the evidence dir world-readable	tl-deploy
+P4-CLI-001	4	CLI	default mode runs the smoke suite	L2	0.3	REL-LIVE-CLI-01	make the default mode full	live-gate
+P4-CLI-002	4	CLI	--smoke selects the smoke suite explicitly	L2	0.3	REL-LIVE-CLI-02	drop the --smoke branch	live-gate
+P4-CLI-003	4	CLI	--full runs the smoke and full suites	L2	0.3	REL-LIVE-CLI-03	stop running the full suite under --full	live-gate
+P4-CLI-004	4	CLI	the last mode flag wins (--full --smoke is smoke)	L2	0.3	REL-LIVE-CLI-04	let the first mode flag win	live-gate
+P4-CLI-005	4	CLI	--require-full is accepted with --full	L2	0.3	REL-LIVE-CLI-05	reject --require-full in full mode	live-gate
+P4-CLI-006	4	CLI	--require-full escalates a smoke run to full	L2	0.3	REL-LIVE-CLI-06	ignore --require-full in smoke mode	live-gate
+P4-CLI-007	4	CLI	--timeout accepts a positive integer	L2	0.3	REL-LIVE-CLI-07	reject a numeric --timeout	live-gate
+P4-CLI-008	4	CLI	--timeout rejects a non-numeric value	L2	0.3	REL-LIVE-CLI-08	accept a non-numeric --timeout	live-gate
+P4-CLI-009	4	CLI	--timeout without a value exits 2 before host contact	L2	0.3	REL-LIVE-CLI-09	let a missing --timeout value fall through	live-gate
+P4-CLI-010	4	CLI	--out writes evidence to an absolute override path	L2	0.3	REL-LIVE-CLI-10	always use the default evidence path	live-gate
+P4-CLI-011	4	CLI	--out rejects a relative path	L2	0.3	REL-LIVE-CLI-11	accept a relative --out	live-gate
+P4-CLI-012	4	CLI	--out rejects a path inside the repository	L2	0.3	REL-LIVE-CLI-12	allow --out inside the repository	live-gate
+P4-CLI-013	4	CLI	--url strips the trailing slash in the evidence URL	L2	0.3	REL-LIVE-CLI-13	keep the trailing slash in the evidence URL	live-gate
+P4-CLI-014	4	CLI	--url rejects a non-http(s) scheme	L2	0.3	REL-LIVE-CLI-14	accept any URL scheme	live-gate
+P4-CLI-015	4	CLI	the password file supplies the suite password	L2	0.3	REL-LIVE-CLI-15	ignore --password-file	live-gate
+P4-CLI-016	4	CLI	TERALAB_ADMIN_PASSWORD supplies the suite password	L2	0.3	REL-LIVE-CLI-16	ignore TERALAB_ADMIN_PASSWORD	live-gate
+P4-CLI-017	4	CLI	the password file wins over the environment password	L2	0.3	REL-LIVE-CLI-17	prefer the environment password	live-gate
+P4-CLI-018	4	CLI	a missing password source is rejected	L2	0.3	REL-LIVE-CLI-18	allow an empty password	live-gate
+P4-CLI-019	4	CLI	--help documents the modes and exits 0	L2	0.3	REL-LIVE-CLI-19	make --help exit 1	live-gate
+P4-CLI-020	4	CLI	an unknown option exits 2 and prints usage	L2	0.3	REL-LIVE-CLI-20	accept an unknown option	live-gate
+P4-CLN-001	4	CLN	rerunning the same commit succeeds	L2	0.3	REL-LIVE-CLN-01	make a rerun fail	live-gate
+P4-CLN-002	4	CLN	rerunning replaces the evidence inode	L2	0.3	REL-LIVE-CLN-02	reuse the evidence file instead of replacing it	live-gate
+P4-CLN-003	4	CLN	a stale fail evidence file is overwritten by a pass	L2	0.3	REL-LIVE-CLN-03	keep the stale fail evidence	live-gate
+P4-CLN-004	4	CLN	the artifacts smoke directory is created	L2	0.3	REL-LIVE-CLN-04	skip the smoke artifact directory	live-gate
+P4-CLN-005	4	CLN	the artifacts full directory is created in full mode	L2	0.3	REL-LIVE-CLN-05	skip the full artifact directory	live-gate
+P4-CLN-006	4	CLN	no docker command is invoked	L2	0.3	REL-LIVE-CLN-06	call docker in the runner	live-gate
+P4-CLN-007	4	CLN	no ip command is invoked	L2	0.3	REL-LIVE-CLN-07	call ip in the runner	live-gate
+P4-CLN-008	4	CLN	no iptables command is invoked	L2	0.3	REL-LIVE-CLN-08	call iptables in the runner	live-gate
+P4-CLN-009	4	CLN	the run invokes only read-only host commands	L2	0.3	REL-LIVE-CLN-09	add a mutating host command	live-gate
+P4-CLN-010	4	CLN	the password is absent from evidence	L2	0.3	REL-LIVE-CLN-10	write the password into evidence	live-gate
+P4-CLN-011	4	CLN	the password is absent from stdout and stderr	L2	0.3	REL-LIVE-CLN-11	print the password	live-gate
+P4-CLN-012	4	CLN	the password is absent from the suite logs	L2	0.3	REL-LIVE-CLN-12	write the password into the suite log	live-gate
+P4-CLN-013	4	CLN	evidence contains no secret-shaped fragments	L2	0.3	REL-LIVE-CLN-13	write a token= fragment into evidence	live-gate
+P4-CLN-014	4	CLN	no .live-check temporary file remains	L2	0.3	REL-LIVE-CLN-14	leave the .live-check temp file	live-gate
+P4-CLN-015	4	CLN	no temporary file remains in the evidence directory	L2	0.3	REL-LIVE-CLN-15	leave a .tmp file	live-gate
+P4-CLN-016	4	CLN	no suite process survives the run	L2	1.4	REL-LIVE-CLN-16	leave the suite child running	live-gate
+P4-CLN-017	4	CLN	SIGTERM during a suite leaves no pass evidence and no child	L2	0.8	REL-LIVE-CLN-17	ignore SIGTERM and finish the run	live-gate
+P4-CLN-018	4	CLN	a SIGTERM run leaves no partial evidence, temporary files, or child	L2	0.8	REL-LIVE-CLN-18	write partial evidence before the interrupt	live-gate
+P4-CLN-019	4	CLN	evidence stays outside the repository	L2	0.3	REL-LIVE-CLN-19	put evidence inside the repository	live-gate
+P4-CLN-020	4	CLN	the repository tree is unchanged by a run	L2	0.3	REL-LIVE-CLN-20	write into the repository during a run	live-gate
+P4-PRE-001	4	PRE	a dirty tracked tree is rejected	L2	0.3	REL-LIVE-PRE-01	skip the dirty-tree check	live-gate
+P4-PRE-002	4	PRE	a detached HEAD is rejected	L2	0.3	REL-LIVE-PRE-02	accept a detached HEAD	live-gate
+P4-PRE-003	4	PRE	an inactive teralab-agent is rejected	L2	0.3	REL-LIVE-PRE-03	skip the teralab-agent active check	live-gate
+P4-PRE-004	4	PRE	an inactive php8.4-fpm is rejected	L2	0.3	REL-LIVE-PRE-04	skip the php8.4-fpm active check	live-gate
+P4-PRE-005	4	PRE	a health version mismatch is rejected	L2	0.3	REL-LIVE-PRE-05	accept a health version mismatch	live-gate
+P4-PRE-006	4	PRE	a health status other than ok is rejected	L2	0.3	REL-LIVE-PRE-06	accept a non-ok health status	live-gate
+P4-PRE-007	4	PRE	an unreachable health endpoint is rejected	L2	0.3	REL-LIVE-PRE-07	treat a failed health request as healthy	live-gate
+P4-PRE-008	4	PRE	an empty --url is rejected before host contact	L2	0.3	REL-LIVE-PRE-08	allow an empty --url value	live-gate
+P4-PRE-009	4	PRE	an open setup flow fails the suite with fail evidence	L3	0.9	REL-LIVE-PRE-09	accept an open setup flow	live-gate
+P4-PRE-010	4	PRE	a password path that is a directory is rejected	L2	0.3	REL-LIVE-PRE-10	treat a password directory as readable	live-gate
+P4-PRE-011	4	PRE	an unreadable password file is rejected	L2	0.3	REL-LIVE-PRE-11	treat an unreadable password file as readable	live-gate
+P4-PRE-012	4	PRE	an empty password file is rejected	L2	0.3	REL-LIVE-PRE-12	accept an empty password file	live-gate
+P4-PRE-013	4	PRE	the password file uses the first line and trims CR	L2	0.3	REL-LIVE-PRE-13	use the whole password file instead of the first line	live-gate
+P4-PRE-014	4	PRE	a world-readable password file is refused	L2	0.3	REL-LIVE-PRE-14	add the password-file mode check (this gap case must then change)	live-gate
+P4-PRE-015	4	PRE	a non-writable evidence directory is rejected	L2	0.3	REL-LIVE-PRE-15	accept a non-writable evidence directory	live-gate
+P4-PRE-016	4	PRE	a missing npm on PATH is rejected	L2	0.3	REL-LIVE-PRE-16	fall back to a real npm when missing	live-gate
+P4-PRE-017	4	PRE	--full without an image is rejected	L2	0.3	REL-LIVE-PRE-17	run --full without an image	live-gate
+P4-PRE-018	4	PRE	--full with an unreadable image is rejected	L2	0.3	REL-LIVE-PRE-18	accept an unreadable image	live-gate
+P4-PRE-019	4	PRE	--full without an ISO is rejected	L2	0.3	REL-LIVE-PRE-19	run --full without an ISO	live-gate
+P4-PRE-020	4	PRE	--full with an unreadable ISO is rejected	L2	0.3	REL-LIVE-PRE-20	accept an unreadable ISO	live-gate
+P4-SUI-001	4	SUI	a passing smoke suite exits 0 with a PASS line	L2	0.3	REL-LIVE-SUI-01	treat a suite failure as success	live-gate
+P4-SUI-002	4	SUI	a passing smoke run writes pass evidence	L2	0.3	REL-LIVE-SUI-02	write pass evidence after a failed suite	live-gate
+P4-SUI-003	4	SUI	a failing smoke suite exits 1 with a FAILED line	L2	0.3	REL-LIVE-SUI-03	exit 0 on a suite failure	live-gate
+P4-SUI-004	4	SUI	a failing smoke run writes fail evidence	L2	0.3	REL-LIVE-SUI-04	write pass evidence when the smoke suite fails	live-gate
+P4-SUI-005	4	SUI	evidence startedAt uses the injected test clock	L2	0.3	REL-LIVE-SUI-05	use the wall clock instead of TERALAB_TEST_NOW	live-gate
+P4-SUI-006	4	SUI	the failing suite exit code is reported	L2	0.3	REL-LIVE-SUI-06	discard the suite exit code	live-gate
+P4-SUI-007	4	SUI	a passing full run records both suites	L2	0.3	REL-LIVE-SUI-07	record only the smoke suite in full mode	live-gate
+P4-SUI-008	4	SUI	a failing full suite fails the run and the evidence	L2	0.3	REL-LIVE-SUI-08	report pass when the full suite fails	live-gate
+P4-SUI-009	4	SUI	suite stdout is captured in the smoke log	L2	0.3	REL-LIVE-SUI-09	send suite stdout to /dev/null	live-gate
+P4-SUI-010	4	SUI	suite stderr is captured in the smoke log	L2	0.3	REL-LIVE-SUI-10	send suite stderr to /dev/null	live-gate
+P4-SUI-011	4	SUI	the full run writes the full suite log	L2	0.3	REL-LIVE-SUI-11	skip the full log	live-gate
+P4-SUI-012	4	SUI	evidence is written only after the suites complete	L2	0.3	REL-LIVE-SUI-12	write evidence before running the suites	live-gate
+P4-SUI-013	4	SUI	an existing evidence file is replaced atomically	L2	0.3	REL-LIVE-SUI-13	rewrite evidence in place	live-gate
+P4-SUI-014	4	SUI	no temporary evidence file is left behind	L2	0.3	REL-LIVE-SUI-14	leave the temporary evidence file	live-gate
+P4-SUI-015	4	SUI	the evidence file mode is 0644	L2	0.3	REL-LIVE-SUI-15	write evidence with mode 0600	live-gate
+P4-SUI-016	4	SUI	a suite timeout fails the run and writes fail evidence	L2	1.6	REL-LIVE-SUI-16	ignore the suite timeout	live-gate
+P4-SUI-017	4	SUI	a suite timeout kills the suite process group	L2	2.2	REL-LIVE-SUI-17	signal only the direct child on timeout	live-gate
+P4-SUI-018	4	SUI	a suite run writes no deploy stamp	L2	0.3	REL-LIVE-SUI-18	write a deploy stamp after a suite run	live-gate
+P4-SUI-019	4	SUI	suite detail checks are propagated to evidence	L2	0.3	REL-LIVE-SUI-19	drop the detail checks	live-gate
+P4-SUI-020	4	SUI	suite detail pageErrors are propagated to evidence	L2	0.3	REL-LIVE-SUI-20	drop the detail pageErrors	live-gate
+P4-VER-001	4	VER	a valid evidence and stamp pair passes verify read-only	L2	0.3	REL-LIVE-VER-01	allow verify to write evidence	live-gate
+P4-VER-002	4	VER	verify without an explicit commit uses HEAD	L2	0.3	REL-LIVE-VER-02	require an explicit commit	live-gate
+P4-VER-003	4	VER	a missing evidence file is rejected	L2	0.3	REL-LIVE-VER-03	accept missing evidence	live-gate
+P4-VER-004	4	VER	a missing evidence directory is rejected	L2	0.3	REL-LIVE-VER-04	accept a missing evidence directory	live-gate
+P4-VER-005	4	VER	a missing deploy stamp is rejected	L2	0.3	REL-LIVE-VER-05	accept a missing deploy stamp	live-gate
+P4-VER-006	4	VER	a symlinked deploy stamp is rejected	L2	0.3	REL-LIVE-VER-06	follow a symlinked deploy stamp	live-gate
+P4-VER-007	4	VER	evidence without a smoke suite is rejected	L2	0.3	REL-LIVE-VER-07	accept evidence without a smoke suite	live-gate
+P4-VER-008	4	VER	a failed smoke suite is rejected	L2	0.3	REL-LIVE-VER-08	accept a failed smoke suite	live-gate
+P4-VER-009	4	VER	--require-full without a full suite is rejected	L2	0.3	REL-LIVE-VER-09	ignore --require-full	live-gate
+P4-VER-010	4	VER	--require-full with a full suite passes	L2	0.3	REL-LIVE-VER-10	reject a valid full suite under --require-full	live-gate
+P4-VER-011	4	VER	stale evidence is rejected	L2	0.3	REL-LIVE-VER-11	remove the max-age check	live-gate
+P4-VER-012	4	VER	live-check --verify: future evidence is rejected	L2	0.3	REL-LIVE-VER-12	remove the future check	live-gate
+P4-VER-013	4	VER	a skipped-test deploy stamp is rejected	L2	0.3	REL-LIVE-VER-13	accept a skipped-test stamp	live-gate
+P4-VER-014	4	VER	a false deploy check is rejected	L2	0.3	REL-LIVE-VER-14	ignore the deploy checks	live-gate
+P4-VER-015	4	VER	a wrong evidence branch is rejected	L2	0.3	REL-LIVE-VER-15	drop the evidence branch comparison	live-gate
+P4-VER-016	4	VER	a wrong stamp version is rejected	L2	0.3	REL-LIVE-VER-16	drop the stamp version comparison	live-gate
+P4-VER-017	4	VER	a wrong evidence commit is rejected	L2	0.3	REL-LIVE-VER-17	drop the evidence commit comparison	live-gate
+P4-VER-018	4	VER	--out pointing at another evidence file is rejected	L2	0.3	REL-LIVE-VER-18	ignore --out in verify	live-gate
+P4-VER-019	4	VER	--stamp is refused for the merge gate	L2	0.3	REL-LIVE-VER-19	accept --stamp for the merge gate	live-gate
+P4-VER-020	4	VER	--allow-short is refused for the merge gate	L2	0.3	REL-LIVE-VER-20	accept --allow-short for the merge gate	live-gate
+P5-API-001	5	API	health ok returns the expected version and a local timestamp	L3	<10s	P5-API-001	drop the local skew computation from the health check	tl-ui
+P5-API-002	5	API	health version mismatch fails closed	L3	<10s	P5-API-002	accept a mismatched health version	tl-ui
+P5-API-003	5	API	health non-JSON body is a failure, not invented data	L3	<10s	P5-API-003	default a missing health status to ok	tl-ui
+P5-API-004	5	API	health 500 reports the status	L3	<10s	P5-API-004	return the error body instead of throwing on a non-2xx status	tl-ui
+P5-API-005	5	API	health timeout aborts the request	L3	<10s	P5-API-005	drop the AbortSignal timeout from client requests	tl-ui
+P5-API-006	5	API	health timestamp must be a number	L3	<10s	P5-API-006	default a non-numeric health time to the local clock	tl-ui
+P5-API-007	5	API	health clock skew over 300s fails	L3	<10s	P5-API-007	raise the clock-skew limit from 300s to 3600s	tl-ui
+P5-API-008	5	API	version ok reports the TeraLab product	L3	<10s	P5-API-008	accept a non-TeraLab product name	tl-ui
+P5-API-009	5	API	version mismatch fails closed	L3	<10s	P5-API-009	skip the version comparison	tl-ui
+P5-API-010	5	API	version with the wrong product fails	L3	<10s	P5-API-010	treat any product name as TeraLab	tl-ui
+P5-API-011	5	API	version 500 reports the status	L3	<10s	P5-API-011	fall back to the expected version when /version fails	tl-ui
+P5-API-012	5	API	ui ok has the SPA markers and security headers	L3	<10s	P5-API-012	return the missing header list instead of the headers flag	tl-ui
+P5-API-013	5	API	ui missing a security header names it	L3	<10s	P5-API-013	require only the Content-Security-Policy header	tl-ui
+P5-API-014	5	API	ui non-HTML content type fails	L3	<10s	P5-API-014	accept any /ui/ content type	tl-ui
+P5-API-015	5	API	ui 500 fails with the status	L3	<10s	P5-API-015	ignore the /ui/ HTTP status	tl-ui
+P5-API-016	5	API	ui document without the app mount is rejected	L3	<10s	P5-API-016	accept any HTML document as the TeraLab SPA	tl-ui
+P5-API-017	5	API	setup closed is accepted	L3	<10s	P5-API-017	accept only 403 as a closed setup	tl-ui
+P5-API-018	5	API	setup returning 200 is a failure (open and accepted modes)	L3	<10s	P5-API-018	allow a 200 setup response as closed	tl-ui
+P5-API-019	5	API	unexpected setup status is a failure	L3	<10s	P5-API-019	list 401 among the accepted setup statuses	tl-ui
+P5-API-020	5	API	login ok stores the cookie and CSRF token	L3	<10s	P5-API-020	return the session without storing it on the client	tl-ui
+P5-API-021	5	API	login 401 fails without leaking the password	L3	<10s	P5-API-021	continue login after a 401	tl-ui
+P5-API-022	5	API	login 429 is surfaced as a rate-limit failure	L3	<10s	P5-API-022	drop the status from the login error message	tl-ui
+P5-API-023	5	API	login without csrf_token fails	L3	<10s	P5-API-023	store a session without a csrf_token	tl-ui
+P5-API-024	5	API	Secure session cookie over plain HTTP fails	L3	<10s	P5-API-024	ignore the Secure flag on a plain-HTTP cookie	tl-ui
+P5-API-025	5	API	login without a session cookie fails	L3	<10s	P5-API-025	accept a login response without a Set-Cookie header	tl-ui
+P5-API-026	5	API	auth/me rotates the CSRF token used by later mutations	L3	<10s	P5-API-026	keep the login CSRF token after /auth/me	tl-ui
+P5-API-027	5	API	auth/me for another user fails	L3	<10s	P5-API-027	stop comparing the /auth/me username	tl-ui
+P5-API-028	5	API	auth/me without a rotation fails	L3	<10s	P5-API-028	accept an /auth/me response without csrf_token	tl-ui
+P5-API-029	5	API	auth/me requires the admin role	L3	<10s	P5-API-029	accept any /auth/me role	tl-ui
+P5-API-030	5	API	auth/me 401 fails	L3	<10s	P5-API-030	fall back to the login user when /auth/me fails	tl-ui
+P5-API-031	5	API	templates include the VPCS and FRR ids	L3	<10s	P5-API-031	count only the required templates	tl-ui
+P5-API-032	5	API	templates missing a required id fail	L3	<10s	P5-API-032	require only the vpcs template id	tl-ui
+P5-API-033	5	API	templates must be an array	L3	<10s	P5-API-033	treat a missing template array as an empty list	tl-ui
+P5-API-034	5	API	templates count must exceed 40	L3	<10s	P5-API-034	lower the template minimum from 40 to 3	tl-ui
+P5-API-035	5	API	images must be an array	L3	<10s	P5-API-035	accept a non-array image payload as empty	tl-ui
+P5-API-036	5	API	labs must be an array	L3	<10s	P5-API-036	accept a non-array lab payload as empty	tl-ui
+P5-API-037	5	API	catalogues report their counts	L3	<10s	P5-API-037	swap the image and lab counts in the catalogue detail	tl-ui
+P5-API-038	5	API	health at the 300s skew boundary is accepted and 301s is rejected	L3	<10s	P5-API-038	change the skew limit from 300 to 301 seconds	tl-ui
+P5-API-039	5	API	a health status other than ok fails closed	L3	<10s	P5-API-039	accept any health status as ok	tl-ui
+P5-API-040	5	API	a version payload without a version field fails closed	L3	<10s	P5-API-040	default a missing version to the expected value	tl-ui
+P5-API-041	5	API	ui with several missing security headers names all of them	L3	<10s	P5-API-041	report only the first missing security header	tl-ui
+P5-API-042	5	API	setup returning 403 is accepted	L3	<10s	P5-API-042	treat a 403 setup response as unexpected	tl-ui
+P5-API-043	5	API	setup returning 409 is accepted	L3	<10s	P5-API-043	treat a 409 setup response as unexpected	tl-ui
+P5-API-044	5	API	setup returning 422 is accepted	L3	<10s	P5-API-044	treat a 422 setup response as unexpected	tl-ui
+P5-API-045	5	API	login 429 establishes no session	L3	<10s	P5-API-045	keep a session after a 429 login	tl-ui
+P5-API-046	5	API	login with an empty username fails with 422	L3	<10s	P5-API-046	send a default admin name for an empty username	tl-ui
+P5-API-047	5	API	auth/me without a login is refused before the user comparison	L3	<10s	P5-API-047	treat a missing cookie as an authenticated session	tl-ui
+P5-API-048	5	API	auth/me without a username is reported as no user	L3	<10s	P5-API-048	default a missing username to the admin user	tl-ui
+P5-API-049	5	API	templates 500 fails with the status	L3	<10s	P5-API-049	ignore the templates status code	tl-ui
+P5-API-050	5	API	images 500 fails with the status	L3	<10s	P5-API-050	ignore the images status code	tl-ui
+P5-API-051	5	API	labs 500 fails with the status	L3	<10s	P5-API-051	ignore the labs status code	tl-ui
+P5-API-052	5	API	templates without a session is refused	L3	<10s	P5-API-052	request templates without the session cookie	tl-ui
+P5-API-053	5	API	a stale CSRF token is refused with 403	L3	<10s	P5-API-053	accept a CSRF token the server never issued	tl-ui
+P5-EV-001	5	EV	evidence has the expected shape and private permissions	L3	<10s	P5-EV-001	write evidence with default 0644 permissions	tl-ui
+P5-EV-002	5	EV	an evidence directory with a trailing separator resolves live-e2e.json	L3	<10s	P5-EV-002	write to the directory path instead of live-e2e.json	tl-ui
+P5-EV-003	5	EV	an echoed password is redacted from the evidence	L3	<10s	P5-EV-003	record the login error without redaction	tl-ui
+P5-EV-004	5	EV	console tokens and CSRF tokens never reach the evidence	L3	<10s	P5-EV-004	include the console token in the evidence detail	tl-ui
+P5-EV-005	5	EV	a page error fails the recomputed result	L3	<10s	P5-EV-005	ignore captured page errors in the pass flag	tl-ui
+P5-EV-006	5	EV	output inside the repository is rejected	L3	<10s	P5-EV-006	allow an evidence path inside the repository	tl-ui
+P5-EV-007	5	EV	the live URL is normalised and must be http(s)	L3	<10s	P5-EV-007	accept any URL scheme	tl-ui
+P5-EV-008	5	EV	per-request query modes override the server default	L3	<10s	P5-EV-008	ignore the per-request ?mock= override	tl-ui
+P5-EV-009	5	EV	startup modes come from TERALAB_MOCK_LIVE_MODES	L3	<10s	P5-EV-009	ignore TERALAB_MOCK_LIVE_MODES when the server starts	tl-ui
+P5-EV-010	5	EV	the recorded error is capped at 800 characters	L3	<10s	P5-EV-010	remove the 800-character cap on evidence.error	tl-ui
+P5-EV-011	5	EV	evidence timestamps and duration come from the injected clock	L3	<10s	P5-EV-011	use the wall clock instead of the injected clock	tl-ui
+P5-EV-012	5	EV	failed-run evidence carries the error and every check name	L3	<10s	P5-EV-012	omit the error field from failed evidence	tl-ui
+P5-EV-013	5	EV	client.safe redacts the password, cookie, CSRF and console token	L3	<10s	P5-EV-013	redact only the password	tl-ui
+P5-LAB-001	5	LAB	immediate start completes the whole disposable lab cycle	L3	<10s	P5-LAB-001	skip the trash purge after the lab delete	tl-ui
+P5-LAB-002	5	LAB	node status transitions through starting before running	L3	<10s	P5-LAB-002	report the node ready on the first poll	tl-ui
+P5-LAB-003	5	LAB	start timeout fails and still removes the lab	L3	<10s	P5-LAB-003	treat a start timeout as ready	tl-ui
+P5-LAB-004	5	LAB	start error fails and still removes the lab	L3	<10s	P5-LAB-004	treat a 500 start response as a 202 job	tl-ui
+P5-LAB-005	5	LAB	invalid create fails before any cleanup is attempted	L3	<10s	P5-LAB-005	attempt cleanup after a failed create	tl-ui
+P5-LAB-006	5	LAB	create without an id is a hard failure	L3	<10s	P5-LAB-006	invent a lab id when the create response has none	tl-ui
+P5-LAB-007	5	LAB	duplicate lab name is reported	L3	<10s	P5-LAB-007	treat a 409 create as success	tl-ui
+P5-LAB-008	5	LAB	console without a capability token fails before the WebSocket	L3	<10s	P5-LAB-008	open the WebSocket without a capability token	tl-ui
+P5-LAB-009	5	LAB	console endpoint 403 fails	L3	<10s	P5-LAB-009	ignore the console HTTP status	tl-ui
+P5-LAB-010	5	LAB	console WebSocket handshake failure fails	L3	<10s	P5-LAB-010	treat a failed console handshake as a printed banner	tl-ui
+P5-LAB-011	5	LAB	console closing before the VPCS banner fails	L3	<10s	P5-LAB-011	accept a console close without a VPCS banner	tl-ui
+P5-LAB-012	5	LAB	chunked VPCS output is accumulated	L3	<10s	P5-LAB-012	replace the console buffer on every message instead of appending	tl-ui
+P5-LAB-013	5	LAB	a wrong WebSocket subprotocol fails the console check	L3	<10s	P5-LAB-013	accept the console when the server echoes a different subprotocol	tl-ui
+P5-LAB-014	5	LAB	stop failure does not prevent delete and purge	L3	<10s	P5-LAB-014	accept a 500 stop response as success	tl-ui
+P5-LAB-015	5	LAB	delete failure leaves leftovers and fails the cleanup check	L3	<10s	P5-LAB-015	count a failed DELETE as a deleted lab	tl-ui
+P5-LAB-016	5	LAB	a no-op purge leaves the lab in the trash	L3	<10s	P5-LAB-016	treat an unremoved trash entry as purged	tl-ui
+P5-LAB-017	5	LAB	cleanup is memoised and repeats no destructive request	L3	<10s	P5-LAB-017	remove the cleanup memoisation and the gone short-circuit	tl-ui
+P5-LAB-018	5	LAB	abort records the signal and is idempotent	L3	<10s	P5-LAB-018	let the second abort overwrite the first signal	tl-ui
+P5-LAB-019	5	LAB	create 500 fails before cleanup and creates no lab	L3	<10s	P5-LAB-019	invent a lab id after a failed create	tl-ui
+P5-LAB-020	5	LAB	a start error skips the console and stops checks	L3	<10s	P5-LAB-020	continue to the console after a failed start	tl-ui
+P5-LAB-021	5	LAB	the start timeout reports the last observed state	L3	<10s	P5-LAB-021	drop the last observed state from the timeout error	tl-ui
+P5-LAB-022	5	LAB	readiness polling reports unknown when no node is listed	L3	<10s	P5-LAB-022	report a stopped node when none is listed	tl-ui
+P5-LAB-023	5	LAB	console endpoint 500 fails without a WebSocket attempt	L3	<10s	P5-LAB-023	open the WebSocket after a console 500	tl-ui
+P5-LAB-024	5	LAB	an expired console token is refused at the handshake	L3	<10s	P5-LAB-024	cache a console token the server never registered	tl-ui
+P5-LAB-025	5	LAB	a failed purge fails the delete check and leaves the trash entry	L3	<10s	P5-LAB-025	treat a failed purge as a success	tl-ui
+P5-LAB-026	5	LAB	a non-array trash listing fails cleanup closed	L3	<10s	P5-LAB-026	accept a non-array trash body as an empty list	tl-ui
+P5-LAB-027	5	LAB	a mid-test console failure still stops, deletes and purges once	L3	<10s	P5-LAB-027	stop, delete and purge twice after a mid-test failure	tl-ui
+P5-LAB-028	5	LAB	an auth/me failure after login creates no lab	L3	<10s	P5-LAB-028	attempt cleanup without a created lab	tl-ui
+P5-LAB-029	5	LAB	a 404 trash purge after delete still counts as gone	L3	<10s	P5-LAB-029	treat a 404 purge as a failure	tl-ui
+P5-LAB-030	5	LAB	cleanup leaves another operator's lab untouched	L3	<10s	P5-LAB-030	match leftovers by any name instead of the run prefix	tl-ui
+P5-UI-001	5	UI	a missing Chromium binary is reported without launching	L3	<10s	P5-UI-001	attempt the launch without the binary check	tl-ui
+P5-UI-002	5	UI	closing before running is idempotent and blocks the launch	L3	<10s	P5-UI-002	let run() proceed after close()	tl-ui
+P5-UI-003	5	UI	a non-Chromium executable fails the launch without a browser	L3	<10s	P5-UI-003	report a launch instead of failing without a browser	tl-ui
+P5-UI-004	5	UI	closing after a failed launch is idempotent	L3	<10s	P5-UI-004	leave the closed flag unset after a failed launch	tl-ui
+P6-MUT-001	6	MUT	no mutating systemctl verb is invoked	L2	2s	OPS-READONLY-001	call systemctl restart before probing	tl-tooling
+P6-MUT-002	6	MUT	systemctl is only queried with show	L2	2s	OPS-READONLY-002	probe with systemctl is-active instead of show	tl-tooling
+P6-MUT-003	6	MUT	no ip link add or delete is invoked	L2	2s	OPS-READONLY-003	add ip link add for a bridge probe	tl-tooling
+P6-MUT-004	6	MUT	no ip address, route, or link deletion is invoked	L2	2s	OPS-READONLY-004	add ip route add for a probe	tl-tooling
+P6-MUT-005	6	MUT	ip is queried once with -br link show	L2	2s	OPS-READONLY-005	add a second ip invocation	tl-tooling
+P6-MUT-006	6	MUT	no docker run is invoked	L2	2s	OPS-READONLY-006	add docker run for image discovery	tl-tooling
+P6-MUT-007	6	MUT	no docker exec is invoked	L2	2s	OPS-READONLY-007	add docker exec for a version probe	tl-tooling
+P6-MUT-008	6	MUT	no destructive docker verb is invoked	L2	2s	OPS-READONLY-008	add docker pull before ps	tl-tooling
+P6-MUT-009	6	MUT	docker is only queried with ps	L2	2s	OPS-READONLY-009	add docker inspect for labels	tl-tooling
+P6-MUT-010	6	MUT	no apt command is invoked	L2	2s	OPS-READONLY-010	add apt-get update before probing	tl-tooling
+P6-MUT-011	6	MUT	no dpkg command is invoked	L2	2s	OPS-READONLY-011	add dpkg -l for package inventory	tl-tooling
+P6-MUT-012	6	MUT	no rm command is invoked	L2	2s	OPS-READONLY-012	remove a temp file with rm	tl-tooling
+P6-MUT-013	6	MUT	no tar command is invoked	L2	2s	OPS-READONLY-013	extract the checker with tar	tl-tooling
+P6-MUT-014	6	MUT	no other host-changing command is invoked	L2	2s	OPS-READONLY-014	add chmod/chown before the mode matrix	tl-tooling
+P6-MUT-015	6	MUT	an unprivileged run never executes the permission checker	L2	2s	OPS-READONLY-015	run the checker in the unprivileged branch	tl-tooling
+P6-MUT-016	6	MUT	the sandbox tree is byte-identical after a run	L2	2s	OPS-READONLY-016	write a cache file under the sandbox	tl-tooling
+P6-MUT-017	6	MUT	the failure path is still read-only and exits 0	L2	2s	OPS-READONLY-017	skip the read-only path when a probe fails	tl-tooling
+P6-MUT-018	6	MUT	a second run repeats the same read-only call sequence	L2	2s	OPS-READONLY-018	append a timestamp to the report	tl-tooling
+P6-MUT-019	6	MUT	neither the product helper nor the sandbox copy is modified	L2	2s	OPS-READONLY-019	open the product helper for append	tl-tooling
+P6-MUT-020	6	MUT	the helper runs with a read-only sandbox tree	L2	2s	OPS-READONLY-020	write a temp file under TMPDIR	tl-tooling
+P6-OUT-001	6	OUT	active services are reported with state and PID	L2	2s	OPS-DIAG-001	drop the active branch and always FAIL	tl-tooling
+P6-OUT-002	6	OUT	an inactive service is reported as FAIL	L2	2s	OPS-DIAG-002	treat any non-empty state as active	tl-tooling
+P6-OUT-003	6	OUT	missing unit state is reported for every service	L2	2s	OPS-DIAG-003	invent a default state when systemctl is silent	tl-tooling
+P6-OUT-004	6	OUT	an absent systemd produces one clear SKIP	L2	2s	OPS-DIAG-004	remove the systemd-absent SKIP	tl-tooling
+P6-OUT-005	6	OUT	the journal section is bounded, prefixed, and redacted	L2	2s	OPS-DIAG-005	drop the line prefix before redaction	tl-tooling
+P6-OUT-006	6	OUT	an unreadable journal is a SKIP, not a crash	L2	2s	OPS-DIAG-006	allow journal errors to abort the report	tl-tooling
+P6-OUT-007	6	OUT	an absent journalctl is a SKIP	L2	2s	OPS-DIAG-007	remove the journalctl availability check	tl-tooling
+P6-OUT-008	6	OUT	health ok reports the status and version	L2	2s	OPS-DIAG-008	print the health body without parsing it	tl-tooling
+P6-OUT-009	6	OUT	a non-ok health status is a FAIL	L2	2s	OPS-DIAG-009	accept any status value	tl-tooling
+P6-OUT-010	6	OUT	an unreachable health endpoint is a FAIL	L2	2s	OPS-DIAG-010	treat an empty body as healthy	tl-tooling
+P6-OUT-011	6	OUT	a non-JSON health body is a FAIL, not invented data	L2	2s	OPS-DIAG-011	fall back to status=ok when parsing fails	tl-tooling
+P6-OUT-012	6	OUT	UI 200 and all three security headers are OK	L2	2s	OPS-DIAG-012	stop checking X-Frame-Options	tl-tooling
+P6-OUT-013	6	OUT	a non-200 UI status is a FAIL	L2	2s	OPS-DIAG-013	treat 500 as reachable	tl-tooling
+P6-OUT-014	6	OUT	a missing security header is a FAIL	L2	2s	OPS-DIAG-014	ignore missing headers	tl-tooling
+P6-OUT-015	6	OUT	an unreachable UI is a FAIL	L2	2s	OPS-DIAG-015	treat an empty UI body as 200	tl-tooling
+P6-OUT-016	6	OUT	install perms is a SKIP for an unprivileged run	L2	2s	OPS-DIAG-016	run the checker without root	tl-tooling
+P6-OUT-017	6	OUT	root install perms OK is reported	L2	2s	OPS-DIAG-017	always report the checker as SKIP	tl-tooling
+P6-OUT-018	6	OUT	root install perms failure is a FAIL	L2	2s	OPS-DIAG-018	always report the checker as OK	tl-tooling
+P6-OUT-019	6	OUT	present inventory state is listed for modes, containers, and links	L2	2s	OPS-DIAG-019	print only the first inventory row	tl-tooling
+P6-OUT-020	6	OUT	absent trees and empty inventories are marked SKIP/OK	L2	2s	OPS-DIAG-020	invent a mode line for an absent directory	tl-tooling
+P6-RED-001	6	RED	password= value is redacted	L1	<1s	SEC-REDACT-001	remove password from the redact() alternation	tl-tooling
+P6-RED-002	6	RED	Password= is redacted case-insensitively	L1	<1s	SEC-REDACT-002	drop the /I flag	tl-tooling
+P6-RED-003	6	RED	token= value is redacted	L1	<1s	SEC-REDACT-003	remove token from the redact() alternation	tl-tooling
+P6-RED-004	6	RED	secret= value is redacted	L1	<1s	SEC-REDACT-004	remove secret from the redact() alternation	tl-tooling
+P6-RED-005	6	RED	csrf= value is redacted	L1	<1s	SEC-REDACT-005	remove csrf from the redact() alternation	tl-tooling
+P6-RED-006	6	RED	colon separator before a secret is redacted	L1	<1s	SEC-REDACT-006	restrict the separator class to =	tl-tooling
+P6-RED-007	6	RED	spaces around the assignment are redacted	L1	<1s	SEC-REDACT-007	drop the optional space class around the separator	tl-tooling
+P6-RED-008	6	RED	Authorization Bearer token is redacted	L1	<1s	SEC-REDACT-008	remove the Bearer substitution	tl-tooling
+P6-RED-009	6	RED	lowercase authorization bearer token is redacted	L1	<1s	SEC-REDACT-009	make the Bearer substitution case-sensitive	tl-tooling
+P6-RED-010	6	RED	cookie value is redacted	L1	<1s	SEC-REDACT-010	remove cookie from the redact() alternation	tl-tooling
+P6-RED-011	6	RED	every secret on a line is redacted	L1	<1s	SEC-REDACT-011	stop the sed /g substitution after the first match	tl-tooling
+P6-RED-012	6	RED	URL query token is redacted	L1	<1s	SEC-REDACT-012	drop the URL query substitution	tl-tooling
+P6-RED-013	6	RED	URL query csrf is redacted	L1	<1s	SEC-REDACT-013	drop csrf from the URL query substitution	tl-tooling
+P6-RED-014	6	RED	URL query secret is redacted	L1	<1s	SEC-REDACT-014	drop secret from the URL query substitution	tl-tooling
+P6-RED-015	6	RED	agent_secret value is redacted	L1	<1s	SEC-REDACT-015	anchor the keyword to the start of the line	tl-tooling
+P6-RED-016	6	RED	multiline output is redacted line by line	L1	<1s	SEC-REDACT-016	read only the first input line	tl-tooling
+P6-RED-017	6	RED	Unicode secret value is redacted, context kept	L1	<1s	SEC-REDACT-017	treat input as ASCII only	tl-tooling
+P6-RED-018	6	RED	binary line loses the ASCII secret value	L1	<1s	SEC-REDACT-018	abort on non-UTF-8 bytes	tl-tooling
+P6-RED-019	6	RED	PASSWORD= is redacted in upper case	L1	<1s	SEC-REDACT-019	make the keyword alternation lower-case only	tl-tooling
+P6-RED-020	6	RED	URL query password is redacted	L1	<1s	SEC-REDACT-020	drop password from the URL query substitution	tl-tooling
+P6-RED-021	6	RED	quoted JSON token value is redacted	L1	<1s	SEC-REDACT-021	drop the quote handling	tl-tooling
+P6-RED-022	6	RED	quoted assignment token value is redacted	L1	<1s	SEC-REDACT-022	drop the quote handling	tl-tooling
+P6-RED-023	6	RED	quoted JSON password value is redacted	L1	<1s	SEC-REDACT-023	drop the quote handling	tl-tooling
+P6-SEC-001	6	SEC	the agent secret file is never read	L2	2s	SEC-ACCESS-001	cat agent.secret before probing	tl-tooling
+P6-SEC-002	6	SEC	the first-run setup token is never read	L2	2s	SEC-ACCESS-002	read setup.token for the install check	tl-tooling
+P6-SEC-003	6	SEC	the database file is never read	L2	2s	SEC-ACCESS-003	open teralab.db for a size probe	tl-tooling
+P6-SEC-004	6	SEC	lab and image contents are never read	L2	2s	SEC-ACCESS-004	summarise a file from DATA/labs	tl-tooling
+P6-SEC-005	6	SEC	container environments are never inspected	L2	2s	SEC-ACCESS-005	use docker exec env for node state	tl-tooling
+P6-SEC-006	6	SEC	journal content is read only through unit-scoped journalctl	L2	2s	SEC-ACCESS-006	pass --file to journalctl	tl-tooling
+P6-SEC-007	6	SEC	stat permission denial is a FAIL and does not crash	L2	2s	SEC-ACCESS-007	abort when stat is denied	tl-tooling
+P6-SEC-008	6	SEC	find permission denial is a SKIP	L2	2s	SEC-ACCESS-008	abort when find is denied	tl-tooling
+P6-SEC-009	6	SEC	journal permission denial is a SKIP without leaking errors	L2	2s	SEC-ACCESS-009	print the raw journalctl stderr	tl-tooling
+P6-SEC-010	6	SEC	docker permission denial is a SKIP	L2	2s	SEC-ACCESS-010	abort when docker is denied	tl-tooling
+P6-SEC-011	6	SEC	ip permission denial is a SKIP	L2	2s	SEC-ACCESS-011	abort when ip is denied	tl-tooling
+P6-SEC-012	6	SEC	an unprivileged run is the normal path and skips the checker	L2	2s	SEC-ACCESS-012	run the checker whenever it is present	tl-tooling
+P6-SEC-013	6	SEC	the root checker gets only the three path options	L2	2s	SEC-ACCESS-013	pass DATA/agent.secret to the checker	tl-tooling
+P6-SEC-014	6	SEC	an absent systemd leaves a complete, useful report	L2	2s	SEC-ACCESS-014	require systemd for every section	tl-tooling
+P6-SEC-015	6	SEC	an absent Docker client is a SKIP	L2	2s	SEC-ACCESS-015	require Docker for every section	tl-tooling
+P6-SEC-016	6	SEC	secret environment variables are not printed	L2	2s	SEC-ACCESS-016	print the whole environment on failure	tl-tooling
+P6-SEC-017	6	SEC	no seeded secret value appears in stdout or stderr	L2	2s	SEC-ACCESS-017	skip redaction on the journal path	tl-tooling
+P6-SEC-018	6	SEC	checker output is redacted on the FAIL path	L2	2s	SEC-ACCESS-018	skip redaction of checker output	tl-tooling
+P6-SEC-019	6	SEC	an unreadable secret file does not change the report	L2	2s	SEC-ACCESS-019	fail when a secret file is unreadable	tl-tooling
+P6-SEC-020	6	SEC	the sandbox copy differs from the product only in the three paths	L2	2s	SEC-ACCESS-020	substitute more than the three path lines	tl-tooling
+P7-CI-001	7	CI	--list exits 0 and starts with the policy suites	L0	0.3	REL-CI-1	drop a suite from --list	harness
+P7-CI-002	7	CI	every --list entry maps to a suite section in a full run	L0	0.6	REL-CI-2	list a suite that never runs	harness
+P7-CI-003	7	CI	--list --fast documents the build and e2e skip	L0	0.3	REL-CI-3	drop the --fast note	harness
+P7-CI-004	7	CI	policy/artifact is listed and invoked with --tracked	L0	0.6	REL-CI-4	invoke the policy check without --tracked	harness
+P7-CI-005	7	CI	policy/licence and policy/secrets are listed and invoked	L0	0.6	REL-CI-5	drop the secret scan from the list	harness
+P7-CI-006	7	CI	tests/workflow-tools and tests/phase-0 are listed and invoked	L0	0.6	REL-CI-6	drop tests/phase-0 from the list	harness
+P7-CI-007	7	CI	install/perms is listed and invoked in a full run	L0	0.6	REL-CI-7	drop install/perms from the list	harness
+P7-CI-008	7	CI	every stability shell file is shellchecked by the workflow and the local gate	L0	0.3	REL-CI-8	delete the workflow shellcheck stability step or narrow its find	ci
+P7-CI-009	7	CI	the workflow runs the licence header check	L0	0.1	REL-CI-9	drop the licence job	harness
+P7-CI-010	7	CI	the workflow runs the artifact policy check	L0	0.1	REL-CI-10	drop the artifact-policy job	harness
+P7-CI-011	7	CI	the workflow runs the secret scan	L0	0.1	REL-CI-11	drop the secrets job	harness
+P7-CI-012	7	CI	the workflow-tools job runs the workflow tool tests	L0	0.1	REL-CI-12	rename the workflow-tools job	harness
+P7-CI-013	7	CI	the workflow checks ui/e2e/live.mjs syntax with node	L0	0.1	REL-CI-13	drop the node --check step	harness
+P7-CI-014	7	CI	the workflow runs the evidence module and Phase 0 harness	L0	0.1	REL-CI-14	drop the Phase 0 step	harness
+P7-CI-015	7	CI	the workflow YAML parses and declares the expected jobs	L0	0.2	REL-CI-15	break the YAML or rename a job	harness
+P7-CI-016	7	CI	every CI gate command is advertised or run by the local gate	L0	0.3	REL-CI-16	drop the stability fast or mock step from the workflow	ci
+P7-CI-017	7	CI	the phase 7 inventory has 62 rows across PRE, MODE, and CI	L0	0.2	REL-CI-17	add a case without an inventory row	ci
+P7-CI-018	7	CI	inventory rows have nine columns and unique well-formed ids	L0	0.2	REL-CI-18	duplicate a case id	harness
+P7-CI-019	7	CI	the declared minimum is 60 and does not exceed the inventory	L0	0.1	REL-CI-19	raise the minimum without adding cases	harness
+P7-CI-020	7	CI	run.sh is executable and the inventory runner reports 62 cases	L0	0.4	REL-CI-20	make run.sh non-executable	ci
+P7-CI-021	7	CI	tests/ci/inventory.tsv equals the aggregate built from the phase fragments	L0	0.5	REL-CI-21	edit a phase fragment without rebuilding the aggregate	ci
+P7-MODE-001	7	MODE	the fixture differs from test-all.sh only in the toolchain PATH line	L1	0.2	REL-MODE-1	keep the original PATH assignment in the copy	harness
+P7-MODE-002	7	MODE	--fast SKIPs ui/build with the --fast reason	L2	0.5	REL-MODE-2	run the build in --fast mode	harness
+P7-MODE-003	7	MODE	--fast SKIPs ui/e2e with the --fast reason	L2	0.5	REL-MODE-3	run the e2e in --fast mode	harness
+P7-MODE-004	7	MODE	--fast invokes neither npm build nor npm e2e	L2	0.5	REL-MODE-4	invoke npm build under --fast	harness
+P7-MODE-005	7	MODE	--fast still runs the UI unit suite	L2	0.5	REL-MODE-5	skip the UI unit suite under --fast	harness
+P7-MODE-006	7	MODE	full mode builds the UI into an outDir outside the repo	L2	0.6	REL-MODE-6	build into the checkout	harness
+P7-MODE-007	7	MODE	full mode runs the e2e with an output dir outside the repo	L2	0.6	REL-MODE-7	write e2e output into the checkout	harness
+P7-MODE-008	7	MODE	a failing e2e is attempted twice and recorded once	L2	0.6	REL-MODE-8	retry more than once or record two rows	harness
+P7-MODE-009	7	MODE	the retry failure tail is echoed and the log stays outside the checkout	L2	0.6	REL-MODE-9	log inside the checkout or drop the tail	harness
+P7-MODE-010	7	MODE	PHPStan tmpDir is written outside the repo	L2	0.5	REL-MODE-10	put the PHPStan cache inside the repo	harness
+P7-MODE-011	7	MODE	the PHPUnit cache directory is outside the repo	L2	0.5	REL-MODE-11	put the PHPUnit cache inside the repo	harness
+P7-MODE-012	7	MODE	TMPDIR and GOTMPDIR point at the work dir, not the repo	L2	0.5	REL-MODE-12	leave TMPDIR pointing at the repo	harness
+P7-MODE-013	7	MODE	suite logs are created under the work dir	L2	0.5	REL-MODE-13	log into the checkout	harness
+P7-MODE-014	7	MODE	PYTHONDONTWRITEBYTECODE is exported to every suite	L2	0.5	REL-MODE-14	stop exporting PYTHONDONTWRITEBYTECODE	harness
+P7-MODE-015	7	MODE	the gate creates no files in the checkout	L2	0.6	REL-MODE-15	write any file into the checkout	harness
+P7-MODE-016	7	MODE	the gate modifies no file and leaves no artifact in the checkout	L2	0.6	REL-MODE-16	leave a build artifact behind	harness
+P7-MODE-017	7	MODE	the work directory is removed on exit	L2	0.6	REL-MODE-17	remove the EXIT trap	harness
+P7-MODE-018	7	MODE	shellcheck present: the suite runs and passes	L2	0.5	REL-MODE-18	never run shellcheck	harness
+P7-MODE-019	7	MODE	shellcheck absent: the suite SKIPs and the run still passes	L2	0.5	REL-MODE-19	fail when shellcheck is absent	harness
+P7-MODE-020	7	MODE	install/perms SKIPs when the data dir is unreadable and runs otherwise	L2	0.6	REL-MODE-20	always SKIP or always run install/perms	harness
+P7-MODE-021	7	MODE	a suite that fails once and passes on retry is recorded PASS	L2	1.0	REL-MODE-21	do not reset the attempt exit status	harness
+P7-PRE-001	7	PRE	every prerequisite present: the gate exits 0 and reports PASS	L2	3	REL-PRE-1	drop a prerequisite check so a missing tool passes	harness
+P7-PRE-002	7	PRE	missing php is refused with an install hint	L2	0.3	REL-PRE-2	remove need_cmd php	harness
+P7-PRE-003	7	PRE	missing composer is refused with an install hint	L2	0.3	REL-PRE-3	remove need_cmd composer	harness
+P7-PRE-004	7	PRE	missing go is refused with an install hint	L2	0.3	REL-PRE-4	remove need_cmd go	harness
+P7-PRE-005	7	PRE	missing gofmt is refused with an install hint	L2	0.3	REL-PRE-5	remove need_cmd gofmt	harness
+P7-PRE-006	7	PRE	missing node is refused with an install hint	L2	0.3	REL-PRE-6	remove need_cmd node	harness
+P7-PRE-007	7	PRE	missing npm is refused with an install hint	L2	0.3	REL-PRE-7	remove need_cmd npm	harness
+P7-PRE-008	7	PRE	missing api/vendor is refused and names composer install	L2	0.3	REL-PRE-8	remove need_file api/vendor/autoload.php	harness
+P7-PRE-009	7	PRE	missing ui/node_modules is refused and names npm ci	L2	0.3	REL-PRE-9	remove need_file ui/node_modules	harness
+P7-PRE-010	7	PRE	missing git is refused with an install hint	L2	0.3	REL-PRE-10	remove need_cmd git	harness
+P7-PRE-011	7	PRE	missing python3 is refused with an install hint	L2	0.3	REL-PRE-11	remove need_cmd python3	harness
+P7-PRE-012	7	PRE	every missing prerequisite is listed, not just the first	L2	0.3	REL-PRE-12	print only the first missing item	harness
+P7-PRE-013	7	PRE	nothing is run when a prerequisite is missing	L2	0.3	REL-PRE-13	run the suites before the prerequisite check	harness
+P7-PRE-014	7	PRE	the nothing-was-run banner and the install hint are printed	L2	0.3	REL-PRE-14	drop the install hint	harness
+P7-PRE-015	7	PRE	a failing suite sets exit 1 and later suites still run	L2	0.5	REL-PRE-15	abort the run after the first failing suite	harness
+P7-PRE-016	7	PRE	the failing suite is named with its exit status and log tail	L2	0.5	REL-PRE-16	drop the failing log tail	harness
+P7-PRE-017	7	PRE	the summary counts match the recorded suites	L2	0.5	REL-PRE-17	count skipped suites as passed	harness
+P7-PRE-018	7	PRE	an all-pass run exits 0 with no FAIL rows	L2	0.3	REL-PRE-18	set FAIL without a failing suite	harness
+P7-PRE-019	7	PRE	an unknown option exits 2 and prints the usage	L2	0.1	REL-PRE-19	accept unknown options	harness
+P7-PRE-020	7	PRE	exit status contract: 0 pass, 1 suite failure, 2 refusal	L2	0.1	REL-PRE-20	return 1 for a usage error	harness
+P8-DEB-001	8	DEB	apt resolves the candidate .deb dependency set without errors	L4	<5m	P8-DEB-001	make the candidate depend on a missing package	tl-ship
+P8-DEB-002	8	DEB	fresh install from the candidate .deb succeeds	L4	<5m	P8-DEB-002	break the postinst so it exits 1	tl-ship
+P8-DEB-003	8	DEB	the installed package version matches the candidate artifact	L4	<5m	P8-DEB-003	bump control Version without rebuilding	tl-ship
+P8-DEB-004	8	DEB	the setup token is root:teralab 0640 and unreadable by www-data	L4	<5m	P8-DEB-004	chmod 0644 the setup token in apply-state.sh	tl-ship
+P8-DEB-005	8	DEB	the agent secret is root:teralab 0640 and distinct from the setup token	L4	<5m	P8-DEB-005	reuse the setup token as the agent secret	tl-ship
+P8-DEB-006	8	DEB	agent, firewall, Apache and PHP-FPM are active and enabled	L4	<5m	P8-DEB-006	stop and disable teralab-firewall.service	tl-ship
+P8-DEB-007	8	DEB	the FPM pool socket and the agent socket exist	L4	<5m	P8-DEB-007	delete the packaged PHP-FPM pool conffile	tl-ship
+P8-DEB-008	8	DEB	/api/v2/health returns the documented contract	L4	<5m	P8-DEB-008	hardcode the health version	tl-ship
+P8-DEB-009	8	DEB	/ui/ serves the SPA shell	L4	<5m	P8-DEB-009	drop html/ui from the package payload	tl-ship
+P8-DEB-010	8	DEB	browser security headers are set on /ui/ and the API	L4	<5m	P8-DEB-010	drop mod_headers from the a2enmod list	tl-ship
+P8-DEB-011	8	DEB	check-install-perms.sh passes on the fresh install	L4	<5m	P8-DEB-011	make /var/lib/teralab/state group writable	tl-ship
+P8-DEB-012	8	DEB	setup without a token is refused with 401	L4	<5m	P8-DEB-012	drop the missing-token 401 branch	tl-ship
+P8-DEB-013	8	DEB	setup with a wrong token is refused with 403	L4	<5m	P8-DEB-013	read the token file without comparing it	tl-ship
+P8-DEB-014	8	DEB	first-run setup creates the administrator and a session	L4	<5m	P8-DEB-014	skip the administrator insert in setup	tl-ship
+P8-DEB-015	8	DEB	a second setup attempt is refused with 409	L4	<5m	P8-DEB-015	clear setup_complete after a successful setup	tl-ship
+P8-DEB-016	8	DEB	login returns a session, CSRF token and the admin role	L4	<5m	P8-DEB-016	stop returning csrf_token from login	tl-ship
+P8-DEB-017	8	DEB	creating a VPCS lab returns 201 with a lab id	L4	<5m	P8-DEB-017	reject vpcs in the lab create guard	tl-ship
+P8-DEB-018	8	DEB	lab start reports the node running and ready	L4	<5m	P8-DEB-018	report a started node as stopped	tl-ship
+P8-DEB-019	8	DEB	the console endpoint issues a capability outside the URL	L4	<5m	P8-DEB-019	append the console token to ws_path	tl-ship
+P8-DEB-020	8	DEB	the VPCS process runs as the lab identity, not root	L4	<5m	P8-DEB-020	run engines as root in the agent	tl-ship
+P8-DEB-021	8	DEB	lab stop stops the node and removes the VPCS process	L4	<5m	P8-DEB-021	leave the VPCS process running after stop	tl-ship
+P8-DEB-022	8	DEB	a stopped lab can be deleted and its file removed	L4	<5m	P8-DEB-022	leave the .unl file behind on delete	tl-ship
+P8-DEB-023	8	DEB	logrotate dry-run parses the TeraLab configuration	L4	<5m	P8-DEB-023	break the log path glob in logrotate	tl-ship
+P8-DEB-024	8	DEB	reboot restores services, health and the administrator	L4	<5m	P8-DEB-024	mask teralab-agent.service	tl-ship
+P8-DEB-025	8	DEB	check-install-perms.sh passes after setup and a lab	L4	<5m	P8-DEB-025	make /etc/teralab unreadable by the FPM user	tl-ship
+P8-DEB-026	8	DEB	a same-version reinstall keeps the service healthy	L4	<5m	P8-DEB-026	skip the agent restart in the postinst upgrade branch	tl-ship
+P8-DEB-027	8	DEB	an upgrade to a higher package version installs cleanly	L4	<5m	P8-DEB-027	make nfpm emit the old version in control	tl-ship
+P8-DEB-028	8	DEB	the upgrade preserves the secret, data and lab files	L4	<5m	P8-DEB-028	overwrite agent.secret on every postinst	tl-ship
+P8-DEB-029	8	DEB	rollback to the previous version serves health and data	L4	<5m	P8-DEB-029	refuse a downgrade install	tl-ship
+P8-DEB-030	8	DEB	purge removes code and units but keeps operator data	L4	<5m	P8-DEB-030	delete /var/lib/teralab in the postrm purge	tl-ship

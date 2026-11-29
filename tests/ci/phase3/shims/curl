@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Fake curl for the Phase 3 post-install checks.
+#
+# The deploy helper calls four distinct endpoints; each has its own failure
+# knob so one scenario can fail exactly one check:
+#   /api/v2/health   TERALAB_TEST_HEALTH_JSON, TERALAB_TEST_HEALTH_EXIT
+#   /api/v2/setup    TERALAB_TEST_SETUP_CODE,  TERALAB_TEST_SETUP_EXIT
+#   /ui/ (headers)   TERALAB_TEST_UI_HEADERS,  TERALAB_TEST_HEADERS_EXIT
+#   /ui/ (status)    TERALAB_TEST_UI_CODE,     TERALAB_TEST_UI_EXIT
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+url=""
+dump_headers=0
+for arg in "$@"; do
+	case "$arg" in
+		http://*|https://*) url="$arg" ;;
+		-D) dump_headers=1 ;;
+	esac
+done
+p3_call curl "$*"
+p3_order curl "$url"
+
+default_headers='HTTP/1.1 200 OK
+Content-Security-Policy: default-src '"'"'self'"'"'
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY'
+
+case "$url" in
+	*api/v2/health)
+		p3_stamp_sentinel health
+		p3_pause health
+		if [ -n "${TERALAB_TEST_HEALTH_JSON+x}" ]; then
+			p3_emit "$TERALAB_TEST_HEALTH_JSON"
+		else
+			p3_emit '{"status":"ok","version":"1.6.0"}'
+		fi
+		exit "${TERALAB_TEST_HEALTH_EXIT:-0}"
+		;;
+	*api/v2/setup)
+		p3_stamp_sentinel setup
+		if [ -n "${TERALAB_TEST_SETUP_CODE+x}" ]; then
+			printf '%s' "$TERALAB_TEST_SETUP_CODE"
+		else
+			printf '%s' 403
+		fi
+		exit "${TERALAB_TEST_SETUP_EXIT:-0}"
+		;;
+	*ui/*)
+		if [ "$dump_headers" -eq 1 ]; then
+			p3_stamp_sentinel headers
+			printf '%s\n' "${TERALAB_TEST_UI_HEADERS:-$default_headers}"
+			exit "${TERALAB_TEST_HEADERS_EXIT:-0}"
+		fi
+		p3_stamp_sentinel ui
+		p3_pause ui
+		if [ -n "${TERALAB_TEST_UI_CODE+x}" ]; then
+			printf '%s' "$TERALAB_TEST_UI_CODE"
+		else
+			printf '%s' 200
+		fi
+		exit "${TERALAB_TEST_UI_EXIT:-0}"
+		;;
+	*)
+		exit 1
+		;;
+esac

@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# TeraLab stability test inventory, phase 3 (deploy-local lifecycle).
+#
+# Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
+# risk, mutation note (the local change that must make the case fail), owner.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P3-SUC-001	3	SUC	the test gate runs before the build	L2	0.1	REL-DEPLOY-1	run the build first	tl-deploy
+P3-SUC-002	3	SUC	the build completes before any service is stopped	L2	0.1	REL-DEPLOY-2	stop before the build	tl-deploy
+P3-SUC-003	3	SUC	the services stop before the data backup	L2	0.1	REL-DEPLOY-3	back up before the stop	tl-deploy
+P3-SUC-004	3	SUC	the data backup precedes the code backup	L2	0.1	REL-DEPLOY-4	swap the backup order	tl-deploy
+P3-SUC-005	3	SUC	both backups follow the documented naming scheme	L2	0.1	REL-DEPLOY-5	use one archive name for both	tl-deploy
+P3-SUC-006	3	SUC	the backups are private and root-owned	L2	0.2	REL-DEPLOY-6	chmod 0644 the archives	tl-deploy
+P3-SUC-007	3	SUC	the code backup contains the installed tree	L2	0.2	REL-DEPLOY-7	archive the data dir instead	tl-deploy
+P3-SUC-008	3	SUC	the data backup contains configuration and database state	L2	0.2	REL-DEPLOY-8	skip the config path in the backup list	tl-deploy
+P3-SUC-009	3	SUC	the stop order is agent, Apache, PHP-FPM in one call	L2	0.1	REL-DEPLOY-9	stop in reverse order or one call per unit	tl-deploy
+P3-SUC-010	3	SUC	apt-get reinstalls the artifact with --force-confold	L2	0.1	REL-DEPLOY-10	drop --reinstall	tl-deploy
+P3-SUC-011	3	SUC	the install runs with DEBIAN_FRONTEND=noninteractive	L2	0.1	REL-DEPLOY-11	unset the frontend	tl-deploy
+P3-SUC-012	3	SUC	the start order is enable, FPM, Apache, agent restart	L2	0.1	REL-DEPLOY-12	start Apache before FPM	tl-deploy
+P3-SUC-013	3	SUC	the pass stamp is written last, after every check	L2	0.1	REL-DEPLOY-13	write the stamp before the checks	tl-deploy
+P3-SUC-014	3	SUC	the canonical stamp and the per-commit mirror agree	L2	0.1	REL-DEPLOY-14	write the mirror with other content	tl-deploy
+P3-SUC-015	3	SUC	the mirror is deploy-<commit>.json	L2	0.1	REL-DEPLOY-15	name the mirror after the branch	tl-deploy
+P3-SUC-016	3	SUC	the stamp records pass with all six checks and the test gate	L2	0.1	REL-DEPLOY-16	write checks.services false	tl-deploy
+P3-SUC-017	3	SUC	the stamp identity matches the deployed commit	L2	0.1	REL-DEPLOY-17	stamp the previous commit	tl-deploy
+P3-SUC-018	3	SUC	the stamp digests the artifact it installed	L2	0.2	REL-DEPLOY-18	reuse a stale digest	tl-deploy
+P3-SUC-019	3	SUC	the stamp names the two backups that were created	L2	0.1	REL-DEPLOY-19	stamp a path that does not exist	tl-deploy
+P3-SUC-020	3	SUC	the summary, evidence modes and host sentinels are correct	L2	0.2	REL-DEPLOY-20	make the evidence dir world-readable	tl-deploy
+P3-POST-001	3	POST	inactive teralab-agent fails the post-install service check	L2	1.8	REL-POST-1	ignore is-active for the agent (teralab-agent is not active)	tl-deploy
+P3-POST-002	3	POST	inactive apache2 fails the post-install service check	L2	1.8	REL-POST-2	skip the Apache unit (apache2 is not active)	tl-deploy
+P3-POST-003	3	POST	inactive php8.4-fpm fails the post-install service check	L2	1.8	REL-POST-3	skip the PHP-FPM unit (php8.4-fpm is not active)	tl-deploy
+P3-POST-004	3	POST	all services inactive names the first failing unit	L2	1.8	REL-POST-4	report the last unit instead of the first (agent first)	tl-deploy
+P3-POST-005	3	POST	unreachable health endpoint fails the deploy	L2	1.8	REL-POST-5	treat a curl error as ok (health unreachable)	tl-deploy
+P3-POST-006	3	POST	non-JSON health body fails the deploy	L2	1.8	REL-POST-6	default the parse failure to ok (non-JSON)	tl-deploy
+P3-POST-007	3	POST	health status other than ok fails the deploy	L2	1.8	REL-POST-7	accept any status (status degraded)	tl-deploy
+P3-POST-008	3	POST	health version mismatch fails the deploy	L2	1.8	REL-POST-8	drop the version comparison (version 1.5.7)	tl-deploy
+P3-POST-009	3	POST	health without a version fails the deploy	L2	1.8	REL-POST-9	default the missing version (no version)	tl-deploy
+P3-POST-010	3	POST	health without a status fails the deploy	L2	1.8	REL-POST-10	default the missing status (no status)	tl-deploy
+P3-POST-011	3	POST	empty health body fails the deploy	L2	1.8	REL-POST-11	accept an empty body (empty body)	tl-deploy
+P3-POST-012	3	POST	UI 401 fails the deploy	L2	1.8	REL-POST-12	accept 401 as up (UI 401)	tl-deploy
+P3-POST-013	3	POST	UI 500 fails the deploy	L2	1.8	REL-POST-13	accept 5xx as up (UI 500)	tl-deploy
+P3-POST-014	3	POST	UI timeout fails the deploy	L2	1.8	REL-POST-14	ignore the curl exit status (UI timeout)	tl-deploy
+P3-POST-015	3	POST	UI redirect is not accepted as a pass	L2	1.8	REL-POST-15	accept 3xx as up (UI 302)	tl-deploy
+P3-POST-016	3	POST	empty UI status fails the deploy	L2	1.8	REL-POST-16	default an empty code (empty status)	tl-deploy
+P3-POST-017	3	POST	open first-run setup fails the deploy	L2	1.8	REL-POST-17	accept 200 from setup (setup 200)	tl-deploy
+P3-POST-018	3	POST	setup 401 is not an accepted closed status	L2	1.8	REL-POST-18	add 401 to the closed set (setup 401)	tl-deploy
+P3-POST-019	3	POST	setup 500 fails the deploy	L2	1.8	REL-POST-19	accept any 4xx/5xx (setup 500)	tl-deploy
+P3-POST-020	3	POST	setup without a status fails the deploy	L2	1.8	REL-POST-20	accept an empty code (empty setup status)	tl-deploy
+P3-POST-021	3	POST	a missing Content-Security-Policy fails the deploy	L2	1.8	REL-POST-21	drop the CSP grep (no CSP header)	tl-deploy
+P3-POST-022	3	POST	a missing X-Content-Type-Options fails the deploy	L2	1.8	REL-POST-22	drop the XCTO grep (no XCTO header)	tl-deploy
+P3-POST-023	3	POST	X-Content-Type-Options must be nosniff	L2	1.8	REL-POST-23	match any XCTO value (XCTO sniff)	tl-deploy
+P3-POST-024	3	POST	a missing X-Frame-Options fails the deploy	L2	1.8	REL-POST-24	drop the XFO grep (no XFO header)	tl-deploy
+P3-POST-025	3	POST	a failing install-permission check fails the deploy	L2	1.8	REL-POST-25	ignore the helper exit status (perms helper exits 1)	tl-deploy
+P3-POST-026	3	POST	a symlinked source helper is refused at preflight	L2	1.8	REL-POST-26	follow the symlink (helper is a symlink)	tl-deploy
+P3-POST-027	3	POST	a writable installed path fails the ownership check	L2	1.8	REL-POST-27	drop -perm /022 (chmod 0777 installed file)	tl-deploy
+P3-POST-028	3	POST	an apt failure is stage install and restarts the services	L2	1.8	REL-POST-28	do not restart after the install failure (apt exits 1)	tl-deploy
+P3-POST-029	3	POST	the failure record names the failed check, error and rollback archive	L2	1.8	REL-POST-29	omit the rollback field (health version 9.9.9)	tl-deploy
+P3-POST-030	3	POST	a post-check failure preserves both backups and the data	L2	1.8	REL-POST-30	remove the backups on failure (UI 503)	tl-deploy
+P3-RB-001	3	RB	a non-root rollback is refused	L2	0.3	REL-RB-1	drop the euid check	tl-deploy
+P3-RB-002	3	RB	test mode refuses a real rollback on production paths	L2	0.4	REL-RB-2	allow test mode on the default paths	tl-deploy
+P3-RB-003	3	RB	rollback refuses --root	L2	0.4	REL-RB-3	accept path overrides for rollback	tl-deploy
+P3-RB-004	3	RB	a missing archive is refused	L2	0.5	REL-RB-4	skip the readable-file check	tl-deploy
+P3-RB-005	3	RB	a symlinked archive is refused	L2	0.6	REL-RB-5	follow symlinks	tl-deploy
+P3-RB-006	3	RB	a directory is not an archive	L2	0.5	REL-RB-6	accept a directory as a file	tl-deploy
+P3-RB-007	3	RB	an archive outside the backup directory is refused	L2	0.6	REL-RB-7	drop the /var/backups prefix	tl-deploy
+P3-RB-008	3	RB	a corrupt archive is refused	L2	0.7	REL-RB-8	ignore the tar listing failure	tl-deploy
+P3-RB-009	3	RB	an empty archive is refused	L2	0.7	REL-RB-9	accept an empty listing	tl-deploy
+P3-RB-010	3	RB	an archive entry with .. is refused	L2	0.6	REL-RB-10	drop the .. check	tl-deploy
+P3-RB-011	3	RB	an archive entry outside the root is refused	L2	0.6	REL-RB-11	drop the entry prefix check	tl-deploy
+P3-RB-012	3	RB	a world-writable archive is refused	L2	0.6	REL-RB-12	drop the mode check	tl-deploy
+P3-RB-013	3	RB	a group-writable archive is refused	L2	0.6	REL-RB-13	mask only 0002	tl-deploy
+P3-RB-014	3	RB	an archive not owned by root is refused	L2	0.6	REL-RB-14	drop the owner check	tl-deploy
+P3-RB-015	3	RB	a valid code archive restores the installed tree	L2	0.8	REL-RB-15	skip the tar extraction of a member	tl-deploy
+P3-RB-016	3	RB	a code rollback leaves the database and labs untouched	L2	0.8	REL-RB-16	extract a data archive too	tl-deploy
+P3-RB-017	3	RB	the services restart in order after the restore	L2	0.8	REL-RB-17	restart the agent first	tl-deploy
+P3-RB-018	3	RB	a database backup cannot be used as a code rollback	L2	0.7	REL-RB-18	accept var/lib entries	tl-deploy
+P3-RB-019	3	RB	a rollback writes no stamp and no failure record	L2	0.8	REL-RB-19	call write_stamp after a rollback	tl-deploy
+P3-RB-020	3	RB	a failed deploy leaves the code installed until the printed rollback runs	L2	2.5	REL-RB-20	auto-restore on failure or print the wrong path	tl-deploy
+P3-IDEM-001	3	IDEM	two dry runs print the same plan and write nothing	L2	1.0	REL-IDEM-1	make the second dry run append state	tl-deploy
+P3-IDEM-002	3	IDEM	a dry run leaves the evidence directory empty	L2	1.0	REL-IDEM-2	write a placeholder stamp	tl-deploy
+P3-IDEM-003	3	IDEM	a second deploy of the same commit succeeds	L2	3.6	REL-IDEM-3	refuse a redeploy	tl-deploy
+P3-IDEM-004	3	IDEM	the second deploy overwrites the canonical stamp	L2	0.1	REL-IDEM-4	keep the first stamp	tl-deploy
+P3-IDEM-005	3	IDEM	the commit keeps exactly one evidence mirror	L2	0.1	REL-IDEM-5	write a second timestamped mirror	tl-deploy
+P3-IDEM-006	3	IDEM	a new commit gets its own mirror and canonical stamp	L2	3.6	REL-IDEM-6	reuse the old mirror name	tl-deploy
+P3-IDEM-007	3	IDEM	the previous commit's mirror is preserved	L2	0.1	REL-IDEM-7	delete the old mirror	tl-deploy
+P3-IDEM-008	3	IDEM	a corrupt mirror is overwritten with a valid document	L2	1.8	REL-IDEM-8	append to the mirror	tl-deploy
+P3-IDEM-009	3	IDEM	a stale canonical stamp is replaced atomically	L2	1.8	REL-IDEM-9	merge the old stamp	tl-deploy
+P3-IDEM-010	3	IDEM	a success leaves only the stamp and one mirror	L2	1.8	REL-IDEM-10	leave the temp file behind	tl-deploy
+P3-IDEM-011	3	IDEM	no concurrency lock is claimed or left behind	L2	0.1	REL-IDEM-11	add a lock without updating the test	tl-deploy
+P3-IDEM-012	3	IDEM	every deploy writes a fresh pair of backups	L2	3.6	REL-IDEM-12	reuse the backup name	tl-deploy
+P3-IDEM-013	3	IDEM	the artifact is rebuilt on the second deploy	L2	0.1	REL-IDEM-13	reuse the first artifact	tl-deploy
+P3-IDEM-014	3	IDEM	a failed redeploy removes the pass stamp and verify refuses	L2	1.8	REL-IDEM-14	keep the stale stamp on failure	tl-deploy
+P3-IDEM-015	3	IDEM	a later success replaces the stamp and keeps the failure record	L2	1.8	REL-IDEM-15	delete the failure record on success	tl-deploy
+P3-SIG-001	3	SIG	SIGINT during the test gate exits 130 before the build	L2	1.0	REL-SIG-1	trap and ignore SIGINT	tl-deploy
+P3-SIG-002	3	SIG	SIGTERM during the test gate exits 143 without a stamp	L2	1.0	REL-SIG-2	continue after SIGTERM	tl-deploy
+P3-SIG-003	3	SIG	SIGINT during the build exits 130 before any host change	L2	1.2	REL-SIG-3	ignore SIGINT during the build	tl-deploy
+P3-SIG-004	3	SIG	SIGTERM during the build exits 143 without a stamp	L2	1.2	REL-SIG-4	write a stamp in the signal path	tl-deploy
+P3-SIG-005	3	SIG	SIGTERM during the data backup exits 143 with no partial archive	L2	1.2	REL-SIG-5	ignore SIGTERM while tar runs	tl-deploy
+P3-SIG-006	3	SIG	SIGINT during the code backup exits 130 keeping the data archive	L2	1.2	REL-SIG-6	remove the data archive on signal	tl-deploy
+P3-SIG-007	3	SIG	SIGTERM during the install exits 143 keeping both backups	L2	1.4	REL-SIG-7	delete the backups on signal	tl-deploy
+P3-SIG-008	3	SIG	SIGINT during the install exits 130 without a stamp	L2	1.4	REL-SIG-8	finish the deploy after a signal	tl-deploy
+P3-SIG-009	3	SIG	SIGTERM during a post-install check exits 143 without a stamp	L2	1.4	REL-SIG-9	write the stamp before the checks finish	tl-deploy
+P3-SIG-010	3	SIG	SIGINT during a post-install check exits 130 without a stamp	L2	1.4	REL-SIG-10	ignore SIGINT during the checks	tl-deploy
+P3-SIG-011	3	SIG	a timeout during the build exits 124 without a stamp	L2	3.0	REL-SIG-11	catch the timeout and continue	tl-deploy
+P3-SIG-012	3	SIG	a timeout during the install exits 124 without a stamp	L2	3.0	REL-SIG-12	leave a green stamp after a timeout	tl-deploy
+P3-SIG-013	3	SIG	a signal leaves no temporary deploy directory or document	L2	1.4	REL-SIG-13	remove the EXIT trap	tl-deploy
+P3-SIG-014	3	SIG	the signal restores the services it found stopped	L2	0.1	REL-SIG-14	leave the stopped services stopped	tl-deploy
+P3-SIG-015	3	SIG	no signal or timeout run writes a green stamp	L2	0.1	REL-SIG-15	write a stamp when interrupted	tl-deploy

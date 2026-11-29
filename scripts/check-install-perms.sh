@@ -189,15 +189,22 @@ done
 if [ -d "$DATA" ]; then
 	for db_file in "$DATA/database.sdb" "$DATA/database.sdb-wal" "$DATA/database.sdb-shm"; do
 		[ -e "$db_file" ] || continue
-		checked=$((checked + 1))
 		if ! mode="$(stat_mode "$db_file")"; then
+			# SQLite removes -wal/-shm files when the last connection
+			# closes; a file that vanished between the existence test
+			# and stat() is transient, not a permission failure and not
+			# a checked path.
+			[ -e "$db_file" ] || continue
+			checked=$((checked + 1))
 			fail "cannot stat $db_file"
 			continue
 		fi
+		checked=$((checked + 1))
 		if (( mode & 0044 )); then
 			fail "$db_file is group/world readable ($(describe "$db_file"))"
 		fi
 		if ! owner="$(stat_owner "$db_file")"; then
+			[ -e "$db_file" ] || continue
 			fail "cannot stat the owner of $db_file"
 			continue
 		fi

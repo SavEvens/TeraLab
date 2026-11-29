@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+# Fake getent: records the call; never touches the host.
+set -u
+exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_dispatch.sh" getent "$@"

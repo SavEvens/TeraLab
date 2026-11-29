@@ -32,11 +32,11 @@
 # It never restores a database automatically and never writes history. A failed
 # deploy prints the exact code-rollback command; `--rollback <code-backup>`
 # restores only /opt/teralab.
-set -Eeuo pipefail
-umask 077
-
-PATH="$HOME/.local/go/bin:$HOME/.local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
-export PATH
+# This file is sourceable: strict mode, the umask, and the toolchain PATH
+# are enabled by main() below so the test suite can source the pure
+# functions without changing the caller's shell options.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+EVIDENCE_PY="$SCRIPT_DIR/lib/live_evidence.py"
 
 DEFAULT_SOURCE="/home/savanna/teralab"
 DEFAULT_ROOT="/opt/teralab"
@@ -58,6 +58,38 @@ OVERRIDES=()
 LIVE_URL="${TERALAB_LIVE_URL:-http://127.0.0.1}"
 SERVICES=(teralab-agent apache2 php8.4-fpm)
 
+# Test-only command overrides, honoured only when TERALAB_TEST_MODE=1.
+# Production defaults are the unchanged real commands. The host-touching
+# guards still run in test mode; only the executable, the fake /proc root,
+# and (in the Python module) the clock change.
+if [ "${TERALAB_TEST_MODE:-0}" = "1" ]; then
+	PROC_ROOT="${TERALAB_PROC_ROOT:-/proc}"
+	SYSTEMCTL="${TERALAB_SYSTEMCTL:-systemctl}"
+	DOCKER="${TERALAB_DOCKER:-docker}"
+	CURL="${TERALAB_CURL:-curl}"
+	DF="${TERALAB_DF:-df}"
+	DU="${TERALAB_DU:-du}"
+	RUNUSER="${TERALAB_RUNUSER:-runuser}"
+	APT_GET="${TERALAB_APT_GET:-apt-get}"
+	DPKG_QUERY="${TERALAB_DPKG:-dpkg-query}"
+	DPKG_DEB="${TERALAB_DPKG_DEB:-dpkg-deb}"
+	TAR="${TERALAB_TAR:-tar}"
+	GETENT="${TERALAB_GETENT:-getent}"
+else
+	PROC_ROOT="/proc"
+	SYSTEMCTL="systemctl"
+	DOCKER="docker"
+	CURL="curl"
+	DF="df"
+	DU="du"
+	RUNUSER="runuser"
+	APT_GET=apt-get
+	DPKG_QUERY=dpkg-query
+	DPKG_DEB=dpkg-deb
+	TAR="tar"
+	GETENT="getent"
+fi
+
 FAIL_STAGE="startup"
 SERVICES_STOPPED=0
 DEPLOY_TMP=""
@@ -66,7 +98,6 @@ cleanup() {
 		rm -rf -- "$DEPLOY_TMP"
 	fi
 }
-trap cleanup EXIT
 CODE_TAR=""
 DATA_TAR=""
 ARTIFACT=""
@@ -120,6 +151,27 @@ need_value() {
 	fi
 }
 
+# A test-mode real run may relocate every host-mutating path so the deploy
+# lifecycle can be exercised with shims. It may never target the production
+# tree. A production run (TERALAB_TEST_MODE unset) keeps the original,
+# stricter refusal.
+test_mode_relocated() {
+	[ "${TERALAB_TEST_MODE:-0}" = "1" ] || return 1
+	[ "$(realpath -m -- "$ROOT")" != "$DEFAULT_ROOT" ] || return 1
+	[ "$(realpath -m -- "$DATA")" != "$DEFAULT_DATA" ] || return 1
+	[ "$(realpath -m -- "$BACKUP_DIR")" != "$DEFAULT_BACKUP_DIR" ] || return 1
+	[ "$(realpath -m -- "$EVIDENCE_DIR")" != "$DEFAULT_EVIDENCE_DIR" ] || return 1
+	return 0
+}
+
+absolute_path() {
+	case "$1" in
+		/*) ;;
+		*) printf 'deploy-local: %s must be an absolute path: %s\n' "$2" "$1" >&2; exit 2 ;;
+	esac
+}
+
+parse_args() {
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--dry-run)
@@ -188,31 +240,40 @@ while [ "$#" -gt 0 ]; do
 			;;
 	esac
 done
+}
 
+# ---------------------------------------------------------------------------
+# Option validation
+# ---------------------------------------------------------------------------
+validate_options() {
 if [ -n "$ROLLBACK" ] && [ "$DRY_RUN" -eq 1 ]; then
 	printf 'deploy-local: --rollback cannot be combined with --dry-run\n' >&2
 	exit 2
 fi
 
 EUID_NOW="$(id -u)"
+
 if [ "$EUID_NOW" -eq 0 ] && [ "$DRY_RUN" -ne 1 ] && [ "${#OVERRIDES[@]}" -gt 0 ]; then
-	if [ -n "$ROLLBACK" ]; then
-		printf 'deploy-local: rollback accepts only the default paths and no overrides; refused: %s\n' "${OVERRIDES[*]}" >&2
-	else
-		printf 'deploy-local: a real run uses fixed paths only; refused override(s): %s\n' "${OVERRIDES[*]}" >&2
-		printf 'deploy-local: path and commit overrides are for --dry-run tests only\n' >&2
+	if ! test_mode_relocated; then
+		if [ -n "$ROLLBACK" ]; then
+			printf 'deploy-local: rollback accepts only the default paths and no overrides; refused: %s\n' "${OVERRIDES[*]}" >&2
+		else
+			printf 'deploy-local: a real run uses fixed paths only; refused override(s): %s\n' "${OVERRIDES[*]}" >&2
+			printf 'deploy-local: path and commit overrides are for --dry-run tests only\n' >&2
+		fi
+		exit 2
 	fi
-	exit 2
+fi
+
+# Test mode must also refuse a real run that keeps a production path.
+if [ "$EUID_NOW" -eq 0 ] && [ "$DRY_RUN" -ne 1 ] && [ "${TERALAB_TEST_MODE:-0}" = "1" ]; then
+	if ! test_mode_relocated; then
+		printf 'deploy-local: TERALAB_TEST_MODE never deploys to the production paths; use --dry-run or relocate --root/--data/--backup-dir/--evidence-dir\n' >&2
+		exit 2
+	fi
 fi
 
 LIVE_URL="${LIVE_URL%/}"
-
-absolute_path() {
-	case "$1" in
-		/*) ;;
-		*) printf 'deploy-local: %s must be an absolute path: %s\n' "$2" "$1" >&2; exit 2 ;;
-	esac
-}
 
 absolute_path "$SOURCE" "--source"
 absolute_path "$ROOT" "--root"
@@ -291,6 +352,12 @@ if [ -n "$EXPECTED_COMMIT" ]; then
 		|| { printf 'deploy-local: --expected-commit must be 40 hex characters\n' >&2; exit 2; }
 fi
 
+}
+
+# ---------------------------------------------------------------------------
+# Rollback
+# ---------------------------------------------------------------------------
+do_rollback() {
 if [ -n "$ROLLBACK" ]; then
 	if [ "$(id -u)" -ne 0 ]; then
 		printf 'deploy-local: rollback requires root\n' >&2
@@ -320,7 +387,7 @@ if [ -n "$ROLLBACK" ]; then
 	fi
 	ROLLBACK="$rollback_real"
 	root_rel="${ROOT#/}"
-	entries="$(tar -tzf "$ROLLBACK")" \
+	entries="$("$TAR" -tzf "$ROLLBACK")" \
 		|| { printf 'deploy-local: rollback archive is not a valid tarball: %s\n' "$ROLLBACK" >&2; exit 1; }
 	[ -n "$entries" ] || { printf 'deploy-local: rollback archive is empty\n' >&2; exit 1; }
 	while IFS= read -r entry; do
@@ -334,31 +401,53 @@ if [ -n "$ROLLBACK" ]; then
 		esac
 	done <<<"$entries"
 	printf 'deploy-local: restoring %s from %s\n' "$ROOT" "$ROLLBACK"
-	tar -xzf "$ROLLBACK" -C /
-	systemctl start php8.4-fpm
-	systemctl start apache2
-	systemctl restart teralab-agent
+	"$TAR" -xzf "$ROLLBACK" -C /
+	"$SYSTEMCTL" start php8.4-fpm
+	"$SYSTEMCTL" start apache2
+	"$SYSTEMCTL" restart teralab-agent
 	printf 'deploy-local: rollback complete; the database and labs were not touched\n'
 	exit 0
 fi
+}
 
-if [ "$DRY_RUN" -ne 1 ] && [ "$(id -u)" -ne 0 ]; then
-	printf 'deploy-local: a real deploy requires root; use --dry-run for preflight\n' >&2
-	exit 1
-fi
+# A failed real deploy must never leave an earlier pass stamp behind: the
+# stamp is what `live-check --verify` trusts, so remove it and this commit's
+# mirror before recording the failure.
+remove_pass_stamp() {
+	local mirror
+	if [ -n "$STAMP" ] && { [ -e "$STAMP" ] || [ -L "$STAMP" ]; }; then
+		rm -f -- "$STAMP" \
+			|| printf 'deploy-local: could not remove the pass stamp: %s\n' "$STAMP" >&2
+	fi
+	if [ -n "$COMMIT" ] && [ "$COMMIT" != "unknown" ]; then
+		case "$COMMIT" in
+			*[!0-9a-f]*) ;;
+			*)
+				mirror="$EVIDENCE_DIR/deploy-$COMMIT.json"
+				if [ -e "$mirror" ] || [ -L "$mirror" ]; then
+					rm -f -- "$mirror" \
+						|| printf 'deploy-local: could not remove the evidence mirror: %s\n' "$mirror" >&2
+				fi
+				;;
+		esac
+	fi
+}
 
 record_failure() {
 	local message="$1"
 	set +e
-	trap - ERR
+	trap - ERR INT TERM
 	printf 'deploy-local: FAILED during %s: %s\n' "$FAIL_STAGE" "$message" >&2
 	if [ "$SERVICES_STOPPED" -eq 1 ]; then
 		printf 'deploy-local: restarting services after the failed install\n' >&2
-		systemctl start php8.4-fpm 2>/dev/null
-		systemctl start apache2 2>/dev/null
-		systemctl restart teralab-agent 2>/dev/null
+		"$SYSTEMCTL" start php8.4-fpm 2>/dev/null
+		"$SYSTEMCTL" start apache2 2>/dev/null
+		"$SYSTEMCTL" restart teralab-agent 2>/dev/null
 	fi
-	if [ "$DRY_RUN" -ne 1 ] && command -v python3 >/dev/null 2>&1 && [ "$EVIDENCE_DIR" != "/" ]; then
+	if [ "$DRY_RUN" -ne 1 ]; then
+		remove_pass_stamp
+	fi
+	if [ "$DRY_RUN" -ne 1 ] && command -v python3 >/dev/null 2>&1 && [ "$EVIDENCE_DIR" != "/" ] && [ -f "$EVIDENCE_PY" ]; then
 		FAILED_JSON="$EVIDENCE_DIR/deploy-$COMMIT-failed.json"
 		FAILED_ROLLBACK=""
 		if [ -n "$CODE_TAR" ]; then
@@ -370,79 +459,18 @@ record_failure() {
 			FAILURE_UID="$(id -u "$SOURCE_OWNER" 2>/dev/null || printf '%s' "$FAILURE_UID")"
 			FAILURE_GID="$(id -g "$SOURCE_OWNER" 2>/dev/null || printf '%s' "$FAILURE_GID")"
 		fi
-		DEPLOY_FAILURE_STAGE="$FAIL_STAGE" \
-		DEPLOY_FAILURE_MESSAGE="$message" \
-		DEPLOY_FAILURE_COMMIT="$COMMIT" \
-		DEPLOY_FAILURE_ROLLBACK="$FAILED_ROLLBACK" \
-		DEPLOY_FAILURE_BACKUP="$DATA_TAR" \
-		DEPLOY_FAILURE_CODE="$CODE_TAR" \
-		DEPLOY_FAILURE_PATH="$FAILED_JSON" \
-		DEPLOY_FAILURE_UID="$FAILURE_UID" \
-		DEPLOY_FAILURE_GID="$FAILURE_GID" \
-		python3 <<'PY' 2>/dev/null
-import datetime
-import json
-import os
-import stat
-import sys
-import tempfile
-
-
-def secure_write(path, document, uid, gid, mode):
-    directory = os.path.dirname(path) or "."
-    if os.path.realpath(directory) != os.path.abspath(directory):
-        raise RuntimeError("refusing a symlinked failure-record directory")
-    os.makedirs(directory, exist_ok=True)
-    if os.path.lexists(path):
-        current = os.lstat(path)
-        if stat.S_ISLNK(current.st_mode):
-            raise RuntimeError("refusing a symlinked failure-record path")
-        if not stat.S_ISREG(current.st_mode):
-            raise RuntimeError("failure-record path is not a regular file")
-    handle, temporary = tempfile.mkstemp(prefix=".deploy-failure-", dir=directory)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(document, stream, indent=2, sort_keys=True)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, mode)
-        if os.geteuid() == 0:
-            os.chown(temporary, uid, gid)
-        os.replace(temporary, path)
-        control = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(control)
-        finally:
-            os.close(control)
-    finally:
-        if os.path.lexists(temporary):
-            os.unlink(temporary)
-
-
-document = {
-    "tool": "teralab-deploy-local",
-    "pass": False,
-    "stage": os.environ["DEPLOY_FAILURE_STAGE"],
-    "error": os.environ["DEPLOY_FAILURE_MESSAGE"],
-    "commit": os.environ["DEPLOY_FAILURE_COMMIT"],
-    "failedAt": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-    "backup": os.environ["DEPLOY_FAILURE_BACKUP"],
-    "codeBackup": os.environ["DEPLOY_FAILURE_CODE"],
-    "rollback": os.environ["DEPLOY_FAILURE_ROLLBACK"],
-}
-try:
-    secure_write(
-        os.environ["DEPLOY_FAILURE_PATH"],
-        document,
-        int(os.environ["DEPLOY_FAILURE_UID"]),
-        int(os.environ["DEPLOY_FAILURE_GID"]),
-        0o644,
-    )
-except (OSError, RuntimeError) as error:
-    print(f"deploy-local: cannot write the failure record: {error}", file=sys.stderr)
-    sys.exit(1)
-PY
+		if [ -f "$EVIDENCE_PY" ]; then
+			python3 "$EVIDENCE_PY" write-failure \
+				--path="$FAILED_JSON" \
+				--stage="$FAIL_STAGE" \
+				--error="$message" \
+				--commit="$COMMIT" \
+				--backup="$DATA_TAR" \
+				--code-backup="$CODE_TAR" \
+				--rollback="$FAILED_ROLLBACK" \
+				--owner-uid="$FAILURE_UID" \
+				--owner-gid="$FAILURE_GID" 2>/dev/null
+		fi
 		if [ -f "$FAILED_JSON" ]; then
 			printf 'deploy-local: failure record: %s\n' "$FAILED_JSON" >&2
 		fi
@@ -460,8 +488,15 @@ die() {
 	exit 1
 }
 
-rc=0
-trap 'rc=$?; trap - ERR; record_failure "unexpected failure (status $rc)"; exit "$rc"' ERR
+# SIGINT/SIGTERM run the same failure cleanup as a normal error: restart the
+# services if they were stopped, keep no pass stamp, write the failure record
+# and print the rollback command, then exit 128+signal.
+interrupted() {
+	local sig="$1" code="$2"
+	trap - INT TERM ERR
+	record_failure "interrupted by SIG$sig"
+	exit "$code"
+}
 
 safe_git() {
 	git -c "safe.directory=$SOURCE" -C "$SOURCE" "$@"
@@ -485,7 +520,7 @@ sha256_of() {
 
 # shellcheck disable=SC2016 # $1/$@ are positional parameters of the inner bash, not this script.
 run_as_owner() {
-	runuser -u "$SOURCE_OWNER" -- \
+	"$RUNUSER" -u "$SOURCE_OWNER" -- \
 		env HOME="$SOURCE_HOME" USER="$SOURCE_OWNER" LOGNAME="$SOURCE_OWNER" \
 		PATH="$OWNER_PATH" TMPDIR="${TMPDIR:-/tmp}" \
 		bash -c 'umask 022; cd "$1" || exit 1; shift; exec "$@"' bash "$SOURCE" "$@"
@@ -517,7 +552,7 @@ scan_lab_engines() {
 	[ -d "$DATA" ] || return 0
 	local data_real proc comm cwd hits=""
 	data_real="$(realpath -m -- "$DATA")"
-	for proc in /proc/[0-9]*; do
+	for proc in "$PROC_ROOT"/[0-9]*; do
 		[ -r "$proc/comm" ] || continue
 		comm="$(cat "$proc/comm" 2>/dev/null)" || continue
 		case "$comm" in
@@ -525,6 +560,9 @@ scan_lab_engines() {
 			*) continue ;;
 		esac
 		cwd="$(readlink "$proc/cwd" 2>/dev/null)" || continue
+		# /proc/<pid>/cwd can point through a symlink chain; compare the
+		# resolved path so an engine is never missed behind a link.
+		cwd="$(realpath -m -- "$cwd" 2>/dev/null)" || continue
 		case "$cwd" in
 			"$data_real"|"$data_real"/*)
 				hits+="$comm(${proc##*/}) "
@@ -535,28 +573,60 @@ scan_lab_engines() {
 }
 
 scan_containers() {
-	command -v docker >/dev/null 2>&1 || {
+	command -v "$DOCKER" >/dev/null 2>&1 || {
 		log "docker is not available; skipping the container guard"
 		return 0
 	}
 	local listing hits
-	if ! listing="$(docker ps --format '{{.ID}} {{.Names}} {{.Label "teralab.lab"}} {{.Label "teralab.node"}}' 2>/dev/null)"; then
+	# Tab-separated fields keep an unlabelled container's "<no value>" out of
+	# the name column, so only a real teralab label is refused.
+	if ! listing="$("$DOCKER" ps --format '{{.ID}}\t{{.Names}}\t{{.Label "teralab.lab"}}\t{{.Label "teralab.node"}}' 2>/dev/null)"; then
 		log "docker ps is not permitted; skipping the container guard"
 		return 0
 	fi
-	hits="$(printf '%s\n' "$listing" | awk 'NF >= 3 { lab=$3; node=$4; if ((lab != "" && lab != "<no value>") || (node != "" && node != "<no value>")) print $1, $2 }')"
+	hits="$(printf '%s\n' "$listing" | awk -F'\t' 'NF >= 4 {
+		lab = $3
+		node = $4
+		if ((lab != "" && lab != "<no value>") || (node != "" && node != "<no value>")) print $1, $2
+	}')"
 	[ -z "$hits" ] || die "TeraLab-labelled containers are running: $hits; ask the owner to stop them"
 }
 
+# Refuse a source helper that would run as root when it is not a trusted,
+# regular, source-owned file. A missing helper is skipped: it cannot execute.
+check_source_helpers() {
+	local helper path owner file_mode
+	for helper in deploy-local.sh live-check.sh live-diagnostics.sh check-install-perms.sh; do
+		path="$SOURCE/scripts/$helper"
+		[ -e "$path" ] || [ -L "$path" ] || continue
+		[ ! -L "$path" ] || die "source helper must not be a symlink: $path"
+		[ -f "$path" ] || die "source helper is not a regular file: $path"
+		owner="$(stat -c '%U' -- "$path" 2>/dev/null)" \
+			|| die "cannot determine the owner of the source helper: $path"
+		[ "$owner" = "$SOURCE_OWNER" ] \
+			|| die "source helper is not owned by $SOURCE_OWNER: $path"
+		file_mode="$(stat -c '%a' -- "$path" 2>/dev/null)" \
+			|| die "cannot determine the mode of the source helper: $path"
+		if (( 8#$file_mode & 0022 )); then
+			die "source helper is group or world writable: $path"
+		fi
+	done
+}
+
 check_free_space() {
-	local df_target="$BACKUP_DIR" used=0 available="" path_kb=""
+	local df_target="$BACKUP_DIR" used=0 available="" path_kb="" df_out=""
 	[ -d "$df_target" ] || df_target="$(dirname "$BACKUP_DIR")"
 	[ -d "$df_target" ] || df_target="/tmp"
-	available="$(df -Pk "$df_target" | awk 'NR == 2 {print $4}')"
-	[ -n "$available" ] || die "cannot determine free space for $BACKUP_DIR"
+	if ! df_out="$("$DF" -Pk "$df_target" 2>/dev/null)"; then
+		die "cannot determine free space for $BACKUP_DIR"
+	fi
+	available="$(printf '%s\n' "$df_out" | awk 'NR == 2 {print $4}')"
+	case "$available" in
+		''|*[!0-9]*) die "cannot determine free space for $BACKUP_DIR" ;;
+	esac
 	for path in "$ROOT" "$DATA"; do
 		if [ -e "$path" ]; then
-			path_kb="$(du -sk -- "$path" 2>/dev/null | awk '{print $1}')" || path_kb=0
+			path_kb="$("$DU" -sk -- "$path" 2>/dev/null | awk '{print $1}')" || path_kb=0
 			[ -n "$path_kb" ] || path_kb=0
 			used=$((used + path_kb))
 		fi
@@ -569,7 +639,7 @@ check_free_space() {
 post_services() {
 	local unit
 	for unit in "${SERVICES[@]}"; do
-		systemctl is-active --quiet "$unit" || {
+		"$SYSTEMCTL" is-active --quiet "$unit" || {
 			log "service is not active: $unit"
 			return 1
 		}
@@ -579,7 +649,7 @@ post_services() {
 
 post_health() {
 	local json status version
-	json="$(curl -fsS --retry 5 --retry-delay 2 --retry-connrefused --max-time 15 "$LIVE_URL/api/v2/health" 2>/dev/null)" || {
+	json="$("$CURL" -fsS --retry 5 --retry-delay 2 --retry-connrefused --max-time 15 "$LIVE_URL/api/v2/health" 2>/dev/null)" || {
 		log "health endpoint is unreachable: $LIVE_URL/api/v2/health"
 		return 1
 	}
@@ -599,14 +669,14 @@ post_health() {
 
 post_ui() {
 	local code
-	code="$(curl -sS --retry 5 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}' --max-time 15 "$LIVE_URL/ui/" 2>/dev/null)" || return 1
+	code="$("$CURL" -sS --retry 5 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}' --max-time 15 "$LIVE_URL/ui/" 2>/dev/null)" || return 1
 	[ "$code" = "200" ] || { log "UI returned $code, expected 200"; return 1; }
 	return 0
 }
 
 post_setup_closed() {
 	local code
-	code="$(curl -sS --retry 3 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}' --max-time 15 \
+	code="$("$CURL" -sS --retry 3 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}' --max-time 15 \
 		-X POST -H 'Content-Type: application/json' -d '{}' \
 		"$LIVE_URL/api/v2/setup" 2>/dev/null)" || return 1
 	case "$code" in
@@ -619,7 +689,7 @@ post_setup_closed() {
 
 post_headers() {
 	local headers
-	headers="$(curl -sS --retry 5 --retry-delay 2 --retry-connrefused -D - -o /dev/null --max-time 15 "$LIVE_URL/ui/" 2>/dev/null)" || return 1
+	headers="$("$CURL" -sS --retry 5 --retry-delay 2 --retry-connrefused -D - -o /dev/null --max-time 15 "$LIVE_URL/ui/" 2>/dev/null)" || return 1
 	grep -qi '^content-security-policy:' <<<"$headers" \
 		|| { log "Content-Security-Policy header is missing"; return 1; }
 	grep -qi '^x-content-type-options:[[:space:]]*nosniff' <<<"$headers" \
@@ -667,100 +737,35 @@ write_stamp() {
 		die "evidence directory is missing or a symlink: $EVIDENCE_DIR"
 	fi
 
-	DEPLOY_STAMP_PATH="$STAMP" \
-	DEPLOY_MIRROR_PATH="$EVIDENCE_DIR/deploy-$COMMIT.json" \
-	DEPLOY_COMMIT="$COMMIT" \
-	DEPLOY_BRANCH="$BRANCH" \
-	DEPLOY_VERSION="$VERSION" \
-	DEPLOY_ARTIFACT="$ARTIFACT" \
-	DEPLOY_SHA="$ARTIFACT_SHA" \
-	DEPLOY_BACKUP="$DATA_TAR" \
-	DEPLOY_CODE="$CODE_TAR" \
-	DEPLOY_TESTS_RAN="$TESTS_RAN" \
-	DEPLOY_TESTS_SKIPPED="$TESTS_SKIPPED" \
-	DEPLOY_CHECK_SERVICES="$CHECK_SERVICES" \
-	DEPLOY_CHECK_HEALTH="$CHECK_HEALTH" \
-	DEPLOY_CHECK_UI="$CHECK_UI" \
-	DEPLOY_CHECK_SETUP="$CHECK_SETUP" \
-	DEPLOY_CHECK_HEADERS="$CHECK_HEADERS" \
-	DEPLOY_CHECK_PERMS="$CHECK_PERMS" \
-	DEPLOY_INSTALLED_VERSION="$INSTALLED_VERSION" \
-	python3 <<'PY'
-import datetime
-import json
-import os
-import stat
-import sys
-import tempfile
-
-
-def secure_write(path, document, uid, gid, mode):
-    directory = os.path.dirname(path) or "."
-    if os.path.realpath(directory) != os.path.abspath(directory):
-        raise RuntimeError(f"refusing a symlinked directory: {directory}")
-    if os.path.lexists(path):
-        current = os.lstat(path)
-        if stat.S_ISLNK(current.st_mode):
-            raise RuntimeError(f"refusing a symlinked stamp path: {path}")
-        if not stat.S_ISREG(current.st_mode):
-            raise RuntimeError(f"stamp path is not a regular file: {path}")
-    handle, temporary = tempfile.mkstemp(prefix=".live-deploy-", dir=directory)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            json.dump(document, stream, indent=2, sort_keys=True)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, mode)
-        if os.geteuid() == 0:
-            os.chown(temporary, uid, gid)
-        os.replace(temporary, path)
-        control = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            os.fsync(control)
-        finally:
-            os.close(control)
-    finally:
-        if os.path.lexists(temporary):
-            os.unlink(temporary)
-
-
-document = {
-    "tool": "teralab-deploy-local",
-    "pass": True,
-    "commit": os.environ["DEPLOY_COMMIT"],
-    "branch": os.environ["DEPLOY_BRANCH"],
-    "version": os.environ["DEPLOY_VERSION"],
-    "installedVersion": os.environ["DEPLOY_INSTALLED_VERSION"],
-    "deployedAt": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
-    "artifact": os.environ["DEPLOY_ARTIFACT"],
-    "artifactSha256": os.environ["DEPLOY_SHA"],
-    "backup": os.environ["DEPLOY_BACKUP"],
-    "codeBackup": os.environ["DEPLOY_CODE"],
-    "tests": {
-        "ran": os.environ["DEPLOY_TESTS_RAN"] == "1",
-        "skipped": os.environ["DEPLOY_TESTS_SKIPPED"] == "1",
-    },
-    "checks": {
-        "services": os.environ["DEPLOY_CHECK_SERVICES"] == "1",
-        "health": os.environ["DEPLOY_CHECK_HEALTH"] == "1",
-        "ui": os.environ["DEPLOY_CHECK_UI"] == "1",
-        "setupClosed": os.environ["DEPLOY_CHECK_SETUP"] == "1",
-        "securityHeaders": os.environ["DEPLOY_CHECK_HEADERS"] == "1",
-        "installPerms": os.environ["DEPLOY_CHECK_PERMS"] == "1",
-    },
-    "selfAttested": True,
+	[ -f "$EVIDENCE_PY" ] || die "shared evidence module is missing: $EVIDENCE_PY"
+	python3 "$EVIDENCE_PY" write-stamp \
+		--stamp="$STAMP" \
+		--mirror="$EVIDENCE_DIR/deploy-$COMMIT.json" \
+		--commit="$COMMIT" \
+		--branch="$BRANCH" \
+		--version="$VERSION" \
+		--installed-version="$INSTALLED_VERSION" \
+		--artifact="$ARTIFACT" \
+		--artifact-sha256="$ARTIFACT_SHA" \
+		--backup="$DATA_TAR" \
+		--code-backup="$CODE_TAR" \
+		--tests-ran="$TESTS_RAN" \
+		--tests-skipped="$TESTS_SKIPPED" \
+		--check="services=$CHECK_SERVICES" \
+		--check="health=$CHECK_HEALTH" \
+		--check="ui=$CHECK_UI" \
+		--check="setupClosed=$CHECK_SETUP" \
+		--check="securityHeaders=$CHECK_HEADERS" \
+		--check="installPerms=$CHECK_PERMS" \
+		--owner-uid="$DEPLOY_OWNER_UID" \
+		--owner-gid="$DEPLOY_OWNER_GID"
 }
 
-# The stamp and the per-commit mirror both live in the user-owned evidence
-# directory. Both writes are atomic, refuse symlinks, and are chowned to the
-# source owner so an unprivileged verify can read them.
-owner_uid = int(os.environ["DEPLOY_OWNER_UID"])
-owner_gid = int(os.environ["DEPLOY_OWNER_GID"])
-for path in (os.environ["DEPLOY_MIRROR_PATH"], os.environ["DEPLOY_STAMP_PATH"]):
-    secure_write(path, document, owner_uid, owner_gid, 0o644)
-PY
-}
+do_deploy() {
+rc=0
+trap 'rc=$?; trap - ERR; record_failure "unexpected failure (status $rc)"; exit "$rc"' ERR
+trap 'interrupted INT 130' INT
+trap 'interrupted TERM 143' TERM
 
 # ---------------------------------------------------------------------------
 # Preflight
@@ -770,7 +775,10 @@ FAIL_STAGE="preflight"
 [ -d "$SOURCE" ] || die "source tree does not exist: $SOURCE"
 safe_git rev-parse --git-dir >/dev/null 2>&1 || die "source is not a git checkout: $SOURCE"
 
-HEAD_COMMIT="$(safe_git rev-parse HEAD)"
+if ! HEAD_COMMIT="$(safe_git rev-parse --verify HEAD 2>/dev/null)"; then
+	die "cannot determine the current commit: $SOURCE has no HEAD commit"
+fi
+[ -n "$HEAD_COMMIT" ] || die "cannot determine the current commit: $SOURCE has no HEAD commit"
 COMMIT="$HEAD_COMMIT"
 if [ -n "$EXPECTED_COMMIT" ] && [ "$EXPECTED_COMMIT" != "$HEAD_COMMIT" ]; then
 	die "expected commit $EXPECTED_COMMIT but HEAD is $HEAD_COMMIT"
@@ -793,9 +801,11 @@ safe_git ls-files --error-unmatch TERALAB_VERSION >/dev/null 2>&1 \
 
 SOURCE_OWNER="$(stat -c '%U' "$SOURCE")"
 SOURCE_GROUP="$(stat -c '%G' "$SOURCE")"
-SOURCE_HOME="$(getent passwd "$SOURCE_OWNER" | cut -d: -f6)"
+SOURCE_HOME="$("$GETENT" passwd "$SOURCE_OWNER" | cut -d: -f6)"
 [ -n "$SOURCE_HOME" ] || die "cannot resolve the home directory of $SOURCE_OWNER"
 OWNER_PATH="$SOURCE_HOME/.local/go/bin:$SOURCE_HOME/.local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+check_source_helpers
 
 check_dir_writable "$BACKUP_DIR" "backup directory"
 check_dir_writable "$EVIDENCE_DIR" "evidence directory"
@@ -834,7 +844,7 @@ FAIL_STAGE="build"
 [ -d "$ROOT" ] || die "installed tree does not exist: $ROOT"
 [ -d "$DATA" ] || die "runtime data directory does not exist: $DATA"
 
-command -v runuser >/dev/null 2>&1 || die "runuser is required (util-linux)"
+command -v "$RUNUSER" >/dev/null 2>&1 || die "runuser is required (util-linux)"
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 [ -x "$SOURCE/packaging/teralab/build-deb.sh" ] \
 	|| die "build script is missing or not executable: $SOURCE/packaging/teralab/build-deb.sh"
@@ -878,8 +888,8 @@ ARTIFACT="$SOURCE/dist/teralab_${DEB_VERSION}_amd64.deb"
 artifact_mtime="$(stat -c %Y "$ARTIFACT")"
 [ "$artifact_mtime" -ge "$((BUILD_START - 5))" ] \
 	|| die "artifact is older than this build: $ARTIFACT"
-[ "$(dpkg-deb -f "$ARTIFACT" Package)" = "teralab" ] || die "artifact package name is not teralab"
-[ "$(dpkg-deb -f "$ARTIFACT" Version)" = "$DEB_VERSION" ] \
+[ "$("$DPKG_DEB" -f "$ARTIFACT" Package)" = "teralab" ] || die "artifact package name is not teralab"
+[ "$("$DPKG_DEB" -f "$ARTIFACT" Version)" = "$DEB_VERSION" ] \
 	|| die "artifact version does not match TERALAB_VERSION ($DEB_VERSION)"
 ARTIFACT_SHA="$(sha256_of "$ARTIFACT")"
 
@@ -894,13 +904,36 @@ check_untracked_build_files
 # Pre-stop re-scan and stop
 # ---------------------------------------------------------------------------
 FAIL_STAGE="pre-stop"
+# Test mode relocates the paths so the lifecycle can be exercised without
+# touching a real install. It must not run the real mutating commands: a
+# non-dry-run that reached the install step under TERALAB_TEST_MODE=1 has to
+# override every command that could change the host, or it is refused here
+# (before any service is stopped).
+if [ "${TERALAB_TEST_MODE:-0}" = 1 ] && [ "$DRY_RUN" -ne 1 ]; then
+	for test_mode_pair in \
+		"TERALAB_APT_GET:$APT_GET:apt-get" \
+		"TERALAB_DPKG:$DPKG_QUERY:dpkg-query" \
+		"TERALAB_SYSTEMCTL:$SYSTEMCTL:systemctl" \
+		"TERALAB_TAR:$TAR:tar" \
+		"TERALAB_RUNUSER:$RUNUSER:runuser"; do
+		test_mode_var="${test_mode_pair%%:*}"
+		test_mode_rest="${test_mode_pair#*:}"
+		test_mode_cmd="${test_mode_rest%%:*}"
+		test_mode_default="${test_mode_rest##*:}"
+		if [ "$test_mode_cmd" = "$test_mode_default" ]; then
+			die "TERALAB_TEST_MODE=1 refuses the real $test_mode_default; set $test_mode_var to a shim or use --dry-run"
+		fi
+	done
+	unset test_mode_pair test_mode_var test_mode_rest test_mode_cmd test_mode_default
+fi
+
 scan_lab_engines
 scan_containers
 
 FAIL_STAGE="stop"
 log "stopping ${SERVICES[*]}"
 SERVICES_STOPPED=1
-systemctl stop teralab-agent apache2 php8.4-fpm
+"$SYSTEMCTL" stop teralab-agent apache2 php8.4-fpm
 
 # ---------------------------------------------------------------------------
 # Backup (services are stopped so the database snapshot is write-free)
@@ -946,18 +979,18 @@ for entry in database.sdb database.sdb-wal database.sdb-shm labs logs backups; d
 done
 # One archive pass: GNU tar cannot append to a compressed archive, so list
 # every path up front. Absolute names are stored without the leading slash.
-tar -czf "$DATA_TAR" -C / -T "$backup_list" 2>/dev/null \
+"$TAR" -czf "$DATA_TAR" -C / -T "$backup_list" 2>/dev/null \
 	|| { rm -f -- "$backup_list"; die "cannot back up $DATA"; }
 rm -f -- "$backup_list"
 [ -s "$DATA_TAR" ] || die "the data backup is empty"
 
 log "backing up the installed code to $CODE_TAR"
-tar -czf "$CODE_TAR" -C / "$ROOT_REL" || die "cannot back up $ROOT"
+"$TAR" -czf "$CODE_TAR" -C / "$ROOT_REL" || die "cannot back up $ROOT"
 [ -s "$CODE_TAR" ] || die "the code backup is empty"
 chmod 0600 "$DATA_TAR" "$CODE_TAR"
 
-tar -tzf "$DATA_TAR" >/dev/null 2>&1 || die "the data backup is not a valid tarball"
-tar -tzf "$CODE_TAR" "$ROOT_REL" >/dev/null 2>&1 || die "the code backup does not contain $ROOT"
+"$TAR" -tzf "$DATA_TAR" >/dev/null 2>&1 || die "the data backup is not a valid tarball"
+"$TAR" -tzf "$CODE_TAR" "$ROOT_REL" >/dev/null 2>&1 || die "the code backup does not contain $ROOT"
 log "both backups verified"
 
 # ---------------------------------------------------------------------------
@@ -965,43 +998,48 @@ log "both backups verified"
 # ---------------------------------------------------------------------------
 FAIL_STAGE="install"
 log "installing $ARTIFACT"
-DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall \
+DEBIAN_FRONTEND=noninteractive "$APT_GET" install -y --reinstall \
 	-o Dpkg::Options::=--force-confold "$ARTIFACT" \
 	|| die "apt-get install --reinstall failed; use the printed rollback command"
 
-INSTALLED_VERSION="$(dpkg-query -W -f='${Version}' teralab 2>/dev/null)" \
+FAIL_STAGE="version"
+# shellcheck disable=SC2016 # dpkg-query formats ${Version} itself.
+INSTALLED_VERSION="$("$DPKG_QUERY" -W -f='${Version}' teralab 2>/dev/null)" \
 	|| die "cannot read the installed dpkg version"
 [ "$INSTALLED_VERSION" = "$DEB_VERSION" ] \
 	|| die "installed dpkg version '$INSTALLED_VERSION' does not match '$DEB_VERSION'"
 
-systemctl enable php8.4-fpm apache2 teralab-agent
-systemctl start php8.4-fpm
-systemctl start apache2
-systemctl restart teralab-agent
+"$SYSTEMCTL" enable php8.4-fpm apache2 teralab-agent
+"$SYSTEMCTL" start php8.4-fpm
+"$SYSTEMCTL" start apache2
+"$SYSTEMCTL" restart teralab-agent
 SERVICES_STOPPED=0
 
 # ---------------------------------------------------------------------------
 # Post-install checks
 # ---------------------------------------------------------------------------
-FAIL_STAGE="verify"
-CHECK_SERVICES=0
-CHECK_HEALTH=0
-CHECK_UI=0
-CHECK_SETUP=0
-CHECK_HEADERS=0
-CHECK_PERMS=0
-CHECK_ROOT=0
-if post_services; then CHECK_SERVICES=1; else log "post-install service check failed"; fi
-if post_health; then CHECK_HEALTH=1; else log "post-install health check failed"; fi
-if post_ui; then CHECK_UI=1; else log "post-install UI check failed"; fi
-if post_setup_closed; then CHECK_SETUP=1; else log "post-install setup-closed check failed"; fi
-if post_headers; then CHECK_HEADERS=1; else log "post-install security-header check failed"; fi
-if post_install_perms; then CHECK_PERMS=1; else log "post-install permission check failed"; fi
-if post_root_owner; then CHECK_ROOT=1; else log "post-install ownership check failed"; fi
-
-if [ "$CHECK_SERVICES$CHECK_HEALTH$CHECK_UI$CHECK_SETUP$CHECK_HEADERS$CHECK_PERMS$CHECK_ROOT" != "1111111" ]; then
-	die "one or more post-install checks failed"
-fi
+# Each failure names the check that failed, so the failure record is useful
+# without reading the captured output.
+FAIL_STAGE="services"
+post_services || die "post-install service check failed"
+FAIL_STAGE="health"
+post_health || die "post-install health check failed"
+FAIL_STAGE="ui"
+post_ui || die "post-install UI check failed"
+FAIL_STAGE="setup"
+post_setup_closed || die "post-install setup-closed check failed"
+FAIL_STAGE="headers"
+post_headers || die "post-install security-header check failed"
+FAIL_STAGE="installPerms"
+post_install_perms || die "post-install permission check failed"
+FAIL_STAGE="rootOwner"
+post_root_owner || die "post-install ownership check failed"
+CHECK_SERVICES=1
+CHECK_HEALTH=1
+CHECK_UI=1
+CHECK_SETUP=1
+CHECK_HEADERS=1
+CHECK_PERMS=1
 
 FAIL_STAGE="stamp"
 DEPLOY_OWNER_UID="$(id -u "$SOURCE_OWNER")"
@@ -1022,3 +1060,26 @@ printf '  backup:    %s\n' "$DATA_TAR"
 printf '  code:      %s\n' "$CODE_TAR"
 printf '  tests:     %s\n' "$([ "$TESTS_SKIPPED" -eq 1 ] && echo skipped || echo ran)"
 printf '\nNext: ./scripts/live-check.sh --verify %s\n' "$COMMIT"
+}
+
+main() {
+	PATH="$HOME/.local/go/bin:$HOME/.local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+	export PATH
+	umask 077
+	trap cleanup EXIT
+	parse_args "$@"
+	validate_options
+	if [ -n "$ROLLBACK" ]; then
+		do_rollback
+	fi
+	if [ "$DRY_RUN" -ne 1 ] && [ "$(id -u)" -ne 0 ]; then
+		printf 'deploy-local: a real deploy requires root; use --dry-run for preflight\n' >&2
+		exit 1
+	fi
+	do_deploy
+}
+
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	set -Eeuo pipefail
+	main "$@"
+fi

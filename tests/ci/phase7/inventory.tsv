@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# TeraLab stability test inventory - Phase 7 (test-all.sh, CI, meta-tests).
+#
+# Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
+# risk, mutation note (the local change that must make the case fail), owner.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P7-PRE-001	7	PRE	every prerequisite present: the gate exits 0 and reports PASS	L2	3	REL-PRE-1	drop a prerequisite check so a missing tool passes	harness
+P7-PRE-002	7	PRE	missing php is refused with an install hint	L2	0.3	REL-PRE-2	remove need_cmd php	harness
+P7-PRE-003	7	PRE	missing composer is refused with an install hint	L2	0.3	REL-PRE-3	remove need_cmd composer	harness
+P7-PRE-004	7	PRE	missing go is refused with an install hint	L2	0.3	REL-PRE-4	remove need_cmd go	harness
+P7-PRE-005	7	PRE	missing gofmt is refused with an install hint	L2	0.3	REL-PRE-5	remove need_cmd gofmt	harness
+P7-PRE-006	7	PRE	missing node is refused with an install hint	L2	0.3	REL-PRE-6	remove need_cmd node	harness
+P7-PRE-007	7	PRE	missing npm is refused with an install hint	L2	0.3	REL-PRE-7	remove need_cmd npm	harness
+P7-PRE-008	7	PRE	missing api/vendor is refused and names composer install	L2	0.3	REL-PRE-8	remove need_file api/vendor/autoload.php	harness
+P7-PRE-009	7	PRE	missing ui/node_modules is refused and names npm ci	L2	0.3	REL-PRE-9	remove need_file ui/node_modules	harness
+P7-PRE-010	7	PRE	missing git is refused with an install hint	L2	0.3	REL-PRE-10	remove need_cmd git	harness
+P7-PRE-011	7	PRE	missing python3 is refused with an install hint	L2	0.3	REL-PRE-11	remove need_cmd python3	harness
+P7-PRE-012	7	PRE	every missing prerequisite is listed, not just the first	L2	0.3	REL-PRE-12	print only the first missing item	harness
+P7-PRE-013	7	PRE	nothing is run when a prerequisite is missing	L2	0.3	REL-PRE-13	run the suites before the prerequisite check	harness
+P7-PRE-014	7	PRE	the nothing-was-run banner and the install hint are printed	L2	0.3	REL-PRE-14	drop the install hint	harness
+P7-PRE-015	7	PRE	a failing suite sets exit 1 and later suites still run	L2	0.5	REL-PRE-15	abort the run after the first failing suite	harness
+P7-PRE-016	7	PRE	the failing suite is named with its exit status and log tail	L2	0.5	REL-PRE-16	drop the failing log tail	harness
+P7-PRE-017	7	PRE	the summary counts match the recorded suites	L2	0.5	REL-PRE-17	count skipped suites as passed	harness
+P7-PRE-018	7	PRE	an all-pass run exits 0 with no FAIL rows	L2	0.3	REL-PRE-18	set FAIL without a failing suite	harness
+P7-PRE-019	7	PRE	an unknown option exits 2 and prints the usage	L2	0.1	REL-PRE-19	accept unknown options	harness
+P7-PRE-020	7	PRE	exit status contract: 0 pass, 1 suite failure, 2 refusal	L2	0.1	REL-PRE-20	return 1 for a usage error	harness
+P7-MODE-001	7	MODE	the fixture differs from test-all.sh only in the toolchain PATH line	L1	0.2	REL-MODE-1	keep the original PATH assignment in the copy	harness
+P7-MODE-002	7	MODE	--fast SKIPs ui/build with the --fast reason	L2	0.5	REL-MODE-2	run the build in --fast mode	harness
+P7-MODE-003	7	MODE	--fast SKIPs ui/e2e with the --fast reason	L2	0.5	REL-MODE-3	run the e2e in --fast mode	harness
+P7-MODE-004	7	MODE	--fast invokes neither npm build nor npm e2e	L2	0.5	REL-MODE-4	invoke npm build under --fast	harness
+P7-MODE-005	7	MODE	--fast still runs the UI unit suite	L2	0.5	REL-MODE-5	skip the UI unit suite under --fast	harness
+P7-MODE-006	7	MODE	full mode builds the UI into an outDir outside the repo	L2	0.6	REL-MODE-6	build into the checkout	harness
+P7-MODE-007	7	MODE	full mode runs the e2e with an output dir outside the repo	L2	0.6	REL-MODE-7	write e2e output into the checkout	harness
+P7-MODE-008	7	MODE	a failing e2e is attempted twice and recorded once	L2	0.6	REL-MODE-8	retry more than once or record two rows	harness
+P7-MODE-009	7	MODE	the retry failure tail is echoed and the log stays outside the checkout	L2	0.6	REL-MODE-9	log inside the checkout or drop the tail	harness
+P7-MODE-010	7	MODE	PHPStan tmpDir is written outside the repo	L2	0.5	REL-MODE-10	put the PHPStan cache inside the repo	harness
+P7-MODE-011	7	MODE	the PHPUnit cache directory is outside the repo	L2	0.5	REL-MODE-11	put the PHPUnit cache inside the repo	harness
+P7-MODE-012	7	MODE	TMPDIR and GOTMPDIR point at the work dir, not the repo	L2	0.5	REL-MODE-12	leave TMPDIR pointing at the repo	harness
+P7-MODE-013	7	MODE	suite logs are created under the work dir	L2	0.5	REL-MODE-13	log into the checkout	harness
+P7-MODE-014	7	MODE	PYTHONDONTWRITEBYTECODE is exported to every suite	L2	0.5	REL-MODE-14	stop exporting PYTHONDONTWRITEBYTECODE	harness
+P7-MODE-015	7	MODE	the gate creates no files in the checkout	L2	0.6	REL-MODE-15	write any file into the checkout	harness
+P7-MODE-016	7	MODE	the gate modifies no file and leaves no artifact in the checkout	L2	0.6	REL-MODE-16	leave a build artifact behind	harness
+P7-MODE-017	7	MODE	the work directory is removed on exit	L2	0.6	REL-MODE-17	remove the EXIT trap	harness
+P7-MODE-018	7	MODE	shellcheck present: the suite runs and passes	L2	0.5	REL-MODE-18	never run shellcheck	harness
+P7-MODE-019	7	MODE	shellcheck absent: the suite SKIPs and the run still passes	L2	0.5	REL-MODE-19	fail when shellcheck is absent	harness
+P7-MODE-020	7	MODE	install/perms SKIPs when the data dir is unreadable and runs otherwise	L2	0.6	REL-MODE-20	always SKIP or always run install/perms	harness
+P7-MODE-021	7	MODE	a suite that fails once and passes on retry is recorded PASS	L2	1.0	REL-MODE-21	do not reset the attempt exit status	harness
+P7-CI-001	7	CI	--list exits 0 and starts with the policy suites	L0	0.3	REL-CI-1	drop a suite from --list	harness
+P7-CI-002	7	CI	every --list entry maps to a suite section in a full run	L0	0.6	REL-CI-2	list a suite that never runs	harness
+P7-CI-003	7	CI	--list --fast documents the build and e2e skip	L0	0.3	REL-CI-3	drop the --fast note	harness
+P7-CI-004	7	CI	policy/artifact is listed and invoked with --tracked	L0	0.6	REL-CI-4	invoke the policy check without --tracked	harness
+P7-CI-005	7	CI	policy/licence and policy/secrets are listed and invoked	L0	0.6	REL-CI-5	drop the secret scan from the list	harness
+P7-CI-006	7	CI	tests/workflow-tools and tests/phase-0 are listed and invoked	L0	0.6	REL-CI-6	drop tests/phase-0 from the list	harness
+P7-CI-007	7	CI	install/perms is listed and invoked in a full run	L0	0.6	REL-CI-7	drop install/perms from the list	harness
+P7-CI-008	7	CI	every stability shell file is shellchecked by the workflow and the local gate	L0	0.3	REL-CI-8	delete the workflow shellcheck stability step or narrow its find	ci
+P7-CI-009	7	CI	the workflow runs the licence header check	L0	0.1	REL-CI-9	drop the licence job	harness
+P7-CI-010	7	CI	the workflow runs the artifact policy check	L0	0.1	REL-CI-10	drop the artifact-policy job	harness
+P7-CI-011	7	CI	the workflow runs the secret scan	L0	0.1	REL-CI-11	drop the secrets job	harness
+P7-CI-012	7	CI	the workflow-tools job runs the workflow tool tests	L0	0.1	REL-CI-12	rename the workflow-tools job	harness
+P7-CI-013	7	CI	the workflow checks ui/e2e/live.mjs syntax with node	L0	0.1	REL-CI-13	drop the node --check step	harness
+P7-CI-014	7	CI	the workflow runs the evidence module and Phase 0 harness	L0	0.1	REL-CI-14	drop the Phase 0 step	harness
+P7-CI-015	7	CI	the workflow YAML parses and declares the expected jobs	L0	0.2	REL-CI-15	break the YAML or rename a job	harness
+P7-CI-016	7	CI	every CI gate command is advertised or run by the local gate	L0	0.3	REL-CI-16	drop the stability fast or mock step from the workflow	ci
+P7-CI-017	7	CI	the phase 7 inventory has 62 rows across PRE, MODE, and CI	L0	0.2	REL-CI-17	add a case without an inventory row	ci
+P7-CI-018	7	CI	inventory rows have nine columns and unique well-formed ids	L0	0.2	REL-CI-18	duplicate a case id	harness
+P7-CI-019	7	CI	the declared minimum is 60 and does not exceed the inventory	L0	0.1	REL-CI-19	raise the minimum without adding cases	harness
+P7-CI-020	7	CI	run.sh is executable and the inventory runner reports 62 cases	L0	0.4	REL-CI-20	make run.sh non-executable	ci
+P7-CI-021	7	CI	tests/ci/inventory.tsv equals the aggregate built from the phase fragments	L0	0.5	REL-CI-21	edit a phase fragment without rebuilding the aggregate	ci

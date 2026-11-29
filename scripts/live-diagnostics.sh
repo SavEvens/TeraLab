@@ -46,8 +46,8 @@ fail() { printf '[FAIL] %s\n' "$*"; }
 
 redact() {
 	sed -E \
-		-e 's/(token|password|secret|csrf|authorization|cookie)([[:space:]]*[=:][[:space:]]*)[^[:space:],;&"]+/\1\2<redacted>/Ig' \
 		-e 's/[Bb]earer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer <redacted>/g' \
+		-e "s/(token|password|secret|csrf|authorization|cookie)([\"']?)([[:space:]]*[=:][[:space:]]*)([\"']?)[^[:space:],;&\"']+([\"']?)/\\1\\2\\3\\4<redacted>\\5/Ig" \
 		-e 's/([?&](token|password|secret|csrf)=)[^&[:space:]]+/\1<redacted>/Ig'
 }
 

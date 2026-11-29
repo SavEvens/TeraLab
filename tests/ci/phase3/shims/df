@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Deterministic df: enough free space for the backup unless the scenario asks
+# for a specific value with TERALAB_TEST_DF_AVAILABLE.
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+p3_call df "$*"
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf '/dev/p3 100000000 1000 %s 1%% /\n' "${TERALAB_TEST_DF_AVAILABLE:-50000000}"

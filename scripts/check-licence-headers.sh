@@ -23,6 +23,12 @@ check_file() {
 		*.json|*.lock|*.sum|*.xml|*.neon|*.dist|*.ini|*.unl|*.exe|*.bin|*.qcow2|*.iso|*.img|*.phar|*.yaml|*.yml)
 			return 0
 			;;
+		tests/ci/fixtures/*)
+			# Fixture data must stay byte-exact for the parser under test
+			# (fake /proc comm files, docker output, synthetic logs). The
+			# files are small, reviewed, and contain no real secrets.
+			return 0
+			;;
 		packaging/dynamips/copyright)
 			# GPLv2 notice for the separate Dynamips package.
 			return 0
@@ -41,7 +47,8 @@ for dir in api ui agent tests packaging docs .github; do
 		check_file "$file"
 	done < <(find "$dir" \
 		\( -name vendor -o -name node_modules -o -name .git -o -name var \
-		-o -name build -o -name dist -o -name coverage -o -name .phpunit.cache -o -name .phpstan-cache \) \
+		-o -name build -o -name dist -o -name coverage -o -name .phpunit.cache \
+		-o -name .phpstan-cache -o -name __pycache__ \) \
 		-prune -o -type f -print0)
 done
 
@@ -56,6 +63,7 @@ for file in \
 	scripts/live-check.sh \
 	scripts/deploy-local.sh \
 	scripts/live-diagnostics.sh \
+	scripts/lib/live_evidence.py \
 	tests/ci/workflow-tools.sh; do
 	[ -f "$file" ] || continue
 	check_file "$file"

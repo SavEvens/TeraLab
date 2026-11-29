@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Fake `npm` for the Phase 4 suite-execution cases. The real live-check runs
+# `npm run e2e:live` / `npm run e2e:apache`; this stand-in records the
+# invocation, can emit suite detail JSON, can sleep or spawn a child for the
+# timeout/signal cases, and exits with a configured status. It never installs,
+# builds, or contacts a host.
+set -u
+
+printf '%s\n' "$*" >>"${P4_NPM_CALLS:-/dev/null}"
+printf 'fake-npm stdout: %s\n' "$*"
+printf 'fake-npm stderr: %s\n' "$*" >&2
+
+if [ -n "${P4_NPM_PROBE:-}" ]; then
+	{
+		printf 'docker=%s\n' "$(command -v docker 2>/dev/null || true)"
+		printf 'ip=%s\n' "$(command -v ip 2>/dev/null || true)"
+		printf 'iptables=%s\n' "$(command -v iptables 2>/dev/null || true)"
+	} >>"$P4_NPM_PROBE"
+fi
+
+if [ -n "${P4_NPM_RECORD:-}" ]; then
+	printf 'password=%s\nurl=%s\nversion=%s\nuser=%s\n' \
+		"${TERALAB_ADMIN_PASSWORD:-}" "${TERALAB_LIVE_URL:-}" \
+		"${TERALAB_EXPECT_VERSION:-}" "${TERALAB_ADMIN_USER:-}" >>"$P4_NPM_RECORD"
+fi
+
+if [ -n "${P4_NPM_STARTED:-}" ]; then
+	printf 'started\n' >>"$P4_NPM_STARTED"
+fi
+
+if [ -n "${P4_EVIDENCE_PROBE:-}" ]; then
+	if [ -n "${P4_EVIDENCE_MUST_NOT_EXIST:-}" ] && [ -e "${P4_EVIDENCE_MUST_NOT_EXIST}" ]; then
+		printf 'present\n' >>"$P4_EVIDENCE_PROBE"
+	else
+		printf 'absent\n' >>"$P4_EVIDENCE_PROBE"
+	fi
+fi
+
+if [ "${P4_NPM_SCENARIO:-}" = "setup-open" ] && [ -n "${P4_SETUP_PROBE:-}" ]; then
+	python3 "$P4_SETUP_PROBE" "${TERALAB_LIVE_URL:-}" || exit $?
+fi
+
+# Spawn the child before any sleep so a timeout or signal during the sleep
+# still has a process group to clean up.
+if [ -n "${P4_NPM_CHILD_PIDFILE:-}" ]; then
+	# Reset the SIGINT disposition the non-interactive shell applies to
+	# background jobs, so this child behaves like a normal suite process and
+	# a process-group SIGINT kills it.
+	(
+		trap - INT
+		exec sleep "${P4_NPM_CHILD_SECONDS:-30}"
+	) &
+	child=$!
+	printf '%s\n' "$child" >"$P4_NPM_CHILD_PIDFILE"
+	wait "$child" 2>/dev/null || true
+fi
+
+case "$*" in
+	'run e2e:live')
+		[ -n "${P4_NPM_SLEEP_LIVE:-}" ] && sleep "$P4_NPM_SLEEP_LIVE"
+		;;
+	'run e2e:apache')
+		[ -n "${P4_NPM_SLEEP_FULL:-}" ] && sleep "$P4_NPM_SLEEP_FULL"
+		;;
+esac
+
+if [ -n "${P4_NPM_DETAILS:-}" ] && [ -n "${TERALAB_EVIDENCE:-}" ]; then
+	case "$P4_NPM_DETAILS" in
+		checks) printf '{"checks":["smoke-check"],"pageErrors":[]}\n' >"$TERALAB_EVIDENCE" ;;
+		pageerrors) printf '{"checks":[],"pageErrors":["synthetic-page-error"]}\n' >"$TERALAB_EVIDENCE" ;;
+	esac
+fi
+
+case "$*" in
+	'run e2e:live') exit "${P4_NPM_LIVE_EXIT:-0}" ;;
+	'run e2e:apache') exit "${P4_NPM_APACHE_EXIT:-0}" ;;
+esac
+exit 0

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Fake dpkg-query: prints the installed version the scenario configured. A
+# mismatch with the built artifact version must fail the deploy.
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+p3_call dpkg-query "$*"
+p3_order dpkg-query "$*"
+case "$*" in
+	*Version*|*-W*) printf '%s' "${TERALAB_TEST_INSTALLED_VERSION:-${TERALAB_TEST_DEB_VERSION:-1.6.0-1}}" ;;
+	*) exit 1 ;;
+esac
+exit 0

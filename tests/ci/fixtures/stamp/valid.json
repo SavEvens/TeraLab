@@ -1,0 +1,26 @@
+{
+  "artifact": "/tmp/teralab.deb",
+  "artifactSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "backup": "/tmp/data.tgz",
+  "branch": "test/v1.6-stability",
+  "checks": {
+    "health": true,
+    "installPerms": true,
+    "securityHeaders": true,
+    "services": true,
+    "setupClosed": true,
+    "ui": true
+  },
+  "codeBackup": "/tmp/code.tgz",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "deployedAt": "2026-01-01T00:00:00+00:00",
+  "installedVersion": "1.6~dev-1",
+  "pass": true,
+  "selfAttested": true,
+  "tests": {
+    "ran": true,
+    "skipped": false
+  },
+  "tool": "teralab-deploy-local",
+  "version": "1.6-dev"
+}

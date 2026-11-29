@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Date shim: the deploy helper names its backups with `date +%Y%m%d%H%M%S`.
+# A counter file makes the name deterministic and different for every deploy
+# in a scenario, so idempotency cases can compare the two archive sets.
+# Every other format delegates to the real clock (the artifact freshness check
+# compares against the real mtime).
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+case "${1:-}" in
+	+%Y%m%d%H%M%S)
+		counter="${TERALAB_TEST_STAMP_COUNTER:-}"
+		if [ -z "$counter" ]; then
+			exec /usr/bin/date "$@"
+		fi
+		n=0
+		[ -f "$counter" ] && n="$(cat "$counter")"
+		n=$((n + 1))
+		printf '%s' "$n" >"$counter"
+		printf '2026010100%04d\n' "$n"
+		;;
+	*)
+		exec /usr/bin/date "$@"
+		;;
+esac

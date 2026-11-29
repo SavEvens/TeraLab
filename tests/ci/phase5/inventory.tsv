@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Phase 5 inventory: the live smoke harness exercised against
+# tests/ci/mock-live-server.mjs without Chromium or a live host (100 cases).
+# Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
+# risk, mutation note (the local change that must make the case fail), owner.
+# IDs are unique across tests/ci/inventory.tsv and every phase inventory.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P5-API-001	5	API	health ok returns the expected version and a local timestamp	L3	<10s	P5-API-001	drop the local skew computation from the health check	tl-ui
+P5-API-002	5	API	health version mismatch fails closed	L3	<10s	P5-API-002	accept a mismatched health version	tl-ui
+P5-API-003	5	API	health non-JSON body is a failure, not invented data	L3	<10s	P5-API-003	default a missing health status to ok	tl-ui
+P5-API-004	5	API	health 500 reports the status	L3	<10s	P5-API-004	return the error body instead of throwing on a non-2xx status	tl-ui
+P5-API-005	5	API	health timeout aborts the request	L3	<10s	P5-API-005	drop the AbortSignal timeout from client requests	tl-ui
+P5-API-006	5	API	health timestamp must be a number	L3	<10s	P5-API-006	default a non-numeric health time to the local clock	tl-ui
+P5-API-007	5	API	health clock skew over 300s fails	L3	<10s	P5-API-007	raise the clock-skew limit from 300s to 3600s	tl-ui
+P5-API-008	5	API	version ok reports the TeraLab product	L3	<10s	P5-API-008	accept a non-TeraLab product name	tl-ui
+P5-API-009	5	API	version mismatch fails closed	L3	<10s	P5-API-009	skip the version comparison	tl-ui
+P5-API-010	5	API	version with the wrong product fails	L3	<10s	P5-API-010	treat any product name as TeraLab	tl-ui
+P5-API-011	5	API	version 500 reports the status	L3	<10s	P5-API-011	fall back to the expected version when /version fails	tl-ui
+P5-API-012	5	API	ui ok has the SPA markers and security headers	L3	<10s	P5-API-012	return the missing header list instead of the headers flag	tl-ui
+P5-API-013	5	API	ui missing a security header names it	L3	<10s	P5-API-013	require only the Content-Security-Policy header	tl-ui
+P5-API-014	5	API	ui non-HTML content type fails	L3	<10s	P5-API-014	accept any /ui/ content type	tl-ui
+P5-API-015	5	API	ui 500 fails with the status	L3	<10s	P5-API-015	ignore the /ui/ HTTP status	tl-ui
+P5-API-016	5	API	ui document without the app mount is rejected	L3	<10s	P5-API-016	accept any HTML document as the TeraLab SPA	tl-ui
+P5-API-017	5	API	setup closed is accepted	L3	<10s	P5-API-017	accept only 403 as a closed setup	tl-ui
+P5-API-018	5	API	setup returning 200 is a failure (open and accepted modes)	L3	<10s	P5-API-018	allow a 200 setup response as closed	tl-ui
+P5-API-019	5	API	unexpected setup status is a failure	L3	<10s	P5-API-019	list 401 among the accepted setup statuses	tl-ui
+P5-API-020	5	API	login ok stores the cookie and CSRF token	L3	<10s	P5-API-020	return the session without storing it on the client	tl-ui
+P5-API-021	5	API	login 401 fails without leaking the password	L3	<10s	P5-API-021	continue login after a 401	tl-ui
+P5-API-022	5	API	login 429 is surfaced as a rate-limit failure	L3	<10s	P5-API-022	drop the status from the login error message	tl-ui
+P5-API-023	5	API	login without csrf_token fails	L3	<10s	P5-API-023	store a session without a csrf_token	tl-ui
+P5-API-024	5	API	Secure session cookie over plain HTTP fails	L3	<10s	P5-API-024	ignore the Secure flag on a plain-HTTP cookie	tl-ui
+P5-API-025	5	API	login without a session cookie fails	L3	<10s	P5-API-025	accept a login response without a Set-Cookie header	tl-ui
+P5-API-026	5	API	auth/me rotates the CSRF token used by later mutations	L3	<10s	P5-API-026	keep the login CSRF token after /auth/me	tl-ui
+P5-API-027	5	API	auth/me for another user fails	L3	<10s	P5-API-027	stop comparing the /auth/me username	tl-ui
+P5-API-028	5	API	auth/me without a rotation fails	L3	<10s	P5-API-028	accept an /auth/me response without csrf_token	tl-ui
+P5-API-029	5	API	auth/me requires the admin role	L3	<10s	P5-API-029	accept any /auth/me role	tl-ui
+P5-API-030	5	API	auth/me 401 fails	L3	<10s	P5-API-030	fall back to the login user when /auth/me fails	tl-ui
+P5-API-031	5	API	templates include the VPCS and FRR ids	L3	<10s	P5-API-031	count only the required templates	tl-ui
+P5-API-032	5	API	templates missing a required id fail	L3	<10s	P5-API-032	require only the vpcs template id	tl-ui
+P5-API-033	5	API	templates must be an array	L3	<10s	P5-API-033	treat a missing template array as an empty list	tl-ui
+P5-API-034	5	API	templates count must exceed 40	L3	<10s	P5-API-034	lower the template minimum from 40 to 3	tl-ui
+P5-API-035	5	API	images must be an array	L3	<10s	P5-API-035	accept a non-array image payload as empty	tl-ui
+P5-API-036	5	API	labs must be an array	L3	<10s	P5-API-036	accept a non-array lab payload as empty	tl-ui
+P5-API-037	5	API	catalogues report their counts	L3	<10s	P5-API-037	swap the image and lab counts in the catalogue detail	tl-ui
+P5-LAB-001	5	LAB	immediate start completes the whole disposable lab cycle	L3	<10s	P5-LAB-001	skip the trash purge after the lab delete	tl-ui
+P5-LAB-002	5	LAB	node status transitions through starting before running	L3	<10s	P5-LAB-002	report the node ready on the first poll	tl-ui
+P5-LAB-003	5	LAB	start timeout fails and still removes the lab	L3	<10s	P5-LAB-003	treat a start timeout as ready	tl-ui
+P5-LAB-004	5	LAB	start error fails and still removes the lab	L3	<10s	P5-LAB-004	treat a 500 start response as a 202 job	tl-ui
+P5-LAB-005	5	LAB	invalid create fails before any cleanup is attempted	L3	<10s	P5-LAB-005	attempt cleanup after a failed create	tl-ui
+P5-LAB-006	5	LAB	create without an id is a hard failure	L3	<10s	P5-LAB-006	invent a lab id when the create response has none	tl-ui
+P5-LAB-007	5	LAB	duplicate lab name is reported	L3	<10s	P5-LAB-007	treat a 409 create as success	tl-ui
+P5-LAB-008	5	LAB	console without a capability token fails before the WebSocket	L3	<10s	P5-LAB-008	open the WebSocket without a capability token	tl-ui
+P5-LAB-009	5	LAB	console endpoint 403 fails	L3	<10s	P5-LAB-009	ignore the console HTTP status	tl-ui
+P5-LAB-010	5	LAB	console WebSocket handshake failure fails	L3	<10s	P5-LAB-010	treat a failed console handshake as a printed banner	tl-ui
+P5-LAB-011	5	LAB	console closing before the VPCS banner fails	L3	<10s	P5-LAB-011	accept a console close without a VPCS banner	tl-ui
+P5-LAB-012	5	LAB	chunked VPCS output is accumulated	L3	<10s	P5-LAB-012	replace the console buffer on every message instead of appending	tl-ui
+P5-LAB-013	5	LAB	a wrong WebSocket subprotocol fails the console check	L3	<10s	P5-LAB-013	accept the console when the server echoes a different subprotocol	tl-ui
+P5-LAB-014	5	LAB	stop failure does not prevent delete and purge	L3	<10s	P5-LAB-014	accept a 500 stop response as success	tl-ui
+P5-LAB-015	5	LAB	delete failure leaves leftovers and fails the cleanup check	L3	<10s	P5-LAB-015	count a failed DELETE as a deleted lab	tl-ui
+P5-LAB-016	5	LAB	a no-op purge leaves the lab in the trash	L3	<10s	P5-LAB-016	treat an unremoved trash entry as purged	tl-ui
+P5-LAB-017	5	LAB	cleanup is memoised and repeats no destructive request	L3	<10s	P5-LAB-017	remove the cleanup memoisation and the gone short-circuit	tl-ui
+P5-LAB-018	5	LAB	abort records the signal and is idempotent	L3	<10s	P5-LAB-018	let the second abort overwrite the first signal	tl-ui
+P5-EV-001	5	EV	evidence has the expected shape and private permissions	L3	<10s	P5-EV-001	write evidence with default 0644 permissions	tl-ui
+P5-EV-002	5	EV	an evidence directory with a trailing separator resolves live-e2e.json	L3	<10s	P5-EV-002	write to the directory path instead of live-e2e.json	tl-ui
+P5-EV-003	5	EV	an echoed password is redacted from the evidence	L3	<10s	P5-EV-003	record the login error without redaction	tl-ui
+P5-EV-004	5	EV	console tokens and CSRF tokens never reach the evidence	L3	<10s	P5-EV-004	include the console token in the evidence detail	tl-ui
+P5-EV-005	5	EV	a page error fails the recomputed result	L3	<10s	P5-EV-005	ignore captured page errors in the pass flag	tl-ui
+P5-EV-006	5	EV	output inside the repository is rejected	L3	<10s	P5-EV-006	allow an evidence path inside the repository	tl-ui
+P5-EV-007	5	EV	the live URL is normalised and must be http(s)	L3	<10s	P5-EV-007	accept any URL scheme	tl-ui
+P5-EV-008	5	EV	per-request query modes override the server default	L3	<10s	P5-EV-008	ignore the per-request ?mock= override	tl-ui
+P5-EV-009	5	EV	startup modes come from TERALAB_MOCK_LIVE_MODES	L3	<10s	P5-EV-009	ignore TERALAB_MOCK_LIVE_MODES when the server starts	tl-ui
+P5-UI-001	5	UI	a missing Chromium binary is reported without launching	L3	<10s	P5-UI-001	attempt the launch without the binary check	tl-ui
+P5-UI-002	5	UI	closing before running is idempotent and blocks the launch	L3	<10s	P5-UI-002	let run() proceed after close()	tl-ui
+P5-API-038	5	API	health at the 300s skew boundary is accepted and 301s is rejected	L3	<10s	P5-API-038	change the skew limit from 300 to 301 seconds	tl-ui
+P5-API-039	5	API	a health status other than ok fails closed	L3	<10s	P5-API-039	accept any health status as ok	tl-ui
+P5-API-040	5	API	a version payload without a version field fails closed	L3	<10s	P5-API-040	default a missing version to the expected value	tl-ui
+P5-API-041	5	API	ui with several missing security headers names all of them	L3	<10s	P5-API-041	report only the first missing security header	tl-ui
+P5-API-042	5	API	setup returning 403 is accepted	L3	<10s	P5-API-042	treat a 403 setup response as unexpected	tl-ui
+P5-API-043	5	API	setup returning 409 is accepted	L3	<10s	P5-API-043	treat a 409 setup response as unexpected	tl-ui
+P5-API-044	5	API	setup returning 422 is accepted	L3	<10s	P5-API-044	treat a 422 setup response as unexpected	tl-ui
+P5-API-045	5	API	login 429 establishes no session	L3	<10s	P5-API-045	keep a session after a 429 login	tl-ui
+P5-API-046	5	API	login with an empty username fails with 422	L3	<10s	P5-API-046	send a default admin name for an empty username	tl-ui
+P5-API-047	5	API	auth/me without a login is refused before the user comparison	L3	<10s	P5-API-047	treat a missing cookie as an authenticated session	tl-ui
+P5-API-048	5	API	auth/me without a username is reported as no user	L3	<10s	P5-API-048	default a missing username to the admin user	tl-ui
+P5-API-049	5	API	templates 500 fails with the status	L3	<10s	P5-API-049	ignore the templates status code	tl-ui
+P5-API-050	5	API	images 500 fails with the status	L3	<10s	P5-API-050	ignore the images status code	tl-ui
+P5-API-051	5	API	labs 500 fails with the status	L3	<10s	P5-API-051	ignore the labs status code	tl-ui
+P5-API-052	5	API	templates without a session is refused	L3	<10s	P5-API-052	request templates without the session cookie	tl-ui
+P5-API-053	5	API	a stale CSRF token is refused with 403	L3	<10s	P5-API-053	accept a CSRF token the server never issued	tl-ui
+P5-LAB-019	5	LAB	create 500 fails before cleanup and creates no lab	L3	<10s	P5-LAB-019	invent a lab id after a failed create	tl-ui
+P5-LAB-020	5	LAB	a start error skips the console and stops checks	L3	<10s	P5-LAB-020	continue to the console after a failed start	tl-ui
+P5-LAB-021	5	LAB	the start timeout reports the last observed state	L3	<10s	P5-LAB-021	drop the last observed state from the timeout error	tl-ui
+P5-LAB-022	5	LAB	readiness polling reports unknown when no node is listed	L3	<10s	P5-LAB-022	report a stopped node when none is listed	tl-ui
+P5-LAB-023	5	LAB	console endpoint 500 fails without a WebSocket attempt	L3	<10s	P5-LAB-023	open the WebSocket after a console 500	tl-ui
+P5-LAB-024	5	LAB	an expired console token is refused at the handshake	L3	<10s	P5-LAB-024	cache a console token the server never registered	tl-ui
+P5-LAB-025	5	LAB	a failed purge fails the delete check and leaves the trash entry	L3	<10s	P5-LAB-025	treat a failed purge as a success	tl-ui
+P5-LAB-026	5	LAB	a non-array trash listing fails cleanup closed	L3	<10s	P5-LAB-026	accept a non-array trash body as an empty list	tl-ui
+P5-LAB-027	5	LAB	a mid-test console failure still stops, deletes and purges once	L3	<10s	P5-LAB-027	stop, delete and purge twice after a mid-test failure	tl-ui
+P5-LAB-028	5	LAB	an auth/me failure after login creates no lab	L3	<10s	P5-LAB-028	attempt cleanup without a created lab	tl-ui
+P5-LAB-029	5	LAB	a 404 trash purge after delete still counts as gone	L3	<10s	P5-LAB-029	treat a 404 purge as a failure	tl-ui
+P5-LAB-030	5	LAB	cleanup leaves another operator's lab untouched	L3	<10s	P5-LAB-030	match leftovers by any name instead of the run prefix	tl-ui
+P5-EV-010	5	EV	the recorded error is capped at 800 characters	L3	<10s	P5-EV-010	remove the 800-character cap on evidence.error	tl-ui
+P5-EV-011	5	EV	evidence timestamps and duration come from the injected clock	L3	<10s	P5-EV-011	use the wall clock instead of the injected clock	tl-ui
+P5-EV-012	5	EV	failed-run evidence carries the error and every check name	L3	<10s	P5-EV-012	omit the error field from failed evidence	tl-ui
+P5-EV-013	5	EV	client.safe redacts the password, cookie, CSRF and console token	L3	<10s	P5-EV-013	redact only the password	tl-ui
+P5-UI-003	5	UI	a non-Chromium executable fails the launch without a browser	L3	<10s	P5-UI-003	report a launch instead of failing without a browser	tl-ui
+P5-UI-004	5	UI	closing after a failed launch is idempotent	L3	<10s	P5-UI-004	leave the closed flag unset after a failed launch	tl-ui

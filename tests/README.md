@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+
+# TeraLab test suite
+
+This directory holds the distributable test layers for the v1.6 stability
+program: 735 named cases across nine phases. Nothing in the fast, CLI, or mock
+layers needs root, Docker, the network, or a live TeraLab host; every case runs
+inside a temporary directory that is removed on exit. Only Phase 8 touches a
+host, and it does so inside a disposable Debian 13 VM created from a cloud
+image outside the repository.
+
+The program plan lives outside the repository; this file documents how to run
+and extend what is implemented.
+
+## Quick start
+
+```sh
+# Phase runner: implemented fast layers (TAP output, per-phase counts)
+tests/ci/run-all.sh --fast
+tests/ci/run-all.sh --phase 0
+tests/ci/run-all.sh --inventory
+
+# Shared evidence module (unittest, also TAP through the phase runner)
+python3 -m unittest tests/ci/live_evidence_test.py
+
+# The original workflow-tool checks
+bash tests/ci/workflow-tools.sh
+
+# The whole local gate (runs the above plus PHP, Go, UI, and policy suites)
+scripts/test-all.sh --fast
+
+# Phase 8 against a real Debian 13 VM (slow, opt-in). Without the variable
+# the phase reports SKIPs and fails: a skipped phase never passes.
+TERALAB_VM_TESTS=1 tests/ci/run-all.sh --phase 8
+```
+
+`run-all.sh` flags: `--fast` (phases 0, 1, 2, 4, 6, 7), `--vm` (phase 3 with
+namespace support and phase 8 when `TERALAB_VM_TESTS=1`), `--live` (phase 5),
+`--phase LIST` (`0`, `0-2,4`), `--inventory` (implemented vs planned counts).
+A phase is implemented when `ci/phase<N>/run.sh` exists; it must also declare
+its floor in `ci/phase<N>/minimum`. A phase without either exits 2, and a
+phase that runs fewer *executed* (non-skipped) cases than its declared
+minimum fails the run, and a phase that executes zero cases always fails.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `ci/lib.sh` | assertions, temp dirs, fake PATH, call recording, JSON helpers, timeout helper |
+| `ci/inventory.tsv` | generated aggregate of every implemented case: ID, phase, group, title, layer, runtime, requirement, mutation note, owner |
+| `ci/build-inventory.sh` | rebuilds the aggregate from the `ci/phase*/inventory.tsv` fragments |
+| `ci/run-all.sh` | phase runner with TAP output and per-phase minimums |
+| `ci/tap_runner.py` | unittest-to-TAP wrapper used by the phase runner |
+| `ci/phase<N>/` | one directory per phase: `run.sh`, `minimum`, `inventory.tsv`, case scripts |
+| `ci/live_evidence_test.py` | unit tests for `scripts/lib/live_evidence.py` |
+| `ci/mock-live-server.mjs` | loopback mock `/api/v2`, `/ui/`, and console WebSocket |
+| `ci/live-mjs.test.mjs` | `node:test` cases for `ui/e2e/lib/` against the mock |
+| `ci/fixtures/` | stamps, evidence, fake `/proc`, fake docker output, synthetic logs, legacy oracle |
+| `ci/shims/` | fake `systemctl`, `curl`, `docker`, `df`, `du`, `apt-get`, `dpkg`, `tar`, `runuser`, `ip`, `journalctl`, `getent` |
+| `vm/provision.sh` | disposable Debian 13 VM lifecycle (TCG, hostfwd only) |
+| `vm/run-scenarios.sh` | the 30 Phase 8 scenarios over SSH |
+
+## Layers and phases
+
+| Layer | Runs | Root | Host | Phases |
+|---|---|---|---|---|
+| L0 static | shellcheck, `bash -n`, Python compile, inventory, policy | no | no | 0, 7 |
+| L1 pure unit | harness self-tests, evidence module, sourced shell functions | no | no | 0, 1 |
+| L2 CLI process | scripts with temp roots and shims | no | no | 2, 3, 4, 6, 7 |
+| L3 mock integration | mock API/WS, mocked live harness | no | no | 5 |
+| L4 VM | disposable Debian 13 | yes | VM | 8 |
+| L5 live host | real `/opt/teralab` | yes | live | `scripts/live-check.sh` |
+
+| Phase | Scope | Cases | Floor |
+|---|---|---:|---:|
+| 0 | Harness, testability, evidence-module equivalence | 40 | 30 |
+| 1 | Deploy stamp / live evidence truth table | 100 | 100 |
+| 2 | `deploy-local` preflight, provenance, refusals | 121 | 120 |
+| 3 | `deploy-local` lifecycle, failures, rollback, signals | 100 | 100 |
+| 4 | `live-check` modes, suites, verify, cleanup | 100 | 100 |
+| 5 | `live.mjs` mock integration (API, labs, evidence) | 100 | 100 |
+| 6 | Diagnostics redaction, no-mutation, output sections | 83 | 80 |
+| 7 | `test-all.sh`, CI, and meta-tests | 61 | 60 |
+| 8 | Debian 13 VM integration | 30 | 30 |
+| **Core total** | | **735** | **720** |
+
+Phase 9 (RPM/Arch) is conditional and is not part of the v1.6 gate.
+
+Phase 0 groups: `HARN` (12, the harness itself), `EQ` (18, evidence/stamp
+contract and equivalence against the frozen pre-refactor validator
+`ci/fixtures/legacy_validate.py`), `STAT` (10, L0 gates and the runner/CI
+wiring).
+
+## Adding a case
+
+1. Pick the next free ID for the phase/group, e.g. `P1-EV-041` (scheme
+   `P<phase>-<group>-<nnn>`).
+2. Add one row to that phase's `ci/phase<N>/inventory.tsv` with all nine
+   columns, then run `ci/build-inventory.sh` to regenerate the aggregate.
+   Keep the ID, the phase column, and the layer consistent; `P0-STAT-005`/`006`
+   check the aggregate's shape.
+3. Implement the case in the phase runner for that layer. One case is one
+   named scenario with a precondition, an action, an expected status, an
+   expected output fragment or JSON field, and an expected state change —
+   including "no change".
+4. Assert the absence of side effects as well as the outcome. A refused
+   deploy must not write a stamp or a backup; `--verify` must not write.
+5. Run `tests/ci/run-all.sh --phase <n>` and confirm the count and the TAP
+   line.
+6. Mutation-check critical branches: invert the relevant production branch
+   locally, confirm the case fails, revert, and record the mutation in the
+   inventory. Do not commit the mutation.
+7. Add the committed fixture files under `ci/fixtures/` only when they are
+   synthetic and byte-exact for the parser under test.
+
+Duplicate parameter variants only count when they take a different branch or
+assert a different outcome.
+
+## Harness API (`ci/lib.sh`)
+
+Source it from a test script; never execute it. It sets
+`TERALAB_TEST_MODE=1` for the tools under test and exports the call files.
+
+- Assertions: `ok`, `fail`, `skip`, `ci_summary`, `tap_plan`.
+- Assertions with diagnostics: `assert_eq`, `assert_ne`, `assert_ok`,
+  `assert_fail`, `assert_status`, `assert_file`, `assert_no_file`,
+  `assert_contains`, `assert_not_contains`, `assert_json`.
+- Temp dirs: `ci_init` (creates `CI_WORK` and installs the EXIT trap),
+  `ci_new_tmp` (sets `CI_NEW_TMP`; do not wrap it in `$(...)`).
+- Shims: `ci_install_shims DIR`, `ci_use_shims DIR`.
+- Calls: `ci_calls`, `ci_call_count`, `ci_calls_reset`, `ci_has_call`,
+  `ci_no_call`, `ci_expect_calls`, `ci_shim_failures`.
+- JSON: `ci_json_set`, `ci_json_get`, `ci_json_del`, `ci_json_has`.
+- Timeouts: `ci_run_with_timeout SECONDS CMD...` (returns 124 on timeout and
+  kills the whole process group).
+
+## Fake host contract (`ci/shims/`)
+
+Every shim appends `command<TAB>arg...` to `$TERALAB_TEST_CALLS` and never
+touches the host.
+
+| Variable | Effect |
+|---|---|
+| `TERALAB_TEST_EXIT` / `TERALAB_TEST_EXIT_<CMD>` | exit status (default 0) |
+| `TERALAB_TEST_STDOUT` / `_<CMD>` | stdout line, or `@file:PATH` |
+| `TERALAB_TEST_STDERR` / `_<CMD>` | stderr line, or `@file:PATH` |
+| `TERALAB_TEST_EXPECT` | ordered glob expectations, consumed top-down; mismatch exits 98 |
+| `TERALAB_TEST_EXPECT_STRICT=1` | fail when a call arrives after the expectations are empty |
+| `TERALAB_TEST_FORBIDDEN` | space-separated command names that must never run; exits 97 |
+
+`_<CMD>` is the upper-case command name with `-` replaced by `_`
+(`TERALAB_TEST_STDOUT_DF`, `TERALAB_TEST_EXIT_APT_GET`).
+
+## Test-only overrides
+
+`scripts/deploy-local.sh` and `scripts/live-check.sh` honour the overrides
+below **only** when `TERALAB_TEST_MODE=1`. Production runs always use the real
+commands and the real clock.
+
+| Variable | Default |
+|---|---|
+| `TERALAB_PROC_ROOT` | `/proc` |
+| `TERALAB_SYSTEMCTL` | `systemctl` |
+| `TERALAB_DOCKER` | `docker` |
+| `TERALAB_CURL` | `curl` |
+| `TERALAB_DF` | `df` |
+| `TERALAB_DU` | `du` |
+| `TERALAB_RUNUSER` | `runuser` |
+| `TERALAB_APT_GET` | `apt-get` |
+| `TERALAB_DPKG` | `dpkg-query` |
+| `TERALAB_DPKG_DEB`, `TERALAB_TAR`, `TERALAB_GETENT` | `dpkg-deb`, `tar`, `getent` |
+| `TERALAB_TEST_NOW` | real clock (ISO-8601) |
+
+Safety rules that stay in force in test mode: a root deploy still refuses the
+production `/opt/teralab`, `/var/lib/teralab`, `/var/backups`, and evidence
+directory; `TERALAB_TEST_MODE` never authorises a real deploy to those paths.
+
+When sourcing `deploy-local.sh` from a test, set `DRY_RUN=1` (or a temp
+`EVIDENCE_DIR`) before calling a function that can call `die`, so a failure
+record is not written outside the temp directory.
+
+When asserting a production refusal (for example the fixed-path rule), unset
+`TERALAB_TEST_MODE` for that invocation so the production branch is exercised.
+
+## Flake policy
+
+- No retries in unit, static, or mock layers. A failing case is a bug.
+- Live and VM network cases get at most one retry; the evidence records
+  `attempts` and the original failure. `scripts/test-all.sh` only retries the
+  UI mock E2E, and prints that it is doing so.
+- A flaky case is fixed or quarantined within 48 hours with an issue link. A
+  quarantined case does not count toward the release minimum.
+- No `sleep`-based synchronisation where an event can be awaited. Timeouts
+  kill the whole process group. Inject `TERALAB_TEST_NOW` instead of waiting
+  for wall-clock time.
+- Unique temp directories, cleanup traps, no shared ports. No real `/var`,
+  `/opt`, `/etc`, or Docker state in unit tests.
+
+## Fixtures
+
+All fixture data is synthetic. `ci/fixtures/stamp/` and
+`ci/fixtures/evidence/` are structural fixtures: their timestamps are fixed,
+so they deliberately do not pass the freshness gate. Cases that exercise
+freshness or ordering generate a pair at run time. `ci/fixtures/logs/` uses
+obvious placeholders (`hunter2`, `abc123`) and never a real credential.
+
+Redaction removes `Bearer` tokens first, then `key=value` / `key: value`
+fragments (`password`, `token`, `secret`, `csrf`, `authorization`, `cookie`)
+whether the value is bare, single-quoted, double-quoted, or inside JSON. A new
+evidence field is untrusted until a redaction case covers it; never rely on
+redaction to keep a fixture safe.
+
+## CI and local wiring
+
+`scripts/test-all.sh` runs `tests/evidence-module` and `tests/phase-0` in every
+mode, the shared shellcheck list, and in full mode the stability fast and mock
+layers. `--fast` skips the latter two because the `workflow-tools` CI job
+already runs them.
+
+The `workflow-tools` CI job runs Phase 0, shellchecks every `tests/ci/*.sh`,
+runs `run-all.sh --fast` (phases 0, 1, 2, 4, 6, 7), and runs the Phase 5 mock
+suite with `node --test`. Phase 3 and Phase 8 are host/VM layers: run them
+before a merge, not on every push. CI publishes a per-phase count because
+`run-all.sh` prints one line per phase and fails any phase below its floor.

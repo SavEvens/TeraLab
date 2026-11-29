@@ -88,7 +88,7 @@ pass "test-all --list entries"
 #    copied script from here, so commit/branch/version come from this fixture
 #    and never from the PR's possibly-detached checkout.
 TMP_REPO="$WORK/repo"
-mkdir -p "$TMP_REPO/scripts"
+mkdir -p "$TMP_REPO/scripts/lib"
 git -C "$TMP_REPO" init -q
 git -C "$TMP_REPO" config user.email "test@example.invalid"
 git -C "$TMP_REPO" config user.name "TeraLab workflow test"
@@ -97,7 +97,12 @@ printf '1.6-dev\n' >"$TMP_REPO/TERALAB_VERSION"
 printf 'fixture\n' >"$TMP_REPO/tracked.txt"
 cp "$REPO/scripts/live-check.sh" "$TMP_REPO/scripts/live-check.sh"
 cp "$REPO/scripts/deploy-local.sh" "$TMP_REPO/scripts/deploy-local.sh"
-git -C "$TMP_REPO" add TERALAB_VERSION tracked.txt scripts/live-check.sh scripts/deploy-local.sh
+# The deploy helper refuses a group/world-writable helper. Make the fixture
+# mode deterministic instead of inheriting the developer's umask.
+chmod 0644 "$TMP_REPO/scripts/live-check.sh" "$TMP_REPO/scripts/deploy-local.sh"
+cp "$REPO/scripts/lib/live_evidence.py" "$TMP_REPO/scripts/lib/live_evidence.py"
+git -C "$TMP_REPO" add TERALAB_VERSION tracked.txt scripts/live-check.sh \
+	scripts/deploy-local.sh scripts/lib/live_evidence.py
 git -C "$TMP_REPO" commit -qm "test fixture"
 
 TMP_HEAD="$(git -C "$TMP_REPO" rev-parse HEAD)"

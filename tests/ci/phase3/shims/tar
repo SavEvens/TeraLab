@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Recording pass-through tar for the Phase 3 deploy lifecycle tests. The
+# sandbox binds a fixture over /etc/teralab, so the real tar reads and writes
+# only the scenario's temporary archives.
+set -u
+# shellcheck source=tests/ci/phase3/shims/_p3.sh
+. "$(dirname "$0")/_p3.sh"
+
+p3_call tar "$*"
+
+previous=""
+target=""
+operation=""
+for arg in "$@"; do
+	case "$previous" in
+		-czf) target="$arg"; operation="create" ;;
+		-tzf) target="$arg"; operation="list" ;;
+		-xzf) target="$arg"; operation="extract" ;;
+	esac
+	previous="$arg"
+done
+
+case "$operation" in
+	create)
+		case "$target" in
+			*-code.tgz)
+				p3_order tar "backup-code"
+				p3_pause backup-code
+				;;
+			*)
+				p3_order tar "backup-data"
+				p3_pause backup-data
+				;;
+		esac
+		;;
+	extract) p3_order tar "restore" ;;
+esac
+
+exec /usr/bin/tar "$@"

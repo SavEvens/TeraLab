@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# Phase 8 case inventory: disposable Debian 13 VM integration.
+# One row per TAP case in tests/vm/run-scenarios.sh; the runner reads this
+# file and dispatches a function per ID, so the count cannot drift.
+# Columns: ID, phase, group, title, layer, runtime, requirement, mutation, owner.
+ID	phase	group	title	layer	runtime	requirement	mutation	owner
+P8-DEB-001	8	DEB	apt resolves the candidate .deb dependency set without errors	L4	<5m	P8-DEB-001	make the candidate depend on a missing package	tl-ship
+P8-DEB-002	8	DEB	fresh install from the candidate .deb succeeds	L4	<5m	P8-DEB-002	break the postinst so it exits 1	tl-ship
+P8-DEB-003	8	DEB	the installed package version matches the candidate artifact	L4	<5m	P8-DEB-003	bump control Version without rebuilding	tl-ship
+P8-DEB-004	8	DEB	the setup token is root:teralab 0640 and unreadable by www-data	L4	<5m	P8-DEB-004	chmod 0644 the setup token in apply-state.sh	tl-ship
+P8-DEB-005	8	DEB	the agent secret is root:teralab 0640 and distinct from the setup token	L4	<5m	P8-DEB-005	reuse the setup token as the agent secret	tl-ship
+P8-DEB-006	8	DEB	agent, firewall, Apache and PHP-FPM are active and enabled	L4	<5m	P8-DEB-006	stop and disable teralab-firewall.service	tl-ship
+P8-DEB-007	8	DEB	the FPM pool socket and the agent socket exist	L4	<5m	P8-DEB-007	delete the packaged PHP-FPM pool conffile	tl-ship
+P8-DEB-008	8	DEB	/api/v2/health returns the documented contract	L4	<5m	P8-DEB-008	hardcode the health version	tl-ship
+P8-DEB-009	8	DEB	/ui/ serves the SPA shell	L4	<5m	P8-DEB-009	drop html/ui from the package payload	tl-ship
+P8-DEB-010	8	DEB	browser security headers are set on /ui/ and the API	L4	<5m	P8-DEB-010	drop mod_headers from the a2enmod list	tl-ship
+P8-DEB-011	8	DEB	check-install-perms.sh passes on the fresh install	L4	<5m	P8-DEB-011	make /var/lib/teralab/state group writable	tl-ship
+P8-DEB-012	8	DEB	setup without a token is refused with 401	L4	<5m	P8-DEB-012	drop the missing-token 401 branch	tl-ship
+P8-DEB-013	8	DEB	setup with a wrong token is refused with 403	L4	<5m	P8-DEB-013	read the token file without comparing it	tl-ship
+P8-DEB-014	8	DEB	first-run setup creates the administrator and a session	L4	<5m	P8-DEB-014	skip the administrator insert in setup	tl-ship
+P8-DEB-015	8	DEB	a second setup attempt is refused with 409	L4	<5m	P8-DEB-015	clear setup_complete after a successful setup	tl-ship
+P8-DEB-016	8	DEB	login returns a session, CSRF token and the admin role	L4	<5m	P8-DEB-016	stop returning csrf_token from login	tl-ship
+P8-DEB-017	8	DEB	creating a VPCS lab returns 201 with a lab id	L4	<5m	P8-DEB-017	reject vpcs in the lab create guard	tl-ship
+P8-DEB-018	8	DEB	lab start reports the node running and ready	L4	<5m	P8-DEB-018	report a started node as stopped	tl-ship
+P8-DEB-019	8	DEB	the console endpoint issues a capability outside the URL	L4	<5m	P8-DEB-019	append the console token to ws_path	tl-ship
+P8-DEB-020	8	DEB	the VPCS process runs as the lab identity, not root	L4	<5m	P8-DEB-020	run engines as root in the agent	tl-ship
+P8-DEB-021	8	DEB	lab stop stops the node and removes the VPCS process	L4	<5m	P8-DEB-021	leave the VPCS process running after stop	tl-ship
+P8-DEB-022	8	DEB	a stopped lab can be deleted and its file removed	L4	<5m	P8-DEB-022	leave the .unl file behind on delete	tl-ship
+P8-DEB-023	8	DEB	logrotate dry-run parses the TeraLab configuration	L4	<5m	P8-DEB-023	break the log path glob in logrotate	tl-ship
+P8-DEB-024	8	DEB	reboot restores services, health and the administrator	L4	<5m	P8-DEB-024	mask teralab-agent.service	tl-ship
+P8-DEB-025	8	DEB	check-install-perms.sh passes after setup and a lab	L4	<5m	P8-DEB-025	make /etc/teralab unreadable by the FPM user	tl-ship
+P8-DEB-026	8	DEB	a same-version reinstall keeps the service healthy	L4	<5m	P8-DEB-026	skip the agent restart in the postinst upgrade branch	tl-ship
+P8-DEB-027	8	DEB	an upgrade to a higher package version installs cleanly	L4	<5m	P8-DEB-027	make nfpm emit the old version in control	tl-ship
+P8-DEB-028	8	DEB	the upgrade preserves the secret, data and lab files	L4	<5m	P8-DEB-028	overwrite agent.secret on every postinst	tl-ship
+P8-DEB-029	8	DEB	rollback to the previous version serves health and data	L4	<5m	P8-DEB-029	refuse a downgrade install	tl-ship
+P8-DEB-030	8	DEB	purge removes code and units but keeps operator data	L4	<5m	P8-DEB-030	delete /var/lib/teralab in the postrm purge	tl-ship

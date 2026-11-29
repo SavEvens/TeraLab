@@ -1,0 +1,23 @@
+{
+  "branch": "test/v1.6-stability",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "deployStamp": "live-deploy.json",
+  "durationMs": 5000,
+  "pageErrors": [],
+  "pass": true,
+  "startedAt": "2099-01-01T00:00:00+00:00",
+  "suites": {
+    "smoke": {
+      "checks": [
+        {
+          "name": "health",
+          "ok": true
+        }
+      ],
+      "pass": true
+    }
+  },
+  "tool": "teralab-live-check",
+  "url": "http://127.0.0.1",
+  "version": "1.6-dev"
+}

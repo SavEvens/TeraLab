@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+# Planned minimum case count for Phase 0 (harness and testability), from the
+# v1.6 stability program: 30.
+30
