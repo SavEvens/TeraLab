@@ -27,6 +27,14 @@ final class IconPolicyTest extends TestCase
         self::assertTrue($this->policy->isValid('Switch L3.png'));
     }
 
+    public function testShippedNetworkIconsAreAccepted(): void
+    {
+        foreach (['lan.png', 'lan-segment.png', 'cloud.png'] as $icon) {
+            self::assertSame($icon, $this->policy->validate($icon));
+            self::assertTrue($this->policy->isValid($icon));
+        }
+    }
+
     public function testPathsUrlsAndUnknownNamesAreRejected(): void
     {
         foreach ([

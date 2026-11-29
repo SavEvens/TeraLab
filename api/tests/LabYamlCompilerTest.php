@@ -206,6 +206,34 @@ final class LabYamlCompilerTest extends TestCase
         self::assertSame('Cisco ACS.png', $nodes[0]['icon']);
     }
 
+    public function testNetworkIconsMustBeStaticBasenames(): void
+    {
+        $yaml = <<<'YAML'
+        schema: 1
+        name: Network icons
+        defaults: {template: vpcs}
+        networks:
+          lan:
+            icon: lan.png
+          cloud:
+            type: cloud
+            icon: cloud.png
+        nodes:
+          A:
+            links:
+              eth0: lan
+        YAML;
+        $networks = $this->networks($this->compiler->compile($yaml)['payload']);
+        self::assertSame('lan.png', $networks[0]['attributes']['icon']);
+        self::assertSame('cloud.png', $networks[1]['attributes']['icon']);
+
+        foreach (['../../about.php', 'https://x/y', 'Router.png/..', 'missing.png'] as $icon) {
+            $yaml = "schema: 1\nname: Icon\ndefaults: {template: vpcs}\nnetworks:\n  lan:\n    icon: "
+                . Yaml::dump($icon) . "\nnodes: {A: {}}\n";
+            self::assertStringContainsString('Network "lan" icon', $this->compileError($yaml), $icon);
+        }
+    }
+
     public function testInterfaceGrammarExtendsTheInterfaceList(): void
     {
         $yaml = <<<'YAML'
