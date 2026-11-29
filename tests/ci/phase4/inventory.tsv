@@ -39,7 +39,7 @@ P4-PRE-012	4	PRE	an empty password file is rejected	L2	0.3	REL-LIVE-PRE-12	accep
 P4-PRE-013	4	PRE	the password file uses the first line and trims CR	L2	0.3	REL-LIVE-PRE-13	use the whole password file instead of the first line	live-gate
 P4-PRE-014	4	PRE	a world-readable password file is refused	L2	0.3	REL-LIVE-PRE-14	add the password-file mode check (this gap case must then change)	live-gate
 P4-PRE-015	4	PRE	a non-writable evidence directory is rejected	L2	0.3	REL-LIVE-PRE-15	accept a non-writable evidence directory	live-gate
-P4-PRE-016	4	PRE	a missing npm on PATH is rejected	L2	0.3	REL-LIVE-PRE-16	fall back to a real npm when missing	live-gate
+P4-PRE-016	4	PRE	a missing npm is rejected	L2	0.3	REL-LIVE-PRE-16	fall back to a real npm when missing	live-gate
 P4-PRE-017	4	PRE	--full without an image is rejected	L2	0.3	REL-LIVE-PRE-17	run --full without an image	live-gate
 P4-PRE-018	4	PRE	--full with an unreadable image is rejected	L2	0.3	REL-LIVE-PRE-18	accept an unreadable image	live-gate
 P4-PRE-019	4	PRE	--full without an ISO is rejected	L2	0.3	REL-LIVE-PRE-19	run --full without an ISO	live-gate

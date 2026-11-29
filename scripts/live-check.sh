@@ -55,9 +55,11 @@ EVIDENCE_WRITTEN=0
 if [ "${TERALAB_TEST_MODE:-0}" = "1" ]; then
 	SYSTEMCTL="${TERALAB_SYSTEMCTL:-systemctl}"
 	CURL="${TERALAB_CURL:-curl}"
+	NPM="${TERALAB_NPM:-npm}"
 else
 	SYSTEMCTL=systemctl
 	CURL=curl
+	NPM=npm
 fi
 
 # Run each suite in its own session so an interrupt can kill the whole child
@@ -492,7 +494,8 @@ run_suites() {
 		|| die "running version '$HEALTH_VERSION' does not match TERALAB_VERSION '$VERSION'"
 
 	[ -d "$ROOT/ui/node_modules" ] || die "ui/node_modules is missing; run: cd ui && npm ci"
-	command -v npm >/dev/null 2>&1 || die "npm is not on PATH (expected ~/.local/node/bin/npm)"
+	command -v "$NPM" >/dev/null 2>&1 \
+		|| die "npm is not available: $NPM (expected ~/.local/node/bin/npm)"
 
 	mkdir -p "$EVIDENCE_DIR"
 	[ -w "$EVIDENCE_DIR" ] || die "evidence directory is not writable: $EVIDENCE_DIR"
@@ -531,12 +534,12 @@ run_suites() {
 		fi
 	fi
 
-	run_suite smoke "$SMOKE_LOG" "$SMOKE_DETAILS" "$SMOKE_OUT" npm run e2e:live
+	run_suite smoke "$SMOKE_LOG" "$SMOKE_DETAILS" "$SMOKE_OUT" "$NPM" run e2e:live
 	SMOKE_STATUS="$SUITE_RESULT"
 
 	if [ "$MODE" = "full" ]; then
 		run_suite full "$FULL_LOG" "$FULL_DETAILS" "$FULL_OUT" \
-			env TERALAB_TEST_IMAGE="$TERALAB_TEST_IMAGE" TERALAB_TEST_ISO="$TERALAB_TEST_ISO" npm run e2e:apache
+			env TERALAB_TEST_IMAGE="$TERALAB_TEST_IMAGE" TERALAB_TEST_ISO="$TERALAB_TEST_ISO" "$NPM" run e2e:apache
 		FULL_STATUS="$SUITE_RESULT"
 	fi
 

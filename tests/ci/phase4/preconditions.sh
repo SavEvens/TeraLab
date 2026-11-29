@@ -223,14 +223,15 @@ p4_expect_no_file "$P4_EV_RO/$P4_COMMIT.json"
 chmod 0755 "$P4_EV_RO"
 p4_finish
 
-# --- P4-PRE-016: npm is not on PATH -----------------------------------
+# --- P4-PRE-016: npm is not available ---------------------------------
 p4_case_dir pre-016
-p4_start P4-PRE-016 "a missing npm on PATH is rejected"
+p4_start P4-PRE-016 "a missing npm is rejected"
 # shellcheck disable=SC2034 # consumed by the sourced helpers
 P4_ACTIVE_HOME="$P4_HOME_PLAIN"
+p4_env_set TERALAB_NPM "$P4_WORK/absent/npm"
 p4_live pre-016 --smoke
 p4_expect_rc 1
-p4_expect_err "npm is not on PATH"
+p4_expect_err "npm is not available"
 p4_expect_no_file "$(p4_evidence_path)"
 p4_expect_no_pass_evidence "$(p4_evidence_path)"
 p4_finish
