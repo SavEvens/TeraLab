@@ -1199,14 +1199,15 @@ final class LabService
     }
 
     /**
-     * Enforce the topology invariant: a network is a cable/segment and must
-     * have at least two attached interfaces.
+     * Keep every declared network, including networks with no attached
+     * interface or a single one, and only detach references to networks the
+     * lab does not declare.
      *
      * Rules, in order: `""`/`"0"` without a matching network is unconnected and
-     * left alone; a reference to a missing network is dangling and cleared; a
-     * network with fewer than two attachments is removed and every interface
-     * that pointed at it is detached. All other networks are untouched, so a
-     * shared segment survives a node deletion with its remaining members.
+     * left alone; a reference to a missing network is dangling and cleared.
+     * A network object lives until it is explicitly deleted, so a standalone
+     * segment and a shared segment both survive a node deletion with their
+     * remaining members.
      *
      * @param list<array<string, mixed>> $nodes
      * @param list<array<string, mixed>> $networks
@@ -1221,7 +1222,6 @@ final class LabService
             }
         }
 
-        $counts = [];
         foreach ($nodes as $index => $node) {
             if (!is_array($node['interfaces'] ?? null)) {
                 continue;
@@ -1231,47 +1231,16 @@ final class LabService
                     continue;
                 }
                 $networkID = (string) ($interface['network_id'] ?? '');
-                if ($networkID === '') {
+                if ($networkID === '' || isset($known[$networkID])) {
                     continue;
                 }
-                if (!isset($known[$networkID])) {
-                    if ($networkID !== '0') {
-                        $nodes[$index]['interfaces'][$port]['network_id'] = '';
-                    }
-                    continue;
-                }
-                $counts[$networkID] = ($counts[$networkID] ?? 0) + 1;
-            }
-        }
-
-        $kept = [];
-        $removed = [];
-        foreach ($networks as $network) {
-            $networkID = isset($network['id']) && is_string($network['id']) ? $network['id'] : '';
-            if ($networkID !== '' && ($counts[$networkID] ?? 0) < 2) {
-                $removed[$networkID] = true;
-                continue;
-            }
-            $kept[] = $network;
-        }
-        if ($removed === []) {
-            return [$nodes, $networks];
-        }
-        foreach ($nodes as $index => $node) {
-            if (!is_array($node['interfaces'] ?? null)) {
-                continue;
-            }
-            foreach ($node['interfaces'] as $port => $interface) {
-                if (!is_array($interface)) {
-                    continue;
-                }
-                if (isset($removed[(string) ($interface['network_id'] ?? '')])) {
+                if ($networkID !== '0') {
                     $nodes[$index]['interfaces'][$port]['network_id'] = '';
                 }
             }
         }
 
-        return [$nodes, $kept];
+        return [$nodes, $networks];
     }
 
     /**

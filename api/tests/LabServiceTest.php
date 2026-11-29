@@ -658,12 +658,13 @@ final class LabServiceTest extends TestCase
         $types = array_column($lab['warnings'], 'type');
         self::assertContains('image_unmapped', $types);
         self::assertContains('interface_gap', $types);
-        // The unused EVE-NG cloud has no lab endpoints, so link pruning drops it.
-        self::assertNotContains('network_unsupported', $types);
+        // The unused EVE-NG cloud is preserved as a standalone network, so it
+        // is reported as an unsupported type instead of being pruned away.
+        self::assertContains('network_unsupported', $types);
 
         $export = $service->export((string) $lab['id'])['xml'];
         self::assertStringContainsString('<configsets>', $export);
-        self::assertStringNotContainsString('type="pnet0"', $export);
+        self::assertStringContainsString('type="pnet0"', $export);
         self::assertDoesNotMatchRegularExpression('/<node[^>]*type="text"/', $export);
     }
 
@@ -1013,11 +1014,11 @@ final class LabServiceTest extends TestCase
         self::assertArrayNotHasKey('disks', $payload, 'only qemu specs carry the disk layout');
     }
 
-    public function testDeletingANodePrunesTheLinkAndNetwork(): void
+    public function testDeletingANodeKeepsTheNetworkAndThePeerAttachment(): void
     {
         $service = $this->service();
         $lab = $service->create([
-            'name' => 'Prune Link',
+            'name' => 'Delete Node',
             'networks' => [['id' => '1', 'name' => 'Net-1']],
             'nodes' => [
                 $this->node('1', 'R1', 'qemu', '', [1]),
@@ -1025,12 +1026,40 @@ final class LabServiceTest extends TestCase
             ],
         ]);
 
+        // R2 is deleted: only R1 is saved and the network is no longer sent.
         $service->save((string) $lab['id'], ['nodes' => [$this->node('1', 'R1', 'qemu', '', [1])]], null);
 
         $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
         self::assertCount(1, $parsed['node_list']);
+        self::assertCount(1, $parsed['network_list']);
+        self::assertSame('1', $parsed['network_list'][0]['id']);
+        self::assertSame('1', $parsed['node_list'][0]['interfaces'][0]['network_id']);
+    }
+
+    public function testDeletingADeviceDetachesThePeerInterfaceAndKeepsTheNetwork(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Delete Device',
+            'networks' => [['id' => '1', 'name' => 'Net-1']],
+            'nodes' => [
+                $this->node('1', 'R1', 'qemu', '', [1]),
+                $this->node('2', 'R2', 'qemu', '', [1]),
+            ],
+        ]);
+
+        // The deletion payload drops R2 and leaves R1's peer interface
+        // unconnected, so the network has no attachments at all.
+        $peer = $this->node('1', 'R1', 'qemu', '', [1]);
+        $peer['interfaces'][0]['network_id'] = '';
+        $service->save((string) $lab['id'], ['nodes' => [$peer]], null);
+
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertCount(1, $parsed['node_list']);
+        self::assertCount(1, $parsed['network_list']);
+        self::assertSame('1', $parsed['network_list'][0]['id']);
+        self::assertCount(1, $parsed['node_list'][0]['interfaces']);
         self::assertSame('', $parsed['node_list'][0]['interfaces'][0]['network_id']);
-        self::assertSame([], $parsed['network_list']);
     }
 
     public function testSharedSegmentSurvivesANodeDeletion(): void
@@ -1091,7 +1120,7 @@ final class LabServiceTest extends TestCase
         self::assertSame('1', $parsed['node_list'][0]['interfaces'][1]['network_id']);
     }
 
-    public function testPartialSavePrunesAgainstStoredNetworks(): void
+    public function testPartialSaveKeepsStoredNetworks(): void
     {
         $service = $this->service();
         $lab = $service->create([
@@ -1105,7 +1134,8 @@ final class LabServiceTest extends TestCase
             ],
         ]);
 
-        // Only "nodes" is sent: the stored network list must still be pruned.
+        // Only "nodes" is sent: the stored network list must survive the save,
+        // including Net-1, which keeps just one attachment.
         $service->save((string) $lab['id'], [
             'nodes' => [
                 $this->node('1', 'R1', 'qemu', '', [1]),
@@ -1115,13 +1145,12 @@ final class LabServiceTest extends TestCase
         ], null);
 
         $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
-        self::assertCount(1, $parsed['network_list']);
-        self::assertSame('2', $parsed['network_list'][0]['id']);
-        self::assertSame('', $parsed['node_list'][0]['interfaces'][0]['network_id']);
+        self::assertSame(['1', '2'], array_column($parsed['network_list'], 'id'));
+        self::assertSame('1', $parsed['node_list'][0]['interfaces'][0]['network_id']);
         self::assertSame('2', $parsed['node_list'][1]['interfaces'][0]['network_id']);
     }
 
-    public function testImportPrunesSingleEndedNetworks(): void
+    public function testImportKeepsASingleEndedNetwork(): void
     {
         $xml = '<?xml version="1.0" encoding="UTF-8"?><lab name="Single End" id="single-end" version="1">'
             . '<topology><nodes><node id="1" name="R1" type="iol" template="iol" image="l3.bin" ethernet="1">'
@@ -1131,10 +1160,85 @@ final class LabServiceTest extends TestCase
         $service = $this->service();
         $lab = $service->import($this->upload($xml, 'single.unl'), 'tester');
 
-        self::assertSame(0, $lab['networks']);
+        self::assertSame(1, $lab['networks']);
         $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
-        self::assertSame([], $parsed['network_list']);
-        self::assertSame('', $parsed['node_list'][0]['interfaces'][0]['network_id']);
+        self::assertCount(1, $parsed['network_list']);
+        self::assertSame('1', $parsed['network_list'][0]['id']);
+        self::assertSame('1', $parsed['node_list'][0]['interfaces'][0]['network_id']);
+    }
+
+    public function testZeroAttachmentNetworkSurvivesCreateSaveAndImport(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Empty Network',
+            'networks' => [['id' => '1', 'name' => 'Net-1']],
+            'nodes' => [],
+        ]);
+        self::assertSame(1, $lab['networks']);
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertSame(['1'], array_column($parsed['network_list'], 'id'));
+
+        $service->save((string) $lab['id'], ['name' => 'Empty Network 2'], null);
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertSame(['1'], array_column($parsed['network_list'], 'id'));
+
+        $xml = '<?xml version="1.0" encoding="UTF-8"?><lab name="Empty Import" id="empty" version="1">'
+            . '<topology><nodes/><networks><network id="1" type="bridge" name="Net-1" icon="lan.png"/>'
+            . '</networks></topology></lab>';
+        $imported = $service->import($this->upload($xml, 'empty.unl'), 'tester');
+        self::assertSame(1, $imported['networks']);
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $imported['path']);
+        self::assertSame(['1'], array_column($parsed['network_list'], 'id'));
+    }
+
+    public function testStartWithASingleAttachmentNetworkBuildsTheBridgeMapAndStartsTheNode(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Single Attachment Start',
+            'networks' => [['id' => '1', 'name' => 'Net-1']],
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [1])],
+        ]);
+
+        $result = $service->start((string) $lab['id']);
+
+        self::assertCount(1, $result['nodes']);
+        self::assertSame('/v1/lab.ensure', $this->calls[0]['path']);
+        self::assertSame([['id' => '1']], $this->calls[0]['payload']['networks']);
+        $starts = array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['path'] === '/v1/node.start',
+        ));
+        self::assertCount(1, $starts);
+        self::assertSame('vpcs', $starts[0]['payload']['engine']);
+        self::assertSame(['tl-test-bridge-1'], $starts[0]['payload']['networks']);
+    }
+
+    public function testNetworkIconSurvivesSaveAfterReparsingTheUnl(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Network Icon',
+            'networks' => [['id' => '1', 'name' => 'lan-a']],
+            'nodes' => [
+                $this->node('1', 'R1', 'qemu', '', [1]),
+                $this->node('2', 'R2', 'qemu', '', [1]),
+            ],
+        ]);
+
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertSame('lan.png', $parsed['network_list'][0]['attributes']['icon'] ?? null);
+
+        // The editor saves the parsed topology back unchanged, icon included.
+        $saved = $service->save((string) $lab['id'], [
+            'nodes' => $parsed['node_list'],
+            'networks' => $parsed['network_list'],
+        ], null);
+
+        self::assertSame(2, $saved['revision']);
+        $again = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertSame('lan.png', $again['network_list'][0]['attributes']['icon'] ?? null);
     }
 
     public function testDockerNodeStartPayloadUsesTheRawContainerReference(): void
