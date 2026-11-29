@@ -20,6 +20,7 @@ import {
   checkLabStart,
   checkLogin,
   checkSetupClosed,
+  checkStandaloneNetwork,
   checkTemplates,
   checkUi,
   checkVersion,
@@ -208,6 +209,7 @@ export function createLiveRun({
         currentLabId = await createLiveLab(client, prefix)
         return { id: currentLabId }
       })
+      await step('standalone-network', () => checkStandaloneNetwork(client, currentLabId))
       await step('lab-start', () => checkLabStart(client, currentLabId, { sleep, now: clock }))
       await step('console', () => openConsole(client, currentLabId))
       await step('lab-stop', async () => {

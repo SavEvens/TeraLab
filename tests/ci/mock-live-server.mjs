@@ -38,6 +38,7 @@ export const DEFAULT_MODES = Object.freeze({
   create: 'ok', // ok | invalid | no-id | duplicate | 500
   start: 'immediate', // immediate | timeout | error
   nodePollsBeforeReady: 0,
+  labRead: 'ok', // ok | missing-network
   stop: 'ok', // ok | error
   delete: 'ok', // ok | error
   purge: 'ok', // ok | error | noop
@@ -523,6 +524,23 @@ export async function startMockLiveServer({
       }
 
       params = matchPath(pathname, '/api/v2/labs/:id')
+      if (method === 'GET' && params) {
+        if (!requireSession(request, response, entry, requestModes)) return
+        const lab = state.labs.get(params.id)
+        if (!lab) return send(response, entry, 404, { error: 'Lab not found.' })
+        // Re-read shape used by the standalone-network live check.
+        const networkList = requestModes.labRead === 'missing-network' ? [] : lab.networks
+        return send(response, entry, 200, {
+          data: {
+            id: lab.id,
+            name: lab.name,
+            revision: 1,
+            running: Boolean(lab.running),
+            node_list: lab.nodes,
+            network_list: networkList
+          }
+        })
+      }
       if (method === 'DELETE' && params) {
         const session = requireSession(request, response, entry, requestModes)
         if (!session) return

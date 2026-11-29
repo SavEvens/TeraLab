@@ -338,14 +338,17 @@ try {
   await page.waitForSelector('.context-menu')
   const edgeMenu = await page.locator('.context-menu').innerText()
   await page.getByText('Delete link', { exact: true }).click()
-  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 0, null, { timeout: 10000 })
+  // A spoke edge owns one interface: the peer stays attached and the network
+  // object remains.
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  const networkNodesAfterLinkDelete = await page.locator('.network-node').count()
 
   await page.locator('.lab-node').first().click({ button: 'right' })
   await page.getByText('Add link…', { exact: true }).click()
   await page.waitForSelector('.link-modal')
   const linkInterfaceOptions = await page.locator('select[aria-label="Interface A"] option').allTextContents()
   await page.getByRole('button', { name: 'Create link' }).click()
-  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 3, null, { timeout: 10000 })
   const linkMenuRecreated = await page.locator('.vue-flow__edge').count()
   const linkTagsAfterRecreate = await page.locator('.link-port-tag').allTextContents()
   const initialNodes = await page.locator('.lab-node').count()
@@ -387,7 +390,7 @@ try {
   const linkSummary = await page.locator('.link-summary').innerText()
   await page.screenshot({ path: `${outDir}/add-link.png` })
   await page.getByRole('button', { name: 'Create link' }).click()
-  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 2, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 4, null, { timeout: 10000 })
   const linkTags = await page.locator('.link-port-tag').allTextContents()
   await page.waitForTimeout(1600)
   const linkedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
@@ -396,7 +399,7 @@ try {
   const r2Node = linkedState.node_list.find((node) => node.id === '2')
   const interfaceLink = {
     iol: iolNode?.interfaces?.[1]?.network_id,
-    r2: r2Node?.interfaces?.[1]?.network_id
+    r2: r2Node?.interfaces?.[0]?.network_id
   }
   await page.waitForTimeout(400)
   await page.screenshot({ path: `${outDir}/links.png` })
@@ -551,18 +554,18 @@ try {
   const largeMs = Date.now() - largeStart
   await page.screenshot({ path: `${outDir}/editor-100.png`, fullPage: true })
 
-  // Deleting one end of a cable must detach the peer and remove the network:
-  // a network only exists while two or more interfaces are attached to it.
+  // Deleting a device detaches only the interfaces that belonged to it: the
+  // peer stays attached and the standalone network object remains.
   await fetch(`http://127.0.0.1:${mockPort}/__linked`, { method: 'POST' })
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
-  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 2, null, { timeout: 10000 })
   const linkedBefore = await page.locator('.ed-status span strong').allTextContents()
   await page.locator('.lab-node').nth(1).click({ button: 'right' })
   await page.waitForSelector('.context-menu')
   await page.locator('.context-menu').getByText('Delete', { exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 10000 })
-  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 0, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
   const linkedAfter = await page.locator('.ed-status span strong').allTextContents()
   const pruneDeadline = Date.now() + 10000
   let prunedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
@@ -572,6 +575,98 @@ try {
   }
   const linkedRemaining = prunedState.node_list.map((node) => ({ id: node.id, network_id: node.interfaces[0]?.network_id ?? null }))
   const linkedNetworksAfterSave = prunedState.network_list.length
+
+  // Network objects: an existing lab renders its network node; adding a bridge
+  // network persists id/name/type/position/icon; attaching an interface adds a
+  // spoke; deleting a link, device or network keeps the object until it is
+  // explicitly deleted.
+  await fetch(`http://127.0.0.1:${mockPort}/__network-lab`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 15000 })
+  const networkNodesBefore = await page.locator('.network-node').count()
+  const networkLabelBefore = await page.locator('.network-node .node-label').first().innerText()
+  const networkEdgesBefore = await page.locator('.vue-flow__edge').count()
+
+  await page.locator('.add-network').click()
+  await page.waitForSelector('.network-picker')
+  await page.locator('.network-picker input[aria-label="Network name"]').fill('lan-b')
+  await page.locator('.network-picker select[aria-label="Network type"]').selectOption('bridge')
+  await page.locator('.network-picker .add-network-confirm').click()
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 2, null, { timeout: 10000 })
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(500)
+  let networkState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const addedNetwork = networkState.network_list.find((network) => network.name === 'lan-b')
+  const addedNetworkFields = addedNetwork
+    ? {
+        id: addedNetwork.id,
+        name: addedNetwork.name,
+        type: addedNetwork.type,
+        left: addedNetwork.left,
+        top: addedNetwork.top,
+        icon: addedNetwork.attributes?.icon
+      }
+    : null
+
+  // Attach PC2 eth0 to lan-b: the spoke appears and the saved interface
+  // references the new network.
+  await page.locator('.lab-node').nth(1).click({ button: 'right' })
+  await page.waitForSelector('.context-menu')
+  await page.getByText('Attach to network…', { exact: true }).click()
+  await page.waitForSelector('.attach-network-dialog')
+  await page.locator('.attach-network-dialog select[aria-label="Network"]').selectOption(addedNetwork.id)
+  await page.locator('.attach-network-dialog select[aria-label="Node"]').selectOption('2')
+  await page.locator('.attach-network-dialog select[aria-label="Interface"]').selectOption('0')
+  const attachSummary = (await page.locator('.attach-network-dialog .link-summary').innerText()).replace(/\s+/g, ' ').trim()
+  await page.getByRole('button', { name: 'Attach interface' }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 2, null, { timeout: 10000 })
+  const spokeEdgesAfterAttach = await page.locator('.vue-flow__edge').count()
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(500)
+  networkState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const attachedInterfaceNetwork = networkState.node_list.find((node) => node.id === '2')?.interfaces?.[0]?.network_id
+
+  // Delete one link: only that interface detaches; both networks remain.
+  await page.locator('.vue-flow__edge-path').first().click({ button: 'right', force: true })
+  await page.waitForSelector('.context-menu')
+  await page.getByText('Delete link', { exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  const networksAfterLinkDelete = await page.locator('.network-node').count()
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(500)
+  networkState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const savedNetworksAfterLinkDelete = networkState.network_list.length
+
+  // Delete a device: its interfaces go, the network object stays.
+  await fetch(`http://127.0.0.1:${mockPort}/__network-lab`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
+  await page.locator('.lab-node').first().click({ button: 'right' })
+  await page.waitForSelector('.context-menu')
+  await page.locator('.context-menu').getByText('Delete', { exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 10000 })
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(500)
+  const deviceDeletedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const savedNetworkListAfterDeviceDelete = deviceDeletedState.network_list.length
+
+  // Delete a network: every interface that used it detaches and its spokes go.
+  await fetch(`http://127.0.0.1:${mockPort}/__network-lab`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 15000 })
+  await page.locator('.network-node').first().click({ button: 'right' })
+  await page.waitForSelector('.context-menu')
+  await page.locator('.context-menu').getByText('Delete network', { exact: true }).click()
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 0, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 0, null, { timeout: 10000 })
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(500)
+  const networkDeletedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const savedNetworkListAfterNetworkDelete = networkDeletedState.network_list.length
+  const detachedAfterNetworkDelete = networkDeletedState.node_list.find((node) => node.id === '1')?.interfaces?.[0]?.network_id
+
 
   // YAML source panel: hidden without a marker, Apply greyed while a node runs
   // or the text is unchanged, then apply and staleness after a canvas edit.
@@ -640,6 +735,20 @@ try {
   const yamlReapplyAfterReapply = await page.locator('.yaml-panel .yaml-reapply').count()
   await page.locator('.yaml-panel').getByRole('button', { name: 'Close' }).click()
   await page.waitForFunction(() => !document.querySelector('.yaml-panel'))
+
+  // A YAML lab declares lan-a: it must render as a network node and survive a
+  // save with the node interface still attached.
+  await fetch(`http://127.0.0.1:${mockPort}/__yaml`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 15000 })
+  const yamlNetworkCount = await page.locator('.network-node').count()
+  const yamlNetworkLabel = await page.locator('.network-node .node-label').first().innerText()
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(500)
+  const yamlSavedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const yamlSavedNetworkName = yamlSavedState.network_list.find((network) => network.name === 'lan-a')?.name ?? null
+  const yamlSavedNetworkInterface = yamlSavedState.node_list[0]?.interfaces?.[0]?.network_id
 
   await page.getByRole('link', { name: '← Labs' }).click()
   await page.waitForURL('**/ui/labs')
@@ -979,6 +1088,23 @@ try {
     linkedAfter,
     linkedRemaining,
     linkedNetworksAfterSave,
+    networkNodesAfterLinkDelete,
+    networkNodesBefore,
+    networkLabelBefore,
+    networkEdgesBefore,
+    addedNetworkFields,
+    attachSummary,
+    spokeEdgesAfterAttach,
+    attachedInterfaceNetwork,
+    networksAfterLinkDelete,
+    savedNetworksAfterLinkDelete,
+    savedNetworkListAfterDeviceDelete,
+    savedNetworkListAfterNetworkDelete,
+    detachedAfterNetworkDelete,
+    yamlNetworkCount,
+    yamlNetworkLabel,
+    yamlSavedNetworkName,
+    yamlSavedNetworkInterface,
     imagesAfterDelete,
     usersRowsAdmin,
     usersAdminRow,
@@ -1131,7 +1257,7 @@ try {
     throw new Error(`running node menu offers the wrong controls: ${nodeMenu}`)
   }
   if (!edgeMenu.includes('Delete link')) throw new Error('link context menu missing Delete link')
-  if (linkMenuRecreated !== 1) throw new Error('context-menu link creation failed')
+  if (linkMenuRecreated !== 3) throw new Error(`context-menu link creation failed: ${linkMenuRecreated} edges`)
   if (!linkInterfaceOptions.some((option) => option.includes('eth0'))) throw new Error(`link dialog missing interfaces: ${linkInterfaceOptions}`)
   if (!pickerReady.includes('Linux') || pickerReady.includes('Cisco IOL')) throw new Error('template picker ready group is wrong')
   if (!pickerNeedsImage.includes('Cisco IOL') || pickerNeedsImage.includes('Linux')) throw new Error('template picker needs-image group is wrong')
@@ -1165,7 +1291,7 @@ try {
   if (switchedBackImage !== '') throw new Error(`container reference leaked into the store image: ${switchedBackImage}`)
   if (!iolOptions.some((option) => option.startsWith('e0/0'))) throw new Error(`IOL interface labels missing: ${iolOptions}`)
   if (!iolOptions.some((option) => option.startsWith('e0/1'))) throw new Error(`IOL interface labels missing: ${iolOptions}`)
-  if (!linkSummary.includes('creates a new link')) throw new Error(`link summary wrong: ${linkSummary}`)
+  if (!/joins/.test(linkSummary)) throw new Error(`link summary wrong: ${linkSummary}`)
   if (!linkTags.includes('e0/1')) throw new Error(`link end tag missing IOL port: ${linkTags}`)
   if (!interfaceLink.iol || interfaceLink.iol !== interfaceLink.r2) throw new Error(`chosen interfaces were not linked: ${JSON.stringify(interfaceLink)}`)
   if (stopButtonsBefore !== 0) throw new Error('stop button shown for a stopped lab')
@@ -1201,11 +1327,51 @@ try {
   if (dockPersists !== 1) throw new Error('console dock did not persist across routes')
   if (fiftyMs > 5000) throw new Error(`50-node editor open took ${fiftyMs}ms`)
   if (largeMs > 10000) throw new Error(`100-node editor open took ${largeMs}ms`)
-  if (linkedBefore[0] !== '2' || linkedBefore[1] !== '1') throw new Error(`linked lab did not load 2 nodes / 1 link: ${linkedBefore}`)
-  if (linkedAfter[0] !== '1' || linkedAfter[1] !== '0') throw new Error(`node deletion did not prune the cable: ${linkedAfter}`)
+  if (linkedBefore[0] !== '2' || linkedBefore[1] !== '1' || linkedBefore[2] !== '2') {
+    throw new Error(`linked lab did not load 2 nodes / 1 network / 2 links: ${linkedBefore}`)
+  }
+  if (linkedAfter[0] !== '1' || linkedAfter[1] !== '1' || linkedAfter[2] !== '1') {
+    throw new Error(`node deletion did not detach only its interface: ${linkedAfter}`)
+  }
   if (linkedRemaining.length !== 1) throw new Error(`node deletion left ${linkedRemaining.length} nodes: ${JSON.stringify(linkedRemaining)}`)
-  if (linkedRemaining[0].network_id !== '') throw new Error(`peer port still attached after delete: ${JSON.stringify(linkedRemaining)}`)
-  if (linkedNetworksAfterSave !== 0) throw new Error(`saved lab has an orphan network after delete: ${JSON.stringify(prunedState.network_list)}`)
+  if (linkedRemaining[0].network_id !== '1') {
+    throw new Error(`peer port was detached from the standalone network: ${JSON.stringify(linkedRemaining)}`)
+  }
+  if (linkedNetworksAfterSave !== 1) {
+    throw new Error(`saved lab lost the standalone network: ${JSON.stringify(prunedState.network_list)}`)
+  }
+  if (networkNodesBefore !== 1 || networkLabelBefore !== 'lan-a' || networkEdgesBefore !== 1) {
+    throw new Error(`existing network did not render: ${networkNodesBefore}/${networkLabelBefore}/${networkEdgesBefore}`)
+  }
+  if (networkNodesAfterLinkDelete !== 1) throw new Error('deleting a link removed the network node')
+  if (!addedNetworkFields || addedNetworkFields.name !== 'lan-b' || addedNetworkFields.type !== 'bridge') {
+    throw new Error(`added network was not persisted: ${JSON.stringify(addedNetworkFields)}`)
+  }
+  if (addedNetworkFields.icon !== 'lan.png') throw new Error(`added network icon is wrong: ${addedNetworkFields.icon}`)
+  if (!Number.isInteger(addedNetworkFields.left) || !Number.isInteger(addedNetworkFields.top)) {
+    throw new Error(`added network position is not persisted: ${JSON.stringify(addedNetworkFields)}`)
+  }
+  if (!/joins lan-b/.test(attachSummary)) throw new Error(`attach summary is wrong: ${attachSummary}`)
+  if (spokeEdgesAfterAttach !== 2) throw new Error(`attach did not add a spoke: ${spokeEdgesAfterAttach}`)
+  if (attachedInterfaceNetwork !== addedNetworkFields.id) {
+    throw new Error(`attached interface was not saved: ${attachedInterfaceNetwork} != ${addedNetworkFields.id}`)
+  }
+  if (networksAfterLinkDelete !== 2) throw new Error(`link deletion removed a network node: ${networksAfterLinkDelete}`)
+  if (savedNetworksAfterLinkDelete !== 2) {
+    throw new Error(`saved lab lost a network after link deletion: ${savedNetworksAfterLinkDelete}`)
+  }
+  if (savedNetworkListAfterDeviceDelete !== 1) {
+    throw new Error(`device deletion removed the network: ${savedNetworkListAfterDeviceDelete}`)
+  }
+  if (savedNetworkListAfterNetworkDelete !== 0 || detachedAfterNetworkDelete !== '') {
+    throw new Error(`network deletion did not detach its interfaces: ${savedNetworkListAfterNetworkDelete}/${detachedAfterNetworkDelete}`)
+  }
+  if (yamlNetworkCount !== 1 || yamlNetworkLabel !== 'lan-a') {
+    throw new Error(`YAML network did not render: ${yamlNetworkCount}/${yamlNetworkLabel}`)
+  }
+  if (yamlSavedNetworkName !== 'lan-a' || yamlSavedNetworkInterface !== '1') {
+    throw new Error(`YAML network did not survive a save: ${yamlSavedNetworkName}/${yamlSavedNetworkInterface}`)
+  }
   if (imagesAfterDelete !== 0) throw new Error('image delete failed')
   if (usersRowsAdmin !== 3) throw new Error(`users tab listed ${usersRowsAdmin} users`)
   if (!usersAdminRow.includes('(you)') || !usersAdminRow.includes('admin')) throw new Error(`admin row is missing the self marker or role: ${usersAdminRow}`)

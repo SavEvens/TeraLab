@@ -495,8 +495,8 @@ test('P5-LAB-001 immediate start completes the whole disposable lab cycle', asyn
   assert.equal(result.pass, true, result.error)
   assert.deepEqual(names(result), [
     'health', 'version', 'ui', 'setup-closed', 'login', 'auth-me', 'templates',
-    'catalogues', 'lab-create', 'lab-start', 'console', 'lab-stop', 'lab-delete',
-    'lab-cleanup'
+    'catalogues', 'lab-create', 'standalone-network', 'lab-start', 'console',
+    'lab-stop', 'lab-delete', 'lab-cleanup'
   ])
   assert.deepEqual(check(result, 'lab-start').detail, { state: 'running/ready' })
   assert.deepEqual(check(result, 'console').detail, { banner: 'VPCS', subprotocol: true })
@@ -673,7 +673,7 @@ test('P5-LAB-020 a start error skips the console and stops checks', async (t) =>
   assert.equal(result.pass, false)
   assert.deepEqual(names(result), [
     'health', 'version', 'ui', 'setup-closed', 'login', 'auth-me', 'templates',
-    'catalogues', 'lab-create', 'lab-start', 'lab-cleanup'
+    'catalogues', 'lab-create', 'standalone-network', 'lab-start', 'lab-cleanup'
   ])
   const consoles = server.requests.filter(
     (entry) => entry.path === '/api/v2/labs/lab-1/nodes/1/console'
@@ -814,6 +814,26 @@ test("P5-LAB-030 cleanup leaves another operator's lab untouched", async (t) => 
     .filter((entry) => entry.method === 'DELETE')
     .map((entry) => entry.path)
   assert.deepEqual(deletes, ['/api/v2/labs/lab-2', '/api/v2/labs/trash/lab-2'])
+})
+
+test('P5-LAB-031 a re-read keeps the standalone network and fails when it is missing', async (t) => {
+  const positive = await fullRun(t)
+  assert.equal(positive.result.pass, true, positive.result.error)
+  assert.deepEqual(check(positive.result, 'standalone-network').detail, {
+    id: '0', name: 'Net-1', interfaces: 1
+  })
+  const reads = positive.server.requests.filter(
+    (entry) => entry.method === 'GET' && entry.path === '/api/v2/labs/lab-1'
+  )
+  assert.equal(reads.length, 1)
+
+  const negative = await fullRun(t, { modes: { labRead: 'missing-network' } })
+  assert.equal(negative.result.pass, false)
+  const failed = check(negative.result, 'standalone-network')
+  assert.equal(failed.pass, false)
+  assert.match(failed.detail, /one-attachment network 0 is missing/)
+  assert.match(negative.result.error, /one-attachment network 0 is missing/)
+  assert.equal(negative.result.cleanup.gone, true)
 })
 
 // --- Evidence, redaction, configuration -----------------------------------

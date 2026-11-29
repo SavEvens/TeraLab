@@ -279,6 +279,30 @@ export async function createLiveLab(client, name) {
   return labId
 }
 
+/**
+ * Re-read the disposable lab and prove the declared one-attachment network
+ * (id `0`) and the node interface reference to it survived the create
+ * round-trip. Standalone networks are retained by the API; a missing network
+ * or a detached interface is a hard failure.
+ */
+export async function checkStandaloneNetwork(client, labId) {
+  const lab = (await client.call('GET', `/labs/${labId}`)).data || {}
+  const networks = Array.isArray(lab.network_list) ? lab.network_list : []
+  const network = networks.find((entry) => String(entry?.id) === '0')
+  if (!network) {
+    throw new Error('the declared one-attachment network 0 is missing from the lab')
+  }
+  const nodes = Array.isArray(lab.node_list) ? lab.node_list : []
+  const attached = nodes.reduce((count, node) => {
+    const interfaces = Array.isArray(node?.interfaces) ? node.interfaces : []
+    return count + interfaces.filter((iface) => String(iface?.network_id) === '0').length
+  }, 0)
+  if (attached === 0) {
+    throw new Error('the node interface reference to network 0 was detached')
+  }
+  return { id: String(network.id), name: String(network.name || ''), interfaces: attached }
+}
+
 /** POST /labs/:id/start. */
 export async function startLab(client, labId) {
   await client.call('POST', `/labs/${labId}/start`)

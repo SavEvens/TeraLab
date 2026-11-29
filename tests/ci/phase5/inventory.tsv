@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Phase 5 inventory: the live smoke harness exercised against
-# tests/ci/mock-live-server.mjs without Chromium or a live host (100 cases).
+# tests/ci/mock-live-server.mjs without Chromium or a live host (101 cases).
 # Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
 # risk, mutation note (the local change that must make the case fail), owner.
 # IDs are unique across tests/ci/inventory.tsv and every phase inventory.
@@ -107,3 +107,4 @@ P5-EV-012	5	EV	failed-run evidence carries the error and every check name	L3	<10
 P5-EV-013	5	EV	client.safe redacts the password, cookie, CSRF and console token	L3	<10s	P5-EV-013	redact only the password	tl-ui
 P5-UI-003	5	UI	a non-Chromium executable fails the launch without a browser	L3	<10s	P5-UI-003	report a launch instead of failing without a browser	tl-ui
 P5-UI-004	5	UI	closing after a failed launch is idempotent	L3	<10s	P5-UI-004	leave the closed flag unset after a failed launch	tl-ui
+P5-LAB-031	5	LAB	the disposable lab keeps its one-attachment network on re-read	L3	<10s	P5-LAB-031	drop the standalone-network step from createLiveRun	tl-ui

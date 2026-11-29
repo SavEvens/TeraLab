@@ -331,8 +331,9 @@ export function startMockServer(port = 8099) {
       nodeStates.lab1 = {}
       return send(response, 200, { ok: true })
     }
-    // Two IOL nodes linked by a single cable network, used to prove that
-    // deleting one node detaches the peer and removes the network.
+    // Two IOL nodes linked by a single cable network. Deleting a node detaches
+    // its own interfaces only: the peer stays attached and the standalone
+    // network object remains until it is explicitly deleted.
     if (request.method === 'POST' && path === '/__linked') {
       lab = {
         ...lab,
@@ -353,6 +354,45 @@ export function startMockServer(port = 8099) {
             id: '2', name: 'IOL_2', type: 'iol', template: 'iol', image: '',
             console: 'telnet', cpu: 1, ram: 256, uuid: '', platform: '', left: 480, top: 100,
             interfaces: [{ id: 0, name: 'Ethernet0/0', type: 'ethernet', network_id: '1' }]
+          }
+        ]
+      }
+      nodeStates.lab1 = {}
+      return send(response, 200, { ok: true })
+    }
+    // A lab with one standalone bridge network (lan-a) and two vpcs nodes used
+    // by the network-object flow: add, attach, delete link, delete device and
+    // delete network.
+    if (request.method === 'POST' && path === '/__network-lab') {
+      lab = {
+        ...lab,
+        name: 'Network Objects Lab',
+        revision: 1,
+        running: false,
+        running_nodes: 0,
+        nodes: 2,
+        networks: 1,
+        network_list: [{
+          id: '1',
+          name: 'lan-a',
+          type: 'bridge',
+          left: 300,
+          top: 100,
+          attributes: { icon: 'lan.png', visibility: '0' }
+        }],
+        node_list: [
+          {
+            id: '1', name: 'PC1', type: 'vpcs', template: 'vpcs', image: '',
+            console: 'telnet', cpu: 1, ram: 128, uuid: '', platform: '', left: 60, top: 100,
+            interfaces: [
+              { id: 0, name: 'eth0', type: 'ethernet', network_id: '1' },
+              { id: 1, name: 'eth1', type: 'ethernet', network_id: '' }
+            ]
+          },
+          {
+            id: '2', name: 'PC2', type: 'vpcs', template: 'vpcs', image: '',
+            console: 'telnet', cpu: 1, ram: 128, uuid: '', platform: '', left: 60, top: 300,
+            interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '' }]
           }
         ]
       }
