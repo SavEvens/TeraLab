@@ -372,7 +372,7 @@ SHIM
 	if [ "$case_ok" -eq 1 ]; then
 		ok "P2-HELP-022 test mode refuses a real mutating command and accepts shims"
 	else
-		fail "P2-HELP-022 test mode refuses a real mutating command and accepts shims (rc=$rc/$shimmed_rc)"
+		fail "P2-HELP-022 test mode refuses a real mutating command and accepts shims"
 	fi
 
 }
