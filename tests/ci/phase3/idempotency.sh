@@ -208,4 +208,22 @@ else
 	fail "P3-IDEM-015 a later success replaces the stamp and keeps the failure record"
 fi
 
+# P3-IDEM-016: test mode refuses the real apt-get before it stops a service.
+# The relocated paths alone are not enough to make a test-mode run safe.
+p3_world idem-guard
+p3_extra "TERALAB_APT_GET=apt-get"
+p3_deploy
+rc=0
+[ "$P3_RC" -eq 1 ] || rc=1
+grep -Fq "TERALAB_TEST_MODE=1 refuses the real apt-get" "$P3_OUT" || rc=1
+if grep -Eq 'systemctl[[:space:]]+stop|apt-get[[:space:]]+install' "$P3_W/order" 2>/dev/null; then
+	rc=1
+fi
+[ ! -e "$(p3_stamp)" ] || rc=1
+if [ "$rc" -eq 0 ]; then
+	ok "P3-IDEM-016 test mode refuses the real apt-get before stopping a service"
+else
+	fail "P3-IDEM-016 test mode refuses the real apt-get before stopping a service"
+fi
+
 ci_summary

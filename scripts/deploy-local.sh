@@ -488,6 +488,32 @@ die() {
 	exit 1
 }
 
+# Test mode relocates the paths so the lifecycle can be exercised without
+# touching a real install. It must not run the real mutating commands: a
+# non-dry-run under TERALAB_TEST_MODE=1 has to override every command that
+# could change the host, or it is refused before any service is stopped.
+check_test_mode_commands() {
+	if [ "${TERALAB_TEST_MODE:-0}" != "1" ] || [ "$DRY_RUN" -eq 1 ]; then
+		return 0
+	fi
+	local pair var rest cmd default
+	for pair in \
+		"TERALAB_APT_GET:$APT_GET:apt-get" \
+		"TERALAB_DPKG:$DPKG_QUERY:dpkg-query" \
+		"TERALAB_SYSTEMCTL:$SYSTEMCTL:systemctl" \
+		"TERALAB_TAR:$TAR:tar" \
+		"TERALAB_RUNUSER:$RUNUSER:runuser"; do
+		var="${pair%%:*}"
+		rest="${pair#*:}"
+		cmd="${rest%%:*}"
+		default="${rest##*:}"
+		if [ "$cmd" = "$default" ]; then
+			die "TERALAB_TEST_MODE=1 refuses the real $default; set $var to a shim or use --dry-run"
+		fi
+	done
+	return 0
+}
+
 # SIGINT/SIGTERM run the same failure cleanup as a normal error: restart the
 # services if they were stopped, keep no pass stamp, write the failure record
 # and print the rollback command, then exit 128+signal.
@@ -904,29 +930,7 @@ check_untracked_build_files
 # Pre-stop re-scan and stop
 # ---------------------------------------------------------------------------
 FAIL_STAGE="pre-stop"
-# Test mode relocates the paths so the lifecycle can be exercised without
-# touching a real install. It must not run the real mutating commands: a
-# non-dry-run that reached the install step under TERALAB_TEST_MODE=1 has to
-# override every command that could change the host, or it is refused here
-# (before any service is stopped).
-if [ "${TERALAB_TEST_MODE:-0}" = 1 ] && [ "$DRY_RUN" -ne 1 ]; then
-	for test_mode_pair in \
-		"TERALAB_APT_GET:$APT_GET:apt-get" \
-		"TERALAB_DPKG:$DPKG_QUERY:dpkg-query" \
-		"TERALAB_SYSTEMCTL:$SYSTEMCTL:systemctl" \
-		"TERALAB_TAR:$TAR:tar" \
-		"TERALAB_RUNUSER:$RUNUSER:runuser"; do
-		test_mode_var="${test_mode_pair%%:*}"
-		test_mode_rest="${test_mode_pair#*:}"
-		test_mode_cmd="${test_mode_rest%%:*}"
-		test_mode_default="${test_mode_rest##*:}"
-		if [ "$test_mode_cmd" = "$test_mode_default" ]; then
-			die "TERALAB_TEST_MODE=1 refuses the real $test_mode_default; set $test_mode_var to a shim or use --dry-run"
-		fi
-	done
-	unset test_mode_pair test_mode_var test_mode_rest test_mode_cmd test_mode_default
-fi
-
+check_test_mode_commands
 scan_lab_engines
 scan_containers
 

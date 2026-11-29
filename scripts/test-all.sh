@@ -276,6 +276,7 @@ else
 fi
 
 if command -v shellcheck >/dev/null 2>&1; then
+	# shellcheck disable=SC2046 # the find output is one file per word
 	run_argv "shellcheck" "ShellCheck project scripts" . shellcheck \
 		scripts/check-licence-headers.sh \
 		scripts/check-artifact-policy.sh \
@@ -300,19 +301,9 @@ if command -v shellcheck >/dev/null 2>&1; then
 		packaging/teralab/teralab-firewall \
 		packaging/teralab/fpm-socket-acl \
 		scripts/tests/prune-tree-test.sh \
-		tests/ci/workflow-tools.sh \
-		tests/ci/lib.sh \
-		tests/ci/run-all.sh \
-		tests/ci/phase0/harness.sh \
-		tests/ci/phase0/equivalence.sh \
-		tests/ci/phase0/static.sh \
-		tests/ci/phase0/run.sh \
-		tests/ci/shims/* \
-		tests/ci/phase*/shims/* \
-		tests/ci/phase*/bin/npm \
-		tests/ci/phase*/bin/iptables \
-		tests/vm/provision.sh \
-		tests/vm/run-scenarios.sh
+		$(find tests/ci tests/vm -type f \
+			\( -name '*.sh' -o -path '*/shims/*' -o -path '*/bin/npm' -o -path '*/bin/iptables' \)
+		)
 else
 	skip_suite "shellcheck" "ShellCheck project scripts" "shellcheck is not installed (CI runs it)"
 fi

@@ -41,6 +41,7 @@ P0-STAT-007	0	STAT	every new file carries the AGPL SPDX header	L0	0.1	REL-LIC-1	
 P0-STAT-008	0	STAT	tracked-file artifact policy still passes	L0	0.5	REL-L0-7	add a forbidden artifact path	static
 P0-STAT-009	0	STAT	no secret-shaped string in the new test files	L0	0.3	REL-SEC-2	add a private-key marker to a fixture	static
 P0-STAT-010	0	STAT	phase runner is wired into test-all and CI	L0	0.1	REL-L0-8	remove the run-all line from test-all	static
+P0-STAT-011	0	STAT	equivalence IDs match the inventory and the unittest module	L0	0.1	REL-L0-9	swap two IDs in equivalence.ids.tsv	static
 P1-EV-001	1	EV	valid evidence and stamp pass both schemas and the pair verifier	L1	<1s	REL-EVID-001	n/a	evidence
 P1-EV-002	1	EV	commit made of 40 decimal digits is accepted as 40-hex	L1	<1s	REL-EVID-002	n/a	evidence
 P1-EV-003	1	EV	branch name with slashes is accepted	L1	<1s	REL-EVID-003	n/a	evidence
@@ -222,6 +223,7 @@ P2-HELP-018	2	HELP	a writable source helper is refused	L2	1.0	REL-HELP-018	accep
 P2-HELP-019	2	HELP	helper documents that nothing is installed	L2	1.0	REL-HELP-019	remove the nothing-is-installed statement	deploy
 P2-HELP-020	2	HELP	helper is independent of the current directory	L2	1.0	REL-HELP-020	require cwd == source before preflight	deploy
 P2-HELP-021	2	HELP	a vanished database side file is not a permission failure	L2	1.0	REL-HELP-021	fail when a -wal/-shm file disappears between the existence test and stat	deploy
+P2-HELP-022	2	HELP	test mode refuses a real mutating command and accepts shims	L1	0.2	REL-HELP-022	allow a real apt-get under TERALAB_TEST_MODE=1	deploy
 P2-RUN-001	2	RUN	qemu under DATA blocks the deploy	L2	1.0	REL-RUN-001	remove qemu from the comm match	deploy
 P2-RUN-002	2	RUN	vpcs under DATA blocks the deploy	L2	1.0	REL-RUN-002	remove vpcs from the comm match	deploy
 P2-RUN-003	2	RUN	dynamips under DATA blocks the deploy	L2	1.0	REL-RUN-003	remove dynamips from the comm match	deploy
@@ -277,6 +279,7 @@ P3-IDEM-012	3	IDEM	every deploy writes a fresh pair of backups	L2	3.6	REL-IDEM-1
 P3-IDEM-013	3	IDEM	the artifact is rebuilt on the second deploy	L2	0.1	REL-IDEM-13	reuse the first artifact	tl-deploy
 P3-IDEM-014	3	IDEM	a failed redeploy removes the pass stamp and verify refuses	L2	1.8	REL-IDEM-14	keep the stale stamp on failure	tl-deploy
 P3-IDEM-015	3	IDEM	a later success replaces the stamp and keeps the failure record	L2	1.8	REL-IDEM-15	delete the failure record on success	tl-deploy
+P3-IDEM-016	3	IDEM	test mode refuses the real apt-get before stopping a service	L2	2.0	REL-GATE-16	use the real apt-get in test mode without an override	deploy
 P3-POST-001	3	POST	inactive teralab-agent fails the post-install service check	L2	1.8	REL-POST-1	ignore is-active for the agent (teralab-agent is not active)	tl-deploy
 P3-POST-002	3	POST	inactive apache2 fails the post-install service check	L2	1.8	REL-POST-2	skip the Apache unit (apache2 is not active)	tl-deploy
 P3-POST-003	3	POST	inactive php8.4-fpm fails the post-install service check	L2	1.8	REL-POST-3	skip the PHP-FPM unit (php8.4-fpm is not active)	tl-deploy

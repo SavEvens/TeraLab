@@ -27,7 +27,11 @@ check_file() {
 			# Fixture data must stay byte-exact for the parser under test
 			# (fake /proc comm files, docker output, synthetic logs). The
 			# files are small, reviewed, and contain no real secrets.
-			return 0
+			# Executable fixtures still need a header.
+			case "$file" in
+				*.py|*.sh|*.mjs|*.js) ;;
+				*) return 0 ;;
+			esac
 			;;
 		packaging/dynamips/copyright)
 			# GPLv2 notice for the separate Dynamips package.

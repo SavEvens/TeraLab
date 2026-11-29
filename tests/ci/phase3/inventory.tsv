@@ -106,3 +106,4 @@ P3-SIG-012	3	SIG	a timeout during the install exits 124 without a stamp	L2	3.0	R
 P3-SIG-013	3	SIG	a signal leaves no temporary deploy directory or document	L2	1.4	REL-SIG-13	remove the EXIT trap	tl-deploy
 P3-SIG-014	3	SIG	the signal restores the services it found stopped	L2	0.1	REL-SIG-14	leave the stopped services stopped	tl-deploy
 P3-SIG-015	3	SIG	no signal or timeout run writes a green stamp	L2	0.1	REL-SIG-15	write a stamp when interrupted	tl-deploy
+P3-IDEM-016	3	IDEM	test mode refuses the real apt-get before stopping a service	L2	2.0	REL-GATE-16	use the real apt-get in test mode without an override	deploy

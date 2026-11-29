@@ -313,7 +313,8 @@ SHIM
 	chmod 0755 "$P2_CASE/shim/stat"
 	rc=0
 	set +e
-	PATH="$P2_CASE/shim:$PATH" bash "$CI_REPO/scripts/check-install-perms.sh" \
+	# shellcheck disable=SC2031 # the shim PATH is only for this command
+	env PATH="$P2_CASE/shim:$PATH" bash "$CI_REPO/scripts/check-install-perms.sh" \
 		--root "$P2_CASE/absent-root" --data "$P2_DATA" \
 		--etc "$P2_CASE/absent-etc" --helper "$P2_CASE/absent-helper" \
 		>"$P2_OUT" 2>&1
@@ -326,6 +327,52 @@ SHIM
 		fail "P2-HELP-021 a vanished database side file is not a permission failure"
 	else
 		ok "P2-HELP-021 a vanished database side file is not a permission failure"
+	fi
+
+	# P2-HELP-022: test mode refuses a real mutating command before it can
+	# reach the host, and accepts a fully shimmed command set.
+	p2_case_begin P2-HELP-022
+	mkdir -p "$P2_CASE/evidence"
+	rc=0
+	case_ok=1
+	set +e
+	(
+		# shellcheck disable=SC2030,SC2031 # variables are local to this check
+		export TERALAB_TEST_MODE=1 TERALAB_APT_GET=apt-get
+		# shellcheck disable=SC2030,SC2031
+		export TERALAB_DPKG=/bin/true TERALAB_SYSTEMCTL=/bin/true
+		# shellcheck disable=SC2030,SC2031
+		export TERALAB_TAR=/bin/true TERALAB_RUNUSER=/bin/true
+		# shellcheck disable=SC1091
+		source "$CI_REPO/scripts/deploy-local.sh"
+		DRY_RUN=0
+		EVIDENCE_DIR="$P2_CASE/evidence"
+		COMMIT="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+		STAMP="$EVIDENCE_DIR/live-deploy.json"
+		check_test_mode_commands
+	) >"$P2_OUT" 2>&1
+	rc=$?
+	set -e
+	[ "$rc" -eq 1 ] || case_ok=0
+	grep -Fq "TERALAB_TEST_MODE=1 refuses the real apt-get" "$P2_OUT" || case_ok=0
+	set +e
+	(
+		# shellcheck disable=SC2030,SC2031 # variables are local to this check
+		export TERALAB_TEST_MODE=1 TERALAB_APT_GET=/bin/true TERALAB_DPKG=/bin/true
+		# shellcheck disable=SC2030,SC2031
+		export TERALAB_SYSTEMCTL=/bin/true TERALAB_TAR=/bin/true TERALAB_RUNUSER=/bin/true
+		# shellcheck disable=SC1091
+		source "$CI_REPO/scripts/deploy-local.sh"
+		DRY_RUN=0
+		check_test_mode_commands
+	) >"$P2_OUT.shimmed" 2>&1
+	shimmed_rc=$?
+	set -e
+	[ "$shimmed_rc" -eq 0 ] || case_ok=0
+	if [ "$case_ok" -eq 1 ]; then
+		ok "P2-HELP-022 test mode refuses a real mutating command and accepts shims"
+	else
+		fail "P2-HELP-022 test mode refuses a real mutating command and accepts shims (rc=$rc/$shimmed_rc)"
 	fi
 
 }

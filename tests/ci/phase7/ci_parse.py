@@ -180,10 +180,25 @@ SHELL_PATHS = ("*/shims/*", "*/bin/npm", "*/bin/iptables")
 
 
 def expand_path(root, token):
-    """Resolve one shell word (a path or a glob) to repo-relative files."""
+    """Resolve one shell word (path, glob, or directory) to repo-relative files.
+
+    A directory expands to the shell files under it, using the same selection
+    as ``stability_files`` so ``find tests/ci tests/vm ...`` in the local gate
+    compares equal to the workflow's explicit list.
+    """
     if any(char in token for char in "*?["):
         hits = glob.glob(os.path.join(root, token))
         return {os.path.relpath(hit, root) for hit in hits if os.path.isfile(hit)}
+    if os.path.isdir(os.path.join(root, token)):
+        found = set()
+        for dirpath, _dirs, filenames in os.walk(os.path.join(root, token)):
+            for filename in filenames:
+                rel = os.path.relpath(os.path.join(dirpath, filename), root)
+                if fnmatch.fnmatch(filename, "*.sh"):
+                    found.add(rel)
+                elif any(fnmatch.fnmatch(rel, path) for path in SHELL_PATHS):
+                    found.add(rel)
+        return found
     return {token}
 
 

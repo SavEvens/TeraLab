@@ -46,7 +46,7 @@ expected = (
     [f"P3-SUC-{i:03d}" for i in range(1, 21)]
     + [f"P3-POST-{i:03d}" for i in range(1, 31)]
     + [f"P3-RB-{i:03d}" for i in range(1, 21)]
-    + [f"P3-IDEM-{i:03d}" for i in range(1, 16)]
+    + [f"P3-IDEM-{i:03d}" for i in range(1, 17)]
     + [f"P3-SIG-{i:03d}" for i in range(1, 16)]
 )
 rows = []
@@ -106,7 +106,7 @@ expected = set(
     [f"P3-SUC-{i:03d}" for i in range(1, 21)]
     + [f"P3-POST-{i:03d}" for i in range(1, 31)]
     + [f"P3-RB-{i:03d}" for i in range(1, 21)]
-    + [f"P3-IDEM-{i:03d}" for i in range(1, 16)]
+    + [f"P3-IDEM-{i:03d}" for i in range(1, 17)]
     + [f"P3-SIG-{i:03d}" for i in range(1, 16)]
 )
 case = re.compile(r"^(ok|not ok) \d+ - (P3-[A-Z]+-\d{3})\b")

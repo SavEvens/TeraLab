@@ -267,8 +267,7 @@ wiring_ok=1
 for needle in \
 	'tests/ci/run-all.sh --phase 0' \
 	'tests/ci/live_evidence_test.py' \
-	'tests/ci/lib.sh' \
-	'tests/ci/phase0/harness.sh'; do
+	'find tests/ci tests/vm'; do
 	if ! grep -Fq -- "$needle" "$CI_REPO/scripts/test-all.sh"; then
 		printf '# test-all.sh is missing: %s\n' "$needle" >&2
 		wiring_ok=0
@@ -282,6 +281,46 @@ if [ "$wiring_ok" -eq 1 ]; then
 	ok "P0-STAT-010 phase runner is wired into test-all and CI"
 else
 	fail "P0-STAT-010 phase runner is wired into test-all and CI"
+fi
+
+# P0-STAT-011: the equivalence ID map covers exactly the inventory's P0-EQ rows
+# and every mapped method exists in the unittest module. A swapped ID would
+# otherwise attach the right inventory row to the wrong case.
+eq_ids_ok=1
+eq_ids="$CI_REPO/tests/ci/phase0/equivalence.ids.tsv"
+eq_module="$CI_REPO/tests/ci/live_evidence_test.py"
+if [ ! -f "$eq_ids" ] || [ ! -f "$eq_module" ]; then
+	printf '# missing %s or %s
+' "$eq_ids" "$eq_module" >&2
+	eq_ids_ok=0
+else
+	inv_ids="$(awk -F'\t' '$1 ~ /^P0-EQ-/ {print $1}' "$CI_REPO/tests/ci/phase0/inventory.tsv" | sort)"
+	map_ids="$(awk -F'\t' '!/^#/ && NF == 2 {print $2}' "$eq_ids" | sort)"
+	if [ "$inv_ids" != "$map_ids" ]; then
+		printf '# inventory P0-EQ IDs and equivalence.ids.tsv disagree
+' >&2
+		eq_ids_ok=0
+	fi
+	if [ "$(awk -F'\t' '!/^#/ && NF == 2 {print $2}' "$eq_ids" | sort | uniq -d)" != "" ]; then
+		printf '# duplicate ID in equivalence.ids.tsv
+' >&2
+		eq_ids_ok=0
+	fi
+	while IFS=$'\t' read -r method _id; do
+		case "$method" in
+			''|'#'*) continue ;;
+		esac
+		if ! grep -Fq "def $method(" "$eq_module"; then
+			printf '# equivalence.ids.tsv maps an unknown method: %s
+' "$method" >&2
+			eq_ids_ok=0
+		fi
+	done <"$eq_ids"
+fi
+if [ "$eq_ids_ok" -eq 1 ]; then
+	ok "P0-STAT-011 equivalence IDs match the inventory and the unittest module"
+else
+	fail "P0-STAT-011 equivalence IDs match the inventory and the unittest module"
 fi
 
 ci_summary

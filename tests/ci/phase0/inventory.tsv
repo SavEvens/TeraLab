@@ -41,3 +41,4 @@ P0-STAT-007	0	STAT	every new file carries the AGPL SPDX header	L0	0.1	REL-LIC-1	
 P0-STAT-008	0	STAT	tracked-file artifact policy still passes	L0	0.5	REL-L0-7	add a forbidden artifact path	static
 P0-STAT-009	0	STAT	no secret-shaped string in the new test files	L0	0.3	REL-SEC-2	add a private-key marker to a fixture	static
 P0-STAT-010	0	STAT	phase runner is wired into test-all and CI	L0	0.1	REL-L0-8	remove the run-all line from test-all	static
+P0-STAT-011	0	STAT	equivalence IDs match the inventory and the unittest module	L0	0.1	REL-L0-9	swap two IDs in equivalence.ids.tsv	static

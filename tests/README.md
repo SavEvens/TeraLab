@@ -4,7 +4,7 @@
 # TeraLab test suite
 
 This directory holds the distributable test layers for the v1.6 stability
-program: 735 named cases across nine phases. Nothing in the fast, CLI, or mock
+program: 739 named cases across nine phases. Nothing in the fast, CLI, or mock
 layers needs root, Docker, the network, or a live TeraLab host; every case runs
 inside a temporary directory that is removed on exit. Only Phase 8 touches a
 host, and it does so inside a disposable Debian 13 VM created from a cloud
@@ -74,16 +74,16 @@ minimum fails the run, and a phase that executes zero cases always fails.
 
 | Phase | Scope | Cases | Floor |
 |---|---|---:|---:|
-| 0 | Harness, testability, evidence-module equivalence | 40 | 30 |
+| 0 | Harness, testability, evidence-module equivalence | 41 | 30 |
 | 1 | Deploy stamp / live evidence truth table | 100 | 100 |
-| 2 | `deploy-local` preflight, provenance, refusals | 121 | 120 |
-| 3 | `deploy-local` lifecycle, failures, rollback, signals | 100 | 100 |
+| 2 | `deploy-local` preflight, provenance, refusals | 122 | 120 |
+| 3 | `deploy-local` lifecycle, failures, rollback, signals | 101 | 100 |
 | 4 | `live-check` modes, suites, verify, cleanup | 100 | 100 |
 | 5 | `live.mjs` mock integration (API, labs, evidence) | 100 | 100 |
 | 6 | Diagnostics redaction, no-mutation, output sections | 83 | 80 |
-| 7 | `test-all.sh`, CI, and meta-tests | 61 | 60 |
+| 7 | `test-all.sh`, CI, and meta-tests | 62 | 60 |
 | 8 | Debian 13 VM integration | 30 | 30 |
-| **Core total** | | **735** | **720** |
+| **Core total** | | **739** | **720** |
 
 Phase 9 (RPM/Arch) is conditional and is not part of the v1.6 gate.
 
@@ -203,7 +203,10 @@ All fixture data is synthetic. `ci/fixtures/stamp/` and
 `ci/fixtures/evidence/` are structural fixtures: their timestamps are fixed,
 so they deliberately do not pass the freshness gate. Cases that exercise
 freshness or ordering generate a pair at run time. `ci/fixtures/logs/` uses
-obvious placeholders (`hunter2`, `abc123`) and never a real credential.
+obvious placeholders (`hunter2`, `abc123`) and never a real credential. The
+JSON fixtures in `ci/fixtures/stamp/` and `ci/fixtures/evidence/` exist so
+`P0-EQ-017` parses every committed document; a case that needs a specific
+field value builds it at run time.
 
 Redaction removes `Bearer` tokens first, then `key=value` / `key: value`
 fragments (`password`, `token`, `secret`, `csrf`, `authorization`, `cookie`)

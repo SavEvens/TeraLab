@@ -12,5 +12,6 @@
 set -u
 
 # shellcheck source=./p6_functions.sh
+# shellcheck disable=SC1091
 source "$P6_FUNCTIONS"
 bash "$P6_SCRIPT"
