@@ -283,36 +283,40 @@ else
 	fail "P0-STAT-010 phase runner is wired into test-all and CI"
 fi
 
-# P0-STAT-011: the equivalence ID map covers exactly the inventory's P0-EQ rows
-# and every mapped method exists in the unittest module. A swapped ID would
-# otherwise attach the right inventory row to the wrong case.
+# P0-STAT-011: the equivalence ID map covers exactly the inventory's P0-EQ
+# rows, every mapped method exists in the unittest module, and the title
+# column matches the inventory row for that ID. A swapped ID is caught by the
+# title, not only by the ID set.
 eq_ids_ok=1
 eq_ids="$CI_REPO/tests/ci/phase0/equivalence.ids.tsv"
 eq_module="$CI_REPO/tests/ci/live_evidence_test.py"
+eq_inventory="$CI_REPO/tests/ci/phase0/inventory.tsv"
 if [ ! -f "$eq_ids" ] || [ ! -f "$eq_module" ]; then
-	printf '# missing %s or %s
-' "$eq_ids" "$eq_module" >&2
+	printf '# missing %s or %s\n' "$eq_ids" "$eq_module" >&2
 	eq_ids_ok=0
 else
-	inv_ids="$(awk -F'\t' '$1 ~ /^P0-EQ-/ {print $1}' "$CI_REPO/tests/ci/phase0/inventory.tsv" | sort)"
+	inv_ids="$(awk -F'\t' '$1 ~ /^P0-EQ-/ {print $1}' "$eq_inventory" | sort)"
 	map_ids="$(awk -F'\t' '!/^#/ && NF >= 2 {print $2}' "$eq_ids" | sort)"
 	if [ "$inv_ids" != "$map_ids" ]; then
-		printf '# inventory P0-EQ IDs and equivalence.ids.tsv disagree
-' >&2
+		printf '# inventory P0-EQ IDs and equivalence.ids.tsv disagree\n' >&2
 		eq_ids_ok=0
 	fi
-	if [ "$(awk -F'\t' '!/^#/ && NF == 2 {print $2}' "$eq_ids" | sort | uniq -d)" != "" ]; then
-		printf '# duplicate ID in equivalence.ids.tsv
-' >&2
+	if [ -n "$(awk -F'\t' '!/^#/ && NF >= 2 {print $2}' "$eq_ids" | sort | uniq -d)" ]; then
+		printf '# duplicate ID in equivalence.ids.tsv\n' >&2
 		eq_ids_ok=0
 	fi
-	while IFS=$'\t' read -r method _id; do
+	while IFS=$'\t' read -r method mapped_id mapped_title; do
 		case "$method" in
 			''|'#'*) continue ;;
 		esac
 		if ! grep -Fq "def $method(" "$eq_module"; then
-			printf '# equivalence.ids.tsv maps an unknown method: %s
-' "$method" >&2
+			printf '# equivalence.ids.tsv maps an unknown method: %s\n' "$method" >&2
+			eq_ids_ok=0
+		fi
+		want_title="$(awk -F'\t' -v id="$mapped_id" '$1 == id {print $4}' "$eq_inventory")"
+		if [ -z "$want_title" ] || [ "$mapped_title" != "$want_title" ]; then
+			printf '# %s is mapped to %s but its title does not match the inventory\n' \
+				"$method" "$mapped_id" >&2
 			eq_ids_ok=0
 		fi
 	done <"$eq_ids"
