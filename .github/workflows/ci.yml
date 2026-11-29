@@ -199,6 +199,11 @@ jobs:
           find tests/ci tests/vm -type f \
             \( -name '*.sh' -o -path '*/shims/*' -o -path '*/bin/npm' -o -path '*/bin/iptables' \) \
             -print0 | xargs -0 shellcheck -x
+      - name: Live-check precondition
+        # live-check refuses to run without ui/node_modules. The Phase 4 cases
+        # exercise its logic with a fake npm, so the directory only has to
+        # exist; the UI job does the real install.
+        run: mkdir -p ui/node_modules
       - name: Stability fast layer
         run: bash tests/ci/run-all.sh --fast
       - name: Stability mock layer
