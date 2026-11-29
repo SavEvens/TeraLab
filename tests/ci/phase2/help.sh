@@ -375,4 +375,41 @@ SHIM
 		fail "P2-HELP-022 test mode refuses a real mutating command and accepts shims"
 	fi
 
+	# P2-HELP-023: a sourced test run cannot write a failure record or remove
+	# the live pass stamp in the production evidence directory.
+	p2_case_begin P2-HELP-023
+	case_ok=1
+	set +e
+	(
+		export TERALAB_TEST_MODE=1
+		# shellcheck disable=SC1091
+		source "$CI_REPO/scripts/deploy-local.sh"
+		EVIDENCE_DIR="$DEFAULT_EVIDENCE_DIR"
+		if test_mode_may_write_evidence; then
+			exit 0
+		fi
+		EVIDENCE_DIR="$P2_CASE/evidence"
+		test_mode_may_write_evidence || exit 0
+		exit 1
+	) >"$P2_OUT" 2>&1
+	rc=$?
+	set -e
+	[ "$rc" -eq 1 ] || case_ok=0
+	set +e
+	(
+		export TERALAB_TEST_MODE=0
+		# shellcheck disable=SC1091
+		source "$CI_REPO/scripts/deploy-local.sh"
+		EVIDENCE_DIR="$DEFAULT_EVIDENCE_DIR"
+		test_mode_may_write_evidence || exit 3
+	) >/dev/null 2>&1
+	production_rc=$?
+	set -e
+	[ "$production_rc" -eq 0 ] || case_ok=0
+	if [ "$case_ok" -eq 1 ]; then
+		ok "P2-HELP-023 test mode never writes evidence in the production directory"
+	else
+		fail "P2-HELP-023 test mode never writes evidence in the production directory"
+	fi
+
 }

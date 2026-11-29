@@ -224,6 +224,7 @@ P2-HELP-019	2	HELP	helper documents that nothing is installed	L2	1.0	REL-HELP-01
 P2-HELP-020	2	HELP	helper is independent of the current directory	L2	1.0	REL-HELP-020	require cwd == source before preflight	deploy
 P2-HELP-021	2	HELP	a vanished database side file is not a permission failure	L2	1.0	REL-HELP-021	fail when a -wal/-shm file disappears between the existence test and stat	deploy
 P2-HELP-022	2	HELP	test mode refuses a real mutating command and accepts shims	L1	0.2	REL-HELP-022	allow a real apt-get under TERALAB_TEST_MODE=1	deploy
+P2-HELP-023	2	HELP	test mode never writes evidence in the production directory	L1	0.2	REL-HELP-023	drop the evidence-directory guard in test mode	deploy
 P2-RUN-001	2	RUN	qemu under DATA blocks the deploy	L2	1.0	REL-RUN-001	remove qemu from the comm match	deploy
 P2-RUN-002	2	RUN	vpcs under DATA blocks the deploy	L2	1.0	REL-RUN-002	remove vpcs from the comm match	deploy
 P2-RUN-003	2	RUN	dynamips under DATA blocks the deploy	L2	1.0	REL-RUN-003	remove dynamips from the comm match	deploy

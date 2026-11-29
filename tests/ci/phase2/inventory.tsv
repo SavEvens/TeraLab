@@ -127,3 +127,4 @@ P2-ART-019	2	ART	incomplete dependency list is refused	L2	1.0	REL-ART-019	drop t
 P2-ART-020	2	ART	unresolvable source owner is refused	L2	1.0	REL-ART-020	default an unknown getent result to a home directory	deploy
 P2-HELP-021	2	HELP	a vanished database side file is not a permission failure	L2	1.0	REL-HELP-021	fail when a -wal/-shm file disappears between the existence test and stat	deploy
 P2-HELP-022	2	HELP	test mode refuses a real mutating command and accepts shims	L1	0.2	REL-HELP-022	allow a real apt-get under TERALAB_TEST_MODE=1	deploy
+P2-HELP-023	2	HELP	test mode never writes evidence in the production directory	L1	0.2	REL-HELP-023	drop the evidence-directory guard in test mode	deploy

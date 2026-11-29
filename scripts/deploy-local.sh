@@ -433,6 +433,16 @@ remove_pass_stamp() {
 	fi
 }
 
+# A sourced test run can reach die() before it relocates the evidence
+# directory. Test mode must never write a failure record or remove the live
+# pass stamp in the production evidence directory.
+test_mode_may_write_evidence() {
+	if [ "${TERALAB_TEST_MODE:-0}" = "1" ] && [ "$EVIDENCE_DIR" = "$DEFAULT_EVIDENCE_DIR" ]; then
+		return 1
+	fi
+	return 0
+}
+
 record_failure() {
 	local message="$1"
 	set +e
@@ -444,10 +454,13 @@ record_failure() {
 		"$SYSTEMCTL" start apache2 2>/dev/null
 		"$SYSTEMCTL" restart teralab-agent 2>/dev/null
 	fi
-	if [ "$DRY_RUN" -ne 1 ]; then
+	if [ "$DRY_RUN" -ne 1 ] && test_mode_may_write_evidence; then
 		remove_pass_stamp
 	fi
-	if [ "$DRY_RUN" -ne 1 ] && command -v python3 >/dev/null 2>&1 && [ "$EVIDENCE_DIR" != "/" ] && [ -f "$EVIDENCE_PY" ]; then
+	if ! test_mode_may_write_evidence; then
+		printf 'deploy-local: test mode: no failure record outside a relocated evidence directory\n' >&2
+	fi
+	if [ "$DRY_RUN" -ne 1 ] && command -v python3 >/dev/null 2>&1 && [ "$EVIDENCE_DIR" != "/" ] && [ -f "$EVIDENCE_PY" ] && test_mode_may_write_evidence; then
 		FAILED_JSON="$EVIDENCE_DIR/deploy-$COMMIT-failed.json"
 		FAILED_ROLLBACK=""
 		if [ -n "$CODE_TAR" ]; then
