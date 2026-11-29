@@ -381,6 +381,7 @@ SHIM
 	case_ok=1
 	set +e
 	(
+		# shellcheck disable=SC2030,SC2031 # variables are local to this check
 		export TERALAB_TEST_MODE=1
 		# shellcheck disable=SC1091
 		source "$CI_REPO/scripts/deploy-local.sh"
@@ -397,6 +398,7 @@ SHIM
 	[ "$rc" -eq 1 ] || case_ok=0
 	set +e
 	(
+		# shellcheck disable=SC2030,SC2031 # variables are local to this check
 		export TERALAB_TEST_MODE=0
 		# shellcheck disable=SC1091
 		source "$CI_REPO/scripts/deploy-local.sh"
