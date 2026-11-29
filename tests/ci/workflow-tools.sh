@@ -84,6 +84,28 @@ for needle in \
 done
 pass "test-all --list entries"
 
+# Agent-instruction and OpenCode configuration paths must be ignored through the
+# tracked .gitignore at any depth, never only through .git/info/exclude or a
+# global excludes file.
+for path in \
+	AGENTS.md \
+	api/AGENTS.md \
+	agent/AGENTS.md \
+	ui/AGENTS.md \
+	html/AGENTS.md \
+	docs/AGENTS.md \
+	tests/AGENTS.md \
+	.opencode/opencode.json \
+	.opencode/agents/tl-dev.md; do
+	rule="$(git -C "$REPO" check-ignore -v -- "$path")" \
+		|| fail "agent path is not ignored: $path"
+	case "$rule" in
+		.gitignore:*) ;;
+		*) fail "$path is not ignored through tracked .gitignore: $rule" ;;
+	esac
+	pass "tracked gitignore covers $path"
+done
+
 # 3. Build a temporary repository on a real branch. The verifier tests run the
 #    copied script from here, so commit/branch/version come from this fixture
 #    and never from the PR's possibly-detached checkout.

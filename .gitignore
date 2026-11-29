@@ -56,8 +56,9 @@ crashlytics-build.properties
 /logs/
 *.unl
 
-# Local agent instructions (not part of the release)
-/AGENTS.md
+# Local agent instructions and OpenCode configuration (not part of the release)
+AGENTS.md
+/.opencode/
 
 # TeraLab development/build artifacts
 __pycache__/
