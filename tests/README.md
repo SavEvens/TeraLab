@@ -202,11 +202,11 @@ When asserting a production refusal (for example the fixed-path rule), unset
 All fixture data is synthetic. `ci/fixtures/stamp/` and
 `ci/fixtures/evidence/` are structural fixtures: their timestamps are fixed,
 so they deliberately do not pass the freshness gate. Cases that exercise
-freshness or ordering generate a pair at run time. `ci/fixtures/logs/` uses
-obvious placeholders (`hunter2`, `abc123`) and never a real credential. The
-JSON fixtures in `ci/fixtures/stamp/` and `ci/fixtures/evidence/` exist so
-`P0-EQ-017` parses every committed document; a case that needs a specific
-field value builds it at run time.
+freshness or ordering generate a pair at run time. Synthetic log lines are
+built inside the Phase 6 cases from obvious placeholders, never a real
+credential. The JSON fixtures in `ci/fixtures/stamp/` and
+`ci/fixtures/evidence/` exist so `P0-EQ-017` parses every committed document;
+a case that needs a specific field value builds it at run time.
 
 Redaction removes `Bearer` tokens first, then `key=value` / `key: value`
 fragments (`password`, `token`, `secret`, `csrf`, `authorization`, `cookie`)

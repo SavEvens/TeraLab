@@ -1,22 +1,23 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 TeraLab contributors
-# unittest method -> inventory ID for the Phase 0 equivalence cases.
+# unittest method -> inventory ID -> inventory title. The title column is
+# independent of the ID column so a permuted ID is caught by P0-STAT-011.
 # Keep in step with tests/ci/live_evidence_test.py and phase0/inventory.tsv.
-test_valid_pair_accepted	P0-EQ-001
-test_missing_evidence_file_rejected	P0-EQ-002
-test_malformed_json_rejected	P0-EQ-003
-test_wrong_evidence_tool_rejected	P0-EQ-004
-test_evidence_pass_false_rejected	P0-EQ-005
-test_evidence_commit_mismatch_rejected	P0-EQ-006
-test_evidence_branch_mismatch_rejected	P0-EQ-007
-test_evidence_version_mismatch_rejected	P0-EQ-008
-test_evidence_before_stamp_rejected	P0-EQ-009
-test_future_evidence_rejected	P0-EQ-010
-test_require_full_mismatch_rejected	P0-EQ-011
-test_short_duration_and_allow_short	P0-EQ-012
-test_timestamp_parsing_variants	P0-EQ-013
-test_schema_shapes	P0-EQ-014
-test_redaction_removes_secrets	P0-EQ-015
-test_atomic_write_is_atomic_and_refuses_symlink	P0-EQ-016
-test_committed_fixtures_parse	P0-EQ-017
-test_test_clock_injection_is_gated	P0-EQ-018
+test_valid_pair_accepted	P0-EQ-001	valid evidence and stamp pair is accepted
+test_missing_evidence_file_rejected	P0-EQ-002	missing evidence file is rejected
+test_malformed_json_rejected	P0-EQ-003	malformed evidence JSON is rejected
+test_wrong_evidence_tool_rejected	P0-EQ-004	evidence with the wrong tool name is rejected
+test_evidence_pass_false_rejected	P0-EQ-005	evidence with pass false is rejected
+test_evidence_commit_mismatch_rejected	P0-EQ-006	evidence commit mismatch is rejected
+test_evidence_branch_mismatch_rejected	P0-EQ-007	evidence branch mismatch is rejected
+test_evidence_version_mismatch_rejected	P0-EQ-008	evidence version mismatch is rejected
+test_evidence_before_stamp_rejected	P0-EQ-009	evidence older than the deploy stamp is rejected
+test_future_evidence_rejected	P0-EQ-010	future evidence is rejected
+test_require_full_mismatch_rejected	P0-EQ-011	require-full without a full suite is rejected
+test_short_duration_and_allow_short	P0-EQ-012	implausibly short duration is rejected unless allow-short
+test_timestamp_parsing_variants	P0-EQ-013	timestamp parsing accepts Z and offsets and rejects garbage
+test_schema_shapes	P0-EQ-014	schema validator flags bad commit, digest, checks, and extra keys
+test_redaction_removes_secrets	P0-EQ-015	redaction removes password token csrf and cookie values
+test_atomic_write_is_atomic_and_refuses_symlink	P0-EQ-016	atomic write replaces content and refuses symlinks
+test_committed_fixtures_parse	P0-EQ-017	committed fixtures parse and match their schema
+test_test_clock_injection_is_gated	P0-EQ-018	TERALAB_TEST_NOW is honoured only in test mode

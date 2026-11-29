@@ -295,7 +295,7 @@ if [ ! -f "$eq_ids" ] || [ ! -f "$eq_module" ]; then
 	eq_ids_ok=0
 else
 	inv_ids="$(awk -F'\t' '$1 ~ /^P0-EQ-/ {print $1}' "$CI_REPO/tests/ci/phase0/inventory.tsv" | sort)"
-	map_ids="$(awk -F'\t' '!/^#/ && NF == 2 {print $2}' "$eq_ids" | sort)"
+	map_ids="$(awk -F'\t' '!/^#/ && NF >= 2 {print $2}' "$eq_ids" | sort)"
 	if [ "$inv_ids" != "$map_ids" ]; then
 		printf '# inventory P0-EQ IDs and equivalence.ids.tsv disagree
 ' >&2

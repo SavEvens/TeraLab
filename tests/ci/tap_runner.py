@@ -94,7 +94,7 @@ def read_ids(path):
             if not line.strip() or line.lstrip().startswith("#") or line == "ID":
                 continue
             rows.append(line.split("\t"))
-    if rows and all(len(row) == 2 for row in rows):
+    if rows and all(len(row) >= 2 for row in rows):
         return {row[0]: row[1] for row in rows}
     return [row[0] for row in rows]
 
