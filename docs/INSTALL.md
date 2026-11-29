@@ -1109,6 +1109,37 @@ systemctl status teralab-agent
 
 See `docs/API.md` for the lab lifecycle endpoints.
 
+## Local deploy and live validation (maintainers)
+
+The pre-merge live gate is a local process for maintainers. The tooling is
+ordinary repository code: nothing is installed under
+`/usr/local/libexec/teralab`, no sudoers rule is added, and the scripts are
+not part of the `.deb`. Run the step that needs root with `sudo`:
+
+```sh
+sudo scripts/deploy-local.sh           # test, build, back up, reinstall, verify, stamp
+sudo scripts/live-diagnostics.sh       # read-only host report
+./scripts/live-check.sh --smoke        # live suite; writes evidence
+./scripts/live-check.sh --verify "$(git rev-parse HEAD)"
+```
+
+`deploy-local.sh` refuses path overrides outside `--dry-run`, stops the
+services to take one consistent backup under `/var/backups`, reinstalls the
+artifact with `--force-confold`, and runs the post-install checks (services,
+health/version, UI, closed setup, security headers, install permissions,
+`/opt/teralab` ownership, dpkg version). On success it writes
+`live-deploy.json` and `deploy-<commit>.json` in the evidence directory
+(outside the repository; `live-check` accepts `TERALAB_EVIDENCE_DIR`). A
+failure prints the exact `--rollback <code-backup>` command and never restores
+the database.
+
+The stamp and evidence are user-owned and self-attested: `live-check --verify`
+proves that a deploy and a suite run were recorded for the checked-out commit;
+it is a process gate that catches stale or mismatched validation, not a
+security boundary against the local developer. Record the candidate commit,
+the evidence paths and this residual in the deployment record, and keep the
+evidence out of the repository.
+
 ## Dependency audits
 
 Maintainers run three dependency audits before a release:

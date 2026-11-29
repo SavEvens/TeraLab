@@ -2,35 +2,32 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 TeraLab contributors
 #
-# Reviewed local deploy helper for the TeraLab host.
+# Local deploy helper for the TeraLab host.
 #
-# Production invocation (fixed defaults, root, no arguments):
-#   sudo -n /usr/local/libexec/teralab/deploy-local
+# Invocation (the developer's normal root access; nothing is installed):
+#   sudo scripts/deploy-local.sh
 #
-# Sudoers rules must forbid arguments with "":
-#   savanna ALL=(root) NOPASSWD: /usr/local/libexec/teralab/deploy-local ""
-#   savanna ALL=(root) NOPASSWD: /usr/local/libexec/teralab/deploy-local --dry-run
-#   savanna ALL=(root) NOPASSWD: /usr/local/libexec/teralab/live-diagnostics ""
-# A rollback needs an archive argument, so it must use an authenticated sudo
-# call rather than a NOPASSWD rule.
-#
-# Install the read-only permission checker as a root-owned helper too:
-#   install -o root -g root -m 0755 scripts/check-install-perms.sh \
-#     /usr/local/libexec/teralab/check-install-perms
+# The stamp and evidence live in the work directory, not in /var/lib/teralab:
+#   <evidence-dir>/live-deploy.json        current deploy stamp
+#   <evidence-dir>/deploy-<commit>.json    per-commit copy
+# The default evidence directory is /home/savanna/teralab-work/live-validation.
+# It is user-owned and self-attested: verify proves that a deploy and a live
+# suite were recorded for a commit, not that they cannot be forged. The merge
+# gate is a process gate for the local developer, not a security boundary.
 #
 # The helper refuses to run with a dirty tracked tree, untracked build-relevant
-# files, a commit that is not the expected candidate, an installed copy that
-# differs from this source, active lab engines or TeraLab containers, or
-# insufficient backup space. It builds as the source owner, stops the services,
-# backs up configuration and runtime data plus the installed code tree,
-# installs the freshly built package with --force-confold, verifies the host,
-# and only then atomically writes the root-owned pass stamp.
+# files, a commit that is not the expected candidate, a symlinked or unwritable
+# evidence directory, a symlinked stamp, active lab engines or TeraLab
+# containers, or insufficient backup space. It builds as the source owner,
+# stops the services, backs up configuration and runtime data plus the
+# installed code tree, reinstalls the freshly built package with
+# --force-confold, runs the post-install checks (including
+# scripts/check-install-perms.sh as root), and only then atomically writes the
+# pass stamp.
 #
-# Path and commit overrides are test-only: a real root run refuses them. The
-# canonical stamp is /var/lib/teralab-live/live-deploy.json; deploying a new
-# commit replaces it and therefore invalidates the previous commit's verify.
-# The directory is root:root 0755 so an unprivileged verify can read it without
-# weakening /var/lib/teralab.
+# Path and commit overrides are test-only: a real root run refuses them. A
+# rollback needs an archive argument, so it is a direct root invocation rather
+# than a fixed no-argument command.
 #
 # It never restores a database automatically and never writes history. A failed
 # deploy prints the exact code-rollback command; `--rollback <code-backup>`
@@ -44,18 +41,15 @@ export PATH
 DEFAULT_SOURCE="/home/savanna/teralab"
 DEFAULT_ROOT="/opt/teralab"
 DEFAULT_DATA="/var/lib/teralab"
-DEFAULT_STAMP="/var/lib/teralab-live/live-deploy.json"
 DEFAULT_BACKUP_DIR="/var/backups"
 DEFAULT_EVIDENCE_DIR="/home/savanna/teralab-work/live-validation"
-DEFAULT_INSTALLED="/usr/local/libexec/teralab/deploy-local"
 
 SOURCE="$DEFAULT_SOURCE"
 ROOT="$DEFAULT_ROOT"
 DATA="$DEFAULT_DATA"
-STAMP="$DEFAULT_STAMP"
+STAMP=""
 BACKUP_DIR="$DEFAULT_BACKUP_DIR"
 EVIDENCE_DIR="$DEFAULT_EVIDENCE_DIR"
-INSTALLED="$DEFAULT_INSTALLED"
 EXPECTED_COMMIT=""
 DRY_RUN=0
 SKIP_TESTS=0
@@ -95,24 +89,22 @@ Options:
   --source PATH             Source checkout        (default: $DEFAULT_SOURCE)
   --root PATH               Installed tree         (default: $DEFAULT_ROOT)
   --data PATH               Runtime state          (default: $DEFAULT_DATA)
-  --stamp PATH              Canonical stamp        (default: $DEFAULT_STAMP)
+  --stamp PATH              Deploy stamp (default: <evidence-dir>/live-deploy.json)
   --backup-dir PATH         Backup directory       (default: $DEFAULT_BACKUP_DIR)
-  --evidence-dir PATH       Evidence mirror dir    (default: $DEFAULT_EVIDENCE_DIR)
+  --evidence-dir PATH       Evidence/stamp directory (default: $DEFAULT_EVIDENCE_DIR)
   --expected-commit COMMIT  Require this HEAD      (default: current HEAD)
   --skip-tests              Skip scripts/test-all.sh (records tests.skipped)
   --rollback FILE           Restore /opt/teralab from a -code.tgz backup and
                             restart the services. The database is never touched.
                             Requires root, the default paths, and a regular
                             root-owned archive under /var/backups.
-  --installed PATH          Installed helper used for the source-hash check
-                            (default: $DEFAULT_INSTALLED; tests use a copy)
   -h, --help                Show this help
 
-The installed helper runs with fixed paths only. A real root run refuses every
-path and commit override; they exist for --dry-run tests. --dry-run and --help
-do not require root. Build and tests run as the owner of the source checkout so
-the tree stays owned and the Go/Node toolchains under that home resolve. Only
-the reviewed installed helper may run without a sudo prompt.
+A real run uses fixed paths only and refuses every path and commit override;
+they exist for --dry-run tests. --dry-run and --help do not require root. Build
+and tests run as the owner of the source checkout so the tree stays owned and
+the Go/Node toolchains under that home resolve. The stamp and evidence are
+written to the work directory and are self-attested.
 EOF
 }
 
@@ -185,12 +177,6 @@ while [ "$#" -gt 0 ]; do
 			ROLLBACK="$2"
 			shift 2
 			;;
-		--installed)
-			need_value "$@"
-			INSTALLED="$2"
-			OVERRIDES+=("--installed")
-			shift 2
-			;;
 		-h|--help)
 			usage
 			exit 0
@@ -213,7 +199,7 @@ if [ "$EUID_NOW" -eq 0 ] && [ "$DRY_RUN" -ne 1 ] && [ "${#OVERRIDES[@]}" -gt 0 ]
 	if [ -n "$ROLLBACK" ]; then
 		printf 'deploy-local: rollback accepts only the default paths and no overrides; refused: %s\n' "${OVERRIDES[*]}" >&2
 	else
-		printf 'deploy-local: the installed helper runs with fixed paths only; refused override(s): %s\n' "${OVERRIDES[*]}" >&2
+		printf 'deploy-local: a real run uses fixed paths only; refused override(s): %s\n' "${OVERRIDES[*]}" >&2
 		printf 'deploy-local: path and commit overrides are for --dry-run tests only\n' >&2
 	fi
 	exit 2
@@ -231,18 +217,36 @@ absolute_path() {
 absolute_path "$SOURCE" "--source"
 absolute_path "$ROOT" "--root"
 absolute_path "$DATA" "--data"
-absolute_path "$STAMP" "--stamp"
 absolute_path "$BACKUP_DIR" "--backup-dir"
 absolute_path "$EVIDENCE_DIR" "--evidence-dir"
-absolute_path "$INSTALLED" "--installed"
+if [ -n "$STAMP" ]; then
+	absolute_path "$STAMP" "--stamp"
+fi
+
+# Refuse symlinked inputs before realpath resolves them away.
+if [ -L "$EVIDENCE_DIR" ]; then
+	printf 'deploy-local: --evidence-dir must not be a symlink: %s\n' "$EVIDENCE_DIR" >&2
+	exit 2
+fi
+if [ -L "$STAMP" ] || { [ -e "$STAMP" ] && [ ! -f "$STAMP" ]; }; then
+	printf 'deploy-local: --stamp must be a regular file and not a symlink: %s\n' "$STAMP" >&2
+	exit 2
+fi
+if [ -n "$STAMP" ] && [ -L "$(dirname "$STAMP")" ]; then
+	printf 'deploy-local: --stamp directory must not be a symlink: %s\n' "$STAMP" >&2
+	exit 2
+fi
 
 SOURCE="$(realpath -m -- "$SOURCE")"
 ROOT="$(realpath -m -- "$ROOT")"
 DATA="$(realpath -m -- "$DATA")"
-STAMP="$(realpath -m -- "$STAMP")"
 BACKUP_DIR="$(realpath -m -- "$BACKUP_DIR")"
 EVIDENCE_DIR="$(realpath -m -- "$EVIDENCE_DIR")"
-INSTALLED="$(realpath -m -- "$INSTALLED")"
+
+if [ -z "$STAMP" ]; then
+	STAMP="$EVIDENCE_DIR/live-deploy.json"
+fi
+STAMP="$(realpath -m -- "$STAMP")"
 
 case "$ROOT" in
 	/|/usr|/usr/|/etc|/etc/|/var|/var/|/home|/home/|/opt|/opt/)
@@ -358,7 +362,7 @@ record_failure() {
 		FAILED_JSON="$EVIDENCE_DIR/deploy-$COMMIT-failed.json"
 		FAILED_ROLLBACK=""
 		if [ -n "$CODE_TAR" ]; then
-			FAILED_ROLLBACK="sudo /usr/local/libexec/teralab/deploy-local --rollback $CODE_TAR"
+			FAILED_ROLLBACK="sudo $SOURCE/scripts/deploy-local.sh --rollback $CODE_TAR"
 		fi
 		FAILURE_UID="$(id -u)"
 		FAILURE_GID="$(id -g)"
@@ -444,8 +448,8 @@ PY
 		fi
 	fi
 	if [ -n "$CODE_TAR" ]; then
-		printf 'deploy-local: roll back the code with:\n  sudo /usr/local/libexec/teralab/deploy-local --rollback %s\n' \
-			"$CODE_TAR" >&2
+		printf 'deploy-local: roll back the code with:\n  sudo %s/scripts/deploy-local.sh --rollback %s\n' \
+			"$SOURCE" "$CODE_TAR" >&2
 	fi
 	printf 'deploy-local: the database and labs were not restored\n' >&2
 }
@@ -625,31 +629,10 @@ post_headers() {
 	return 0
 }
 
-safe_root_script() {
-	local path="$1" mode
-	[ -f "$path" ] && [ ! -L "$path" ] || return 1
-	[ "$(stat -c %u -- "$path")" = 0 ] || return 1
-	mode="$(stat -c %a -- "$path")" || return 1
-	if (( 8#$mode & 0022 )); then
-		return 1
-	fi
-	return 0
-}
-
 post_install_perms() {
-	local candidate perms=""
-	for candidate in \
-		"/usr/local/libexec/teralab/check-install-perms" \
-		"$ROOT/scripts/check-install-perms.sh" \
-		"$SOURCE/scripts/check-install-perms.sh"; do
-		if safe_root_script "$candidate"; then
-			perms="$candidate"
-			break
-		fi
-	done
-	if [ -z "$perms" ]; then
-		log "no root-owned, non-writable check-install-perms.sh is installed"
-		log "install it as root at /usr/local/libexec/teralab/check-install-perms"
+	local perms="$SOURCE/scripts/check-install-perms.sh"
+	if [ -L "$perms" ] || [ ! -f "$perms" ]; then
+		log "check-install-perms.sh is missing or a symlink in the source: $perms"
 		return 1
 	fi
 	bash "$perms" --root "$ROOT" --data "$DATA"
@@ -669,32 +652,23 @@ post_root_owner() {
 }
 
 write_stamp() {
-	local stamp_dir stamp_mode
+	local stamp_dir
 	stamp_dir="$(dirname "$STAMP")"
-	if [ -L "$stamp_dir" ]; then
-		die "canonical stamp directory must not be a symlink: $stamp_dir"
-	fi
-	if [ -e "$stamp_dir" ] && [ ! -d "$stamp_dir" ]; then
-		die "canonical stamp path is not a directory: $stamp_dir"
-	fi
-	mkdir -p "$stamp_dir" || die "cannot create the canonical stamp directory: $stamp_dir"
-	chmod 0755 "$stamp_dir" || die "cannot set the canonical stamp directory mode"
-	chown root:root "$stamp_dir" || die "cannot set the canonical stamp directory owner"
 	if [ -L "$stamp_dir" ] || [ ! -d "$stamp_dir" ]; then
-		die "canonical stamp directory is not a real directory: $stamp_dir"
+		die "stamp directory is missing or a symlink: $stamp_dir"
 	fi
-	[ "$(stat -c %u -- "$stamp_dir")" = 0 ] \
-		|| die "canonical stamp directory is not owned by root: $stamp_dir"
-	stamp_mode="$(stat -c %a -- "$stamp_dir")"
-	if (( 8#$stamp_mode & 0022 )); then
-		die "canonical stamp directory is group or world writable: $stamp_dir"
+	if [ "$(realpath -m -- "$stamp_dir")" != "$stamp_dir" ]; then
+		die "stamp directory is not a real path: $stamp_dir"
 	fi
-	if (( (8#$stamp_mode & 0005) != 0005 )); then
-		die "canonical stamp directory is not world-readable and traversable: $stamp_dir"
+	if [ -L "$STAMP" ] || { [ -e "$STAMP" ] && [ ! -f "$STAMP" ]; }; then
+		die "refusing to write through a symlinked or non-regular stamp: $STAMP"
+	fi
+	if [ -L "$EVIDENCE_DIR" ] || [ ! -d "$EVIDENCE_DIR" ]; then
+		die "evidence directory is missing or a symlink: $EVIDENCE_DIR"
 	fi
 
 	DEPLOY_STAMP_PATH="$STAMP" \
-	DEPLOY_MIRROR_DIR="$EVIDENCE_DIR" \
+	DEPLOY_MIRROR_PATH="$EVIDENCE_DIR/deploy-$COMMIT.json" \
 	DEPLOY_COMMIT="$COMMIT" \
 	DEPLOY_BRANCH="$BRANCH" \
 	DEPLOY_VERSION="$VERSION" \
@@ -775,25 +749,16 @@ document = {
         "securityHeaders": os.environ["DEPLOY_CHECK_HEADERS"] == "1",
         "installPerms": os.environ["DEPLOY_CHECK_PERMS"] == "1",
     },
+    "selfAttested": True,
 }
 
-# The user-owned mirror is convenience only; it is never trusted by verify.
-try:
-    mirror_dir = os.environ["DEPLOY_MIRROR_DIR"]
-    os.makedirs(mirror_dir, exist_ok=True)
-    mirror = os.path.join(mirror_dir, f"deploy-{os.environ['DEPLOY_COMMIT']}.json")
-    secure_write(
-        mirror,
-        document,
-        int(os.environ["DEPLOY_OWNER_UID"]),
-        int(os.environ["DEPLOY_OWNER_GID"]),
-        0o644,
-    )
-except (OSError, RuntimeError) as error:
-    print(f"deploy-local: warning: cannot write the evidence mirror: {error}", file=sys.stderr)
-
-# Canonical, root-owned stamp, written last and atomically.
-secure_write(os.environ["DEPLOY_STAMP_PATH"], document, 0, 0, 0o644)
+# The stamp and the per-commit mirror both live in the user-owned evidence
+# directory. Both writes are atomic, refuse symlinks, and are chowned to the
+# source owner so an unprivileged verify can read them.
+owner_uid = int(os.environ["DEPLOY_OWNER_UID"])
+owner_gid = int(os.environ["DEPLOY_OWNER_GID"])
+for path in (os.environ["DEPLOY_MIRROR_PATH"], os.environ["DEPLOY_STAMP_PATH"]):
+    secure_write(path, document, owner_uid, owner_gid, 0o644)
 PY
 }
 
@@ -826,12 +791,6 @@ VERSION="$(tr -d '[:space:]' <"$VERSION_FILE")"
 safe_git ls-files --error-unmatch TERALAB_VERSION >/dev/null 2>&1 \
 	|| die "TERALAB_VERSION is not tracked by git"
 
-[ -f "$INSTALLED" ] || die "installed helper not found: $INSTALLED; reinstall scripts/deploy-local.sh as root first"
-installed_hash="$(sha256_of "$INSTALLED")"
-source_hash="$(sha256_of "$SOURCE/scripts/deploy-local.sh")"
-[ "$installed_hash" = "$source_hash" ] \
-	|| die "installed helper is stale; reinstall $SOURCE/scripts/deploy-local.sh at $INSTALLED (source $source_hash, installed $installed_hash)"
-
 SOURCE_OWNER="$(stat -c '%U' "$SOURCE")"
 SOURCE_GROUP="$(stat -c '%G' "$SOURCE")"
 SOURCE_HOME="$(getent passwd "$SOURCE_OWNER" | cut -d: -f6)"
@@ -849,7 +808,6 @@ if [ "$DRY_RUN" -eq 1 ]; then
 	printf '  source:          %s (%s, %s)\n' "$SOURCE" "$BRANCH" "$COMMIT"
 	printf '  expected commit: %s\n' "$EXPECTED_COMMIT"
 	printf '  version:         %s\n' "$VERSION"
-	printf '  installed:       %s (hash matches)\n' "$INSTALLED"
 	printf '  root/data:       %s / %s\n' "$ROOT" "$DATA"
 	printf '  stamp:           %s\n' "$STAMP"
 	printf '  backup dir:      %s\n' "$BACKUP_DIR"
@@ -881,10 +839,17 @@ command -v python3 >/dev/null 2>&1 || die "python3 is required"
 [ -x "$SOURCE/packaging/teralab/build-deb.sh" ] \
 	|| die "build script is missing or not executable: $SOURCE/packaging/teralab/build-deb.sh"
 
+# The evidence directory is user-owned (or created by this root run and then
+# handed to the source owner). It must stay a real directory: the stamp writer
+# refuses to write through a symlink.
+[ ! -L "$EVIDENCE_DIR" ] || die "evidence directory must not be a symlink: $EVIDENCE_DIR"
 [ -d "$EVIDENCE_DIR" ] || mkdir -p "$EVIDENCE_DIR"
+[ ! -L "$EVIDENCE_DIR" ] || die "evidence directory became a symlink: $EVIDENCE_DIR"
 chown "$SOURCE_OWNER:$SOURCE_GROUP" "$EVIDENCE_DIR" 2>/dev/null \
 	|| die "cannot hand the evidence directory to $SOURCE_OWNER"
 chmod 0750 "$EVIDENCE_DIR"
+[ "$(stat -c %U -- "$EVIDENCE_DIR")" = "$SOURCE_OWNER" ] \
+	|| die "evidence directory is not owned by $SOURCE_OWNER: $EVIDENCE_DIR"
 
 TESTS_RAN=0
 TESTS_SKIPPED=1

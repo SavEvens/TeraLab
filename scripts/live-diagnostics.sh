@@ -4,11 +4,12 @@
 #
 # Read-only diagnostics for the installed TeraLab host.
 #
-# Installed at /usr/local/libexec/teralab/live-diagnostics and run as root
-# through the reviewed sudoers entry. It never reads agent.secret, setup.token,
-# the database, lab files, or container environment variables, and it never
-# changes host state. Every probe is marked OK, SKIP, or FAIL; the script exits
-# 0 even when an individual probe fails.
+# Run it directly, or with sudo when a probe needs root (journal and install
+# permission checks do). The script is an ordinary repository file: nothing is
+# installed under /usr/local/libexec and no sudoers rule is required. It never
+# reads agent.secret, setup.token, the database, lab files, or container
+# environment variables, and it never changes host state. Every probe is marked
+# OK, SKIP, or FAIL; the script exits 0 even when an individual probe fails.
 #
 # Journal excerpts and HTTP output are bounded and redacted for tokens,
 # passwords, secrets, and CSRF values.
@@ -20,7 +21,6 @@ export PATH
 ROOT="/opt/teralab"
 DATA="/var/lib/teralab"
 ETC_DIR="/etc/teralab"
-HELPER="/usr/local/libexec/teralab"
 URL="${TERALAB_LIVE_URL:-http://127.0.0.1}"
 SERVICES=(teralab-agent apache2 php8.4-fpm)
 
@@ -49,19 +49,6 @@ redact() {
 		-e 's/(token|password|secret|csrf|authorization|cookie)([[:space:]]*[=:][[:space:]]*)[^[:space:],;&"]+/\1\2<redacted>/Ig' \
 		-e 's/[Bb]earer[[:space:]]+[A-Za-z0-9._~+\/=-]+/Bearer <redacted>/g' \
 		-e 's/([?&](token|password|secret|csrf)=)[^&[:space:]]+/\1<redacted>/Ig'
-}
-
-# A root-run helper must be a regular, root-owned file that the service user
-# cannot rewrite. Never execute a user-owned or symlinked script as root.
-safe_root_script() {
-	local path="$1" mode
-	[ -f "$path" ] && [ ! -L "$path" ] || return 1
-	[ "$(stat -c %u -- "$path" 2>/dev/null)" = 0 ] || return 1
-	mode="$(stat -c %a -- "$path" 2>/dev/null)" || return 1
-	if (( 8#$mode & 0022 )); then
-		return 1
-	fi
-	return 0
 }
 
 printf 'TeraLab live diagnostics\n'
@@ -135,30 +122,26 @@ else
 	fail "ui: $URL/ui/ is not reachable"
 fi
 
-# 4. Install permission matrix, when a root-installed copy of the checker is
-#    available. The source copy is user-owned and is never executed as root.
-perms=""
-for candidate in \
-	"$HELPER/check-install-perms" \
-	"$ROOT/scripts/check-install-perms.sh" \
-	"$(dirname "$0")/../scripts/check-install-perms.sh"; do
-	if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then
-		continue
-	fi
-	if safe_root_script "$candidate"; then
-		perms="$candidate"
-		break
-	fi
-	skip "install perms: refusing unsafe helper $candidate (must be root-owned, regular, and not group/world writable)"
-done
-if [ -n "$perms" ]; then
-	if output="$(bash "$perms" --root "$ROOT" --data "$DATA" --etc "$ETC_DIR" 2>&1)"; then
+# 4. Install permission matrix. The checker is a source script, so run it only
+#    when this diagnostics run is root; an unprivileged run cannot read the
+#    data matrix and must not execute a source script with elevated intent.
+if [ "$(id -u)" -eq 0 ]; then
+	perms=""
+	for candidate in "$(dirname "$0")/check-install-perms.sh" "$(dirname "$0")/../scripts/check-install-perms.sh"; do
+		if [ ! -L "$candidate" ] && [ -f "$candidate" ]; then
+			perms="$candidate"
+			break
+		fi
+	done
+	if [ -z "$perms" ]; then
+		skip "install perms: no check-install-perms.sh beside $0"
+	elif output="$(bash "$perms" --root "$ROOT" --data "$DATA" --etc "$ETC_DIR" 2>&1)"; then
 		ok "install perms: $(printf '%s' "$output" | redact | tail -n 1)"
 	else
 		fail "install perms: $(printf '%s' "$output" | redact | tail -n 1)"
 	fi
 else
-	skip "install perms: no safe check-install-perms.sh is installed"
+	skip "install perms: needs root; re-run with sudo"
 fi
 
 # 5. Ownership and mode matrix (names and modes only; no file contents).

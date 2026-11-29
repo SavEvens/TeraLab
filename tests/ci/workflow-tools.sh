@@ -189,8 +189,8 @@ validate() {
 EVIDENCE_DIR="$WORK/evidence"
 mkdir -p "$EVIDENCE_DIR"
 
-# --stamp is the testing/diagnostic override. The merge gate uses the fixed
-# canonical path; these tests use a temp stamp so they also work unprivileged.
+# --stamp is the testing/diagnostic override used by --validate-only; the merge
+# gate reads <evidence-dir>/live-deploy.json and rejects the override.
 verify() {
 	local evidence="$1" stamp="$2"
 	shift 2
@@ -248,13 +248,14 @@ make_stamp "$fixture_dir/header-stamp.json" "$TMP_HEAD" "$TMP_BRANCH" "$TMP_VERS
 expect_failure "stamp with failing security headers" "securityHeaders" \
 	validate "$base_evidence" "$fixture_dir/header-stamp.json"
 
-# 5. The default verify path reads ONLY the canonical root-owned stamp. In CI
-#    the real path is absent, so it must fail closed; a user-owned mirror in
-#    the evidence dir must not rescue it.
+# 5. --verify reads the deploy stamp from the evidence directory. Evidence
+#    without live-deploy.json must fail closed, and the refusal must name the
+#    missing stamp.
 cp "$base_evidence" "$EVIDENCE_DIR/$TMP_HEAD.json"
 cp "$base_stamp" "$EVIDENCE_DIR/deploy-$TMP_HEAD.json"
-expect_failure "verify ignores user-owned mirror and fails without canonical stamp" "deploy stamp" \
+expect_failure "verify fails without the evidence-dir deploy stamp" "deploy stamp not found" \
 	bash "$LIVE" --verify --evidence-dir "$EVIDENCE_DIR"
+rm -f "$EVIDENCE_DIR/deploy-$TMP_HEAD.json"
 
 # 5b. The merge gate must refuse the fixture override flags outright.
 expect_failure "verify refuses the stamp override" "not valid for the merge gate" \
@@ -262,23 +263,24 @@ expect_failure "verify refuses the stamp override" "not valid for the merge gate
 expect_failure "verify refuses allow-short" "not valid for the merge gate" \
 	bash "$LIVE" --verify --allow-short --evidence-dir "$EVIDENCE_DIR"
 
-# 6. deploy-local --dry-run in a temporary repository, plus refusals.
-INSTALLED="$WORK/installed-deploy-local"
-cp "$DEPLOY" "$INSTALLED"
-
+# 6. deploy-local --dry-run in a temporary repository, plus refusals. A dry run
+#    performs the preflight only: it writes neither the stamp nor the mirror.
 deploy_args=(
 	--dry-run
 	--source "$TMP_REPO"
 	--root "$WORK/root"
 	--data "$WORK/data"
-	--stamp "$WORK/state/live-deploy.json"
+	--stamp "$EVIDENCE_DIR/live-deploy.json"
 	--backup-dir "$WORK/backups"
-	--evidence-dir "$WORK/evidence"
-	--installed "$INSTALLED"
+	--evidence-dir "$EVIDENCE_DIR"
 	--expected-commit "$TMP_HEAD"
 )
 
 expect_ok "deploy-local dry run" bash "$DEPLOY" "${deploy_args[@]}"
+[ ! -e "$EVIDENCE_DIR/live-deploy.json" ] \
+	|| fail "deploy-local dry run wrote the deploy stamp"
+[ ! -e "$EVIDENCE_DIR/deploy-$TMP_HEAD.json" ] \
+	|| fail "deploy-local dry run wrote the evidence mirror"
 
 printf 'dirty\n' >>"$TMP_REPO/tracked.txt"
 expect_failure "deploy-local refuses a dirty tree" "dirty" \
@@ -296,11 +298,22 @@ expect_failure "deploy-local refuses the wrong commit" "expected commit" \
 	bash "$DEPLOY" "${deploy_args[@]}" \
 	--expected-commit 0000000000000000000000000000000000000000
 
-printf '#!/bin/sh\nexit 0\n' >"$WORK/stale-deploy-local"
-chmod 0755 "$WORK/stale-deploy-local"
-expect_failure "deploy-local refuses a stale installed copy" "stale" \
+# A symlinked evidence directory, stamp file, or stamp directory is refused,
+# even in a dry run.
+ln -s "$EVIDENCE_DIR" "$WORK/evidence-link"
+expect_failure "deploy-local refuses a symlinked evidence dir" "symlink" \
 	bash "$DEPLOY" "${deploy_args[@]}" \
-	--installed "$WORK/stale-deploy-local"
+	--evidence-dir "$WORK/evidence-link"
+
+ln -sf "$WORK/other-stamp.json" "$EVIDENCE_DIR/live-deploy-link.json"
+expect_failure "deploy-local refuses a symlinked stamp file" "symlink" \
+	bash "$DEPLOY" "${deploy_args[@]}" \
+	--stamp "$EVIDENCE_DIR/live-deploy-link.json"
+
+ln -s "$EVIDENCE_DIR" "$WORK/stamp-link-dir"
+expect_failure "deploy-local refuses a symlinked stamp directory" "symlink" \
+	bash "$DEPLOY" "${deploy_args[@]}" \
+	--stamp "$WORK/stamp-link-dir/live-deploy.json"
 
 unwritable="$WORK/unwritable-backups"
 mkdir -p "$unwritable"
@@ -329,10 +342,9 @@ expect_failure "deploy refuses path overrides as root" "fixed paths" \
 	--source "$TMP_REPO" \
 	--root "$WORK/root" \
 	--data "$WORK/data" \
-	--stamp "$WORK/state/live-deploy.json" \
+	--stamp "$EVIDENCE_DIR/live-deploy.json" \
 	--backup-dir "$WORK/backups" \
-	--evidence-dir "$WORK/evidence" \
-	--installed "$INSTALLED"
+	--evidence-dir "$EVIDENCE_DIR"
 
 expect_failure "rollback refuses overrides as root" "rollback accepts only the default paths" \
 	env HOME="$fake_home" bash "$DEPLOY" \
