@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 TeraLab contributors
 
+// Graph ids for network objects use a reserved prefix so a network node can
+// never shadow an imported device id. The network id itself stays in data.id.
+export const NETWORK_NODE_PREFIX = '__network-'
+
 export function nodeFromLab(raw, index) {
   const interfaces = Array.isArray(raw.interfaces) ? raw.interfaces : []
   return {
@@ -42,6 +46,80 @@ export function nodeFromLab(raw, index) {
   }
 }
 
+// Default icon for a network type. Bridges and OVS bridges render as a LAN;
+// imported cloud, NAT, pnet and internal segments render as a cloud.
+export function defaultNetworkIcon(type) {
+  const kind = String(type || '').toLowerCase()
+  if (kind === '' || kind === 'bridge' || kind === 'ovs') return 'lan.png'
+
+  return 'cloud.png'
+}
+
+// Network positions are authoritative only when the lab stored a real
+// position. A missing or 0/0 position falls back to the attached devices, or
+// to the same cascade the device nodes use.
+function networkPosition(network, index, attached) {
+  const left = Number(network.left)
+  const top = Number(network.top)
+  if (Number.isFinite(left) && Number.isFinite(top) && (left !== 0 || top !== 0)) {
+    return { x: left, y: top }
+  }
+  if (attached.length === 1) {
+    const node = attached[0]
+    return { x: Math.round((node.position?.x || 0) + 150), y: Math.round(node.position?.y || 0) }
+  }
+  if (attached.length > 1) {
+    const x = attached.reduce((sum, node) => sum + (node.position?.x || 0), 0) / attached.length
+    const y = attached.reduce((sum, node) => sum + (node.position?.y || 0), 0) / attached.length
+
+    return { x: Math.round(x), y: Math.round(y) }
+  }
+
+  return { x: 80 + (index % 4) * 220, y: 80 + Math.floor(index / 4) * 140 }
+}
+
+// A network is a standalone, selectable graph node. Its id is reserved and
+// collision-checked against every device node already in the graph.
+export function networkNodeFromLab(network, index = 0, nodes = [], occupied = []) {
+  const networkId = String(network.id)
+  const attached = nodes.filter((node) => {
+    if (node.type === 'network') return false
+    const interfaces = Array.isArray(node.data?.interfaces) ? node.data.interfaces : []
+
+    return interfaces.some((iface) => String(iface.network_id ?? '') === networkId)
+  })
+  const attributes = network.attributes && typeof network.attributes === 'object' ? { ...network.attributes } : {}
+  const type = String(network.type || 'bridge')
+  const icon = attributes.icon || defaultNetworkIcon(type)
+  const used = new Set([...nodes.map((node) => String(node.id)), ...occupied.map(String)])
+  let id = `${NETWORK_NODE_PREFIX}${networkId}`
+  if (used.has(id)) {
+    let suffix = 2
+    while (used.has(`${id}-${suffix}`)) suffix += 1
+    id = `${id}-${suffix}`
+  }
+
+  return {
+    id,
+    type: 'network',
+    position: networkPosition(network, index, attached),
+    data: {
+      id: networkId,
+      name: network.name || `Net-${networkId}`,
+      kind: type,
+      type,
+      icon,
+      visibility: String(attributes.visibility ?? '0'),
+      attachments: attached.length,
+      attributes: {
+        ...attributes,
+        icon,
+        visibility: String(attributes.visibility ?? '0')
+      }
+    }
+  }
+}
+
 // Interface names used by the engine for a freshly created port.
 export function defaultPortName(kind, index) {
   if (kind === 'iol' || kind === 'dynamips') {
@@ -66,81 +144,95 @@ export function portLabel(node, index) {
   return name || `e${index}`
 }
 
+// One spoke edge per attached interface, device <-> network. The edge is
+// oriented by relative x so the port tag stays beside the device: a device on
+// the left is the source, a device on the right is the target.
 export function buildEdges(nodes) {
-  const byNetwork = new Map()
-  for (const node of nodes) {
-    node.data.interfaces.forEach((iface, index) => {
-      if (!iface.network_id) return
-      if (!byNetwork.has(iface.network_id)) byNetwork.set(iface.network_id, [])
-      byNetwork.get(iface.network_id).push({ node, index })
-    })
-  }
   const edges = []
   const networks = new Map()
-  for (const [networkId, ports] of byNetwork.entries()) {
-    if (ports.length < 2) continue
-    // Draw shared segments in visual order so the chain follows the canvas
-    // instead of crossing over nodes (node ids are unrelated to layout).
-    const ordered = [...ports].sort((left, right) => {
-      const x = (left.node.position?.x ?? 0) - (right.node.position?.x ?? 0)
-      if (x !== 0) return x
-      const y = (left.node.position?.y ?? 0) - (right.node.position?.y ?? 0)
-
-      return y !== 0 ? y : left.index - right.index
-    })
-    for (let index = 0; index < ordered.length - 1; index += 1) {
-      const from = ordered[index]
-      const to = ordered[index + 1]
-      const id = `e-${networkId}-${from.node.id}-${from.index}-${to.node.id}-${to.index}`
+  const networkNodes = new Map()
+  for (const node of nodes) {
+    if (node.type === 'network') networkNodes.set(String(node.data.id), node)
+  }
+  for (const node of nodes) {
+    if (node.type === 'network') continue
+    const interfaces = Array.isArray(node.data?.interfaces) ? node.data.interfaces : []
+    interfaces.forEach((iface, index) => {
+      const networkId = String(iface.network_id ?? '')
+      if (!networkId) return
+      const networkNode = networkNodes.get(networkId)
+      if (!networkNode) return
+      const deviceOnLeft = (node.position?.x ?? 0) <= (networkNode.position?.x ?? 0)
+      const port = portLabel(node, index)
+      const id = `e-${networkId}-${node.id}-${index}`
       edges.push({
         id,
-        source: from.node.id,
-        target: to.node.id,
-        sourceHandle: 'node-s',
-        targetHandle: 'node-t',
+        source: deviceOnLeft ? node.id : networkNode.id,
+        target: deviceOnLeft ? networkNode.id : node.id,
+        sourceHandle: deviceOnLeft ? 'node-s' : 'network-r',
+        targetHandle: deviceOnLeft ? 'network-l' : 'node-t',
         data: {
           networkId,
-          sourcePort: portLabel(from.node, from.index),
-          targetPort: portLabel(to.node, to.index)
+          nodeId: node.data.id,
+          portIndex: index,
+          port,
+          sourcePort: deviceOnLeft ? port : '',
+          targetPort: deviceOnLeft ? '' : port
         },
         type: 'link',
         style: { stroke: '#5b8cff', strokeWidth: 2 }
       })
       networks.set(id, networkId)
-    }
+    })
   }
 
   return { edges, networks }
 }
 
-export function toPayload(name, revision, nodes, networks) {
+// Network attributes keep imported unknowns and the shared icon allowlist
+// values; the display fields are folded back so a save round-trips them.
+function networkAttributes(data) {
+  const attributes = data.attributes && typeof data.attributes === 'object' ? { ...data.attributes } : {}
+  if (data.icon) attributes.icon = data.icon
+  if (data.visibility !== undefined && data.visibility !== null && data.visibility !== '') {
+    attributes.visibility = String(data.visibility)
+  }
+
+  return attributes
+}
+
+// Split the single graph array into the API payload: device/text/picture
+// nodes become `nodes`, network nodes become `networks` with position and
+// attributes. Network nodes never leak into the node payload.
+export function toPayload(name, revision, nodes) {
+  const networks = nodes.filter((node) => node.type === 'network')
   return {
     name,
     revision,
-    nodes: nodes.map((node) => ({
+    nodes: nodes.filter((node) => node.type !== 'network').map((node) => ({
       id: node.data.id,
       name: node.data.name,
       type: node.data.kind,
-      template: node.data.template,
-      icon: node.data.icon,
-      image: node.data.image,
-      iso: node.data.iso,
-      console: node.data.console,
-      cpu: node.data.cpu,
-      ram: node.data.ram,
-      uuid: node.data.uuid,
-      platform: node.data.platform,
-      nic: node.data.nic,
-      serial: node.data.serial,
+      template: node.data.template || '',
+      icon: node.data.icon || '',
+      image: node.data.image || '',
+      iso: node.data.iso || '',
+      console: node.data.console || 'telnet',
+      cpu: node.data.cpu || 1,
+      ram: node.data.ram || 512,
+      uuid: node.data.uuid || '',
+      platform: node.data.platform || '',
+      nic: node.data.nic || '',
+      serial: node.data.serial || 0,
       nvram: node.data.nvram || 0,
       delay: node.data.delay || 0,
       sat: Number.isInteger(node.data.sat) ? node.data.sat : -1,
-      config: node.data.config,
+      config: node.data.config || '',
       extra_xml: node.data.extraXml || [],
       attributes: node.data.attributes || {},
-      left: Math.round(node.position.x),
-      top: Math.round(node.position.y),
-      interfaces: node.data.interfaces.map((iface) => ({
+      left: Math.round(node.position?.x || 0),
+      top: Math.round(node.position?.y || 0),
+      interfaces: (node.data.interfaces || []).map((iface) => ({
         id: iface.id,
         name: iface.name,
         type: iface.type,
@@ -149,12 +241,12 @@ export function toPayload(name, revision, nodes, networks) {
       }))
     })),
     networks: networks.map((network) => ({
-      id: network.id,
-      name: network.name,
-      type: network.type || 'bridge',
-      left: network.left || 0,
-      top: network.top || 0,
-      attributes: network.attributes || {}
+      id: network.data.id,
+      name: network.data.name,
+      type: network.data.type || 'bridge',
+      left: Math.round(network.position?.x || 0),
+      top: Math.round(network.position?.y || 0),
+      attributes: networkAttributes(network.data)
     }))
   }
 }
@@ -183,7 +275,8 @@ export function nextNetworkId(networks) {
 export function usedNetworks(nodes) {
   const used = new Set()
   for (const node of nodes) {
-    for (const iface of node.data.interfaces) {
+    if (node.type === 'network') continue
+    for (const iface of node.data.interfaces || []) {
       if (iface.network_id) used.add(String(iface.network_id))
     }
   }
@@ -191,53 +284,40 @@ export function usedNetworks(nodes) {
   return used
 }
 
-// A network is a cable/segment: it only exists while at least two interfaces
-// use it. Interfaces whose network_id names a missing network are dangling and
-// are detached too. Returns copies so the editor's arrays stay reactive; the
-// inputs are never mutated. `''` (and `'0'` when no network id 0 exists) are
-// the lab format's unconnected values and are left alone.
-export function pruneLinks(nodes, networks) {
-  const networkIds = new Set(networks.map((network) => String(network.id)))
+// Detach interfaces whose network_id names a network the lab does not declare.
+// Declared networks are standalone objects and are always kept, including
+// zero- and one-attachment networks. `''` (and `'0'` when no network id 0
+// exists) are the lab format's unconnected values and are left alone. Returns
+// copies so the editor's arrays stay reactive; the inputs are never mutated.
+export function sanitizeLinks(nodes) {
+  const networkIds = new Set()
+  for (const node of nodes) {
+    if (node.type === 'network') networkIds.add(String(node.data.id))
+  }
   // "0" is written for an empty network_id, but it is a real attachment when
   // the lab actually contains a network with id 0.
   const hasZeroNetwork = networkIds.has('0')
-  const isAttached = (value) => value !== null && value !== undefined && String(value) !== '' && (String(value) !== '0' || hasZeroNetwork)
-  const attachments = new Map()
+  const isAttached = (value) => value !== null && value !== undefined && String(value) !== ''
+    && (String(value) !== '0' || hasZeroNetwork)
 
-  const prunedNodes = nodes.map((node) => ({
-    ...node,
-    data: {
-      ...(node.data || {}),
-      interfaces: (Array.isArray(node.data?.interfaces) ? node.data.interfaces : []).map((iface) => ({ ...iface }))
+  const sanitized = nodes.map((node) => {
+    const data = { ...(node.data || {}) }
+    if (node.type !== 'network') {
+      data.interfaces = (Array.isArray(data.interfaces) ? data.interfaces : []).map((iface) => ({ ...iface }))
     }
-  }))
 
-  // Dangling network ids are detached first so they are never counted.
-  for (const node of prunedNodes) {
+    return { ...node, data }
+  })
+
+  for (const node of sanitized) {
+    if (node.type === 'network') continue
     for (const iface of node.data.interfaces) {
       if (!isAttached(iface.network_id)) continue
-      const networkId = String(iface.network_id)
-      if (!networkIds.has(networkId)) {
-        iface.network_id = ''
-        continue
-      }
-      attachments.set(networkId, (attachments.get(networkId) || 0) + 1)
+      if (!networkIds.has(String(iface.network_id))) iface.network_id = ''
     }
   }
 
-  // A network with fewer than two attachments is not a link: detach every
-  // remaining interface that points at it. Interfaces on shared segments are
-  // untouched.
-  for (const node of prunedNodes) {
-    for (const iface of node.data.interfaces) {
-      if (!isAttached(iface.network_id)) continue
-      if ((attachments.get(String(iface.network_id)) || 0) < 2) iface.network_id = ''
-    }
-  }
-
-  const keptNetworks = networks.filter((network) => (attachments.get(String(network.id)) || 0) >= 2)
-
-  return { nodes: prunedNodes, networks: keptNetworks }
+  return { nodes: sanitized }
 }
 
 // Runtime controls that make sense for a node in the given state. An

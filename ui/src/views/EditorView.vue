@@ -21,6 +21,7 @@
         @node-context-menu="openNodeMenu"
         @edge-context-menu="openEdgeMenu"
         @node-click="selectNode"
+        @node-drag-stop="onNodeDragStop"
         @pane-click="selected = null"
         @edges-change="edgesChanged"
         @move-end="saveViewport"
@@ -34,9 +35,18 @@
         <table>
           <thead><tr><th>Name</th><th>Type</th><th>Image</th><th>Ports</th></tr></thead>
           <tbody>
-            <tr v-for="node in nodes" :key="node.id" @click="selected = node">
+            <tr v-for="node in deviceNodes" :key="node.id" @click="selected = node">
               <td>{{ node.data.name }}</td><td>{{ node.data.kind }}</td>
-              <td>{{ node.data.image || '—' }}</td><td>{{ node.data.interfaces.length }}</td>
+              <td>{{ node.data.image || '—' }}</td><td>{{ (node.data.interfaces || []).length }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <table class="network-table">
+          <thead><tr><th>Network</th><th>Type</th><th>Attachments</th></tr></thead>
+          <tbody>
+            <tr v-for="network in networkNodes" :key="network.id" @click="selected = network">
+              <td>{{ network.data.name }}</td><td>{{ network.data.type }}</td>
+              <td>{{ network.data.attachments || 0 }}</td>
             </tr>
           </tbody>
         </table>
@@ -75,7 +85,7 @@
         <Inspector
           v-show="inspectorOpen"
           class="floating-inspector"
-          :node="selected"
+          :node="inspectorNode"
           :templates="templates"
           :images="images"
           :docker-images="dockerImages"
@@ -99,8 +109,9 @@
         </div>
 
         <div class="ed-status">
-          <span><strong>{{ nodes.length }}</strong> nodes</span>
-          <span><strong>{{ networks.length }}</strong> links</span>
+          <span><strong>{{ deviceNodes.length }}</strong> nodes</span>
+          <span><strong>{{ networkNodes.length }}</strong> networks</span>
+          <span><strong>{{ edges.length }}</strong> links</span>
           <span>zoom <strong>{{ zoom }}%</strong></span>
           <span v-if="selected">selected <strong>{{ selected.data.name }}</strong></span>
           <span class="spacer"></span>
@@ -154,7 +165,7 @@
     <AddLinkDialog
       v-if="linkDialog"
       :nodes="linkNodes"
-      :networks="networks"
+      :networks="networkObjects"
       :initial-source="linkDialog.source"
       :initial-target="linkDialog.target"
       @create="createLink"
@@ -206,6 +217,7 @@ import { MiniMap } from '@vue-flow/minimap'
 import Inspector from '../components/Inspector.vue'
 import LabNode from '../components/LabNode.vue'
 import LinkEdge from '../components/LinkEdge.vue'
+import NetworkNode from '../components/NetworkNode.vue'
 import TemplatePicker from '../components/TemplatePicker.vue'
 import AddLinkDialog from '../components/AddLinkDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
@@ -215,18 +227,26 @@ import PictureNode from '../components/PictureNode.vue'
 import { api } from '../api'
 import { notify, progress, dismiss } from '../stores/toasts'
 import { openConsole, consoleState } from '../stores/consoles'
-import { buildEdges, defaultPortName, nodeControls, pruneLinks as pruneTopologyLinks } from '../topology'
+import {
+  buildEdges,
+  defaultPortName,
+  networkNodeFromLab,
+  nextNetworkId as nextTopologyNetworkId,
+  nodeControls,
+  nodeFromLab,
+  sanitizeLinks as sanitizeTopologyLinks,
+  toPayload
+} from '../topology'
 import { session } from '../stores/session'
 
 const props = defineProps({ id: { type: String, required: true } })
 const router = useRouter()
 const { screenToFlowCoordinate, fitView, getSelectedNodes, getViewport, setViewport, viewport } = useVueFlow()
 
-const nodeTypes = { lab: LabNode, text: TextNode, picture: PictureNode }
+const nodeTypes = { lab: LabNode, text: TextNode, picture: PictureNode, network: NetworkNode }
 const edgeTypes = { link: LinkEdge }
 const nodes = ref([])
 const edges = ref([])
-const networks = ref([])
 const templates = ref([])
 const images = ref([])
 const allowedTemplates = ref(null)
@@ -250,7 +270,7 @@ const inspectorOpen = ref(true)
 const loading = ref(true)
 const history = ref([])
 const future = ref([])
-const edgeNetworks = new Map()
+const edgeMetadata = new Map()
 const snap = ref(true)
 const showGrid = ref(true)
 const showTable = ref(false)
@@ -277,12 +297,21 @@ const saveLabel = computed(() => {
   return savedAt.value ? `Saved ${savedAt.value.toLocaleTimeString()}` : 'Saved'
 })
 const linkNodes = computed(() => nodes.value.filter((node) => node.type === 'lab'))
+const networkNodes = computed(() => nodes.value.filter((node) => node.type === 'network'))
+const deviceNodes = computed(() => nodes.value.filter((node) => node.type !== 'network'))
+const networkObjects = computed(() => networkNodes.value.map((node) => ({
+  id: node.data.id,
+  name: node.data.name,
+  type: node.data.type
+})))
+// Network objects get their own inspector in the network-object round.
+const inspectorNode = computed(() => (selected.value?.type === 'network' ? null : selected.value))
 const yamlSource = computed(() => labExtensions.value?.source || null)
 let autosaveTimer = null
 let suppressWatch = true
 
 function snapshot() {
-  return JSON.parse(JSON.stringify({ nodes: nodes.value, networks: networks.value, name: labName.value }))
+  return JSON.parse(JSON.stringify({ nodes: nodes.value, name: labName.value }))
 }
 
 function record() {
@@ -293,9 +322,8 @@ function record() {
 
 function restore(state) {
   nodes.value = JSON.parse(JSON.stringify(state.nodes))
-  networks.value = JSON.parse(JSON.stringify(state.networks))
   labName.value = state.name
-  rebuildEdges()
+  sanitizeLinks()
   dirty.value = true
 }
 
@@ -312,57 +340,35 @@ function redo() {
 }
 
 function nextNetworkId() {
-  let max = 0
-  for (const network of networks.value) {
-    const numeric = Number(network.id)
-    if (Number.isInteger(numeric)) max = Math.max(max, numeric)
-  }
-  return String(max + 1)
+  return nextTopologyNetworkId(networkNodes.value.map((node) => ({ id: node.data.id })))
 }
 
-function buildNode(raw, index) {
-  const interfaces = Array.isArray(raw.interfaces) ? raw.interfaces : []
-  return {
-    id: String(raw.id),
-    type: 'lab',
-    position: { x: raw.left || 80 + (index % 4) * 220, y: raw.top || 80 + Math.floor(index / 4) * 140 },
-    data: {
-      id: String(raw.id),
-      name: raw.name || raw.id,
-      kind: raw.type || 'qemu',
-      template: raw.template || '',
-      icon: raw.icon || '',
-      image: raw.image || '',
-      iso: raw.iso || '',
-      console: raw.console || 'telnet',
-      cpu: raw.cpu || 1,
-      ram: raw.ram || 512,
-      uuid: raw.uuid || '',
-      platform: raw.platform || '',
-      nic: raw.nic || '',
-      serial: raw.serial || 0,
-      nvram: Number(raw.nvram || 0),
-      delay: Number(raw.delay || 0),
-      sat: Number.isInteger(raw.sat) ? raw.sat : -1,
-      config: raw.config || '',
-      extraXml: Array.isArray(raw.extra_xml) ? raw.extra_xml : [],
-      attributes: raw.attributes && typeof raw.attributes === 'object' ? raw.attributes : {},
-      interfaces: interfaces.map((iface, port) => ({
-        id: Number(iface.id ?? port),
-        name: iface.name || defaultPortName(raw.type || 'qemu', port),
-        type: iface.type || 'ethernet',
-        network_id: String(iface.network_id || ''),
-        attributes: iface.attributes && typeof iface.attributes === 'object' ? iface.attributes : {}
-      }))
+// Refresh the attachment badge on every network node and rebuild the spokes.
+// Called on load, after link changes and on node-drag stop so edge direction
+// and the port tags follow the authoritative node positions.
+function rebuildEdges() {
+  const counts = new Map()
+  for (const node of nodes.value) {
+    if (node.type === 'network') continue
+    for (const iface of node.data.interfaces || []) {
+      const networkId = String(iface.network_id ?? '')
+      if (!networkId) continue
+      counts.set(networkId, (counts.get(networkId) || 0) + 1)
     }
   }
-}
-
-function rebuildEdges() {
+  for (const node of nodes.value) {
+    if (node.type === 'network') node.data.attachments = counts.get(String(node.data.id)) || 0
+  }
   const built = buildEdges(nodes.value)
   edges.value = built.edges
-  edgeNetworks.clear()
-  for (const [id, networkId] of built.networks) edgeNetworks.set(id, networkId)
+  edgeMetadata.clear()
+  for (const edge of built.edges) {
+    edgeMetadata.set(edge.id, { networkId: edge.data.networkId, nodeId: edge.data.nodeId, portIndex: edge.data.portIndex })
+  }
+}
+
+function onNodeDragStop() {
+  rebuildEdges()
 }
 
 // Local container images are only suggestions for the Inspector. Docker may be
@@ -412,8 +418,15 @@ async function load() {
     labName.value = data.name
     revision.value = data.revision || 1
     labExtensions.value = data.extensions && typeof data.extensions === 'object' ? data.extensions : {}
-    networks.value = (data.network_list || []).map((network) => ({ ...network }))
-    nodes.value = (data.node_list || []).map(buildNode)
+    const graph = (data.node_list || []).map(nodeFromLab)
+    const occupied = graph.map((node) => node.id)
+    ;(data.network_list || []).forEach((network, index) => {
+      const mapped = networkNodeFromLab(network, index, graph, occupied)
+      occupied.push(mapped.id)
+      graph.push(mapped)
+    })
+    nodes.value = graph
+    sanitizeLinks()
     showMinimap.value = nodes.value.length <= 80
     rebuildEdges()
     templates.value = (await api.templates()).data
@@ -560,19 +573,32 @@ function createLink({ sourceId, sourceIndex, targetId, targetIndex }) {
   record()
   let networkId = sourceNetwork || targetNetwork
   if (sourceNetwork && targetNetwork) {
-    const merged = networks.value.find((network) => String(network.id) === targetNetwork)
-    const kept = networks.value.find((network) => String(network.id) === sourceNetwork)
+    const merged = networkNodes.value.find((node) => String(node.data.id) === targetNetwork)
+    const kept = networkNodes.value.find((node) => String(node.data.id) === sourceNetwork)
     for (const node of nodes.value) {
+      if (node.type === 'network') continue
       for (const iface of node.data.interfaces) {
         if (String(iface.network_id) === targetNetwork) iface.network_id = sourceNetwork
       }
     }
-    networks.value = networks.value.filter((network) => String(network.id) !== targetNetwork)
-    notify('info', `Merged ${merged?.name || 'link'} into ${kept?.name || 'link'}`)
+    nodes.value = nodes.value.filter(
+      (node) => !(node.type === 'network' && String(node.data.id) === targetNetwork)
+    )
+    notify('info', `Merged ${merged?.data.name || 'link'} into ${kept?.data.name || 'link'}`)
   }
   if (!networkId) {
     networkId = nextNetworkId()
-    networks.value.push({ id: networkId, name: `Net-${networkId}`, type: 'bridge' })
+    const network = networkNodeFromLab(
+      { id: networkId, name: `Net-${networkId}`, type: 'bridge' },
+      networkNodes.value.length,
+      nodes.value,
+      nodes.value.map((node) => node.id)
+    )
+    network.position = {
+      x: Math.round(((source.position.x || 0) + (target.position.x || 0)) / 2),
+      y: Math.round(((source.position.y || 0) + (target.position.y || 0)) / 2)
+    }
+    nodes.value.push(network)
   }
   sourcePort.network_id = networkId
   targetPort.network_id = networkId
@@ -584,47 +610,57 @@ function createLink({ sourceId, sourceIndex, targetId, targetIndex }) {
 function connect(params) {
   const source = nodes.value.find((node) => node.id === params.source)
   const target = nodes.value.find((node) => node.id === params.target)
+  // Spokes use network handles too; only device-to-device drags open the
+  // link dialog (network attachment is dialog-first in the next round).
   if (!source || !target || source.id === target.id) return
+  if (source.type !== 'lab' || target.type !== 'lab') return
   openLinkDialog(source.id, target.id)
 }
 
-function clearNetwork(networkId) {
-  if (!networkId) return
-  for (const node of nodes.value) {
-    for (const iface of node.data.interfaces) {
-      if (iface.network_id === networkId) iface.network_id = ''
-    }
-  }
-  pruneLinks()
-  dirty.value = true
+// A spoke edge owns exactly one interface. Deleting it detaches that
+// interface only; the network object and its other spokes remain.
+function detachEdge(edge) {
+  const meta = edge?.data || edgeMetadata.get(edge?.id)
+  const node = nodes.value.find(
+    (item) => item.type !== 'network' && String(item.data.id) === String(meta?.nodeId)
+  )
+  const iface = node?.data.interfaces?.[Number(meta?.portIndex)]
+  if (!iface) return false
+  iface.network_id = ''
+
+  return true
 }
 
 function removeEdge(edge) {
-  const networkId = edge?.data?.networkId || edgeNetworks.get(edge?.id)
-  if (!networkId) return
+  if (!edge) return
   record()
-  clearNetwork(networkId)
-}
-
-function edgesChanged(changes) {
-  const removed = changes.filter((change) => change.type === 'remove')
-  if (!removed.length) return
-  record()
-  for (const change of removed) {
-    const networkId = edgeNetworks.get(change.id)
-    if (networkId) clearNetwork(networkId)
+  if (detachEdge(edge)) {
+    rebuildEdges()
+    dirty.value = true
   }
 }
 
-// Apply the cable invariant to the whole topology: a network needs at least
-// two attached interfaces, so deleting a node detaches the peer and removes
-// the cable. The helper replaces node/interface copies, which keeps Vue's
-// reactivity intact and clears the peer's network_id before rebuildEdges()
-// runs, so the edge disappears immediately.
-function pruneLinks() {
-  const pruned = pruneTopologyLinks(nodes.value, networks.value)
-  nodes.value = pruned.nodes
-  networks.value = pruned.networks
+function edgesChanged(changes) {
+  const removed = changes.filter((change) => change.type === 'remove' && edgeMetadata.has(change.id))
+  if (!removed.length) return
+  record()
+  let changed = false
+  for (const change of removed) {
+    const edge = { id: change.id, data: edgeMetadata.get(change.id) }
+    if (detachEdge(edge)) changed = true
+  }
+  if (changed) {
+    rebuildEdges()
+    dirty.value = true
+  }
+}
+
+// Drop the interface references that no declared network can satisfy and keep
+// every network object, including standalone ones. The helper replaces
+// node/interface copies, which keeps Vue's reactivity intact.
+function sanitizeLinks() {
+  const sanitized = sanitizeTopologyLinks(nodes.value)
+  nodes.value = sanitized.nodes
   // The Inspector holds a reference to the selected node object.
   const selectedId = selected.value?.id
   if (selectedId) selected.value = nodes.value.find((node) => node.id === selectedId) || null
@@ -678,29 +714,32 @@ function applyTemplate(templateId) {
   } else if (previousKind === 'docker') {
     selected.value.data.image = ''
   }
-  // A template change can drop ports; never leave a half link behind.
-  pruneLinks()
+  // A template change can drop ports; never leave a dangling reference behind.
+  sanitizeLinks()
   dirty.value = true
 }
 
 function updatePorts(count) {
-  if (!selected.value) return
+  if (!selected.value || selected.value.type === 'network') return
   record()
   const interfaces = selected.value.data.interfaces
   while (interfaces.length > count) interfaces.pop()
   while (interfaces.length < count) {
     interfaces.push({ id: interfaces.length, name: defaultPortName(selected.value.data.kind, interfaces.length), type: 'ethernet', network_id: '', attributes: {} })
   }
-  // Shrinking can drop the last or second-to-last end of a cable.
-  pruneLinks()
+  // Shrinking drops interface references; the network objects stay.
+  sanitizeLinks()
   dirty.value = true
 }
 
 function deleteNode(node) {
+  // Network objects are deleted through the network inspector in the next
+  // round; this round they stay until the lab data itself changes.
+  if (node?.type === 'network') return
   record()
   nodes.value = nodes.value.filter((item) => item.id !== node.id)
   if (selected.value?.id === node.id) selected.value = null
-  pruneLinks()
+  sanitizeLinks()
   dirty.value = true
 }
 
@@ -761,7 +800,8 @@ async function deleteSnapshot(snapshot) {
 }
 
 async function runBulk() {
-  const candidates = getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : [])
+  const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
+    .filter((node) => node.type === 'lab')
   if (!candidates.length) return
   const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)])[bulkAction.value])
   if (!nodesToRun.length) {
@@ -829,6 +869,7 @@ async function nodeControl(action, node) {
 }
 
 function duplicateNode(node) {
+  if (node?.type === 'network') return
   record()
   const next = nodes.value.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1
   const copy = JSON.parse(JSON.stringify(node))
@@ -847,6 +888,11 @@ function openNodeMenu(payload) {
   if (!event || !node) return
   event.preventDefault?.()
   selected.value = node
+  // Network objects get their own context menu in the next round.
+  if (node.type === 'network') {
+    contextMenu.value = null
+    return
+  }
   const engine = node.type === 'lab'
   const items = []
   if (engine) {
@@ -869,15 +915,15 @@ function openEdgeMenu(payload) {
   const edge = payload?.edge
   if (!event || !edge) return
   event.preventDefault?.()
-  const networkId = edge?.data?.networkId || edgeNetworks.get(edge?.id)
+  const networkId = edge?.data?.networkId || edgeMetadata.get(edge?.id)?.networkId
   const items = [
     { label: 'Delete link', danger: true, action: () => removeEdge(edge) },
     { label: 'Rename network', action: () => {
-      const network = networks.value.find((item) => String(item.id) === String(networkId))
+      const network = networkNodes.value.find((item) => String(item.data.id) === String(networkId))
       if (!network) return
-      const name = window.prompt('Network name', network.name)
+      const name = window.prompt('Network name', network.data.name)
       if (name === null || !name.trim()) return
-      network.name = name.trim()
+      network.data.name = name.trim()
       rebuildEdges()
       dirty.value = true
     } }
@@ -898,42 +944,7 @@ async function openNodeConsole(node) {
 }
 
 function payload() {
-  return {
-    name: labName.value,
-    revision: revision.value,
-    nodes: nodes.value.map((node) => ({
-      id: node.data.id,
-      name: node.data.name,
-      type: node.data.kind,
-      template: node.data.template,
-      icon: node.data.icon,
-      image: node.data.image,
-      iso: node.data.iso,
-      console: node.data.console,
-      cpu: node.data.cpu,
-      ram: node.data.ram,
-      uuid: node.data.uuid,
-      platform: node.data.platform,
-      nic: node.data.nic || '',
-      serial: node.data.serial || 0,
-      nvram: node.data.nvram || 0,
-      delay: node.data.delay || 0,
-      sat: Number.isInteger(node.data.sat) ? node.data.sat : -1,
-      config: node.data.config || '',
-      extra_xml: node.data.extraXml || [],
-      attributes: node.data.attributes || {},
-      left: Math.round(node.position.x),
-      top: Math.round(node.position.y),
-      interfaces: node.data.interfaces.map((iface) => ({
-        id: iface.id,
-        name: iface.name,
-        type: iface.type,
-        network_id: iface.network_id,
-        attributes: iface.attributes || {}
-      }))
-    })),
-    networks: networks.value.map((network) => ({ id: network.id, name: network.name, type: network.type || 'bridge', left: network.left || 0, top: network.top || 0, attributes: network.attributes || {} }))
-  }
+  return toPayload(labName.value, revision.value, nodes.value)
 }
 
 async function save({ silent = false } = {}) {
@@ -1029,7 +1040,8 @@ function fit() {
 }
 
 function duplicateSelected() {
-  const selectedNodes = getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : [])
+  const selectedNodes = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
+    .filter((node) => node.type !== 'network')
   if (!selectedNodes.length) return
   record()
   let next = nodes.value.reduce((max, node) => Math.max(max, Number(node.id) || 0), 0)
@@ -1048,17 +1060,19 @@ function duplicateSelected() {
 }
 
 function copySelection() {
-  const selectedNodes = getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : [])
+  const selectedNodes = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
+    .filter((node) => node.type !== 'network')
   if (!selectedNodes.length) return
   clipboard.value = JSON.parse(JSON.stringify(selectedNodes))
   notify('info', `Copied ${selectedNodes.length} node(s)`)
 }
 
 function pasteSelection() {
-  if (!clipboard.value?.length) return
+  const pasted = (clipboard.value || []).filter((node) => node.type !== 'network')
+  if (!pasted.length) return
   record()
   let next = nodes.value.reduce((max, node) => Math.max(max, Number(node.id) || 0), 0)
-  for (const node of clipboard.value) {
+  for (const node of pasted) {
     next += 1
     const copy = JSON.parse(JSON.stringify(node))
     copy.id = String(next)
@@ -1125,7 +1139,7 @@ function keydown(event) {
 }
 
 watch(
-  [nodes, networks, labName],
+  [nodes, labName],
   () => {
     if (suppressWatch) return
     dirty.value = true

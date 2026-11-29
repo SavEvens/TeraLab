@@ -7,6 +7,7 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 import AddLinkDialog from '../src/components/AddLinkDialog.vue'
 import Inspector from '../src/components/Inspector.vue'
 import LabNode from '../src/components/LabNode.vue'
+import NetworkNode from '../src/components/NetworkNode.vue'
 import PictureNode from '../src/components/PictureNode.vue'
 import TemplatePicker from '../src/components/TemplatePicker.vue'
 import ToastHost from '../src/components/ToastHost.vue'
@@ -234,6 +235,37 @@ describe('LabNode and PictureNode media', () => {
     const dataUri = 'data:image/png;base64,iVBORw0KGgo='
     expect(mountPicture(dataUri).find('img').attributes('src')).toBe(dataUri)
     expect(mountPicture('').find('img').exists()).toBe(false)
+  })
+})
+
+describe('NetworkNode media', () => {
+  const mountNetwork = (data = {}) => mount(NetworkNode, {
+    props: {
+      data: { id: '3', name: 'lan-a', type: 'bridge', icon: 'lan.png', attachments: 2, ...data }
+    },
+    global: { stubs: { Handle: true } }
+  })
+
+  it('renders LAN and cloud icons from the shared icon set', () => {
+    expect(mountNetwork().find('.node-icon img').attributes('src')).toBe('/images/icons/lan.png')
+    expect(mountNetwork({ type: 'cloud', icon: 'cloud.png' }).find('.node-icon img').attributes('src'))
+      .toBe('/images/icons/cloud.png')
+  })
+
+  it('shows the network name and attachment badge', () => {
+    const wrapper = mountNetwork()
+    expect(wrapper.find('.node-label').text()).toBe('lan-a')
+    expect(wrapper.find('.network-badge').text()).toBe('2')
+  })
+
+  it('falls back for traversal or a URL without emitting an icon URL', () => {
+    for (const icon of ['../../about.php', 'https://evil.test/track.png', '..\\..\\about.php']) {
+      const wrapper = mountNetwork({ icon })
+      expect(wrapper.find('.node-icon img').exists()).toBe(false)
+      expect(wrapper.find('.node-icon svg').exists()).toBe(true)
+      expect(wrapper.html()).not.toContain('about.php')
+      expect(wrapper.html()).not.toContain('evil.test')
+    }
   })
 })
 

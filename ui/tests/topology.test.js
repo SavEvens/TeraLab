@@ -2,12 +2,25 @@
 // Copyright (C) 2026 TeraLab contributors
 
 import { describe, expect, it } from 'vitest'
-import { buildEdges, defaultPortName, firstFreePort, nextNetworkId, nodeControls, nodeFromLab, portLabel, pruneLinks, toPayload, usedNetworks } from '../src/topology'
+import {
+  buildEdges,
+  defaultNetworkIcon,
+  defaultPortName,
+  firstFreePort,
+  networkNodeFromLab,
+  nextNetworkId,
+  nodeControls,
+  nodeFromLab,
+  portLabel,
+  sanitizeLinks,
+  toPayload,
+  usedNetworks
+} from '../src/topology'
 
-const labNode = (id, network) => ({
+const labNode = (id, network, position = { x: 0, y: 0 }) => ({
   id: String(id),
   type: 'lab',
-  position: { x: 0, y: 0 },
+  position: { ...position },
   data: {
     id: String(id),
     name: `N${id}`,
@@ -25,6 +38,26 @@ const labNode = (id, network) => ({
     serial: 0,
     config: '',
     interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: network }]
+  }
+})
+
+const netNode = (id, position = { x: 300, y: 0 }, extra = {}) => ({
+  id: `__network-${id}`,
+  type: 'network',
+  position: { ...position },
+  data: {
+    id: String(id),
+    name: extra.name || `Net-${id}`,
+    kind: extra.type || 'bridge',
+    type: extra.type || 'bridge',
+    icon: extra.icon || 'lan.png',
+    visibility: extra.visibility || '0',
+    attachments: 0,
+    attributes: {
+      icon: extra.icon || 'lan.png',
+      visibility: extra.visibility || '0',
+      ...(extra.attributes || {})
+    }
   }
 })
 
@@ -50,36 +83,140 @@ describe('topology helpers', () => {
     expect(node.data.serial).toBe(2)
   })
 
-  it('builds a chain of edges for a shared network', () => {
-    const nodes = [labNode(1, '0'), labNode(2, '0'), labNode(3, '0')]
-    const built = buildEdges(nodes)
-    expect(built.edges).toHaveLength(2)
-    expect(built.edges[0].sourceHandle).toBe('node-s')
-    expect(built.networks.get(built.edges[0].id)).toBe('0')
+  it('maps a network to a reserved, collision-safe graph node', () => {
+    const network = networkNodeFromLab({
+      id: '3',
+      name: 'lan-a',
+      type: 'bridge',
+      left: 300,
+      top: 40,
+      attributes: { icon: 'lan.png', visibility: '0', vid: '12' }
+    })
+    expect(network.id).toBe('__network-3')
+    expect(network.id).not.toBe(network.data.id)
+    expect(network.type).toBe('network')
+    expect(network.position).toEqual({ x: 300, y: 40 })
+    expect(network.data.name).toBe('lan-a')
+    expect(network.data.type).toBe('bridge')
+    expect(network.data.icon).toBe('lan.png')
+    expect(network.data.visibility).toBe('0')
+    expect(network.data.attributes.vid).toBe('12')
+
+    const colliding = networkNodeFromLab({ id: '3' }, 0, [{ id: '__network-3', type: 'lab' }])
+    expect(colliding.id).toBe('__network-3-2')
   })
 
-  it('serializes nodes/networks for the API', () => {
-    const payload = toPayload('Lab', 4, [labNode(1, '0')], [{ id: '0', name: 'Net-1' }])
+  it('places a network from its attachments or the cascade when it has no stored position', () => {
+    const left = labNode(1, '3', { x: 100, y: 100 })
+    const right = labNode(2, '3', { x: 300, y: 100 })
+    const shared = networkNodeFromLab({ id: '3', left: 0, top: 0 }, 0, [left, right])
+    expect(shared.position).toEqual({ x: 200, y: 100 })
+
+    const single = networkNodeFromLab({ id: '3' }, 0, [left])
+    expect(single.position).toEqual({ x: 250, y: 100 })
+    expect(single.data.attachments).toBe(1)
+
+    expect(networkNodeFromLab({ id: '4' }, 0, []).position).toEqual({ x: 80, y: 80 })
+    expect(networkNodeFromLab({ id: '5' }, 5, []).position).toEqual({ x: 300, y: 220 })
+  })
+
+  it('defaults LAN and cloud icons by network type', () => {
+    expect(defaultNetworkIcon('bridge')).toBe('lan.png')
+    expect(defaultNetworkIcon('ovs')).toBe('lan.png')
+    expect(defaultNetworkIcon('')).toBe('lan.png')
+    for (const type of ['cloud', 'pnet0', 'nat0', 'internal']) {
+      expect(defaultNetworkIcon(type)).toBe('cloud.png')
+    }
+    expect(networkNodeFromLab({ id: '1', type: 'pnet0' }).data.icon).toBe('cloud.png')
+  })
+
+  it('builds one spoke edge per attached interface and orients it by x', () => {
+    const device = labNode(1, '3', { x: 0, y: 0 })
+    const network = netNode(3, { x: 300, y: 0 })
+    const built = buildEdges([device, network])
+    expect(built.edges).toHaveLength(1)
+    expect(built.edges[0].source).toBe('1')
+    expect(built.edges[0].target).toBe('__network-3')
+    expect(built.edges[0].sourceHandle).toBe('node-s')
+    expect(built.edges[0].targetHandle).toBe('network-l')
+    expect(built.edges[0].data.sourcePort).toBe('eth0')
+    expect(built.edges[0].data.targetPort).toBe('')
+    expect(built.networks.get(built.edges[0].id)).toBe('3')
+
+    const rightOf = labNode(2, '3', { x: 600, y: 0 })
+    const reversed = buildEdges([rightOf, network]).edges[0]
+    expect(reversed.source).toBe('__network-3')
+    expect(reversed.target).toBe('2')
+    expect(reversed.sourceHandle).toBe('network-r')
+    expect(reversed.targetHandle).toBe('node-t')
+    expect(reversed.data.sourcePort).toBe('')
+    expect(reversed.data.targetPort).toBe('eth0')
+  })
+
+  it('emits a spoke for every interface and shared-network member', () => {
+    const multi = labNode(1, '3', { x: 0, y: 0 })
+    multi.data.interfaces.push({ id: 1, name: 'eth1', type: 'ethernet', network_id: '3' })
+    const peer = labNode(2, '3', { x: 0, y: 200 })
+    const built = buildEdges([multi, peer, netNode(3)])
+    expect(built.edges).toHaveLength(3)
+    expect(new Set(built.edges.map((edge) => edge.id)).size).toBe(3)
+
+    // A dangling reference has no network node, so no edge is invented.
+    expect(buildEdges([labNode(4, '9'), netNode(3)]).edges).toEqual([])
+  })
+
+  it('carries compact interface labels into built spokes', () => {
+    const from = labNode(1, '0', { x: 0, y: 0 })
+    from.data.kind = 'iol'
+    from.data.interfaces[0].name = 'Ethernet0/2'
+    const built = buildEdges([from, netNode(0, { x: 300, y: 0 })])
+    expect(built.edges[0].type).toBe('link')
+    expect(built.edges[0].data.sourcePort).toBe('e0/2')
+    expect(built.edges[0].data.port).toBe('e0/2')
+  })
+
+  it('splits the graph into node and network payloads', () => {
+    const device = labNode(1, '3', { x: 20, y: 30 })
+    const text = {
+      id: '9',
+      type: 'text',
+      position: { x: 0, y: 0 },
+      data: { id: '9', name: 'Note', kind: 'text', interfaces: [] }
+    }
+    const network = netNode(3, { x: 300, y: 40 }, { name: 'lan-a', attributes: { vid: '12' } })
+    const payload = toPayload('Lab', 4, [device, text, network])
+
     expect(payload.revision).toBe(4)
-    expect(payload.nodes[0].left).toBe(0)
-    expect(payload.nodes[0].interfaces[0].network_id).toBe('0')
-    expect(payload.networks[0].name).toBe('Net-1')
+    expect(payload.nodes.map((node) => node.id)).toEqual(['1', '9'])
+    expect(payload.nodes[0].left).toBe(20)
+    expect(payload.nodes[0].interfaces[0].network_id).toBe('3')
     expect(payload.nodes[0].nic).toBe('')
-    expect(payload.nodes[0].serial).toBe(0)
+    expect(payload.networks).toEqual([{
+      id: '3',
+      name: 'lan-a',
+      type: 'bridge',
+      left: 300,
+      top: 40,
+      attributes: { icon: 'lan.png', visibility: '0', vid: '12' }
+    }])
+    expect(payload.networks[0]).not.toHaveProperty('interfaces')
   })
 
   it('handles 200 nodes within an interactive budget', () => {
-    const nodes = Array.from({ length: 200 }, (_, index) => {
+    const devices = Array.from({ length: 200 }, (_, index) => {
       const node = labNode(index + 1, String(index))
       node.data.kind = 'qemu'
       node.position = { x: (index % 20) * 200, y: Math.floor(index / 20) * 120 }
       return node
     })
+    const networks = devices.map((node, index) => netNode(index, { x: node.position.x + 100, y: node.position.y }))
+    const graph = [...devices, ...networks]
     const start = performance.now()
-    const payload = toPayload('Large', 1, nodes, nodes.map((node, index) => ({ id: String(index), name: `Net-${index}` })))
-    buildEdges(nodes)
+    const payload = toPayload('Large', 1, graph)
+    buildEdges(graph)
     const elapsed = performance.now() - start
     expect(payload.nodes).toHaveLength(200)
+    expect(payload.networks).toHaveLength(200)
     expect(elapsed).toBeLessThan(250)
   })
 
@@ -94,7 +231,7 @@ describe('topology helpers', () => {
   it('allocates the next numeric network and reports used ids', () => {
     expect(nextNetworkId([])).toBe('1')
     expect(nextNetworkId([{ id: '0' }, { id: '4' }])).toBe('5')
-    expect([...usedNetworks([labNode(1, '2')])]).toEqual(['2'])
+    expect([...usedNetworks([labNode(1, '2'), netNode(2)])]).toEqual(['2'])
   })
 
   it('labels engine interfaces compactly', () => {
@@ -114,18 +251,6 @@ describe('topology helpers', () => {
     expect(defaultPortName('qemu', 5)).toBe('eth5')
   })
 
-  it('carries interface labels into built edges', () => {
-    const from = labNode(1, '0')
-    from.data.kind = 'iol'
-    from.data.interfaces[0].name = 'Ethernet0/2'
-    const to = labNode(2, '0')
-    to.data.interfaces[0].name = 'eth7'
-    const built = buildEdges([from, to])
-    expect(built.edges[0].type).toBe('link')
-    expect(built.edges[0].data.sourcePort).toBe('e0/2')
-    expect(built.edges[0].data.targetPort).toBe('eth7')
-  })
-
   it('offers only stop for a running node', () => {
     expect(nodeControls('running')).toEqual({ start: false, stop: true, wipe: false })
   })
@@ -140,8 +265,7 @@ describe('topology helpers', () => {
   })
 })
 
-describe('pruneLinks', () => {
-  const net = (id) => ({ id: String(id), name: `Net-${id}`, type: 'bridge' })
+describe('sanitizeLinks', () => {
   const linkedNode = (id, ...networkIds) => ({
     id: String(id),
     type: 'lab',
@@ -159,64 +283,43 @@ describe('pruneLinks', () => {
     }
   })
 
-  it('detaches the peer and removes the network when a linked node is deleted', () => {
-    // Deleting N2 leaves N1 e0/0 pointing at the cable N2 used to hold.
-    const result = pruneLinks([linkedNode(1, '1')], [net(1)])
+  it('keeps a standalone network with no attachments', () => {
+    const result = sanitizeLinks([netNode(1)])
+    expect(result.nodes.map((node) => node.id)).toEqual(['__network-1'])
+    expect(result.nodes[0].data.attachments).toBe(0)
+  })
+
+  it('keeps a single attachment on a standalone network', () => {
+    const result = sanitizeLinks([linkedNode(1, '1'), netNode(1)])
+    expect(result.nodes[0].data.interfaces[0].network_id).toBe('1')
+    expect(result.nodes.filter((node) => node.type === 'network')).toHaveLength(1)
+  })
+
+  it('detaches a dangling network id but keeps every declared network', () => {
+    const result = sanitizeLinks([linkedNode(1, '9'), netNode(1), netNode(2)])
     expect(result.nodes[0].data.interfaces[0].network_id).toBe('')
-    expect(result.networks).toEqual([])
-  })
-
-  it('keeps a shared segment for its remaining members', () => {
-    const result = pruneLinks([linkedNode(1, '1'), linkedNode(2, '1')], [net(1)])
-    expect(result.nodes.map((node) => node.data.interfaces[0].network_id)).toEqual(['1', '1'])
-    expect(result.networks.map((network) => network.id)).toEqual(['1'])
-  })
-
-  it('detaches a dangling network id and drops unreferenced networks', () => {
-    const result = pruneLinks([linkedNode(1, '9')], [net(1)])
-    expect(result.nodes[0].data.interfaces[0].network_id).toBe('')
-    expect(result.networks).toEqual([])
-  })
-
-  it('counts two interfaces on the same node as two attachments', () => {
-    const result = pruneLinks([linkedNode(1, '1', '1')], [net(1)])
-    expect(result.nodes[0].data.interfaces.map((iface) => iface.network_id)).toEqual(['1', '1'])
-    expect(result.networks.map((network) => network.id)).toEqual(['1'])
+    expect(result.nodes.filter((node) => node.type === 'network').map((node) => node.data.id)).toEqual(['1', '2'])
   })
 
   it('treats 0 as a real attachment when a network 0 exists', () => {
-    const networks = [net(0)]
-    const result = pruneLinks([linkedNode(1, '0'), linkedNode(2, '0')], networks)
-    expect(result.nodes.map((node) => node.data.interfaces[0].network_id)).toEqual(['0', '0'])
-    expect(result.networks.map((network) => network.id)).toEqual(['0'])
+    const withZero = sanitizeLinks([linkedNode(1, '0'), netNode(0)])
+    expect(withZero.nodes[0].data.interfaces[0].network_id).toBe('0')
 
-    // A single attachment to network 0 is still under-connected.
-    const single = pruneLinks([linkedNode(1, '0')], [net(0)])
-    expect(single.nodes[0].data.interfaces[0].network_id).toBe('')
-    expect(single.networks).toEqual([])
+    // Without a network 0, '0' is the lab format's unconnected value.
+    const withoutZero = sanitizeLinks([linkedNode(1, '0')])
+    expect(withoutZero.nodes[0].data.interfaces[0].network_id).toBe('0')
   })
 
-  it('leaves unconnected values untouched and prunes under-connected networks', () => {
-    // No network 0 exists, so '0' means "not connected" and is left as-is.
-    const result = pruneLinks([linkedNode(1, '', '0', null, '2')], [net(2)])
-    expect(result.nodes[0].data.interfaces.map((iface) => iface.network_id)).toEqual(['', '0', null, ''])
-    expect(result.networks).toEqual([])
-  })
+  it('leaves unconnected values untouched and copies its inputs', () => {
+    const nodes = [linkedNode(1, '', '0', null, '2'), netNode(2)]
+    const before = JSON.parse(JSON.stringify(nodes))
 
-  it('does not mutate its inputs and returns new arrays', () => {
-    const nodes = [linkedNode(1, '1'), linkedNode(2, '1'), linkedNode(3, '9')]
-    const networks = [net(1), net(2)]
-    const nodesBefore = JSON.parse(JSON.stringify(nodes))
-    const networksBefore = JSON.parse(JSON.stringify(networks))
+    const result = sanitizeLinks(nodes)
 
-    const result = pruneLinks(nodes, networks)
-
-    expect(nodes).toEqual(nodesBefore)
-    expect(networks).toEqual(networksBefore)
+    expect(nodes).toEqual(before)
     expect(result.nodes).not.toBe(nodes)
-    expect(result.networks).not.toBe(networks)
     expect(result.nodes[0]).not.toBe(nodes[0])
-    expect(result.nodes[2].data.interfaces[0].network_id).toBe('')
-    expect(result.networks.map((network) => network.id)).toEqual(['1'])
+    expect(result.nodes[0].data.interfaces.map((iface) => iface.network_id)).toEqual(['', '0', null, '2'])
+    expect(result.nodes.filter((node) => node.type === 'network').map((node) => node.data.id)).toEqual(['2'])
   })
 })
