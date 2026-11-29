@@ -562,6 +562,7 @@ P5-LAB-027	5	LAB	a mid-test console failure still stops, deletes and purges once
 P5-LAB-028	5	LAB	an auth/me failure after login creates no lab	L3	<10s	P5-LAB-028	attempt cleanup without a created lab	tl-ui
 P5-LAB-029	5	LAB	a 404 trash purge after delete still counts as gone	L3	<10s	P5-LAB-029	treat a 404 purge as a failure	tl-ui
 P5-LAB-030	5	LAB	cleanup leaves another operator's lab untouched	L3	<10s	P5-LAB-030	match leftovers by any name instead of the run prefix	tl-ui
+P5-LAB-031	5	LAB	the disposable lab keeps its one-attachment network on re-read	L3	<10s	P5-LAB-031	drop the standalone-network step from createLiveRun	tl-ui
 P5-UI-001	5	UI	a missing Chromium binary is reported without launching	L3	<10s	P5-UI-001	attempt the launch without the binary check	tl-ui
 P5-UI-002	5	UI	closing before running is idempotent and blocks the launch	L3	<10s	P5-UI-002	let run() proceed after close()	tl-ui
 P5-UI-003	5	UI	a non-Chromium executable fails the launch without a browser	L3	<10s	P5-UI-003	report a launch instead of failing without a browser	tl-ui
