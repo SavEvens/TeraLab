@@ -5,9 +5,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import AddLinkDialog from '../src/components/AddLinkDialog.vue'
+import AttachNetworkDialog from '../src/components/AttachNetworkDialog.vue'
 import Inspector from '../src/components/Inspector.vue'
 import LabNode from '../src/components/LabNode.vue'
+import NetworkInspector from '../src/components/NetworkInspector.vue'
 import NetworkNode from '../src/components/NetworkNode.vue'
+import NetworkPicker from '../src/components/NetworkPicker.vue'
 import PictureNode from '../src/components/PictureNode.vue'
 import TemplatePicker from '../src/components/TemplatePicker.vue'
 import ToastHost from '../src/components/ToastHost.vue'
@@ -266,6 +269,152 @@ describe('NetworkNode media', () => {
       expect(wrapper.html()).not.toContain('about.php')
       expect(wrapper.html()).not.toContain('evil.test')
     }
+  })
+})
+
+describe('NetworkPicker', () => {
+  const mountPicker = (existing = 0) => mount(NetworkPicker, { props: { existing } })
+
+  it('emits the optional name, count and type', async () => {
+    const wrapper = mountPicker()
+    await wrapper.find('input[aria-label="Network name"]').setValue('lan-a')
+    await wrapper.find('input[aria-label="Network count"]').setValue('3')
+    await wrapper.find('select[aria-label="Network type"]').setValue('ovs')
+
+    expect(wrapper.find('.network-warning').text()).toContain('isolated Linux bridge')
+
+    await wrapper.find('.add-network-confirm').trigger('click')
+    expect(wrapper.emitted('add')[0][0]).toEqual({ name: 'lan-a', count: 3, type: 'ovs' })
+  })
+
+  it('supports an empty name for generated network names', async () => {
+    const wrapper = mountPicker()
+    await wrapper.find('.add-network-confirm').trigger('click')
+
+    expect(wrapper.emitted('add')[0][0]).toEqual({ name: '', count: 1, type: 'bridge' })
+  })
+
+  it('stops at the 64-network cap', () => {
+    const wrapper = mountPicker(64)
+
+    expect(wrapper.find('.network-warning').text()).toContain('maximum of 64 networks')
+    expect(wrapper.find('.add-network-confirm').element.disabled).toBe(true)
+    expect(wrapper.find('input[aria-label="Network name"]').element.disabled).toBe(true)
+  })
+
+  it('clamps the count to the remaining network slots', async () => {
+    const wrapper = mountPicker(63)
+    await wrapper.find('input[aria-label="Network count"]').setValue('5')
+    await wrapper.find('.add-network-confirm').trigger('click')
+
+    expect(wrapper.emitted('add')[0][0].count).toBe(1)
+  })
+
+  it('does not offer imported network types', () => {
+    const wrapper = mountPicker()
+    const types = wrapper.find('select[aria-label="Network type"]').findAll('option').map((option) => option.element.value)
+
+    expect(types).toEqual(['bridge', 'ovs'])
+  })
+})
+
+describe('AttachNetworkDialog', () => {
+  const nodes = [
+    labNode(1, 'PC1', 'vpcs', 2, ['1', '']),
+    labNode(2, 'PC2', 'vpcs', 1, ['0'])
+  ]
+  const networks = [
+    { id: '1', name: 'Net-1', type: 'bridge' },
+    { id: '2', name: 'Net-2', type: 'ovs' }
+  ]
+  const mountDialog = (props = {}) => mount(AttachNetworkDialog, {
+    props: { networks, nodes, ...props }
+  })
+  const attach = async (wrapper) => {
+    const button = wrapper.findAll('button').find((item) => item.text() === 'Attach interface')
+    await button.trigger('click')
+
+    return wrapper.emitted('attach')[0][0]
+  }
+
+  it('defaults to a free interface and emits the attachment', async () => {
+    const wrapper = mountDialog()
+
+    expect(wrapper.find('select[aria-label="Network"]').element.value).toBe('1')
+    expect(wrapper.find('select[aria-label="Node"]').element.value).toBe('1')
+    expect(wrapper.find('select[aria-label="Interface"]').element.value).toBe('1')
+    expect(wrapper.find('select[aria-label="Interface"]').text()).toContain('eth1 · free')
+
+    expect(await attach(wrapper)).toEqual({ networkId: '1', nodeId: '1', portIndex: 1 })
+  })
+
+  it('moves an already attached interface to another network', async () => {
+    const wrapper = mountDialog()
+    await wrapper.find('select[aria-label="Network"]').setValue('2')
+    await wrapper.find('select[aria-label="Interface"]').setValue('0')
+
+    expect(wrapper.find('.link-summary').text()).toContain('moves from Net-1 to Net-2')
+    expect(await attach(wrapper)).toEqual({ networkId: '2', nodeId: '1', portIndex: 0 })
+  })
+
+  it('honours the initial network and node picked from a context menu', () => {
+    const wrapper = mountDialog({ initialNetwork: '2', initialNode: '2' })
+
+    expect(wrapper.find('select[aria-label="Network"]').element.value).toBe('2')
+    expect(wrapper.find('select[aria-label="Node"]').element.value).toBe('2')
+  })
+
+  it('treats "0" as free when no network 0 is declared', async () => {
+    const wrapper = mountDialog()
+    await wrapper.find('select[aria-label="Node"]').setValue('2')
+    expect(wrapper.find('select[aria-label="Interface"]').text()).toContain('eth0 · free')
+
+    const withZero = mountDialog({ networks: [{ id: '0', name: 'Net-0', type: 'bridge' }, ...networks] })
+    await withZero.find('select[aria-label="Node"]').setValue('2')
+    expect(withZero.find('select[aria-label="Interface"]').text()).toContain('Net-0')
+  })
+})
+
+describe('NetworkInspector', () => {
+  const network = (data = {}) => ({
+    id: '__network-1',
+    type: 'network',
+    position: { x: 0, y: 0 },
+    data: {
+      id: '1',
+      name: 'Net-1',
+      type: 'bridge',
+      icon: 'lan.png',
+      visibility: '0',
+      attachments: 2,
+      ...data
+    }
+  })
+  const mountInspector = (data = {}) => mount(NetworkInspector, { props: { node: network(data) } })
+
+  it('renames and retypes the network and shows the attachment count', async () => {
+    const wrapper = mountInspector()
+    await wrapper.find('input[aria-label="Network name"]').setValue('core')
+    await wrapper.find('select[aria-label="Network type"]').setValue('ovs')
+
+    expect(wrapper.emitted('update')[0][0]).toEqual({ key: 'name', value: 'core' })
+    expect(wrapper.emitted('update')[1][0]).toEqual({ key: 'type', value: 'ovs' })
+    expect(wrapper.find('.network-attachments').text()).toContain('2')
+  })
+
+  it('preserves an imported type and warns that it runs as an isolated bridge', () => {
+    const wrapper = mountInspector({ type: 'pnet0', icon: 'cloud.png' })
+    const types = wrapper.find('select[aria-label="Network type"]').findAll('option').map((option) => option.text())
+
+    expect(types).toContain('pnet0 (imported)')
+    expect(wrapper.find('.network-warning').text()).toContain('isolated bridge')
+  })
+
+  it('emits delete with the network node', async () => {
+    const wrapper = mountInspector()
+    await wrapper.find('.delete-network').trigger('click')
+
+    expect(wrapper.emitted('delete')[0][0].data.id).toBe('1')
   })
 })
 

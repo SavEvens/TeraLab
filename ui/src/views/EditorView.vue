@@ -32,7 +32,7 @@
       </VueFlow>
 
       <div v-if="showTable" class="node-table">
-        <table>
+        <table class="device-table">
           <thead><tr><th>Name</th><th>Type</th><th>Image</th><th>Ports</th></tr></thead>
           <tbody>
             <tr v-for="node in deviceNodes" :key="node.id" @click="selected = node">
@@ -66,6 +66,7 @@
           <div class="ed-actions">
             <button class="add-node" title="Add node" @click="openTemplatePicker()">+ Add node</button>
             <button class="add-link" title="Add link" @click="openLinkDialog()">+ Add link</button>
+            <button class="add-network" title="Add network" @click="openNetworkPicker()">+ Add network</button>
             <button class="ghost icon" title="Toggle inspector" aria-label="Toggle inspector" @click="inspectorOpen = !inspectorOpen">▥</button>
             <button class="ghost" :disabled="!canUndo" title="Undo (Ctrl+Z)" @click="undo">↶</button>
             <button class="ghost" :disabled="!canRedo" title="Redo (Ctrl+Y)" @click="redo">↷</button>
@@ -83,7 +84,7 @@
         </div>
 
         <Inspector
-          v-show="inspectorOpen"
+          v-show="inspectorOpen && !selectedNetwork"
           class="floating-inspector"
           :node="inspectorNode"
           :templates="templates"
@@ -96,6 +97,14 @@
           @config="downloadConfig"
           @ports="updatePorts"
           @template="applyTemplate"
+        />
+
+        <NetworkInspector
+          v-show="inspectorOpen && selectedNetwork"
+          class="floating-inspector"
+          :node="selectedNetwork"
+          @update="updateNetwork"
+          @delete="deleteNetwork"
         />
 
         <div class="ed-bottom" role="toolbar" aria-label="Topology tools">
@@ -172,6 +181,23 @@
       @close="linkDialog = null"
     />
 
+    <NetworkPicker
+      v-if="networkPickerOpen"
+      :existing="networkNodes.length"
+      @add="addNetworks"
+      @close="closeNetworkPicker"
+    />
+
+    <AttachNetworkDialog
+      v-if="attachDialog"
+      :networks="networkObjects"
+      :nodes="linkNodes"
+      :initial-network="attachDialog.networkId"
+      :initial-node="attachDialog.nodeId"
+      @attach="attachInterface"
+      @close="attachDialog = null"
+    />
+
     <ContextMenu
       v-if="contextMenu"
       :x="contextMenu.x"
@@ -218,6 +244,9 @@ import Inspector from '../components/Inspector.vue'
 import LabNode from '../components/LabNode.vue'
 import LinkEdge from '../components/LinkEdge.vue'
 import NetworkNode from '../components/NetworkNode.vue'
+import NetworkPicker from '../components/NetworkPicker.vue'
+import AttachNetworkDialog from '../components/AttachNetworkDialog.vue'
+import NetworkInspector from '../components/NetworkInspector.vue'
 import TemplatePicker from '../components/TemplatePicker.vue'
 import AddLinkDialog from '../components/AddLinkDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
@@ -229,7 +258,9 @@ import { notify, progress, dismiss } from '../stores/toasts'
 import { openConsole, consoleState } from '../stores/consoles'
 import {
   buildEdges,
+  defaultNetworkIcon,
   defaultPortName,
+  isAttachedNetworkId,
   networkNodeFromLab,
   nextNetworkId as nextTopologyNetworkId,
   nodeControls,
@@ -265,6 +296,9 @@ const autosavePaused = ref(false)
 const presentation = ref(false)
 const templatePickerOpen = ref(false)
 const pickerPosition = ref(null)
+const networkPickerOpen = ref(false)
+const networkPickerPosition = ref(null)
+const attachDialog = ref(null)
 const linkDialog = ref(null)
 const inspectorOpen = ref(true)
 const loading = ref(true)
@@ -304,8 +338,9 @@ const networkObjects = computed(() => networkNodes.value.map((node) => ({
   name: node.data.name,
   type: node.data.type
 })))
-// Network objects get their own inspector in the network-object round.
-const inspectorNode = computed(() => (selected.value?.type === 'network' ? null : selected.value))
+const selectedNetwork = computed(() => (selected.value?.type === 'network' ? selected.value : null))
+// The device Inspector never receives a network node; NetworkInspector owns it.
+const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.value))
 const yamlSource = computed(() => labExtensions.value?.source || null)
 let autosaveTimer = null
 let suppressWatch = true
@@ -547,6 +582,72 @@ function openLinkDialog(source = '', target = '') {
   linkDialog.value = { source, target }
 }
 
+function openNetworkPicker(position = null) {
+  networkPickerPosition.value = position
+  networkPickerOpen.value = true
+}
+
+function closeNetworkPicker() {
+  networkPickerOpen.value = false
+  networkPickerPosition.value = null
+}
+
+// Add one or more network objects at the click point or viewport centre. The
+// picker caps the count at what the 64-network format limit still allows.
+function addNetworks({ name = '', count = 1, type = 'bridge' } = {}) {
+  const remaining = Math.max(0, 64 - networkNodes.value.length)
+  if (remaining === 0) {
+    notify('info', 'This lab already has 64 networks')
+    return
+  }
+  const total = Math.min(remaining, Math.max(1, Math.trunc(Number(count) || 1)))
+  const base = networkPickerPosition.value || viewportCenter()
+  const baseName = String(name || '').trim()
+  record()
+  for (let index = 0; index < total; index += 1) {
+    const networkId = nextNetworkId()
+    const networkName = baseName
+      ? (total === 1 ? baseName : `${baseName}-${index + 1}`)
+      : `Net-${networkId}`
+    const network = networkNodeFromLab(
+      { id: networkId, name: networkName, type },
+      networkNodes.value.length,
+      nodes.value,
+      nodes.value.map((node) => node.id)
+    )
+    network.position = {
+      x: Math.round(base.x + (index % 5) * 220),
+      y: Math.round(base.y + Math.floor(index / 5) * 130)
+    }
+    nodes.value.push(network)
+  }
+  closeNetworkPicker()
+  rebuildEdges()
+  dirty.value = true
+}
+
+function openAttachDialog({ networkId = '', nodeId = '' } = {}) {
+  attachDialog.value = { networkId: String(networkId || ''), nodeId: String(nodeId || '') }
+}
+
+// Assign the chosen interface to exactly one network. Moving an interface that
+// already belongs to another network overwrites its network_id, so the spoke
+// and the previous network's badge are rebuilt from the new state.
+function attachInterface({ networkId = '', nodeId = '', portIndex = 0 } = {}) {
+  const network = networkNodes.value.find((node) => String(node.data.id) === String(networkId))
+  const device = linkNodes.value.find((node) => String(node.data.id) === String(nodeId))
+  const iface = device?.data.interfaces?.[Number(portIndex)]
+  if (!network || !iface) {
+    notify('error', 'Choose a network, node and interface')
+    return
+  }
+  record()
+  iface.network_id = String(network.data.id)
+  attachDialog.value = null
+  rebuildEdges()
+  dirty.value = true
+}
+
 // Create the link between the two chosen interfaces. When both interfaces are
 // already attached to different links the target network is merged into the
 // source network so no interface is silently dropped.
@@ -563,8 +664,13 @@ function createLink({ sourceId, sourceIndex, targetId, targetIndex }) {
     notify('error', 'Pick two different nodes')
     return
   }
-  const sourceNetwork = String(sourcePort.network_id || '')
-  const targetNetwork = String(targetPort.network_id || '')
+  const hasZeroNetwork = networkNodes.value.some((node) => String(node.data.id) === '0')
+  const sourceNetwork = isAttachedNetworkId(sourcePort.network_id, hasZeroNetwork)
+    ? String(sourcePort.network_id)
+    : ''
+  const targetNetwork = isAttachedNetworkId(targetPort.network_id, hasZeroNetwork)
+    ? String(targetPort.network_id)
+    : ''
   if (sourceNetwork && sourceNetwork === targetNetwork) {
     notify('error', 'Those interfaces are already linked')
     return
@@ -732,10 +838,52 @@ function updatePorts(count) {
   dirty.value = true
 }
 
+function updateNetwork({ key, value }) {
+  const network = selectedNetwork.value
+  if (!network) return
+  if (key === 'name') {
+    network.data.name = value
+  } else if (key === 'type') {
+    const previous = String(network.data.type || 'bridge')
+    const next = String(value || 'bridge')
+    // Rewrite the icon only while it is still the previous type's default.
+    if (network.data.icon === defaultNetworkIcon(previous)) {
+      network.data.icon = defaultNetworkIcon(next)
+    }
+    network.data.type = next
+    network.data.kind = next
+    network.data.attributes = {
+      ...(network.data.attributes || {}),
+      icon: network.data.icon,
+      visibility: String(network.data.visibility ?? '0')
+    }
+  }
+  dirty.value = true
+}
+
+// Removing a network detaches every interface that used it. The interfaces
+// stay on their devices and become unconnected; the network node disappears.
+function deleteNetwork(node) {
+  if (!node || node.type !== 'network') return
+  record()
+  const networkId = String(node.data.id)
+  for (const item of nodes.value) {
+    if (item.type === 'network') continue
+    for (const iface of item.data.interfaces || []) {
+      if (String(iface.network_id) === networkId) iface.network_id = ''
+    }
+  }
+  nodes.value = nodes.value.filter((item) => item.id !== node.id)
+  if (selected.value?.id === node.id) selected.value = null
+  sanitizeLinks()
+  dirty.value = true
+}
+
 function deleteNode(node) {
-  // Network objects are deleted through the network inspector in the next
-  // round; this round they stay until the lab data itself changes.
-  if (node?.type === 'network') return
+  if (node?.type === 'network') {
+    deleteNetwork(node)
+    return
+  }
   record()
   nodes.value = nodes.value.filter((item) => item.id !== node.id)
   if (selected.value?.id === node.id) selected.value = null
@@ -841,6 +989,7 @@ function openPaneMenu(payload) {
   const items = [
     { label: 'Add node', action: () => openTemplatePicker(flowPosition) },
     { label: 'Add link', action: () => openLinkDialog() },
+    { label: 'Add network', action: () => openNetworkPicker(flowPosition) },
     { label: 'Add text', action: () => addTemplate({ id: '__text', name: 'Text', kind: 'text' }, flowPosition) },
     { label: 'Add picture', action: () => addTemplate({ id: '__picture', name: 'Picture', kind: 'picture' }, flowPosition) },
     { separator: true },
@@ -888,9 +1037,18 @@ function openNodeMenu(payload) {
   if (!event || !node) return
   event.preventDefault?.()
   selected.value = node
-  // Network objects get their own context menu in the next round.
   if (node.type === 'network') {
-    contextMenu.value = null
+    const items = [
+      {
+        label: 'Attach node…',
+        disabled: linkNodes.value.length === 0,
+        action: () => openAttachDialog({ networkId: node.data.id })
+      },
+      { label: 'Edit network', action: () => { selected.value = node; inspectorOpen.value = true } },
+      { separator: true },
+      { label: 'Delete network', danger: true, action: () => deleteNetwork(node) }
+    ]
+    contextMenu.value = { ...menuPosition(event), items }
     return
   }
   const engine = node.type === 'lab'
@@ -902,6 +1060,11 @@ function openNodeMenu(payload) {
     if (controls.stop) items.push({ label: 'Stop node', action: () => nodeControl('stop', node) })
     if (controls.wipe) items.push({ label: 'Wipe node', action: () => nodeControl('wipe', node) })
     items.push({ label: 'Add link…', action: () => openLinkDialog(node.id), disabled: linkNodes.value.length < 2 })
+    items.push({
+      label: 'Attach to network…',
+      action: () => openAttachDialog({ nodeId: node.id }),
+      disabled: networkNodes.value.length === 0 || !(node.data.interfaces || []).length
+    })
     items.push({ separator: true })
   }
   items.push({ label: 'Configure', action: () => { selected.value = node; inspectorOpen.value = true } })

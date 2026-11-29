@@ -533,4 +533,241 @@ describe('EditorView YAML entry point', () => {
     expect(wrapper.find('.yaml-panel textarea').element.value).toBe(SOURCE)
     wrapper.unmount()
   })
+
+  async function showTable(wrapper) {
+    const button = wrapper.findAll('.ed-bottom button').find((item) => item.text() === 'Table')
+    await button.trigger('click')
+    await flushPromises()
+  }
+
+  async function saveEditor() {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+  }
+
+  function savedPayload() {
+    return api.saveLab.mock.calls.at(-1)[1]
+  }
+
+  it('adds a network and saves it in the network payload', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+
+    await wrapper.find('.ed-actions .add-network').trigger('click')
+    await flushPromises()
+    const picker = wrapper.find('.network-picker')
+    expect(picker.exists()).toBe(true)
+
+    await picker.find('input[aria-label="Network name"]').setValue('lan-a')
+    await picker.find('select[aria-label="Network type"]').setValue('ovs')
+    await picker.find('.add-network-confirm').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.network-picker').exists()).toBe(false)
+    expect(wrapper.find('.ed-status').text()).toContain('1 networks')
+
+    await saveEditor()
+    const payload = savedPayload()
+    expect(payload.networks).toHaveLength(1)
+    expect(payload.networks[0]).toMatchObject({
+      name: 'lan-a',
+      type: 'ovs',
+      attributes: expect.objectContaining({ icon: 'lan.png', visibility: '0' })
+    })
+    expect(Number.isInteger(payload.networks[0].left)).toBe(true)
+    expect(Number.isInteger(payload.networks[0].top)).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('renders a YAML lab network in the graph and table views', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'YAML Network',
+        revision: 1,
+        node_list: [{
+          id: '1',
+          name: 'R1',
+          type: 'vpcs',
+          template: 'vpcs',
+          left: 100,
+          top: 100,
+          interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '1' }]
+        }],
+        network_list: [{
+          id: '1',
+          name: 'lan-a',
+          type: 'bridge',
+          left: 300,
+          top: 100,
+          attributes: { icon: 'lan.png', visibility: '0' }
+        }]
+      }
+    })
+    const wrapper = await mountEditor()
+
+    const status = wrapper.find('.ed-status').text()
+    expect(status).toContain('1 nodes')
+    expect(status).toContain('1 networks')
+    expect(status).toContain('1 links')
+
+    await showTable(wrapper)
+    expect(wrapper.find('.device-table').text()).toContain('R1')
+    expect(wrapper.find('.network-table').text()).toContain('lan-a')
+    wrapper.unmount()
+  })
+
+  it('rewrites only a default icon when a network type changes', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'Icon Lab',
+        revision: 1,
+        node_list: [],
+        network_list: [{
+          id: '1',
+          name: 'Cloud',
+          type: 'pnet0',
+          left: 300,
+          top: 100,
+          attributes: { icon: 'cloud.png', visibility: '0' }
+        }]
+      }
+    })
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await showTable(wrapper)
+    await wrapper.find('.network-table tbody tr').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('.network-inspector select[aria-label="Network type"]').setValue('bridge')
+    await saveEditor()
+
+    expect(savedPayload().networks[0]).toMatchObject({
+      type: 'bridge',
+      attributes: expect.objectContaining({ icon: 'lan.png' })
+    })
+    wrapper.unmount()
+  })
+
+  it('keeps a custom icon when a network type changes', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'Custom Icon',
+        revision: 1,
+        node_list: [],
+        network_list: [{
+          id: '1',
+          name: 'Custom',
+          type: 'bridge',
+          left: 300,
+          top: 100,
+          attributes: { icon: 'cloud.png', visibility: '0' }
+        }]
+      }
+    })
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await showTable(wrapper)
+    await wrapper.find('.network-table tbody tr').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('.network-inspector select[aria-label="Network type"]').setValue('ovs')
+    await saveEditor()
+
+    expect(savedPayload().networks[0]).toMatchObject({
+      type: 'ovs',
+      attributes: expect.objectContaining({ icon: 'cloud.png' })
+    })
+    wrapper.unmount()
+  })
+
+  it('deletes a network and detaches every interface that used it', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'Delete Network',
+        revision: 1,
+        node_list: [{
+          id: '1',
+          name: 'PC1',
+          type: 'vpcs',
+          template: 'vpcs',
+          left: 100,
+          top: 100,
+          interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '1' }]
+        }],
+        network_list: [{
+          id: '1',
+          name: 'Net-1',
+          type: 'bridge',
+          left: 300,
+          top: 100,
+          attributes: { icon: 'lan.png', visibility: '0' }
+        }]
+      }
+    })
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await showTable(wrapper)
+    await wrapper.find('.network-table tbody tr').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('.network-inspector .delete-network').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.ed-status').text()).toContain('0 networks')
+
+    await saveEditor()
+    const payload = savedPayload()
+    expect(payload.networks).toEqual([])
+    expect(payload.nodes[0].interfaces[0].network_id).toBe('')
+    wrapper.unmount()
+  })
+
+  it('deleting a device keeps its network object', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'Delete Device',
+        revision: 1,
+        node_list: [{
+          id: '1',
+          name: 'PC1',
+          type: 'vpcs',
+          template: 'vpcs',
+          left: 100,
+          top: 100,
+          interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '1' }]
+        }, {
+          id: '2',
+          name: 'PC2',
+          type: 'vpcs',
+          template: 'vpcs',
+          left: 100,
+          top: 300,
+          interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '1' }]
+        }],
+        network_list: [{
+          id: '1',
+          name: 'Net-1',
+          type: 'bridge',
+          left: 300,
+          top: 200,
+          attributes: { icon: 'lan.png', visibility: '0' }
+        }]
+      }
+    })
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await showTable(wrapper)
+    await wrapper.find('.device-table tbody tr').trigger('click')
+    await flushPromises()
+
+    await wrapper.find('.floating-inspector:not(.network-inspector) .row .danger').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.ed-status').text()).toContain('1 networks')
+
+    await saveEditor()
+    const payload = savedPayload()
+    expect(payload.nodes).toHaveLength(1)
+    expect(payload.networks).toHaveLength(1)
+    expect(payload.nodes[0].interfaces[0].network_id).toBe('1')
+    wrapper.unmount()
+  })
 })

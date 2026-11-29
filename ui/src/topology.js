@@ -262,6 +262,25 @@ export function firstFreePort(node, preferredNetwork = '') {
   return null
 }
 
+// The lab format writes "0" for an unconnected interface unless the lab
+// actually declares a network 0. Every attach/detach path shares this rule.
+export function isAttachedNetworkId(value, hasZeroNetwork = false) {
+  if (value === null || value === undefined) return false
+  const networkId = String(value)
+  if (networkId === '') return false
+
+  return networkId !== '0' || hasZeroNetwork
+}
+
+// Index of the first free interface to offer as a default, or 0 when every
+// interface is already attached (moving an existing interface is allowed).
+export function attachmentIndex(node, hasZeroNetwork = false) {
+  const interfaces = Array.isArray(node?.data?.interfaces) ? node.data.interfaces : []
+  const index = interfaces.findIndex((iface) => !isAttachedNetworkId(iface.network_id, hasZeroNetwork))
+
+  return index >= 0 ? index : 0
+}
+
 export function nextNetworkId(networks) {
   let max = 0
   for (const network of networks) {
@@ -297,8 +316,6 @@ export function sanitizeLinks(nodes) {
   // "0" is written for an empty network_id, but it is a real attachment when
   // the lab actually contains a network with id 0.
   const hasZeroNetwork = networkIds.has('0')
-  const isAttached = (value) => value !== null && value !== undefined && String(value) !== ''
-    && (String(value) !== '0' || hasZeroNetwork)
 
   const sanitized = nodes.map((node) => {
     const data = { ...(node.data || {}) }
@@ -312,7 +329,7 @@ export function sanitizeLinks(nodes) {
   for (const node of sanitized) {
     if (node.type === 'network') continue
     for (const iface of node.data.interfaces) {
-      if (!isAttached(iface.network_id)) continue
+      if (!isAttachedNetworkId(iface.network_id, hasZeroNetwork)) continue
       if (!networkIds.has(String(iface.network_id))) iface.network_id = ''
     }
   }

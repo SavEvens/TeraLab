@@ -3,10 +3,12 @@
 
 import { describe, expect, it } from 'vitest'
 import {
+  attachmentIndex,
   buildEdges,
   defaultNetworkIcon,
   defaultPortName,
   firstFreePort,
+  isAttachedNetworkId,
   networkNodeFromLab,
   nextNetworkId,
   nodeControls,
@@ -226,6 +228,29 @@ describe('topology helpers', () => {
     node.data.interfaces.push({ id: 1, name: 'eth1', type: 'ethernet', network_id: '' })
     expect(firstFreePort(node)).toEqual(node.data.interfaces[1])
     expect(firstFreePort(node, '0')).toEqual(node.data.interfaces[1])
+  })
+
+  it('treats "0" as attached only when network 0 exists', () => {
+    expect(isAttachedNetworkId('')).toBe(false)
+    expect(isAttachedNetworkId(null)).toBe(false)
+    expect(isAttachedNetworkId(undefined)).toBe(false)
+    expect(isAttachedNetworkId('3')).toBe(true)
+    expect(isAttachedNetworkId('0')).toBe(false)
+    expect(isAttachedNetworkId('0', true)).toBe(true)
+  })
+
+  it('defaults to the first free interface and falls back to the first port', () => {
+    const node = labNode(1, '0')
+    node.data.interfaces = [
+      { id: 0, name: 'eth0', network_id: '0' },
+      { id: 1, name: 'eth1', network_id: '1' },
+      { id: 2, name: 'eth2', network_id: '' }
+    ]
+    expect(attachmentIndex(node)).toBe(0)
+    expect(attachmentIndex(node, true)).toBe(2)
+
+    node.data.interfaces = [{ id: 0, name: 'eth0', network_id: '1' }]
+    expect(attachmentIndex(node)).toBe(0)
   })
 
   it('allocates the next numeric network and reports used ids', () => {
