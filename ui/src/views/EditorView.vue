@@ -238,7 +238,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { Controls } from '@vue-flow/controls'
@@ -1352,6 +1352,16 @@ onMounted(() => {
   window.addEventListener('keydown', keydown)
   window.addEventListener('click', closeContextMenu)
   window.addEventListener('blur', closeContextMenu)
+})
+
+// A session expiry redirect and an intentional route change both pass through
+// here. The draft lives only in memory, so warn before losing it; Cancel keeps
+// the editor (and its draft) in place.
+onBeforeRouteLeave(() => {
+  if (!dirty.value) return true
+  return window.confirm(
+    'This lab has unsaved changes. Your session may have expired; signing in again will not restore the draft. Cancel to keep editing in this tab.'
+  )
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', keydown)

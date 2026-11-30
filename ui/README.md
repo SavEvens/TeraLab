@@ -27,7 +27,14 @@ console dock. No external UI kit or web fonts are used.
   selected.
 - Icon-first topology nodes with names underneath; link ends show interface
   tags and stop at the node body.
-- First-run setup, login, session/CSRF handling.
+- First-run setup, login, session/CSRF handling. A stale CSRF token (for
+  example after another tab reloads) is refreshed from `GET /auth/me` and the
+  rejected mutation is replayed once; only the exact `403 Invalid CSRF token.`
+  response triggers the refresh, so permission errors and failed logins stay
+  local.
+- Session expiry (`401`) redirects to login with the current route in `next`.
+  A dirty editor warns before the redirect discards its in-memory draft, and
+  Cancel keeps the draft in the tab.
 - Lab list with running status, format badge, conditional stop, create,
   drag-and-drop/import (legacy, UNetLab, EVE-NG and TeraLab v2), export,
   duplicate, move, delete, and a 30-day trash with restore.

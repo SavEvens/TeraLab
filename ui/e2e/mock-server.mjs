@@ -99,6 +99,13 @@ export function startMockServer(port = 8099) {
   let lastYamlApply = null
   let lastDemoSweep = null
   const demo = { lastSweepAt: null, memAvailableMb: 8192, nodesRunning: 1 }
+  // When enabled, mutations require the per-session CSRF token just like the
+  // real API, and GET /auth/me rotates it. Off by default so the older flows
+  // keep their constant-token fixtures.
+  let csrfRotation = false
+  let csrfCounter = 0
+  const sessionTokens = new Map()
+  const nextCsrfToken = () => `csrf-token-${++csrfCounter}`
   let users = [
     { id: 'user1', username: 'admin', email: 'admin@example.test', name: 'Ada Admin', role: 'admin', expiration: -1, created_at: usersNow - 7200, updated_at: usersNow - 3600, session_count: 2, last_seen_at: usersNow - 60, lab_count: 1 },
     { id: 'user2', username: 'editor', email: 'editor@example.test', name: 'Ed Editor', role: 'editor', expiration: Math.floor((Date.now() + 30 * 86400000) / 1000), created_at: usersNow - 6000, updated_at: usersNow - 5000, session_count: 0, last_seen_at: null, lab_count: 2 },
@@ -300,6 +307,14 @@ export function startMockServer(port = 8099) {
         turnstile: { enabled: !!settings.turnstile_enabled }
       })
     }
+    // Enable real-API CSRF rotation for the session-recovery scenario. Tokens
+    // are issued by login/guest and rotated by GET /auth/me while this is on.
+    if (request.method === 'POST' && path === '/__csrf') {
+      const input = await body(request)
+      csrfRotation = input.rotation !== false
+      sessionTokens.clear()
+      return send(response, 200, { ok: true, rotation: csrfRotation })
+    }
     if (request.method === 'POST' && path === '/__fifty') {
       const nodeList = Array.from({ length: 50 }, (_, index) => ({
         id: String(index + 1),
@@ -414,6 +429,20 @@ export function startMockServer(port = 8099) {
       nodeStates.lab1 = {}
       return send(response, 200, { ok: true })
     }
+    // Real CSRF middleware behavior in rotation mode: a missing session is 401
+    // before the route, and a stale token is a definite 403 rejection.
+    if (csrfRotation && path.startsWith('/api/v2/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+      const entryPoint = ['/api/v2/auth/login', '/api/v2/auth/guest', '/api/v2/setup'].includes(path)
+      if (!entryPoint) {
+        const actor = sessionUser(request)
+        if (!actor) return send(response, 401, { message: 'Authentication required.' })
+        const expected = sessionTokens.get(actor.username)
+        const provided = String(request.headers['x-csrf-token'] || '')
+        if (!expected || provided !== expected) {
+          return send(response, 403, { message: 'Invalid CSRF token.' })
+        }
+      }
+    }
     if (path === '/api/v2/health') {
       return send(response, 200, {
         status: 'ok',
@@ -458,10 +487,12 @@ export function startMockServer(port = 8099) {
         lab_count: 0
       }
       users = [...users, user]
+      const csrfToken = csrfRotation ? nextCsrfToken() : csrf
+      if (csrfRotation) sessionTokens.set(user.username, csrfToken)
       return send(response, 200, {
         status: 'success',
         user: { id: user.id, username: user.username, role: user.role, guest: true },
-        csrf_token: csrf,
+        csrf_token: csrfToken,
         expires_in: 3600
       }, { 'Set-Cookie': `teralab_session=${encodeURIComponent(user.username)}; Path=/; HttpOnly; SameSite=Lax` })
     }
@@ -469,19 +500,25 @@ export function startMockServer(port = 8099) {
       const input = await body(request)
       const user = users.find((candidate) => candidate.username === input.username)
       if (!user) return send(response, 401, { message: 'Invalid username or password.' })
+      const csrfToken = csrfRotation ? nextCsrfToken() : csrf
+      if (csrfRotation) sessionTokens.set(user.username, csrfToken)
       return send(response, 200, {
         status: 'success',
         user: { id: user.id, username: user.username, role: user.role },
-        csrf_token: csrf,
+        csrf_token: csrfToken,
         expires_in: 3600
       }, { 'Set-Cookie': `teralab_session=${encodeURIComponent(user.username)}; Path=/; HttpOnly; SameSite=Lax` })
     }
     if (path === '/api/v2/auth/me') {
       const user = sessionUser(request)
       if (!user) return send(response, 401, { message: 'Authentication required.' })
-      return send(response, 200, { user: { id: user.id, username: user.username, role: user.role, guest: !!user.guest }, csrf_token: csrf })
+      const csrfToken = csrfRotation ? nextCsrfToken() : csrf
+      if (csrfRotation) sessionTokens.set(user.username, csrfToken)
+      return send(response, 200, { user: { id: user.id, username: user.username, role: user.role, guest: !!user.guest }, csrf_token: csrfToken })
     }
     if (path === '/api/v2/auth/logout') {
+      const actor = sessionUser(request)
+      if (actor) sessionTokens.delete(actor.username)
       return send(response, 200, { status: 'success' }, { 'Set-Cookie': 'teralab_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax' })
     }
     if (path === '/api/v2/auth/password' && request.method === 'POST') {

@@ -107,6 +107,19 @@ try {
     }
   })
 
+  // Leaving the editor goes through the dirty-draft guard. Accept the warning
+  // when it appears; a clean editor navigates without one.
+  const leaveEditor = async () => {
+    const accept = (dialog) => dialog.accept()
+    page.on('dialog', accept)
+    try {
+      await page.getByRole('link', { name: '← Labs' }).click()
+      await page.waitForURL('**/ui/labs')
+    } finally {
+      page.off('dialog', accept)
+    }
+  }
+
   const loginStart = Date.now()
   await page.goto(`http://127.0.0.1:${uiPort}/ui/login`)
   await page.getByLabel('Username').waitFor({ timeout: 30000 })
@@ -583,8 +596,9 @@ try {
   })
   const consoleTab = await page.locator('.console-dock .tabs button').first().innerText()
   await page.waitForTimeout(1000)
-  await page.getByRole('link', { name: '← Labs' }).click()
-  await page.waitForURL('**/ui/labs')
+  // The conflict was cancelled above, so the draft stays dirty. Intentional
+  // navigation now goes through the same discard warning as session expiry.
+  await leaveEditor()
   const dockPersists = await page.locator('.console-dock').count()
   await page.getByRole('link', { name: 'Editor Lab' }).click()
   await page.waitForURL('**/ui/labs/lab1')
@@ -614,8 +628,7 @@ try {
   await page.screenshot({ path: `${outDir}/editor.png`, fullPage: true })
 
   // Labs menu: running status and stop control.
-  await page.getByRole('link', { name: '← Labs' }).click()
-  await page.waitForURL('**/ui/labs')
+  await leaveEditor()
   await page.waitForFunction(() => document.querySelector('[data-lab-status="lab1"]')?.textContent.includes('Running'), null, { timeout: 10000 })
   const labsStatusRunning = await page.locator('[data-lab-status="lab1"]').innerText()
   const stopButtonsRunning = await page.getByRole('button', { name: '■ Stop' }).count()
@@ -788,7 +801,9 @@ try {
   const appliedNodeCount = appliedState.lab.node_list.length
 
   // A canvas edit bumps the lab revision; the marker stays behind, so the panel
-  // warns and a later Apply replaces the canvas state.
+  // warns and a later Apply replaces the canvas state. Let the apply-driven
+  // reload finish before editing so the reload cannot clear the new edit.
+  await page.waitForTimeout(500)
   await page.locator('.ed-topbar input.lab-name').fill('Canvas Edited')
   const staleDeadline = Date.now() + 12000
   let staleState = appliedState
@@ -835,8 +850,7 @@ try {
   const yamlSavedNetworkName = yamlSavedState.network_list.find((network) => network.name === 'lan-a')?.name ?? null
   const yamlSavedNetworkInterface = yamlSavedState.node_list[0]?.interfaces?.[0]?.network_id
 
-  await page.getByRole('link', { name: '← Labs' }).click()
-  await page.waitForURL('**/ui/labs')
+  await leaveEditor()
   await page.getByRole('link', { name: 'Appliances' }).click()
   await page.waitForURL('**/ui/appliances')
   await page.getByRole('tab', { name: 'Images' }).click()
@@ -1049,6 +1063,81 @@ try {
   const guestEmpty = (await page.locator('.labs .empty').innerText()).trim()
   const guestMe = await page.evaluate(async () => (await fetch('/api/v2/auth/me', { credentials: 'same-origin' })).json())
 
+  // Session recovery across two tabs. Enabling the mock's rotation mode makes
+  // GET /auth/me rotate the shared session token exactly like the real API.
+  await fetch(`http://127.0.0.1:${mockPort}/__csrf`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rotation: true })
+  })
+  const recoveryContext = await browser.newContext()
+  let staleCsrfRecovered = false
+  let recoveredRevision = null
+  let staleRevisionConflict = ''
+  let expiredDraftWarning = ''
+  let expiredDraftKept = false
+  let expiredSessionNext = ''
+  try {
+    const tabA = await recoveryContext.newPage()
+    const tabB = await recoveryContext.newPage()
+    await tabA.goto(`http://127.0.0.1:${uiPort}/ui/login`)
+    await tabA.getByLabel('Username').fill('admin')
+    await tabA.getByLabel('Password').fill('Teralab-Admin-2026!')
+    await tabA.getByRole('button', { name: 'Sign in' }).click()
+    await tabA.waitForURL('**/ui/labs')
+    await tabA.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await tabA.waitForSelector('.lab-node', { timeout: 15000 })
+    await tabB.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await tabB.waitForSelector('.lab-node', { timeout: 15000 })
+
+    // Booting another tab calls GET /auth/me and rotates the shared session
+    // token. Land it on the lab list (not the editor) so the boot cannot also
+    // autosave a new revision; B then holds a stale token against an unchanged
+    // revision.
+    const tabC = await recoveryContext.newPage()
+    await tabC.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await tabC.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await tabC.close()
+    await tabB.locator('.ed-topbar input.lab-name').fill('Recovered Draft')
+    await tabB.waitForFunction(() => /Saved/.test(document.querySelector('.save-state')?.textContent || ''), null, { timeout: 15000 })
+    const recoveredState = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+    recoveredRevision = recoveredState.lab.revision
+    staleCsrfRecovered = recoveredState.lab.name === 'Recovered Draft'
+      && !/unsaved/i.test(await tabB.locator('.save-state').innerText())
+
+    // A loaded before B saved, so its revision is stale. After the CSRF refresh
+    // the replay must reach the existing revision conflict dialog unchanged.
+    await tabA.locator('.ed-topbar input.lab-name').fill('Stale Draft')
+    await tabA.waitForSelector('.modal', { timeout: 15000 })
+    staleRevisionConflict = (await tabA.locator('.modal').innerText()).replace(/\s+/g, ' ').trim()
+    await tabA.getByRole('button', { name: 'Reload remote' }).click()
+    await tabA.waitForFunction(() => !document.querySelector('.modal'))
+
+    // Log out in A, then mutate in B. The mutation is unsaved, so the redirect
+    // to login must warn before dropping B's draft.
+    await tabA.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await tabA.getByRole('button', { name: 'Log out' }).click()
+    await tabA.waitForURL('**/ui/login')
+    await tabB.locator('.ed-topbar input.lab-name').fill('Expired Draft')
+    const firstWarning = tabB.waitForEvent('dialog', { timeout: 15000 })
+    await tabB.keyboard.press('Control+s')
+    const warning = await firstWarning
+    expiredDraftWarning = warning.message()
+    await warning.dismiss()
+    await tabB.waitForTimeout(300)
+    expiredDraftKept = new URL(tabB.url()).pathname.endsWith('/ui/labs/lab1')
+      && (await tabB.locator('.ed-topbar input.lab-name').inputValue()) === 'Expired Draft'
+
+    const secondWarning = tabB.waitForEvent('dialog', { timeout: 15000 })
+    await tabB.locator('.ed-topbar input.lab-name').fill('Expired Draft Copy')
+    const acceptance = await secondWarning
+    await acceptance.accept()
+    await tabB.waitForURL((url) => url.pathname.endsWith('/ui/login'), { timeout: 15000 })
+    expiredSessionNext = new URL(tabB.url()).searchParams.get('next') || ''
+  } finally {
+    await recoveryContext.close()
+  }
+
   const result = {
     loginMs,
     editorMs,
@@ -1259,6 +1348,12 @@ try {
     demoPanelPrimary,
     guestEmpty,
     guestMe: guestMe.user,
+    staleCsrfRecovered,
+    recoveredRevision,
+    staleRevisionConflict,
+    expiredDraftWarning,
+    expiredDraftKept,
+    expiredSessionNext,
     pageErrors: errors
   }
   console.log(JSON.stringify(result, null, 2))
@@ -1602,6 +1697,22 @@ try {
     throw new Error(`guest session shape is wrong: ${JSON.stringify(guestMe.user)}`)
   }
   if (!/start/i.test(startToast)) throw new Error('start job toast missing')
+  if (!staleCsrfRecovered) {
+    throw new Error(`stale-CSRF two-tab save did not recover: revision ${recoveredRevision}`)
+  }
+  if (!/Save conflict/i.test(staleRevisionConflict) || !/remote revision \d+/i.test(staleRevisionConflict)) {
+    throw new Error(`stale revision did not reach the conflict dialog: ${staleRevisionConflict}`)
+  }
+  if (/Invalid CSRF token/i.test(staleRevisionConflict)) {
+    throw new Error(`CSRF error masked the revision conflict: ${staleRevisionConflict}`)
+  }
+  if (!/unsaved changes/i.test(expiredDraftWarning)) {
+    throw new Error(`session-expiry redirect did not warn about the draft: ${expiredDraftWarning}`)
+  }
+  if (!expiredDraftKept) throw new Error('cancelling the leave warning discarded the in-memory draft')
+  if (expiredSessionNext !== '/labs/lab1') {
+    throw new Error(`login recovery did not preserve next: ${expiredSessionNext}`)
+  }
   console.log('UI_E2E_OK')
 } finally {
   clearTimeout(watchdog)

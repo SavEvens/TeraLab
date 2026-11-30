@@ -2,22 +2,79 @@
 // Copyright (C) 2026 TeraLab contributors
 
 let csrfToken = ''
+let csrfRefreshHandler = null
+let csrfRefreshPromise = null
+let unauthorizedHandler = null
+
+const CSRF_ERROR_MESSAGE = 'Invalid CSRF token.'
+
+// Authentication entry points and the unauthenticated bootstrap must keep their
+// failures local; a 401 from them is an expected credential/session probe, not
+// an expired session in an authenticated page.
+const UNAUTHORIZED_EXEMPT_PATHS = new Set(['/auth/login', '/auth/guest', '/auth/me', '/setup'])
 
 export class ApiError extends Error {
-  constructor(status, message, details = {}, requestId = '') {
+  constructor(status, message, details = {}, requestId = '', rawMessage = message) {
     super(message)
     this.status = status
     this.details = details
     this.requestId = requestId
+    this.rawMessage = rawMessage
   }
 }
 
-export function uploadImageWithProgress(form, onProgress) {
+export function setCsrfRefreshHandler(handler) {
+  csrfRefreshHandler = typeof handler === 'function' ? handler : null
+}
+
+export function setUnauthorizedHandler(handler) {
+  unauthorizedHandler = typeof handler === 'function' ? handler : null
+}
+
+function isCsrfRejection(exception) {
+  return exception?.status === 403 && (exception.rawMessage ?? exception.message) === CSRF_ERROR_MESSAGE
+}
+
+// One refresh at a time. Concurrent stale requests join the same handler call;
+// the in-flight promise is cleared on success and on failure so a later
+// rotation can refresh again.
+function refreshCsrfToken() {
+  if (!csrfRefreshHandler) return Promise.resolve('')
+  if (!csrfRefreshPromise) {
+    csrfRefreshPromise = Promise.resolve()
+      .then(() => csrfRefreshHandler())
+      .finally(() => { csrfRefreshPromise = null })
+  }
+  return csrfRefreshPromise
+}
+
+function notifyUnauthorized(path, status) {
+  if (status !== 401 || !unauthorizedHandler || UNAUTHORIZED_EXEMPT_PATHS.has(path)) return
+  try {
+    unauthorizedHandler()
+  } catch {}
+}
+
+function errorFromResponse(status, text) {
+  let error = null
+  try { error = text ? JSON.parse(text) : null } catch {}
+  const requestId = typeof error?.request_id === 'string' ? error.request_id : ''
+  const rawMessage = error?.message || `HTTP ${status}`
+  return new ApiError(
+    status,
+    requestId ? `${rawMessage} (request ${requestId.slice(0, 8)})` : rawMessage,
+    error?.details || {},
+    requestId,
+    rawMessage
+  )
+}
+
+function uploadAttempt(form, token, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('POST', '/api/v2/images')
     xhr.withCredentials = true
-    if (csrfToken) xhr.setRequestHeader('X-CSRF-Token', csrfToken)
+    if (token) xhr.setRequestHeader('X-CSRF-Token', token)
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100))
     }
@@ -30,51 +87,93 @@ export function uploadImageWithProgress(form, onProgress) {
         resolve(data)
         return
       }
-      const requestId = typeof data?.request_id === 'string' ? data.request_id : ''
-      const message = data?.message || `HTTP ${xhr.status}`
-      reject(new ApiError(xhr.status, requestId ? `${message} (request ${requestId.slice(0, 8)})` : message, data?.details || {}, requestId))
+      reject(errorFromResponse(xhr.status, xhr.responseText))
     }
     xhr.send(form)
   })
+}
+
+export async function uploadImageWithProgress(form, onProgress) {
+  let token = csrfToken
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await uploadAttempt(form, token, onProgress)
+    } catch (exception) {
+      if (attempt > 0 || !isCsrfRejection(exception)) throw exception
+      let refreshed = ''
+      try {
+        refreshed = await refreshCsrfToken()
+      } catch {
+        throw exception
+      }
+      if (!refreshed) throw exception
+      token = refreshed
+    }
+  }
+  throw new ApiError(403, CSRF_ERROR_MESSAGE)
 }
 
 export function setCsrf(token) {
   csrfToken = token || ''
 }
 
-async function request(path, { method = 'GET', body, raw = false, headers: extraHeaders } = {}) {
+function preparePayload(body, extraHeaders) {
   const headers = { Accept: 'application/json', ...(extraHeaders || {}) }
-  if (csrfToken) headers['X-CSRF-Token'] = csrfToken
+  const token = csrfToken
+  if (token) headers['X-CSRF-Token'] = token
   let payload = body
   if (body !== undefined && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json'
     payload = JSON.stringify(body)
   }
+  return { headers, payload }
+}
+
+async function performRequest(path, { method, raw }, prepared, token) {
+  // Build a fresh header object per attempt: a caller-owned `headers` object
+  // must never be mutated by the refresh/replay path.
+  const headers = { ...prepared.headers }
+  if (token) headers['X-CSRF-Token'] = token
+  else delete headers['X-CSRF-Token']
   const response = await fetch(`/api/v2${path}`, {
     method,
     credentials: 'same-origin',
     headers,
-    body: payload
+    body: prepared.payload
   })
   const text = await response.text()
   if (!response.ok) {
-    let error = null
-    try { error = text ? JSON.parse(text) : null } catch {}
-    const requestId = typeof error?.request_id === 'string' ? error.request_id : ''
-    const message = error?.message || `HTTP ${response.status}`
-    throw new ApiError(
-      response.status,
-      requestId ? `${message} (request ${requestId.slice(0, 8)})` : message,
-      error?.details || {},
-      requestId
-    )
+    return { ok: false, status: response.status, error: errorFromResponse(response.status, text) }
   }
-  if (raw) return text
+  if (raw) return { ok: true, text }
   try {
-    return text ? JSON.parse(text) : null
+    return { ok: true, data: text ? JSON.parse(text) : null }
   } catch {
     throw new ApiError(response.status, 'Invalid server response')
   }
+}
+
+async function request(path, { method = 'GET', body, raw = false, headers: extraHeaders } = {}) {
+  const prepared = preparePayload(body, extraHeaders)
+  let token = csrfToken
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const outcome = await performRequest(path, { method, raw }, prepared, token)
+    if (outcome.ok) return outcome.text ?? outcome.data
+    notifyUnauthorized(path, outcome.status)
+    if (attempt === 0 && isCsrfRejection(outcome.error)) {
+      let refreshed = ''
+      try {
+        refreshed = await refreshCsrfToken()
+      } catch {
+        throw outcome.error
+      }
+      if (!refreshed) throw outcome.error
+      token = refreshed
+      continue
+    }
+    throw outcome.error
+  }
+  throw new ApiError(403, CSRF_ERROR_MESSAGE)
 }
 
 export const api = {

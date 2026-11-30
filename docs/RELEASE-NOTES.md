@@ -33,6 +33,21 @@ start again under the hardened agent unit: the unit now grants `CAP_FOWNER` so
 `/tmp/netl1<uid>` directories after their chown. There is no database migration
 and no `.unl` format change.
 
+## Session and mutation recovery
+
+- A valid session whose CSRF token went stale (for example after another tab
+  opened or reloaded the UI) now refreshes the token from `GET /auth/me` and
+  replays the rejected mutation once. The refresh is shared by concurrent
+  requests, and only the exact `403 Invalid CSRF token.` rejection triggers it,
+  so permission errors and failed logins are unchanged.
+- An expired session (`401`) now redirects to login with the current route in
+  `next`. A dirty editor warns before the redirect discards its in-memory draft;
+  Cancel keeps the draft in the tab. The failed mutation is never reported as
+  saved and is not retried automatically after expiry.
+- With stale CSRF no longer masking the request, a stale lab revision reaches
+  the existing revision-conflict dialog, which still offers Reload remote and
+  Overwrite with mine without silent overwrite.
+
 ## Network icons are part of the static set
 
 The shipped LAN and cloud images are now copied into `html/images/icons/` as

@@ -12,11 +12,12 @@ vi.mock('../src/api', () => ({
     setup: vi.fn()
   },
   setCsrf: vi.fn(),
+  setCsrfRefreshHandler: vi.fn(),
   ApiError: class ApiError extends Error {}
 }))
 
 import { api, setCsrf } from '../src/api'
-import { guestLogin, login, session } from '../src/stores/session'
+import { guestLogin, login, refreshCsrfToken, session } from '../src/stores/session'
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -54,5 +55,45 @@ describe('session store', () => {
       password: 'secret',
       'cf-turnstile-response': 'login-token'
     })
+  })
+
+  it('refreshes the session state and the API token', async () => {
+    api.me.mockResolvedValue(payload)
+
+    await expect(refreshCsrfToken()).resolves.toBe('csrf-guest')
+
+    expect(api.me).toHaveBeenCalledTimes(1)
+    expect(session.user).toEqual(payload.user)
+    expect(session.csrf).toBe('csrf-guest')
+    expect(setCsrf).toHaveBeenLastCalledWith('csrf-guest')
+  })
+
+  it('single-flights the refresh and clears it after success', async () => {
+    let resolveMe
+    api.me.mockReturnValue(new Promise((resolve) => { resolveMe = resolve }))
+
+    const first = refreshCsrfToken()
+    const second = refreshCsrfToken()
+    expect(api.me).toHaveBeenCalledTimes(1)
+
+    resolveMe(payload)
+    await expect(first).resolves.toBe('csrf-guest')
+    await expect(second).resolves.toBe('csrf-guest')
+    expect(api.me).toHaveBeenCalledTimes(1)
+
+    api.me.mockResolvedValue({ ...payload, csrf_token: 'csrf-next' })
+    await expect(refreshCsrfToken()).resolves.toBe('csrf-next')
+    expect(api.me).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the single-flight state after a failure so a later refresh retries', async () => {
+    api.me.mockRejectedValueOnce(new Error('Authentication required.'))
+
+    await expect(refreshCsrfToken()).rejects.toThrow('Authentication required.')
+    expect(api.me).toHaveBeenCalledTimes(1)
+
+    api.me.mockResolvedValue(payload)
+    await expect(refreshCsrfToken()).resolves.toBe('csrf-guest')
+    expect(api.me).toHaveBeenCalledTimes(2)
   })
 })

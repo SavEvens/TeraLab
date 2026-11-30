@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 TeraLab contributors
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -99,15 +99,21 @@ beforeEach(() => {
   session.user = null
 })
 
-async function mountEditor() {
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+async function mountEditorWithRouter() {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/labs/:id', name: 'lab', component: { template: '<div />' } }]
+    routes: [
+      { path: '/labs/:id', name: 'lab', component: EditorView, props: true },
+      { path: '/login', name: 'login', component: { template: '<div class="login-stub">Sign in</div>' } }
+    ]
   })
   await router.push('/labs/lab1')
   await router.isReady()
-  const wrapper = mount(EditorView, {
-    props: { id: 'lab1' },
+  const wrapper = mount({ template: '<router-view />' }, {
     global: {
       plugins: [router],
       stubs: {
@@ -120,7 +126,11 @@ async function mountEditor() {
   })
   await flushPromises()
 
-  return wrapper
+  return { wrapper, router }
+}
+
+async function mountEditor() {
+  return (await mountEditorWithRouter()).wrapper
 }
 
 function flowOf(wrapper) {
@@ -234,6 +244,84 @@ describe('Editor drag-to-link routing', () => {
       expect(wrapper.find('.link-modal:not(.attach-network-dialog)').exists()).toBe(false)
       expect(wrapper.find('.attach-network-dialog').exists()).toBe(false)
     }
+    wrapper.unmount()
+  })
+})
+
+describe('Editor draft navigation guard', () => {
+  async function saveWithKeyboard() {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+  }
+
+  it('warns before discarding a dirty draft and keeps it when cancelled', async () => {
+    const { wrapper, router } = await mountEditorWithRouter()
+    await wrapper.find('.lab-name').setValue('Draft Lab')
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+
+    await router.push({ name: 'login', query: { next: '/labs/lab1' } })
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.mock.calls[0][0]).toMatch(/unsaved changes/i)
+    expect(router.currentRoute.value.name).toBe('lab')
+    expect(wrapper.find('.lab-name').element.value).toBe('Draft Lab')
+
+    confirm.mockReturnValue(true)
+    await router.push({ name: 'login', query: { next: '/labs/lab1' } })
+
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.next).toBe('/labs/lab1')
+    wrapper.unmount()
+  })
+
+  it('does not prompt for a clean editor', async () => {
+    const { wrapper, router } = await mountEditorWithRouter()
+    const confirm = vi.fn()
+    vi.stubGlobal('confirm', confirm)
+
+    await router.push({ name: 'login' })
+
+    expect(confirm).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.name).toBe('login')
+    wrapper.unmount()
+  })
+
+  it('does not prompt after a successful save', async () => {
+    const { wrapper, router } = await mountEditorWithRouter()
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    await wrapper.find('.lab-name').setValue('Saved Lab')
+    await saveWithKeyboard()
+
+    expect(wrapper.find('.save-state').text()).toMatch(/saved/i)
+    const confirm = vi.fn()
+    vi.stubGlobal('confirm', confirm)
+    await router.push({ name: 'login' })
+
+    expect(confirm).not.toHaveBeenCalled()
+    expect(router.currentRoute.value.name).toBe('login')
+    wrapper.unmount()
+  })
+})
+
+describe('Editor stale revision conflict', () => {
+  it('opens the conflict modal with the remote revision and does not overwrite', async () => {
+    const { wrapper } = await mountEditorWithRouter()
+    const conflict = new Error('The lab was modified by another session.')
+    conflict.status = 409
+    conflict.details = { revision: 7 }
+    api.saveLab.mockRejectedValue(conflict)
+
+    await wrapper.find('.lab-name').setValue('Stale Draft')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+
+    const modal = wrapper.find('.modal')
+    expect(modal.exists()).toBe(true)
+    expect(modal.text()).toContain('Save conflict')
+    expect(modal.text()).toContain('remote revision 7')
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.lab-name').element.value).toBe('Stale Draft')
     wrapper.unmount()
   })
 })

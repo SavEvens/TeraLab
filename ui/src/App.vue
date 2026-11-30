@@ -44,10 +44,10 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { session, logout } from './stores/session'
-import { api } from './api'
+import { session, logout, clearSession, refreshCsrfToken } from './stores/session'
+import { api, setCsrfRefreshHandler, setUnauthorizedHandler } from './api'
 import ConsoleDock from './components/ConsoleDock.vue'
 import ToastHost from './components/ToastHost.vue'
 
@@ -61,9 +61,32 @@ async function doLogout() {
   router.push({ name: 'login' })
 }
 
+let recoveringSession = false
+
+// One navigation for a burst of simultaneous 401s. The public entry points are
+// excluded so a failed login cannot trigger a recovery redirect, and the login
+// route is skipped so a late 401 cannot loop.
+function handleUnauthorized() {
+  if (recoveringSession) return
+  const current = router.currentRoute.value
+  if (!current || ['login', 'guest', 'setup'].includes(String(current.name))) return
+  const next = current.fullPath
+  recoveringSession = true
+  clearSession()
+  Promise.resolve(router.replace({ name: 'login', query: { next } }))
+    .finally(() => { recoveringSession = false })
+}
+
 onMounted(async () => {
+  setCsrfRefreshHandler(refreshCsrfToken)
+  setUnauthorizedHandler(handleUnauthorized)
   try {
     version.value = (await api.health()).version || version.value
   } catch {}
+})
+
+onBeforeUnmount(() => {
+  setCsrfRefreshHandler(null)
+  setUnauthorizedHandler(null)
 })
 </script>

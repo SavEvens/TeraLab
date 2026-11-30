@@ -10,6 +10,29 @@ export const session = reactive({
   csrf: ''
 })
 
+// The API client owns the single-flight refresh; this store owns the session
+// refresh itself so `api.js` does not need to import the store.
+let csrfRefreshPromise = null
+
+export function clearSession() {
+  session.user = null
+  session.csrf = ''
+  setCsrf('')
+}
+
+export async function refreshCsrfToken() {
+  if (!csrfRefreshPromise) {
+    csrfRefreshPromise = (async () => {
+      const data = await api.me()
+      session.user = data.user
+      session.csrf = data.csrf_token
+      setCsrf(data.csrf_token)
+      return data.csrf_token
+    })().finally(() => { csrfRefreshPromise = null })
+  }
+  return csrfRefreshPromise
+}
+
 export async function refreshSession() {
   try {
     const data = await api.me()
@@ -17,9 +40,7 @@ export async function refreshSession() {
     session.csrf = data.csrf_token
     setCsrf(data.csrf_token)
   } catch {
-    session.user = null
-    session.csrf = ''
-    setCsrf('')
+    clearSession()
   } finally {
     session.ready = true
   }
@@ -53,8 +74,6 @@ export async function logout() {
   try {
     await api.logout()
   } finally {
-    session.user = null
-    session.csrf = ''
-    setCsrf('')
+    clearSession()
   }
 }

@@ -1,13 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 TeraLab contributors
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, consoleSubprotocol, consoleWsPath } from '../src/api'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  api,
+  consoleSubprotocol,
+  consoleWsPath,
+  setCsrf,
+  setCsrfRefreshHandler,
+  setUnauthorizedHandler,
+  uploadImageWithProgress
+} from '../src/api'
 
-const jsonResponse = (payload) => ({
-  ok: true,
-  status: 200,
+const jsonResponse = (payload, status = 200) => ({
+  ok: status >= 200 && status < 300,
+  status,
   text: () => Promise.resolve(JSON.stringify(payload))
+})
+
+const apiErrorResponse = (status, message, extra = {}) => jsonResponse({ message, ...extra }, status)
+
+beforeEach(() => {
+  setCsrf('')
+  setCsrfRefreshHandler(null)
+  setUnauthorizedHandler(null)
 })
 
 afterEach(() => {
@@ -69,5 +85,261 @@ describe('api.setup', () => {
     const [, options] = fetchMock.mock.calls[0]
     expect(options.headers['X-TeraLab-Setup-Token']).toBeUndefined()
     expect(JSON.parse(options.body)).toEqual({ username: 'admin', password: 'S3cret!', email: '' })
+  })
+})
+
+describe('stale CSRF recovery', () => {
+  it('refreshes once and replays a PUT with the new token and the original request', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(apiErrorResponse(403, 'Invalid CSRF token.'))
+      .mockResolvedValueOnce(jsonResponse({ data: { revision: 2 } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const body = { revision: 1, nodes: [{ id: '1' }], networks: [] }
+    const result = await api.saveLab('lab1', body)
+
+    expect(result).toEqual({ data: { revision: 2 } })
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const [firstUrl, firstOptions] = fetchMock.mock.calls[0]
+    const [secondUrl, secondOptions] = fetchMock.mock.calls[1]
+    expect(firstUrl).toBe('/api/v2/labs/lab1')
+    expect(secondUrl).toBe('/api/v2/labs/lab1')
+    expect(firstOptions.method).toBe('PUT')
+    expect(secondOptions.method).toBe('PUT')
+    expect(firstOptions.headers['X-CSRF-Token']).toBe('stale-token')
+    expect(secondOptions.headers['X-CSRF-Token']).toBe('fresh-token')
+    expect(secondOptions.headers.Accept).toBe('application/json')
+    expect(secondOptions.body).toBe(firstOptions.body)
+    expect(JSON.parse(secondOptions.body)).toEqual(body)
+  })
+
+  it('recovers a POST /labs/validate so the retry is not editor-only', async () => {
+    setCsrf('stale-token')
+    setCsrfRefreshHandler(vi.fn().mockResolvedValue('fresh-token'))
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(apiErrorResponse(403, 'Invalid CSRF token.'))
+      .mockResolvedValueOnce(jsonResponse({ data: { valid: true } }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const payload = { filename: 'lab.yaml', yaml: 'schema: 1\n' }
+    await expect(api.validateLabYaml(payload)).resolves.toEqual({ data: { valid: true } })
+
+    const [firstUrl, firstOptions] = fetchMock.mock.calls[0]
+    const [secondUrl, secondOptions] = fetchMock.mock.calls[1]
+    expect(firstUrl).toBe('/api/v2/labs/validate')
+    expect(secondUrl).toBe('/api/v2/labs/validate')
+    expect(firstOptions.method).toBe('POST')
+    expect(secondOptions.method).toBe('POST')
+    expect(secondOptions.body).toBe(firstOptions.body)
+    expect(secondOptions.headers['X-CSRF-Token']).toBe('fresh-token')
+  })
+
+  it('does not mutate a caller-owned headers object while replaying', async () => {
+    setCsrf('stale-token')
+    setCsrfRefreshHandler(vi.fn().mockResolvedValue('fresh-token'))
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(apiErrorResponse(403, 'Invalid CSRF token.'))
+      .mockResolvedValueOnce(jsonResponse({ user: { id: 'u1' }, csrf_token: 'fresh-token' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.setup({ username: 'admin', password: 'S3cret!', email: '' }, 'setup-token')
+
+    const [, secondOptions] = fetchMock.mock.calls[1]
+    expect(secondOptions.headers['X-TeraLab-Setup-Token']).toBe('setup-token')
+    expect(secondOptions.headers['X-CSRF-Token']).toBe('fresh-token')
+    expect(secondOptions.body).toBe(fetchMock.mock.calls[0][1].body)
+  })
+
+  it('shares one refresh between two concurrent stale requests and replays each once', async () => {
+    setCsrf('stale-token')
+    let releaseRefresh
+    const gate = new Promise((resolve) => { releaseRefresh = resolve })
+    const refresh = vi.fn(async () => {
+      await gate
+      return 'fresh-token'
+    })
+    setCsrfRefreshHandler(refresh)
+    const fetchMock = vi.fn((url, options) => Promise.resolve(
+      options.headers['X-CSRF-Token'] === 'fresh-token'
+        ? jsonResponse({ data: { ok: true } })
+        : apiErrorResponse(403, 'Invalid CSRF token.')
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const save = api.saveLab('lab1', { revision: 1 })
+    const validate = api.validateLabYaml({ yaml: 'schema: 1\n' })
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(refresh).toHaveBeenCalledTimes(1)
+    })
+    // Let the second rejection join the still-pending single-flight refresh.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    releaseRefresh()
+    await Promise.all([save, validate])
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    const replays = fetchMock.mock.calls.filter(([, options]) => options.headers['X-CSRF-Token'] === 'fresh-token')
+    expect(replays).toHaveLength(2)
+    expect(replays.map(([url]) => url).sort()).toEqual(['/api/v2/labs/lab1', '/api/v2/labs/validate'])
+  })
+
+  it('throws after exactly two attempts when the replay is rejected again', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const fetchMock = vi.fn().mockResolvedValue(apiErrorResponse(403, 'Invalid CSRF token.'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api.saveLab('lab1', { revision: 1 })).rejects.toMatchObject({
+      status: 403,
+      message: 'Invalid CSRF token.'
+    })
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not refresh or replay a permission-denied 403', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const fetchMock = vi.fn().mockResolvedValue(apiErrorResponse(403, 'Administrator role required.'))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api.dockerImages()).rejects.toMatchObject({ status: 403, message: 'Administrator role required.' })
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+})
+
+function fakeXhr() {
+  const instances = []
+  class FakeXHR {
+    constructor() {
+      this.headers = {}
+      this.upload = {}
+      this.withCredentials = false
+      this.status = 0
+      this.responseText = ''
+      instances.push(this)
+    }
+    open(method, url) { this.method = method; this.url = url }
+    setRequestHeader(name, value) { this.headers[name] = value }
+    send(body) { this.body = body }
+  }
+  vi.stubGlobal('XMLHttpRequest', FakeXHR)
+  return instances
+}
+
+function settle(instance, status, payload) {
+  instance.status = status
+  instance.responseText = JSON.stringify(payload)
+  instance.onload()
+}
+
+describe('uploadImageWithProgress stale CSRF recovery', () => {
+  it('refreshes and replays the same FormData exactly once', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const instances = fakeXhr()
+    const form = new FormData()
+    form.append('file', new Blob(['image-bytes']), 'image.img')
+    const progress = vi.fn()
+
+    const upload = uploadImageWithProgress(form, progress)
+    expect(instances).toHaveLength(1)
+    expect(instances[0].headers['X-CSRF-Token']).toBe('stale-token')
+    settle(instances[0], 403, { message: 'Invalid CSRF token.' })
+    await vi.waitFor(() => expect(instances).toHaveLength(2))
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(instances[1].headers['X-CSRF-Token']).toBe('fresh-token')
+    expect(instances[1].body).toBe(form)
+    settle(instances[1], 201, { data: { id: 'img1' } })
+
+    await expect(upload).resolves.toEqual({ data: { id: 'img1' } })
+    expect(progress).toHaveBeenCalledWith(100)
+  })
+
+  it('does not replay an application-level 403', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const instances = fakeXhr()
+    const form = new FormData()
+    form.append('file', new Blob(['x']), 'x.img')
+
+    const upload = uploadImageWithProgress(form, vi.fn())
+    settle(instances[0], 403, { message: 'Administrator role required.' })
+
+    await expect(upload).rejects.toMatchObject({ status: 403, message: 'Administrator role required.' })
+    expect(instances).toHaveLength(1)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('stops after the refreshed token is rejected too', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const instances = fakeXhr()
+    const form = new FormData()
+    form.append('file', new Blob(['x']), 'x.img')
+
+    const upload = uploadImageWithProgress(form, vi.fn())
+    settle(instances[0], 403, { message: 'Invalid CSRF token.' })
+    await vi.waitFor(() => expect(instances).toHaveLength(2))
+    settle(instances[1], 403, { message: 'Invalid CSRF token.' })
+
+    await expect(upload).rejects.toMatchObject({ status: 403, message: 'Invalid CSRF token.' })
+    expect(instances).toHaveLength(2)
+    expect(refresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a network error local to the first attempt', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn()
+    setCsrfRefreshHandler(refresh)
+    const instances = fakeXhr()
+    const form = new FormData()
+    form.append('file', new Blob(['x']), 'x.img')
+
+    const upload = uploadImageWithProgress(form, vi.fn())
+    instances[0].onerror()
+
+    await expect(upload).rejects.toMatchObject({ status: 0, message: 'Network error during upload' })
+    expect(instances).toHaveLength(1)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('unauthorized notification', () => {
+  it('notifies the handler on a 401 and still throws the ApiError', async () => {
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(apiErrorResponse(401, 'Authentication required.')))
+
+    await expect(api.labs()).rejects.toMatchObject({ status: 401, message: 'Authentication required.' })
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['login', () => api.login({ username: 'admin', password: 'wrong' })],
+    ['guest', () => api.guest({})],
+    ['setup', () => api.setup({ username: 'admin', password: 'S3cret!', email: '' })],
+    ['anonymous bootstrap', () => api.me()]
+  ])('does not notify for a %s 401', async (_label, call) => {
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(apiErrorResponse(401, 'Authentication required.')))
+
+    await expect(call()).rejects.toMatchObject({ status: 401 })
+    expect(unauthorized).not.toHaveBeenCalled()
   })
 })
