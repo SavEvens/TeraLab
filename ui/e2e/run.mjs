@@ -120,6 +120,26 @@ try {
     }
   }
 
+  // Editor loads can finish an incidental autosave after the canvas renders.
+  // Wait until both the stored revision and the save label settle before typing,
+  // so that autosave cannot race the edit we are about to make.
+  const waitForEditorIdle = async (target) => {
+    const deadline = Date.now() + 8000
+    let lastRevision = null
+    let stableSince = Date.now()
+    while (Date.now() < deadline) {
+      const state = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+      const label = await target.locator('.save-state').innerText().catch(() => '')
+      if (state.lab.revision !== lastRevision || /unsaved|saving/i.test(label)) {
+        lastRevision = state.lab.revision
+        stableSince = Date.now()
+      } else if (Date.now() - stableSince >= 1000) {
+        return
+      }
+      await sleep(250)
+    }
+  }
+
   const loginStart = Date.now()
   await page.goto(`http://127.0.0.1:${uiPort}/ui/login`)
   await page.getByLabel('Username').waitFor({ timeout: 30000 })
@@ -801,8 +821,11 @@ try {
   const appliedNodeCount = appliedState.lab.node_list.length
 
   // A canvas edit bumps the lab revision; the marker stays behind, so the panel
-  // warns and a later Apply replaces the canvas state. Let the apply-driven
-  // reload finish before editing so the reload cannot clear the new edit.
+  // warns and a later Apply replaces the canvas state. The editor's `loading`
+  // state is internal and exposes no DOM/event readiness signal; the
+  // apply-driven load resolves ancillary template/image/node requests after the
+  // nodes render and clears `dirty` last. This short settle keeps that late
+  // resolution from discarding the edit we are about to type.
   await page.waitForTimeout(500)
   await page.locator('.ed-topbar input.lab-name').fill('Canvas Edited')
   const staleDeadline = Date.now() + 12000
@@ -1070,7 +1093,23 @@ try {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rotation: true })
   })
+  // The preceding demo flow leaves landing=demo; reset it so the recovery login
+  // is the credential entry point rather than a demo-mode redirect.
+  await fetch(`http://127.0.0.1:${mockPort}/__demo`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled: false, landing: 'login', max_guests: 10, turnstile: false })
+  })
   const recoveryContext = await browser.newContext()
+  const recoveryErrors = []
+  const collectRecoveryErrors = (target, label) => {
+    target.on('pageerror', (error) => recoveryErrors.push(`${label} pageerror: ${error.message}`))
+    target.on('console', (message) => {
+      if (message.type() === 'error' && !message.text().includes('Failed to load resource')) {
+        recoveryErrors.push(`${label} console: ${message.text()}`)
+      }
+    })
+  }
   let staleCsrfRecovered = false
   let recoveredRevision = null
   let staleRevisionConflict = ''
@@ -1080,21 +1119,31 @@ try {
   try {
     const tabA = await recoveryContext.newPage()
     const tabB = await recoveryContext.newPage()
+    collectRecoveryErrors(tabA, 'tabA')
+    collectRecoveryErrors(tabB, 'tabB')
     await tabA.goto(`http://127.0.0.1:${uiPort}/ui/login`)
+    await tabA.getByLabel('Username').waitFor({ timeout: 15000 })
+    const recoveryLoginUrl = new URL(tabA.url())
+    if (recoveryLoginUrl.searchParams.get('mode') === 'demo') {
+      throw new Error(`recovery login opened demo mode: ${tabA.url()}`)
+    }
     await tabA.getByLabel('Username').fill('admin')
     await tabA.getByLabel('Password').fill('Teralab-Admin-2026!')
     await tabA.getByRole('button', { name: 'Sign in' }).click()
     await tabA.waitForURL('**/ui/labs')
     await tabA.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
     await tabA.waitForSelector('.lab-node', { timeout: 15000 })
+    await waitForEditorIdle(tabA)
     await tabB.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
     await tabB.waitForSelector('.lab-node', { timeout: 15000 })
+    await waitForEditorIdle(tabB)
 
     // Booting another tab calls GET /auth/me and rotates the shared session
     // token. Land it on the lab list (not the editor) so the boot cannot also
     // autosave a new revision; B then holds a stale token against an unchanged
     // revision.
     const tabC = await recoveryContext.newPage()
+    collectRecoveryErrors(tabC, 'tabC')
     await tabC.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
     await tabC.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
     await tabC.close()
@@ -1136,6 +1185,9 @@ try {
     expiredSessionNext = new URL(tabB.url()).searchParams.get('next') || ''
   } finally {
     await recoveryContext.close()
+  }
+  if (recoveryErrors.length) {
+    throw new Error(`session recovery page errors: ${recoveryErrors.join('; ')}`)
   }
 
   const result = {

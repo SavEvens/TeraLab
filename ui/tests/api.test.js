@@ -317,6 +317,46 @@ describe('uploadImageWithProgress stale CSRF recovery', () => {
     expect(instances).toHaveLength(1)
     expect(refresh).not.toHaveBeenCalled()
   })
+
+  it('notifies the unauthorized handler on a final upload 401 without refreshing or replaying', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn()
+    setCsrfRefreshHandler(refresh)
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    const instances = fakeXhr()
+    const form = new FormData()
+    form.append('file', new Blob(['x']), 'x.img')
+
+    const upload = uploadImageWithProgress(form, vi.fn())
+    settle(instances[0], 401, { message: 'Authentication required.' })
+
+    await expect(upload).rejects.toMatchObject({ status: 401, message: 'Authentication required.' })
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(instances).toHaveLength(1)
+  })
+
+  it('notifies once when the CSRF replay returns 401', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const unauthorized = vi.fn()
+    setUnauthorizedHandler(unauthorized)
+    const instances = fakeXhr()
+    const form = new FormData()
+    form.append('file', new Blob(['x']), 'x.img')
+
+    const upload = uploadImageWithProgress(form, vi.fn())
+    settle(instances[0], 403, { message: 'Invalid CSRF token.' })
+    await vi.waitFor(() => expect(instances).toHaveLength(2))
+    settle(instances[1], 401, { message: 'Authentication required.' })
+
+    await expect(upload).rejects.toMatchObject({ status: 401, message: 'Authentication required.' })
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(instances).toHaveLength(2)
+  })
 })
 
 describe('unauthorized notification', () => {

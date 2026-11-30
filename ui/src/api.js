@@ -99,7 +99,13 @@ export async function uploadImageWithProgress(form, onProgress) {
     try {
       return await uploadAttempt(form, token, onProgress)
     } catch (exception) {
-      if (attempt > 0 || !isCsrfRejection(exception)) throw exception
+      if (attempt > 0 || !isCsrfRejection(exception)) {
+        // An upload can be the request that discovers an expired session. A
+        // first-attempt 401 is final (no CSRF refresh/replay) and must enter the
+        // same login recovery as any other API 401.
+        notifyUnauthorized('/images', exception.status)
+        throw exception
+      }
       let refreshed = ''
       try {
         refreshed = await refreshCsrfToken()
@@ -110,7 +116,6 @@ export async function uploadImageWithProgress(form, onProgress) {
       token = refreshed
     }
   }
-  throw new ApiError(403, CSRF_ERROR_MESSAGE)
 }
 
 export function setCsrf(token) {
@@ -173,7 +178,6 @@ async function request(path, { method = 'GET', body, raw = false, headers: extra
     }
     throw outcome.error
   }
-  throw new ApiError(403, CSRF_ERROR_MESSAGE)
 }
 
 export const api = {

@@ -1306,7 +1306,9 @@ function keydown(event) {
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()
-    save()
+    // save() surfaces its own error; this fire-and-forget caller must not create
+    // an unhandled rejection when a 401 redirects to login.
+    save().catch(() => {})
   } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
     event.preventDefault()
     event.shiftKey ? redo() : undo()
@@ -1340,7 +1342,7 @@ watch(
     dirty.value = true
     window.clearTimeout(autosaveTimer)
     autosaveTimer = window.setTimeout(() => {
-      if (dirty.value && !conflict.value && !autosavePaused.value) save({ silent: true })
+      if (dirty.value && !conflict.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
     }, 1000)
   },
   { deep: true }
