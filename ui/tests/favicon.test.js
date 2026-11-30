@@ -10,6 +10,71 @@ const REPO_ROOT = path.resolve(process.cwd(), '..')
 const HTML_ROOT = path.join(REPO_ROOT, 'html')
 const IMAGES = path.join(HTML_ROOT, 'themes', 'default', 'images')
 
+const THEME_INDEX = path.join(HTML_ROOT, 'themes', 'default', 'index.html')
+const UI_INDEX = path.join(REPO_ROOT, 'ui', 'index.html')
+const ABOUT_PAGE = path.join(HTML_ROOT, 'about.php')
+
+// The exact icon contract: plan Step 4. Keep in sync with the templates.
+const THEME_ICON_LINKS = [
+  {
+    href: '/themes/default/images/favicon.svg',
+    rel: 'icon',
+    type: 'image/svg+xml',
+    sizes: null
+  },
+  {
+    href: '/themes/default/images/favicon.ico',
+    rel: 'icon',
+    type: 'image/x-icon',
+    sizes: '16x16 32x32 48x48'
+  },
+  {
+    href: '/themes/default/images/favicon-16x16.ico',
+    rel: 'icon',
+    type: 'image/x-icon',
+    sizes: '16x16'
+  },
+  {
+    href: '/themes/default/images/favicon-32x32.ico',
+    rel: 'icon',
+    type: 'image/x-icon',
+    sizes: '32x32'
+  },
+  {
+    href: '/themes/default/images/favicon-96x96.ico',
+    rel: 'icon',
+    type: 'image/x-icon',
+    sizes: '96x96'
+  },
+  {
+    href: '/themes/default/images/apple-touch-icon.png',
+    rel: 'apple-touch-icon',
+    type: null,
+    sizes: '180x180'
+  }
+]
+
+const APP_ICON_LINKS = [
+  {
+    href: '/themes/default/images/favicon.svg',
+    rel: 'icon',
+    type: 'image/svg+xml',
+    sizes: null
+  },
+  {
+    href: '/themes/default/images/favicon.ico',
+    rel: 'icon',
+    type: 'image/x-icon',
+    sizes: '16x16 32x32 48x48'
+  },
+  {
+    href: '/themes/default/images/apple-touch-icon.png',
+    rel: 'apple-touch-icon',
+    type: null,
+    sizes: '180x180'
+  }
+]
+
 function headOf(file) {
   const source = readFileSync(file, 'utf8')
   const match = source.match(/<head\b[^>]*>([\s\S]*?)<\/head>/i)
@@ -23,6 +88,51 @@ function rootRelativeHrefs(head) {
     if (match[1].startsWith('/')) hrefs.push(match[1])
   }
   return hrefs
+}
+
+function iconLinksOf(file) {
+  const links = []
+  for (const [tag] of headOf(file).matchAll(/<link\b[^>]*>/gi)) {
+    const attrs = {}
+    for (const match of tag.matchAll(/([a-zA-Z-]+)\s*=\s*"([^"]*)"/g)) {
+      attrs[match[1].toLowerCase()] = match[2]
+    }
+    // Include legacy `shortcut icon` too, so a regression fails the exact match.
+    if (!attrs.rel || !/icon/i.test(attrs.rel)) continue
+    links.push({
+      href: attrs.href ?? null,
+      rel: attrs.rel,
+      type: attrs.type ?? null,
+      sizes: attrs.sizes ? attrs.sizes.trim().split(/\s+/).join(' ') : null
+    })
+  }
+  return links
+}
+
+function assertIconLinks(file, expected) {
+  const links = iconLinksOf(file)
+  const actualHrefs = links.map((link) => link.href)
+  const missing = expected.map((link) => link.href).filter((href) => !actualHrefs.includes(href))
+
+  expect(missing, `${path.basename(file)} missing icon links`).toEqual([])
+  expect(links, `${path.basename(file)} icon links`).toEqual(expected)
+
+  for (const link of links) {
+    const relative = link.href.replace(/[?#].*$/, '')
+    expect(existsSync(path.join(HTML_ROOT, relative)), `${path.basename(file)} -> ${link.href}`).toBe(
+      true
+    )
+  }
+}
+
+function assertRootRelativeHrefsResolve(file) {
+  const hrefs = rootRelativeHrefs(headOf(file))
+  expect(hrefs.length).toBeGreaterThan(0)
+  const missing = hrefs.filter((href) => {
+    const relative = href.replace(/[?#].*$/, '')
+    return !existsSync(path.join(HTML_ROOT, relative))
+  })
+  expect(missing, `missing assets in ${path.basename(file)}: ${missing.join(', ')}`).toEqual([])
 }
 
 function parseIco(buffer) {
@@ -57,7 +167,8 @@ function pngSize(buffer) {
 }
 
 function assertIcoEntries(file, expectedSizes) {
-  const ico = parseIco(readFileSync(file))
+  const buffer = readFileSync(file)
+  const ico = parseIco(buffer)
   expect(ico.reserved).toBe(0)
   expect(ico.type).toBe(1)
   expect(ico.count).toBe(expectedSizes.length)
@@ -69,32 +180,54 @@ function assertIcoEntries(file, expectedSizes) {
     expect(entry.bitCount).toBe(32)
     expect(entry.bytesInRes).toBeGreaterThan(0)
     expect(entry.offset).toBeGreaterThanOrEqual(6 + ico.count * 16)
+    expect(entry.offset + entry.bytesInRes).toBeLessThanOrEqual(buffer.length)
+
+    // The directory entry must describe the payload actually stored there.
+    const payload = buffer.subarray(entry.offset, entry.offset + entry.bytesInRes)
+    expect(pngSize(payload), `${path.basename(file)} ${entry.width}x${entry.height} payload`).toEqual({
+      width: entry.width,
+      height: entry.height
+    })
   }
 }
 
-describe('favicon assets', () => {
+describe('favicon links', () => {
+  it('theme head declares and resolves the six expected icon links', () => {
+    assertIconLinks(THEME_INDEX, THEME_ICON_LINKS)
+  })
+
+  it('ui head declares and resolves the three expected icon links', () => {
+    assertIconLinks(UI_INDEX, APP_ICON_LINKS)
+  })
+
+  it('about page declares and resolves the three expected icon links', () => {
+    assertIconLinks(ABOUT_PAGE, APP_ICON_LINKS)
+  })
+
   it('theme head root-relative asset hrefs all resolve under html/', () => {
-    const hrefs = rootRelativeHrefs(headOf(path.join(HTML_ROOT, 'themes', 'default', 'index.html')))
-    expect(hrefs.length).toBeGreaterThan(0)
-    const missing = hrefs.filter((href) => {
-      const relative = href.replace(/[?#].*$/, '')
-      return !existsSync(path.join(HTML_ROOT, relative))
-    })
-    expect(missing, `missing theme assets: ${missing.join(', ')}`).toEqual([])
+    assertRootRelativeHrefsResolve(THEME_INDEX)
   })
 
   it('ui head root-relative asset hrefs all resolve under html/', () => {
-    const hrefs = rootRelativeHrefs(headOf(path.join(REPO_ROOT, 'ui', 'index.html')))
-    expect(hrefs.length).toBeGreaterThan(0)
-    const missing = hrefs.filter((href) => {
-      const relative = href.replace(/[?#].*$/, '')
-      return !existsSync(path.join(HTML_ROOT, relative))
-    })
-    expect(missing, `missing ui assets: ${missing.join(', ')}`).toEqual([])
+    assertRootRelativeHrefsResolve(UI_INDEX)
+  })
+})
+
+describe('favicon binary assets', () => {
+  it('html/favicon.ico is a multi-size 16/32/48 ICO with matching PNG payloads', () => {
+    assertIcoEntries(path.join(HTML_ROOT, 'favicon.ico'), [16, 32, 48])
   })
 
-  it('html/favicon.ico is a multi-size 16/32/48 ICO', () => {
-    assertIcoEntries(path.join(HTML_ROOT, 'favicon.ico'), [16, 32, 48])
+  it('docroot and theme favicon.ico are byte-identical', () => {
+    const docroot = path.join(HTML_ROOT, 'favicon.ico')
+    const theme = path.join(IMAGES, 'favicon.ico')
+
+    expect(existsSync(docroot), `missing ${docroot}`).toBe(true)
+    expect(existsSync(theme), `missing ${theme}`).toBe(true)
+    expect(
+      readFileSync(docroot).equals(readFileSync(theme)),
+      `${docroot} and ${theme} must be byte-identical`
+    ).toBe(true)
   })
 
   it('single-size ICOs declare exactly the size their name promises', () => {
