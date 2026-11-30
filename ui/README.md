@@ -21,7 +21,10 @@ console dock. No external UI kit or web fonts are used.
 - “+ Add node” opens a template menu grouped into templates that have an image
   mapped and templates that still need one.
 - “Add link” selects the node and interface (`e0/0`, `e0/1`, `eth1`, …) on
-  each end; drag-to-connect opens the same dialog.
+  each end. Hover a device icon to reveal a link badge; drag it onto another
+  device to open the device-to-device link dialog with both ends selected, or
+  drop it on a network to open Attach to network with the network and device
+  selected.
 - Icon-first topology nodes with names underneath; link ends show interface
   tags and stop at the node body.
 - First-run setup, login, session/CSRF handling.
@@ -32,8 +35,9 @@ console dock. No external UI kit or web fonts are used.
   decoded base64 configs and an import report (see `docs/LAB-FORMAT.md`).
 - Template library: YAML import/export, duplicate, custom editing.
 - Vue Flow topology editor: inspector (name, template, image, CPU, RAM, NIC
-  driver, port/serial counts, console), links, undo/redo, copy/paste,
-  duplicate, align, snap-to-grid, grid toggle, fit, minimap, table fallback.
+  driver, port/serial counts, console), drag-to-link, links, undo/redo,
+  copy/paste, duplicate, align, snap-to-grid, grid toggle, fit, minimap, table
+  fallback. The floating inspector is always present for the current selection.
 - Autosave with revision conflict detection and reload/overwrite.
 - Validation surface for duplicate names, missing images, and port limits.
 - xterm.js telnet and noVNC VNC console tabs that survive route changes.

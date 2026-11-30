@@ -80,6 +80,20 @@ editor renders the same assets from `/images/icons/<name>`.
   merge the target into the source.
 - Attachment is dialog-first; there are no per-interface drag handles.
 
+## Editor refinements
+
+- Undo and Redo lead the top-bar action group, before **+ Add node**, and keep
+  their `Ctrl+Z`/`Ctrl+Y` tooltips and disabled states.
+- The **Toggle inspector** button is removed. The floating Inspector is always
+  available and shows the selected device, the selected network, or the
+  “Select a node” hint when nothing is selected.
+- Hovering a device icon reveals a link badge. Drag it onto another device to
+  open the device-to-device link dialog with both ends selected, or drop it on a
+  network to open **Attach to network** with the network and device selected.
+  The drag is available in every lab.
+- The badge uses an inline SVG chain-link glyph, so no Nerd Font or web font is
+  required.
+
 ## API and format
 
 - `counts.networks` and the lab `network_list` describe every declared network;

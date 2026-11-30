@@ -283,17 +283,10 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
   background: rgba(10, 14, 32, 0.98); border: 1px solid var(--line); border-radius: 8px;
   box-shadow: var(--shadow); overflow: auto;
 }
-.panel-toggle {
-  position: absolute; z-index: 12; top: 74px; padding: 7px 9px; font-size: 9px;
-  background: rgba(8, 11, 24, 0.9);
-}
-.panel-toggle.left { left: 12px; }
-.panel-toggle.right { right: 12px; }
 .editor.presentation .ed-topbar,
 .editor.presentation .ed-bottom,
 .editor.presentation .floating-palette,
 .editor.presentation .floating-inspector,
-.editor.presentation .panel-toggle,
 .editor.presentation .ed-status,
 .editor.presentation .console-dock { display: none !important; }
 .presentation-exit { position: absolute; z-index: 30; right: 16px; bottom: 16px; }
@@ -345,6 +338,7 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
   border-radius: 8px; user-select: none;
 }
 .lab-node .node-icon {
+  position: relative;
   width: 56px; height: 52px; display: grid; place-items: center;
   border-radius: 50%; background: transparent; border: 1px solid transparent;
   transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
@@ -373,6 +367,35 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
 .lab-node .node-handle.source { right: 0; }
 .lab-node .node-handle.target { left: 0; }
 .lab-node:hover .node-handle { opacity: 0; }
+/* Hover-to-link badge: hidden until the icon is hovered, then a small cyan
+   circle on the icon's right edge. It sits above the transparent node-s
+   handle so that handle cannot swallow the pointer. */
+.lab-node .node-icon .link-handle {
+  position: absolute; top: 50%; right: 0; z-index: 3;
+  width: 18px; height: 18px; min-width: 18px; min-height: 18px;
+  transform: translate(50%, -50%);
+  display: grid; place-items: center; padding: 0;
+  border: 1px solid rgba(61, 243, 255, 0.65); border-radius: 50%;
+  background: rgba(8, 11, 24, 0.95); color: var(--cyan);
+  box-shadow: 0 0 10px rgba(61, 243, 255, 0.35);
+  opacity: 0; pointer-events: none;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
+}
+.lab-node .node-icon .link-handle svg {
+  width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 2;
+  stroke-linecap: round; stroke-linejoin: round; filter: none;
+}
+.lab-node .node-icon:hover .link-handle,
+.lab-node .node-icon .link-handle.connecting { opacity: 1; pointer-events: all; }
+.lab-node .node-icon .link-handle:hover { background: var(--cyan); color: #04121a; }
+/* Uncommitted link preview: dashed cyan, red over an invalid target. */
+.vue-flow__connection-path {
+  stroke: var(--cyan);
+  stroke-width: 2;
+  stroke-dasharray: 7 5;
+  filter: drop-shadow(0 0 5px rgba(61, 243, 255, 0.5));
+}
+.vue-flow__connection-path.invalid { stroke: var(--red); }
 .text-node { background: transparent; color: var(--text); font: 500 13px/1.5 var(--mono); padding: 4px 8px; border: 1px dashed var(--line-strong); border-radius: 6px; }
 .picture-node { background: transparent; border: 1px dashed var(--line-strong); border-radius: 6px; padding: 4px; max-width: 240px; color: var(--muted); }
 .picture-node img { max-width: 100%; display: block; }

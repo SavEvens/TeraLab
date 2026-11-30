@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 TeraLab contributors
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+vi.mock('@vue-flow/core', async () => {
+  const { ref } = await import('vue')
+
+  return {
+    VueFlow: {
+      name: 'VueFlow',
+      props: [
+        'nodes', 'edges', 'connectionMode', 'connectionRadius', 'connectOnClick', 'isValidConnection'
+      ],
+      template: '<div class="vflow" />'
+    },
+    useVueFlow: () => ({
+      screenToFlowCoordinate: ({ x, y }) => ({ x, y }),
+      fitView: () => {},
+      getSelectedNodes: ref([]),
+      getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+      setViewport: () => {},
+      viewport: ref({ x: 0, y: 0, zoom: 1 })
+    })
+  }
+})
+
+vi.mock('../src/api', () => ({
+  api: {
+    lab: vi.fn(),
+    labNodes: vi.fn(),
+    saveLab: vi.fn(),
+    snapshots: vi.fn(),
+    createSnapshot: vi.fn(),
+    restoreSnapshot: vi.fn(),
+    deleteSnapshot: vi.fn(),
+    templates: vi.fn(),
+    images: vi.fn(),
+    dockerImages: vi.fn(),
+    health: vi.fn()
+  },
+  setCsrf: vi.fn(),
+  ApiError: class ApiError extends Error {
+    constructor(status, message, details = {}) {
+      super(message)
+      this.status = status
+      this.details = details
+    }
+  }
+}))
+
+import { api } from '../src/api'
+import EditorView from '../src/views/EditorView.vue'
+import { session } from '../src/stores/session'
+
+// A legacy graph with no source marker: the drag must not depend on the lab
+// format or on a stored YAML source.
+const LAB = {
+  name: 'Chrome Lab',
+  revision: 1,
+  node_list: [
+    {
+      id: '1',
+      name: 'R1',
+      type: 'vpcs',
+      template: 'vpcs',
+      left: 100,
+      top: 100,
+      interfaces: [
+        { id: 0, name: 'eth0', type: 'ethernet', network_id: '' },
+        { id: 1, name: 'eth1', type: 'ethernet', network_id: '' }
+      ]
+    },
+    {
+      id: '2',
+      name: 'R2',
+      type: 'vpcs',
+      template: 'vpcs',
+      left: 320,
+      top: 100,
+      interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '' }]
+    }
+  ],
+  network_list: [{ id: '0', name: 'Net-1', type: 'bridge', left: 540, top: 100 }]
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  api.lab.mockResolvedValue({ data: LAB })
+  api.labNodes.mockResolvedValue({ data: { nodes: [] } })
+  api.templates.mockResolvedValue({ data: [] })
+  api.images.mockResolvedValue({ data: [] })
+  api.dockerImages.mockResolvedValue({ data: [] })
+  api.health.mockResolvedValue({ status: 'ok', demo: { enabled: false, landing: 'login', templates: [] } })
+  session.user = null
+})
+
+async function mountEditor() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [{ path: '/labs/:id', name: 'lab', component: { template: '<div />' } }]
+  })
+  await router.push('/labs/lab1')
+  await router.isReady()
+  const wrapper = mount(EditorView, {
+    props: { id: 'lab1' },
+    global: {
+      plugins: [router],
+      stubs: {
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+        Background: true,
+        Controls: true,
+        MiniMap: true
+      }
+    }
+  })
+  await flushPromises()
+
+  return wrapper
+}
+
+function flowOf(wrapper) {
+  return wrapper.findComponent({ name: 'VueFlow' })
+}
+
+describe('Editor top bar and inspector', () => {
+  it('leads the action group with Undo and Redo', async () => {
+    const wrapper = await mountEditor()
+    const buttons = wrapper.findAll('.ed-actions button')
+
+    expect(buttons[0].attributes('aria-label')).toBe('Undo')
+    expect(buttons[0].attributes('title')).toBe('Undo (Ctrl+Z)')
+    expect(buttons[0].text()).toBe('↶')
+    expect(buttons[0].element.disabled).toBe(true)
+    expect(buttons[1].attributes('aria-label')).toBe('Redo')
+    expect(buttons[1].attributes('title')).toBe('Redo (Ctrl+Y)')
+    expect(buttons[1].text()).toBe('↷')
+    expect(buttons[1].element.disabled).toBe(true)
+
+    const addNodeIndex = buttons.findIndex((button) => button.classes('add-node'))
+    expect(addNodeIndex).toBe(2)
+    expect(buttons[2].text()).toBe('+ Add node')
+    wrapper.unmount()
+  })
+
+  it('drops the inspector toggle and keeps the device inspector present', async () => {
+    const wrapper = await mountEditor()
+
+    expect(wrapper.find('.ed-topbar button[title="Toggle inspector"]').exists()).toBe(false)
+    expect(wrapper.find('.ed-topbar button[aria-label="Toggle inspector"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('▥')
+
+    const device = wrapper.find('.floating-inspector:not(.network-inspector)')
+    expect(device.isVisible()).toBe(true)
+    expect(device.text()).toContain('Select a node to edit it')
+    expect(wrapper.find('.network-inspector').isVisible()).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('Editor drag-to-link routing', () => {
+  it('configures a loose connection with the link validator', async () => {
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+
+    expect(flow.props('connectionMode')).toBe('loose')
+    expect(flow.props('connectionRadius')).toBe(68)
+    expect(flow.props('connectOnClick')).toBe(false)
+
+    const isValid = flow.props('isValidConnection')
+    expect(isValid({ source: '1', target: '2' })).toBe(true)
+    expect(isValid({ source: '2', target: '1' })).toBe(true)
+    expect(isValid({ source: '1', target: '__network-0' })).toBe(true)
+    expect(isValid({ source: '1', target: '1' })).toBe(false)
+    expect(isValid({ source: '__network-0', target: '1' })).toBe(false)
+    expect(isValid({ source: '1', target: 'missing' })).toBe(false)
+    // Vue Flow validates the persisted edges too. A spoke drawn network ->
+    // device must survive; it carries an edge id.
+    expect(isValid({ id: 'e-0-2-0', source: '__network-0', target: '2' })).toBe(true)
+    expect(isValid({ id: 'e-0-1-0', source: '1', target: '__network-0' })).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('opens the Add link dialog for two devices', async () => {
+    const wrapper = await mountEditor()
+    flowOf(wrapper).vm.$emit('connect', { source: '1', target: '2' })
+    await flushPromises()
+
+    const modal = wrapper.find('.link-modal')
+    expect(modal.exists()).toBe(true)
+    expect(modal.find('select[aria-label="Node A"]').element.value).toBe('1')
+    expect(modal.find('select[aria-label="Node B"]').element.value).toBe('2')
+    expect(modal.find('select[aria-label="Interface A"]').element.value).toBe('0')
+    expect(modal.find('select[aria-label="Interface B"]').element.value).toBe('0')
+    wrapper.unmount()
+  })
+
+  it('opens Attach to network for a device dropped on a network', async () => {
+    const wrapper = await mountEditor()
+    // No extensions/source marker on this fixture: the YAML entry point stays
+    // hidden while the drag still works.
+    expect(wrapper.find('.ed-actions .yaml-source-button').exists()).toBe(false)
+
+    flowOf(wrapper).vm.$emit('connect', { source: '1', target: '__network-0' })
+    await flushPromises()
+
+    const dialog = wrapper.find('.attach-network-dialog')
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.find('select[aria-label="Network"]').element.value).toBe('0')
+    expect(dialog.find('select[aria-label="Node"]').element.value).toBe('1')
+    expect(dialog.find('select[aria-label="Interface"]').element.value).toBe('0')
+    expect(wrapper.find('.link-modal:not(.attach-network-dialog)').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens neither dialog for an empty, self or reverse connection', async () => {
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+
+    for (const connection of [
+      { source: '1', target: '1' },
+      { source: '__network-0', target: '1' },
+      { source: '1', target: 'missing' },
+      { source: '', target: '' }
+    ]) {
+      flow.vm.$emit('connect', connection)
+      await flushPromises()
+      expect(wrapper.find('.link-modal:not(.attach-network-dialog)').exists()).toBe(false)
+      expect(wrapper.find('.attach-network-dialog').exists()).toBe(false)
+    }
+    wrapper.unmount()
+  })
+})

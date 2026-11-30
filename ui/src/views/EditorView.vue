@@ -15,6 +15,10 @@
         :selection-on-drag="true"
         :pan-on-drag="[1, 2]"
         :edges-updatable="false"
+        connection-mode="loose"
+        :connection-radius="68"
+        :connect-on-click="false"
+        :is-valid-connection="isValidLinkConnection"
         fit-view-on-init
         @connect="connect"
         @pane-context-menu="openPaneMenu"
@@ -64,12 +68,11 @@
           </div>
           <div class="spacer"></div>
           <div class="ed-actions">
+            <button class="ghost" :disabled="!canUndo" aria-label="Undo" title="Undo (Ctrl+Z)" @click="undo">↶</button>
+            <button class="ghost" :disabled="!canRedo" aria-label="Redo" title="Redo (Ctrl+Y)" @click="redo">↷</button>
             <button class="add-node" title="Add node" @click="openTemplatePicker()">+ Add node</button>
             <button class="add-link" title="Add link" @click="openLinkDialog()">+ Add link</button>
             <button class="add-network" title="Add network" @click="openNetworkPicker()">+ Add network</button>
-            <button class="ghost icon" title="Toggle inspector" aria-label="Toggle inspector" @click="inspectorOpen = !inspectorOpen">▥</button>
-            <button class="ghost" :disabled="!canUndo" title="Undo (Ctrl+Z)" @click="undo">↶</button>
-            <button class="ghost" :disabled="!canRedo" title="Redo (Ctrl+Y)" @click="redo">↷</button>
             <button class="ghost" @click="openSnapshots">Snapshots</button>
             <button
               v-if="yamlSource?.text"
@@ -84,7 +87,7 @@
         </div>
 
         <Inspector
-          v-show="inspectorOpen && !selectedNetwork"
+          v-show="!selectedNetwork"
           class="floating-inspector"
           :node="inspectorNode"
           :templates="templates"
@@ -100,7 +103,7 @@
         />
 
         <NetworkInspector
-          v-show="inspectorOpen && selectedNetwork"
+          v-show="selectedNetwork"
           class="floating-inspector"
           :node="selectedNetwork"
           @update="updateNetwork"
@@ -300,7 +303,6 @@ const networkPickerOpen = ref(false)
 const networkPickerPosition = ref(null)
 const attachDialog = ref(null)
 const linkDialog = ref(null)
-const inspectorOpen = ref(true)
 const loading = ref(true)
 const history = ref([])
 const future = ref([])
@@ -713,14 +715,42 @@ function createLink({ sourceId, sourceIndex, targetId, targetIndex }) {
   linkDialog.value = null
 }
 
+// Only a device can start a drag-created link, and only another device or an
+// existing network can receive it. Empty canvas, self-drops, text/picture
+// nodes and the reverse direction stay invalid.
+//
+// Vue Flow also runs this validator over the existing edge list. A saved spoke
+// is drawn network -> device when the device sits to the right of its network,
+// and edges carry an id; keep those valid so the validator can never hide a
+// link that is already stored. Only new drag connections (no id) are narrowed.
+function isValidLinkConnection(connection) {
+  const source = nodes.value.find((node) => node.id === connection.source)
+  const target = nodes.value.find((node) => node.id === connection.target)
+  if (!source || !target || source.id === target.id) return false
+  if (connection.id) return true
+
+  return source.type === 'lab'
+    && (target.type === 'lab' || target.type === 'network')
+}
+
 function connect(params) {
   const source = nodes.value.find((node) => node.id === params.source)
   const target = nodes.value.find((node) => node.id === params.target)
-  // Spokes use network handles too; only device-to-device drags open the
-  // link dialog (network attachment is dialog-first in the next round).
   if (!source || !target || source.id === target.id) return
-  if (source.type !== 'lab' || target.type !== 'lab') return
-  openLinkDialog(source.id, target.id)
+
+  if (source.type === 'lab' && target.type === 'lab') {
+    openLinkDialog(source.id, target.id)
+    return
+  }
+
+  if (source.type === 'lab' && target.type === 'network') {
+    // Network graph ids are prefixed (__network-0); the dialog needs the
+    // lab-format network id stored in data.id.
+    openAttachDialog({
+      networkId: target.data.id,
+      nodeId: source.data.id
+    })
+  }
 }
 
 // A spoke edge owns exactly one interface. Deleting it detaches that
@@ -1044,7 +1074,7 @@ function openNodeMenu(payload) {
         disabled: linkNodes.value.length === 0,
         action: () => openAttachDialog({ networkId: node.data.id })
       },
-      { label: 'Edit network', action: () => { selected.value = node; inspectorOpen.value = true } },
+      { label: 'Edit network', action: () => { selected.value = node } },
       { separator: true },
       { label: 'Delete network', danger: true, action: () => deleteNetwork(node) }
     ]
@@ -1067,7 +1097,7 @@ function openNodeMenu(payload) {
     })
     items.push({ separator: true })
   }
-  items.push({ label: 'Configure', action: () => { selected.value = node; inspectorOpen.value = true } })
+  items.push({ label: 'Configure', action: () => { selected.value = node } })
   items.push({ label: 'Duplicate', action: () => duplicateNode(node) })
   items.push({ label: 'Delete', danger: true, action: () => deleteNode(node) })
   contextMenu.value = { ...menuPosition(event), items }

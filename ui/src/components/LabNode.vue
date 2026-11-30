@@ -24,6 +24,20 @@
           <path d="M12 25h8M16 21v4" />
         </template>
       </svg>
+      <!-- Hover badge: a third handle that starts a link drag. Inline SVG keeps
+           the glyph free of any font dependency. -->
+      <Handle
+        id="link-s"
+        type="source"
+        :position="Position.Right"
+        class="link-handle"
+        title="Drag to another node to create a link"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M10.5 13.5a3.5 3.5 0 0 0 4.95 0l2.55-2.55a3.5 3.5 0 0 0-4.95-4.95l-1.05 1.05" />
+          <path d="M13.5 10.5a3.5 3.5 0 0 0-4.95 0L6 13.05a3.5 3.5 0 0 0 4.95 4.95l1.05-1.05" />
+        </svg>
+      </Handle>
     </div>
     <span class="node-led" :title="data.state || 'stopped'"></span>
     <span class="node-label" :title="`${data.name || data.id} · ${data.kind} · ${data.interfaces.length} port(s)`">

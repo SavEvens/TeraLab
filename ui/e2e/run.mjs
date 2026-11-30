@@ -317,6 +317,91 @@ try {
   const addLinkEnabled = await page.locator('.ed-actions button').filter({ hasText: '+ Add link' }).isEnabled()
   const editorChrome = await readChromeLayout()
 
+  // Editor refinements: Undo/Redo lead the action group, the inspector toggle
+  // is gone, and hover-dragging a device badge routes to the existing dialogs.
+  await page.mouse.move(20, 980)
+  const editorTopActions = await page.locator('.ed-actions button').evaluateAll((buttons) => buttons
+    .slice(0, 2)
+    .map((button) => button.getAttribute('aria-label') || (button.textContent || '').trim()))
+  if (editorTopActions[0] !== 'Undo' || editorTopActions[1] !== 'Redo') {
+    throw new Error(`Undo/Redo do not lead the top-bar actions: ${JSON.stringify(editorTopActions)}`)
+  }
+  const undoBox = await page.locator('.ed-actions button[aria-label="Undo"]').boundingBox()
+  const redoBox = await page.locator('.ed-actions button[aria-label="Redo"]').boundingBox()
+  const addNodeBox = await page.locator('.ed-actions .add-node').boundingBox()
+  const undoRedoLeftOfAddNode = Boolean(
+    undoBox && redoBox && addNodeBox
+    && undoBox.x + undoBox.width <= addNodeBox.x
+    && redoBox.x + redoBox.width <= addNodeBox.x
+  )
+  const inspectorToggleButtons = await page.locator(
+    '.ed-topbar button[title="Toggle inspector"], .ed-topbar button[aria-label="Toggle inspector"]'
+  ).count()
+  const floatingInspectorVisible = await page.locator('.floating-inspector').first().isVisible()
+
+  const deviceTwo = page.locator('.lab-node').nth(1)
+  const deviceOne = page.locator('.lab-node').nth(0)
+  const networkOne = page.locator('.network-node').first()
+  const linkBadge = deviceTwo.locator('.link-handle')
+  const opacity = (locator) => locator.evaluate((element) => getComputedStyle(element).opacity)
+  const linkBadgeBeforeHover = await opacity(linkBadge)
+  await deviceTwo.locator('.node-icon').hover()
+  await page.waitForFunction(() => {
+    const badge = document.querySelectorAll('.lab-node')[1]?.querySelector('.link-handle')
+    return Boolean(badge) && getComputedStyle(badge).opacity === '1'
+  }, null, { timeout: 5000 })
+  const linkBadgeAfterHover = await opacity(linkBadge)
+
+  // Press the badge, drag to the target icon, confirm the dashed preview, and
+  // release. The dialog is cancelled so the later edge-count assertions see
+  // the unchanged lab.
+  const dragLinkBadge = async (target) => {
+    await deviceTwo.locator('.node-icon').hover()
+    await page.waitForFunction(() => {
+      const badge = document.querySelectorAll('.lab-node')[1]?.querySelector('.link-handle')
+      return Boolean(badge) && getComputedStyle(badge).opacity === '1'
+    }, null, { timeout: 5000 })
+    const from = await linkBadge.boundingBox()
+    const to = await target.boundingBox()
+    if (!from || !to) throw new Error('link drag endpoints are not visible')
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 16 })
+    await page.waitForSelector('.vue-flow__connection-path', { state: 'attached', timeout: 5000 })
+    // A straight preview path has a zero-height box, so Playwright's
+    // isVisible() would reject it; check the rendered stroke instead.
+    const previewVisible = await page.locator('.vue-flow__connection-path').first().evaluate((path) => {
+      const style = getComputedStyle(path)
+      return style.display !== 'none' && style.visibility !== 'hidden' && style.stroke !== 'none'
+    })
+    await page.waitForTimeout(60)
+    await page.mouse.up()
+
+    return previewVisible
+  }
+
+  const linkDragPreview = await dragLinkBadge(deviceOne.locator('.node-icon'))
+  await page.waitForSelector('.link-modal:not(.attach-network-dialog)')
+  const linkDragValues = {
+    nodeA: await page.locator('.link-modal select[aria-label="Node A"]').inputValue(),
+    nodeB: await page.locator('.link-modal select[aria-label="Node B"]').inputValue(),
+    interfaceA: await page.locator('.link-modal select[aria-label="Interface A"]').inputValue(),
+    interfaceAText: (await page.locator('.link-modal select[aria-label="Interface A"] option:checked').evaluate((option) => option.textContent)).trim()
+  }
+  await page.locator('.link-modal').getByRole('button', { name: 'Cancel' }).click()
+  await page.waitForSelector('.link-modal', { state: 'detached' })
+
+  const attachDragPreview = await dragLinkBadge(networkOne.locator('.node-icon'))
+  await page.waitForSelector('.attach-network-dialog')
+  const attachDragValues = {
+    network: await page.locator('.attach-network-dialog select[aria-label="Network"]').inputValue(),
+    node: await page.locator('.attach-network-dialog select[aria-label="Node"]').inputValue(),
+    interface: await page.locator('.attach-network-dialog select[aria-label="Interface"]').inputValue(),
+    interfaceText: (await page.locator('.attach-network-dialog select[aria-label="Interface"] option:checked').evaluate((option) => option.textContent)).trim()
+  }
+  await page.locator('.attach-network-dialog').getByRole('button', { name: 'Cancel' }).click()
+  await page.waitForSelector('.attach-network-dialog', { state: 'detached' })
+
   // Snapshot create/list.
   await page.getByRole('button', { name: 'Snapshots' }).click()
   await page.locator('.snapshot-modal input').fill('before changes')
@@ -1062,6 +1147,16 @@ try {
     addLinkBottom,
     addLinkEnabled,
     editorChrome,
+    editorTopActions,
+    undoRedoLeftOfAddNode,
+    inspectorToggleButtons,
+    floatingInspectorVisible,
+    linkBadgeBeforeHover,
+    linkBadgeAfterHover,
+    linkDragPreview,
+    linkDragValues,
+    attachDragPreview,
+    attachDragValues,
     nodeCountBeforeBatch,
     nodeCountAfterBatch,
     batchNodes,
@@ -1246,6 +1341,28 @@ try {
   }
   if (addLinkTop !== 1 || addLinkBottom !== 0) throw new Error(`+ Add link is not in the top bar only: top=${addLinkTop} bottom=${addLinkBottom}`)
   if (!addLinkEnabled) throw new Error('+ Add link is disabled')
+  if (editorTopActions[0] !== 'Undo' || editorTopActions[1] !== 'Redo') {
+    throw new Error(`Undo/Redo do not lead the top-bar actions: ${JSON.stringify(editorTopActions)}`)
+  }
+  if (!undoRedoLeftOfAddNode) throw new Error('Undo/Redo are not rendered left of + Add node')
+  if (inspectorToggleButtons !== 0) throw new Error('Toggle inspector button is still present')
+  if (!floatingInspectorVisible) throw new Error('floating inspector is not visible without a selection')
+  if (linkBadgeBeforeHover !== '0') throw new Error(`link badge is visible before hover: ${linkBadgeBeforeHover}`)
+  if (linkBadgeAfterHover !== '1') throw new Error(`link badge did not appear on hover: ${linkBadgeAfterHover}`)
+  if (!linkDragPreview) throw new Error('device-to-device drag did not show the connection preview')
+  if (linkDragValues.nodeA !== '2' || linkDragValues.nodeB !== '1') {
+    throw new Error(`drop link preselection is wrong: ${JSON.stringify(linkDragValues)}`)
+  }
+  if (linkDragValues.interfaceA !== '1' || !linkDragValues.interfaceAText.startsWith('eth1')) {
+    throw new Error(`drop link free interface is wrong: ${JSON.stringify(linkDragValues)}`)
+  }
+  if (!attachDragPreview) throw new Error('device-to-network drag did not show the connection preview')
+  if (attachDragValues.network !== '0' || attachDragValues.node !== '2' || attachDragValues.interface !== '1') {
+    throw new Error(`attach drop preselection is wrong: ${JSON.stringify(attachDragValues)}`)
+  }
+  if (!attachDragValues.interfaceText.startsWith('eth1')) {
+    throw new Error(`attach drop free interface is wrong: ${JSON.stringify(attachDragValues)}`)
+  }
   if (batchNodes !== addedNodes + 3) throw new Error(`picker count=3 added ${batchNodes - addedNodes} nodes`)
   if (Number.parseInt(nodeCountBeforeBatch, 10) + 3 !== Number.parseInt(nodeCountAfterBatch, 10)) {
     throw new Error(`status bar node count did not rise by 3: ${nodeCountBeforeBatch} -> ${nodeCountAfterBatch}`)

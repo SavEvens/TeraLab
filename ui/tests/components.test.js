@@ -239,6 +239,30 @@ describe('LabNode and PictureNode media', () => {
     expect(mountPicture(dataUri).find('img').attributes('src')).toBe(dataUri)
     expect(mountPicture('').find('img').exists()).toBe(false)
   })
+
+  it('renders the link drag badge inside the icon with an inline SVG', () => {
+    const HandleSlotStub = {
+      name: 'Handle',
+      props: ['id', 'type', 'position', 'title'],
+      template: '<div :data-id="id" :title="title"><slot /></div>'
+    }
+    const wrapper = mount(LabNode, {
+      props: { data: { id: '1', name: 'R1', kind: 'qemu', state: 'stopped', icon: '', interfaces: [{ id: 0 }] } },
+      global: { stubs: { Handle: HandleSlotStub } }
+    })
+
+    const badge = wrapper.find('.node-icon .link-handle')
+    expect(badge.exists()).toBe(true)
+    expect(badge.attributes('data-id')).toBe('link-s')
+    expect(badge.attributes('title')).toBe('Drag to another node to create a link')
+    expect(badge.find('svg').exists()).toBe(true)
+    // The badge is drawn, not typed: no Nerd Font codepoint reaches the DOM.
+    expect(wrapper.text()).not.toContain('\u{f0200}')
+    expect(wrapper.html()).not.toContain('\u{f0200}')
+    // Spoke edges still address their own handles.
+    expect(wrapper.find('[data-id="node-t"]').exists()).toBe(true)
+    expect(wrapper.find('[data-id="node-s"]').exists()).toBe(true)
+  })
 })
 
 describe('NetworkNode media', () => {
@@ -364,6 +388,16 @@ describe('AttachNetworkDialog', () => {
     expect(wrapper.find('select[aria-label="Node"]').element.value).toBe('2')
   })
 
+  it('preselects the drag target and its first free interface', () => {
+    const wrapper = mountDialog({ initialNetwork: '2', initialNode: '1' })
+
+    expect(wrapper.find('select[aria-label="Network"]').element.value).toBe('2')
+    expect(wrapper.find('select[aria-label="Node"]').element.value).toBe('1')
+    expect(wrapper.find('select[aria-label="Interface"]').element.value).toBe('1')
+    expect(wrapper.find('select[aria-label="Interface"]').text()).toContain('eth1 · free')
+    expect(wrapper.find('.link-summary').text()).toContain('PC1 eth1 joins Net-2')
+  })
+
   it('treats "0" as free when no network 0 is declared', async () => {
     const wrapper = mountDialog()
     await wrapper.find('select[aria-label="Node"]').setValue('2')
@@ -456,6 +490,19 @@ describe('AddLinkDialog', () => {
     expect(wrapper.find('select[aria-label="Interface A"]').element.value).toBe('1')
     expect(wrapper.find('select[aria-label="Node B"]').element.value).toBe('1')
     expect(wrapper.find('select[aria-label="Interface B"]').element.value).toBe('2')
+  })
+
+  it('preselects both drag ends and their first free interfaces', () => {
+    const wrapper = mount(AddLinkDialog, {
+      props: { nodes, networks, initialSource: '2', initialTarget: '1' }
+    })
+
+    expect(wrapper.find('select[aria-label="Node A"]').element.value).toBe('2')
+    expect(wrapper.find('select[aria-label="Node B"]').element.value).toBe('1')
+    expect(wrapper.find('select[aria-label="Interface A"]').element.value).toBe('0')
+    // R1 e0/0 already belongs to Net-1, so the drag preselects e0/1.
+    expect(wrapper.find('select[aria-label="Interface B"]').element.value).toBe('1')
+    expect(wrapper.find('select[aria-label="Interface B"]').text()).toContain('e0/1 · free')
   })
 })
 
