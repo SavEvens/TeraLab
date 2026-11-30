@@ -33,6 +33,21 @@ final class DemoSettingsTest extends TestCase
 
     private const OTHER_PASSWORD = 'Teralab-Editor-2026!';
 
+    /** Mirrors SystemController::ADMIN_ONLY_SETTINGS; the GET contract pins it. */
+    private const ADMIN_ONLY_SETTINGS = [
+        'session_ttl',
+        'max_upload_bytes',
+        'retention_login_attempts_days',
+        'retention_audit_log_days',
+        'retention_jobs_days',
+        'retention_jobs_max_rows',
+        'maintenance_interval_seconds',
+        'backup_max_archive_bytes',
+        'backup_max_entries',
+        'backup_max_uncompressed_bytes',
+        'backup_max_database_bytes',
+    ];
+
     private string $root;
     private Config $config;
     /** @var SlimApp<\DI\Container> */
@@ -397,9 +412,12 @@ final class DemoSettingsTest extends TestCase
         self::assertSame('3x00000000000000000000FF', $data['turnstile_site_key']);
         self::assertSame(0, $data['demo_enabled']);
         self::assertSame(3600, $data['session_ttl']);
+        foreach (self::ADMIN_ONLY_SETTINGS as $key) {
+            self::assertArrayHasKey($key, $data, $key);
+        }
     }
 
-    public function testNonAdminCannotSeeTheTurnstileSecret(): void
+    public function testNonAdminCannotSeeTheTurnstileSecretOrOperationalLimits(): void
     {
         $this->createUser('editor-demo', 'editor');
         [$cookie, $csrf] = $this->login('editor-demo', self::OTHER_PASSWORD);
@@ -408,14 +426,19 @@ final class DemoSettingsTest extends TestCase
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
         $data = $this->json($response)['data'];
         self::assertIsArray($data);
+        $raw = (string) $response->getBody();
 
         self::assertArrayNotHasKey('turnstile_secret_key', $data);
+        foreach (self::ADMIN_ONLY_SETTINGS as $key) {
+            self::assertArrayNotHasKey($key, $data, $key);
+            self::assertStringNotContainsString($key, $raw);
+        }
         self::assertArrayHasKey('turnstile_site_key', $data);
-        self::assertSame(3600, $data['session_ttl']);
+        self::assertSame('3x00000000000000000000FF', $data['turnstile_site_key']);
         self::assertSame(0, $data['demo_enabled']);
         self::assertStringNotContainsString(
             '1x0000000000000000000000000000000AA',
-            (string) $response->getBody()
+            $raw
         );
 
         // PUT stays admin-only, with or without a CSRF token.

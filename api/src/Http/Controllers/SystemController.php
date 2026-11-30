@@ -30,6 +30,24 @@ final class SystemController
     /** Guests are ephemeral and should need at most one API token. */
     public const GUEST_MAX_TOKENS = 1;
 
+    /**
+     * Operational limits that only administrators may read. The System UI hides
+     * the matching controls for every other role.
+     */
+    private const ADMIN_ONLY_SETTINGS = [
+        'session_ttl',
+        'max_upload_bytes',
+        'retention_login_attempts_days',
+        'retention_audit_log_days',
+        'retention_jobs_days',
+        'retention_jobs_max_rows',
+        'maintenance_interval_seconds',
+        'backup_max_archive_bytes',
+        'backup_max_entries',
+        'backup_max_uncompressed_bytes',
+        'backup_max_database_bytes',
+    ];
+
     public function __construct(
         private readonly Config $config,
         private readonly PDO $pdo,
@@ -67,9 +85,13 @@ final class SystemController
         $user = $this->access->user($request);
         $values = $this->settings->all();
         if (!$this->access->isAdmin($user)) {
-            // The Turnstile secret is write-only for non-admins: they may see
-            // every other setting, but never the credential itself.
+            // The Turnstile secret is write-only for non-admins, and the
+            // operational limits are administrator-only. Everything else stays
+            // readable by every authenticated user.
             unset($values['turnstile_secret_key']);
+            foreach (self::ADMIN_ONLY_SETTINGS as $key) {
+                unset($values[$key]);
+            }
         }
 
         return Json::response($response, ['data' => $values]);

@@ -126,6 +126,21 @@ export function startMockServer(port = 8099) {
   // Per-node runtime state exposed by GET /labs/{id}/nodes. lab1 has one node
   // already running (Start is hidden) and one stopped (Start and Wipe shown).
   const nodeStates = { lab1: { 1: 'running', 2: 'stopped' } }
+  // Mirrors SystemController::ADMIN_ONLY_SETTINGS: the real GET omits these
+  // operational limits for every non-admin role.
+  const ADMIN_ONLY_SETTINGS = [
+    'session_ttl',
+    'max_upload_bytes',
+    'retention_login_attempts_days',
+    'retention_audit_log_days',
+    'retention_jobs_days',
+    'retention_jobs_max_rows',
+    'maintenance_interval_seconds',
+    'backup_max_archive_bytes',
+    'backup_max_entries',
+    'backup_max_uncompressed_bytes',
+    'backup_max_database_bytes'
+  ]
   let settings = {
     timezone: 'UTC',
     session_ttl: 3600,
@@ -879,8 +894,18 @@ export function startMockServer(port = 8099) {
       if (!actor) return
       return send(response, 200, { data: { load1: 0.2, load5: 0.1, load15: 0.1, cpu_usage_percent: 12.5, disk_free_bytes: 1000000, disk_total_bytes: 2000000, nodes: [], engines: [{ name: 'qemu', available: true, version: '10.0' }, { name: 'dynamips', available: false, version: '' }], interfaces: [{ name: 'eth0', up: true, mac: '00:11:22:33:44:55', addresses: ['192.0.2.10'] }, { name: 'eth1', up: false, mac: '00:11:22:33:44:56', addresses: [] }] } })
     }
-    if (path === '/api/v2/system/settings' && request.method === 'GET') return send(response, 200, { data: settings })
+    if (path === '/api/v2/system/settings' && request.method === 'GET') {
+      const actor = sessionUser(request)
+      const payload = { ...settings }
+      if (actor?.role !== 'admin') {
+        delete payload.turnstile_secret_key
+        for (const key of ADMIN_ONLY_SETTINGS) delete payload[key]
+      }
+      return send(response, 200, { data: payload })
+    }
     if (path === '/api/v2/system/settings' && request.method === 'PUT') {
+      const actor = requireAdmin(request, response)
+      if (!actor) return
       settings = { ...settings, ...(await body(request)) }
       return send(response, 200, { status: 'success', data: settings })
     }

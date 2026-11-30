@@ -59,7 +59,7 @@
           <button type="button" @click="passwordOpen = true">Change password</button>
         </div>
       </div>
-      <form @submit.prevent="saveSettings">
+      <form v-if="canAdmin" @submit.prevent="saveSettings">
         <div class="field-grid">
           <label>Timezone
             <select v-model="settingsForm.timezone">
@@ -181,7 +181,7 @@
           </label>
         </div>
         <div class="row">
-          <button type="submit" :disabled="!canAdmin || !settingsLoaded || saving || !limitSettingsValid">{{ saving ? 'Saving…' : 'Save settings' }}</button>
+          <button type="submit" :disabled="!settingsLoaded || saving || !limitSettingsValid">{{ saving ? 'Saving…' : 'Save settings' }}</button>
           <span class="hint">Session and upload limits apply to new requests immediately.</span>
         </div>
       </form>
@@ -760,7 +760,9 @@ const passwordOpen = ref(false)
 const tabs = computed(() => {
   const list = []
   if (canAdmin.value) list.push('Host')
-  list.push('Settings', 'Logs', 'Backup', 'Tokens')
+  list.push('Settings')
+  if (canAdmin.value) list.push('Logs', 'Backup')
+  list.push('Tokens')
   if (canAdmin.value) {
     list.push('Users')
     list.push('Demo')
@@ -1021,6 +1023,11 @@ async function loadTurnstileFlags() {
 }
 
 async function loadLogs() {
+  // Log tails are administrator-only; never request them for other roles.
+  if (!canAdmin.value) {
+    logLines.value = []
+    return
+  }
   logLines.value = (await api.logs(logSource.value)).data.lines
 }
 

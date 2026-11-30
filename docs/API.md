@@ -1005,6 +1005,14 @@ an allowlisted builtin with a custom template.
 
 `GET /api/v2/system/settings` (any authenticated user) returns
 `{"data":{…}}` with the built-in defaults overlaid by the stored values.
+Administrators receive the full map. Every other role receives the same map
+minus the administrator-only operational limits: `turnstile_secret_key`,
+`session_ttl`, `max_upload_bytes`, `retention_login_attempts_days`,
+`retention_audit_log_days`, `retention_jobs_days`, `retention_jobs_max_rows`,
+`maintenance_interval_seconds`, `backup_max_archive_bytes`, `backup_max_entries`,
+`backup_max_uncompressed_bytes` and `backup_max_database_bytes`. `timezone`,
+`console_default`, the `demo_*` keys, `turnstile_site_key` and
+`legacy_v1_enabled` remain readable by every authenticated user.
 `PUT /api/v2/system/settings` (admin, `X-CSRF-Token`) accepts any subset of the
 keys below, ignores keys it does not know, and returns 422 when no supported key
 is present. A successful write answers `{"status":"success","data":{…}}` with

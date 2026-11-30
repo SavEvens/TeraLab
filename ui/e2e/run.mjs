@@ -887,6 +887,13 @@ try {
   const viewerHasHostTab = await page.getByRole('tab', { name: 'Host', exact: true }).count()
   const viewerHasUsersTab = await page.getByRole('tab', { name: 'Users' }).count()
   const viewerHasDemoTab = await page.getByRole('tab', { name: 'Demo', exact: true }).count()
+  const viewerHasLogsTab = await page.getByRole('tab', { name: 'Logs', exact: true }).count()
+  const viewerHasBackupTab = await page.getByRole('tab', { name: 'Backup', exact: true }).count()
+  const viewerTabNames = await page.getByRole('tab').allTextContents()
+  const viewerSettingsFormCount = await page.locator('.settings-panel:not(.demo-panel) form').count()
+  const viewerRetentionHeadingCount = await page.getByRole('heading', { name: 'Retention and limits' }).count()
+  const viewerSessionTtlFields = await page.getByLabel('Session TTL (seconds)').count()
+  const viewerMaxUploadFields = await page.getByLabel('Max upload (bytes)').count()
   const usersForbidden = await page.evaluate(async () => (await fetch('/api/v2/users', { credentials: 'same-origin' })).status)
   const remainingUsernames = (await (await fetch(`http://127.0.0.1:${mockPort}/__users-state`)).json()).users.map((user) => user.username)
 
@@ -1139,6 +1146,13 @@ try {
     viewerHasHostTab,
     viewerHasUsersTab,
     viewerHasDemoTab,
+    viewerHasLogsTab,
+    viewerHasBackupTab,
+    viewerTabNames,
+    viewerSettingsFormCount,
+    viewerRetentionHeadingCount,
+    viewerSessionTtlFields,
+    viewerMaxUploadFields,
     usersForbidden,
     remainingUsernames,
     guestDisabledStatus,
@@ -1436,6 +1450,15 @@ try {
   if (viewerHasHostTab !== 0) throw new Error('non-admin still sees the admin-only Host tab')
   if (viewerHasUsersTab !== 0) throw new Error('non-admin still sees the Users tab')
   if (viewerHasDemoTab !== 0) throw new Error('non-admin still sees the Demo tab')
+  if (viewerHasLogsTab !== 0) throw new Error('non-admin still sees the admin-only Logs tab')
+  if (viewerHasBackupTab !== 0) throw new Error('non-admin still sees the admin-only Backup tab')
+  if (viewerTabNames.join(',') !== 'Settings,Tokens,About') {
+    throw new Error(`non-admin System tabs are wrong: ${JSON.stringify(viewerTabNames)}`)
+  }
+  if (viewerSettingsFormCount !== 0) throw new Error('non-admin still sees the instance settings form')
+  if (viewerRetentionHeadingCount !== 0) throw new Error('non-admin still sees the Retention and limits section')
+  if (viewerSessionTtlFields !== 0) throw new Error('non-admin still sees the Session TTL field')
+  if (viewerMaxUploadFields !== 0) throw new Error('non-admin still sees the Max upload field')
   if (usersForbidden !== 403) throw new Error(`GET /api/v2/users returned ${usersForbidden} for a non-admin`)
   if (remainingUsernames.some((username) => username === 'e2e-editor' || username === 'e2e-temp')) {
     throw new Error(`deleted users are still listed: ${JSON.stringify(remainingUsernames)}`)

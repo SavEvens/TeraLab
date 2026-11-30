@@ -1865,7 +1865,7 @@ describe('SystemView account settings', () => {
     expect(account.exists()).toBe(true)
     expect(account.text()).toContain('Account')
     expect(account.text()).toContain('Change the password for your own account.')
-    expect(wrapper.find('.settings-panel form button[type="submit"]').element.disabled).toBe(true)
+    expect(wrapper.find('.settings-panel:not(.demo-panel) form').exists()).toBe(false)
 
     const changePassword = account.findAll('button').find((button) => button.text() === 'Change password')
     expect(changePassword).toBeTruthy()
@@ -1875,6 +1875,24 @@ describe('SystemView account settings', () => {
 
     await wrapper.find('.password-modal').findAll('button').find((button) => button.text() === 'Cancel').trigger('click')
     expect(wrapper.find('.password-modal').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows regular users only the Account block on Settings', async () => {
+    session.user = { id: 'user3', username: 'viewer', role: 'user' }
+    const wrapper = await mountSystemApp()
+    await openSystemTab(wrapper, 'Settings')
+
+    expect(wrapper.find('.account-block').exists()).toBe(true)
+    expect(wrapper.find('.settings-panel:not(.demo-panel) form').exists()).toBe(false)
+    expect(wrapper.find('.settings-panel:not(.demo-panel)').text()).not.toContain('Retention and limits')
+    expect(wrapper.text()).not.toContain('Session TTL (seconds)')
+    expect(wrapper.text()).not.toContain('Max upload (bytes)')
+    expect(wrapper.find('input[aria-label="Login attempt retention (days)"]').exists()).toBe(false)
+    expect(wrapper.find('input[aria-label="Max backup archive (bytes)"]').exists()).toBe(false)
+    expect(wrapper.find('input[aria-label="Max backup entries"]').exists()).toBe(false)
+    expect(wrapper.find('input[aria-label="Max uncompressed backup (bytes)"]').exists()).toBe(false)
+    expect(wrapper.find('input[aria-label="Max backup database (bytes)"]').exists()).toBe(false)
     wrapper.unmount()
   })
 

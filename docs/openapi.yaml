@@ -1625,6 +1625,13 @@ paths:
         Any authenticated user. Returns the built-in defaults overlaid by the
         stored values, including `turnstile_hostname` (lower-cased; empty
         disables the siteverify hostname check).
+
+        Administrators receive the full map. Every other role receives the same
+        map without `turnstile_secret_key` and the administrator-only
+        operational limits: `session_ttl`, `max_upload_bytes`, `retention_*`,
+        `maintenance_interval_seconds` and `backup_max_*`. `timezone`,
+        `console_default`, the `demo_*` keys, `turnstile_site_key` and
+        `legacy_v1_enabled` remain readable.
       responses:
         '200': { description: Settings }
     put:

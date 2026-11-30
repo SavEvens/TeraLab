@@ -308,6 +308,14 @@ describe('SystemView About tab', () => {
     const second = await mountAt(SystemView, '/system?tab=Users')
     expect(second.wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
     second.wrapper.unmount()
+
+    const logs = await mountAt(SystemView, '/system?tab=Logs')
+    expect(logs.wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
+    logs.wrapper.unmount()
+
+    const backup = await mountAt(SystemView, '/system?tab=Backup')
+    expect(backup.wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
+    backup.wrapper.unmount()
   })
 
   it('never shows Host or requests host status for non-admins', async () => {
@@ -315,10 +323,21 @@ describe('SystemView About tab', () => {
     const { wrapper } = await mountAt(SystemView, '/system?tab=Host')
 
     const tabs = wrapper.findAll('[role="tab"]').map((tab) => tab.text())
-    expect(tabs).not.toContain('Host')
-    expect(tabs).toContain('Settings')
+    expect(tabs).toEqual(['Settings', 'Tokens', 'About'])
     expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
     expect(api.host).not.toHaveBeenCalled()
+    expect(api.logs).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shows every operational tab in order to admins', async () => {
+    const { wrapper } = await mountAt(SystemView, '/system')
+
+    expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual([
+      'Host', 'Settings', 'Logs', 'Backup', 'Tokens', 'Users', 'Demo', 'About'
+    ])
+    expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Host')
+    expect(api.logs).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 

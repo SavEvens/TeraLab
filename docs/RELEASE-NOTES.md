@@ -87,6 +87,20 @@ editor renders the same assets from `/images/icons/<name>`.
 - The `.unl` format is unchanged. Only `network_id` references to networks the
   lab does not declare are cleared.
 
+## Non-admin System surface
+
+- The System menu shows Host, Logs, Backup, Users and Demo only to
+  administrators. Editors, users and demo guests see Settings, Tokens and
+  About; a deep link to a hidden tab falls back to Settings.
+- For those roles the Settings tab shows only the Account block. The timezone,
+  console default, session TTL, upload size, retention and backup limits
+  controls are no longer displayed.
+- `GET /api/v2/system/settings` returns the full map only to administrators.
+  Every other role receives the same map without `turnstile_secret_key` and
+  the eleven administrator-only operational limits (`session_ttl`,
+  `max_upload_bytes`, `retention_*`, `maintenance_interval_seconds`,
+  `backup_max_*`). Writes remain admin-only.
+
 # TeraLab v1.5.8 release notes
 
 - Release date: 2026-11-21
