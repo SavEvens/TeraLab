@@ -32,6 +32,25 @@ git merge-base --is-ancestor 8ef51974b448318697e5dd18a4e10496f2f56b39 HEAD
   external reference deployment.
 - The QEMU/Dynamips/IOUtools/kernel components remain separate GPLv2 packages.
 
+## Replaced upstream assets
+
+Two upstream UNetLab favicon binaries were replaced in place on 2026-11-30
+(licence path A). The replacement artwork is original TeraLab artwork by the
+project owner, licensed AGPL-3.0-or-later, copyright TeraLab contributors.
+The prior BSD-3-Clause originals remain retrievable from the upstream commit
+`8ef51974b448318697e5dd18a4e10496f2f56b39`; nothing else about the upstream
+licence, notices, or the surrounding files changes.
+
+| Path | Previous origin | Replaced | New origin |
+|------|-----------------|----------|------------|
+| `html/favicon.ico` | UNetLab 1.0.2-2, BSD-3-Clause | 2026-11-30 | TeraLab original artwork, AGPL-3.0-or-later |
+| `html/themes/default/images/favicon.ico` | UNetLab 1.0.2-2, BSD-3-Clause | 2026-11-30 | TeraLab original artwork, AGPL-3.0-or-later |
+
+The new icon assets (`html/themes/default/images/favicon.svg`,
+`favicon-16x16.ico`, `favicon-32x32.ico`, `favicon-96x96.ico`,
+`apple-touch-icon.png`) are TeraLab original artwork under
+AGPL-3.0-or-later.
+
 ## External references
 
 External reference deployments are used only as behavioural/UX references.

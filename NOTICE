@@ -10,6 +10,11 @@ UNetLab-derived code:
   Commit: 8ef51974b448318697e5dd18a4e10496f2f56b39
   Licence: BSD-3-Clause (see LICENSES/BSD-3-Clause.txt)
   The BSD-3 copyright, conditions and disclaimer are retained.
+  Exception (2026-11-30): html/favicon.ico and
+  html/themes/default/images/favicon.ico were replaced with TeraLab original
+  artwork (copyright TeraLab contributors) licensed AGPL-3.0-or-later. The
+  upstream BSD-3 originals remain retrievable at commit
+  8ef51974b448318697e5dd18a4e10496f2f56b39; see PROVENANCE.md.
 
 Separate engine components (not vendored by this baseline):
   QEMU — GPLv2

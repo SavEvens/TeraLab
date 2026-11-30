@@ -14,6 +14,9 @@ if ($version === '') {
 <meta charset="utf-8">
 <title>TeraLab <?= htmlspecialchars($version, ENT_QUOTES, 'UTF-8') ?> — About</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="/themes/default/images/favicon.svg">
+<link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="/themes/default/images/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/themes/default/images/apple-touch-icon.png">
 </head>
 <body>
 <h1>TeraLab <?= htmlspecialchars($version, ENT_QUOTES, 'UTF-8') ?></h1>
