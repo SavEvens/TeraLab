@@ -84,6 +84,12 @@ editor renders the same assets from `/images/icons/<name>`.
 - The `.unl` format is unchanged. Only `network_id` references to networks the
   lab does not declare are cleared.
 
+## Fixes
+
+- IOL nodes start again under the hardened agent unit: the unit now grants
+  `CAP_FOWNER` so `secureIOSocketDir` can set mode `0770` on the per-lab
+  `/tmp/netio<uid>` and `/tmp/netl1<uid>` directories after their chown.
+
 # TeraLab v1.5.8 release notes
 
 - Release date: 2026-11-21

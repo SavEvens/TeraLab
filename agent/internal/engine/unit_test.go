@@ -9,12 +9,18 @@ import (
 	"testing"
 )
 
-func TestAgentUnitCanSignalEngineProcesses(t *testing.T) {
+func readAgentUnit(t *testing.T) string {
+	t.Helper()
 	data, err := os.ReadFile("../../systemd/teralab-agent.service")
 	if err != nil {
 		t.Fatalf("read unit: %v", err)
 	}
-	unit := string(data)
+
+	return string(data)
+}
+
+func TestAgentUnitCanSignalEngineProcesses(t *testing.T) {
+	unit := readAgentUnit(t)
 	// CAP_SYS_ADMIN is used to enter the container netns (nsenter/setns) and
 	// configure the veth peer; moving the link itself is CAP_NET_ADMIN. Docker
 	// containers are never started with --privileged.
@@ -27,5 +33,29 @@ func TestAgentUnitCanSignalEngineProcesses(t *testing.T) {
 		!strings.Contains(unit, "CAP_KILL") ||
 		!strings.Contains(unit, "CAP_SYS_ADMIN") {
 		t.Fatal("agent unit must grant ambient CAP_KILL and CAP_SYS_ADMIN for stop and netns entry")
+	}
+}
+
+// TestAgentUnitCanSecurePerLabSocketDirectories pins CAP_FOWNER. The engine
+// chowns /tmp/netio<uid> and /tmp/netl1<uid> to the per-lab uid and only then
+// applies mode 0770; root is no longer the owner, so the chmod needs
+// CAP_FOWNER. Without it every IOL start fails with EPERM from
+// secureIOSocketDir.
+func TestAgentUnitCanSecurePerLabSocketDirectories(t *testing.T) {
+	unit := readAgentUnit(t)
+	for _, setting := range []string{"CapabilityBoundingSet=", "AmbientCapabilities="} {
+		found := false
+		for _, line := range strings.Split(unit, "\n") {
+			if !strings.HasPrefix(line, setting) {
+				continue
+			}
+			found = true
+			if !strings.Contains(line, "CAP_FOWNER") {
+				t.Errorf("%s must include CAP_FOWNER", setting)
+			}
+		}
+		if !found {
+			t.Errorf("unit is missing %s", setting)
+		}
 	}
 }

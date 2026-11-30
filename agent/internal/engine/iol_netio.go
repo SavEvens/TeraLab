@@ -161,6 +161,9 @@ func secureIOSocketDir(path string, file *os.File, identity labIdentity, created
 			return fmt.Errorf("own iol socket directory %q: %w", path, err)
 		}
 	}
+	// The chown above hands the directory to the lab uid, so this chmod
+	// needs CAP_FOWNER; the agent unit grants it. Keep the capability if
+	// this ordering changes.
 	if err := file.Chmod(0o770); err != nil {
 		return fmt.Errorf("secure iol socket directory %q: %w", path, err)
 	}

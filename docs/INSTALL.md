@@ -660,7 +660,9 @@ and every visitor shares one rate-limit bucket.
   UID), cgroup limits; images are read through the `teralab-images` group.
 - VPCS: `apt-get install vpcs`.
 - IOL: supply an x86-64 `.bin` and `iourc`; set `TERALAB_IOL_IOURC` if not
-  `/etc/teralab/iourc`.
+  `/etc/teralab/iourc`. The shipped agent unit grants `CAP_FOWNER` so the agent
+  can set the mode on the per-lab `/tmp/netio<uid>` and `/tmp/netl1<uid>` socket
+  directories after handing them to the lab uid.
 - Dynamips: build and install the separate package:
   `sudo apt-get install cmake libelf-dev libpcap-dev && packaging/dynamips/build.sh`
   then `sudo dpkg -i dist/teralab-dynamips_*.deb`. A licensed IOS image is
