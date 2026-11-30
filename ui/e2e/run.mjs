@@ -452,13 +452,13 @@ try {
   await page.waitForSelector('.context-menu')
   const nodeMenu = await page.locator('.context-menu').innerText()
   await page.keyboard.press('Escape')
-  await page.locator('.vue-flow__edge-path').first().click({ button: 'right', force: true })
+  await page.locator('.vue-flow__edge[data-id="e-0-1-0"] .vue-flow__edge-path').click({ button: 'right', force: true })
   await page.waitForSelector('.context-menu')
   const edgeMenu = await page.locator('.context-menu').innerText()
   await page.getByText('Delete link', { exact: true }).click()
   // A spoke edge owns one interface: the peer stays attached and the network
   // object remains.
-  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 2, null, { timeout: 10000 })
   const networkNodesAfterLinkDelete = await page.locator('.network-node').count()
 
   await page.locator('.lab-node').first().click({ button: 'right' })
@@ -677,13 +677,21 @@ try {
   await fetch(`http://127.0.0.1:${mockPort}/__linked`, { method: 'POST' })
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
-  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 2, null, { timeout: 10000 })
+  // Two endpoints on two devices collapse to one direct edge; the network node
+  // is hidden but the network object stays in the lab.
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 0, null, { timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  const linkedNetworkNodesBefore = await page.locator('.network-node').count()
+  const linkedDirectTags = await page.locator('.link-port-tag').allTextContents()
   const linkedBefore = await page.locator('.ed-status span strong').allTextContents()
   await page.locator('.lab-node').nth(1).click({ button: 'right' })
   await page.waitForSelector('.context-menu')
   await page.locator('.context-menu').getByText('Delete', { exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 10000 })
+  // The peer stays attached, so the network is now visible with one spoke.
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 10000 })
   await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  const linkedNetworkBadgeAfter = await page.locator('.network-node .network-badge').innerText()
   const linkedAfter = await page.locator('.ed-status span strong').allTextContents()
   const pruneDeadline = Date.now() + 10000
   let prunedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
@@ -785,6 +793,46 @@ try {
   const savedNetworkListAfterNetworkDelete = networkDeletedState.network_list.length
   const detachedAfterNetworkDelete = networkDeletedState.node_list.find((node) => node.id === '1')?.interfaces?.[0]?.network_id
 
+  // Collapse and expand: one attachment shows the network node; a second
+  // endpoint makes it a direct link; a third brings the node and three spokes
+  // back. The saved network object survives every step.
+  await fetch(`http://127.0.0.1:${mockPort}/__network-lab`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 15000 })
+  const collapseStartBadge = await page.locator('.network-node .network-badge').innerText()
+  const collapseStartEdges = await page.locator('.vue-flow__edge').count()
+
+  const attach = async (nodeIndex, nodeId, portIndex) => {
+    await page.locator('.lab-node').nth(nodeIndex).click({ button: 'right' })
+    await page.waitForSelector('.context-menu')
+    await page.getByText('Attach to network…', { exact: true }).click()
+    await page.waitForSelector('.attach-network-dialog')
+    await page.locator('.attach-network-dialog select[aria-label="Network"]').selectOption('1')
+    await page.locator('.attach-network-dialog select[aria-label="Node"]').selectOption(nodeId)
+    await page.locator('.attach-network-dialog select[aria-label="Interface"]').selectOption(String(portIndex))
+    await page.getByRole('button', { name: 'Attach interface' }).click()
+  }
+
+  await attach(1, '2', 0)
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 0, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
+  const collapsedNetworkNodes = await page.locator('.network-node').count()
+  const collapsedEdges = await page.locator('.vue-flow__edge').count()
+
+  await attach(0, '1', 1)
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 3, null, { timeout: 10000 })
+  const expandedNetworkNodes = await page.locator('.network-node').count()
+  const expandedBadge = await page.locator('.network-node .network-badge').innerText()
+  const expandedEdges = await page.locator('.vue-flow__edge').count()
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(500)
+  const expandedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const expandedNetwork = expandedState.network_list.find((network) => network.name === 'lan-a')
+  const expandedRefs = expandedState.node_list
+    .flatMap((node) => node.interfaces.map((iface) => iface.network_id))
+    .filter((networkId) => String(networkId) === '1')
 
   // YAML source panel: hidden without a marker, Apply greyed while a node runs
   // or the text is unchanged, then apply and staleness after a canvas edit.
@@ -859,19 +907,26 @@ try {
   await page.locator('.yaml-panel').getByRole('button', { name: 'Close' }).click()
   await page.waitForFunction(() => !document.querySelector('.yaml-panel'))
 
-  // A YAML lab declares lan-a: it must render as a network node and survive a
-  // save with the node interface still attached.
+  // A YAML lab declares lan-a: the two-endpoint bridge now renders as one
+  // direct edge, the network stays in the Table, and a save keeps both
+  // interface references.
   await fetch(`http://127.0.0.1:${mockPort}/__yaml`, { method: 'POST' })
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
-  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 0, null, { timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 15000 })
   const yamlNetworkCount = await page.locator('.network-node').count()
-  const yamlNetworkLabel = await page.locator('.network-node .node-label').first().innerText()
+  const yamlDirectEdgeCount = await page.locator('.vue-flow__edge').count()
+  const yamlDirectTags = await page.locator('.link-port-tag').allTextContents()
+  await page.locator('.ed-bottom button').filter({ hasText: 'Table' }).click()
+  await page.waitForSelector('.network-table')
+  const yamlTableNetworks = (await page.locator('.network-table').innerText()).replace(/\s+/g, ' ').trim()
   await page.keyboard.press('Control+s')
   await page.waitForTimeout(500)
   const yamlSavedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
   const yamlSavedNetworkName = yamlSavedState.network_list.find((network) => network.name === 'lan-a')?.name ?? null
   const yamlSavedNetworkInterface = yamlSavedState.node_list[0]?.interfaces?.[0]?.network_id
+  const yamlSavedPeerInterface = yamlSavedState.node_list[1]?.interfaces?.[0]?.network_id
 
   await leaveEditor()
   await page.getByRole('link', { name: 'Appliances' }).click()
@@ -1345,7 +1400,6 @@ try {
     savedNetworkListAfterNetworkDelete,
     detachedAfterNetworkDelete,
     yamlNetworkCount,
-    yamlNetworkLabel,
     yamlSavedNetworkName,
     yamlSavedNetworkInterface,
     imagesAfterDelete,
@@ -1605,11 +1659,20 @@ try {
   if (dockPersists !== 1) throw new Error('console dock did not persist across routes')
   if (fiftyMs > 5000) throw new Error(`50-node editor open took ${fiftyMs}ms`)
   if (largeMs > 10000) throw new Error(`100-node editor open took ${largeMs}ms`)
-  if (linkedBefore[0] !== '2' || linkedBefore[1] !== '1' || linkedBefore[2] !== '2') {
-    throw new Error(`linked lab did not load 2 nodes / 1 network / 2 links: ${linkedBefore}`)
+  if (linkedBefore[0] !== '2' || linkedBefore[1] !== '1' || linkedBefore[2] !== '1') {
+    throw new Error(`linked lab did not load 2 nodes / 1 network / 1 direct link: ${linkedBefore}`)
+  }
+  if (linkedNetworkNodesBefore !== 0) {
+    throw new Error(`two-endpoint bridge still rendered a network node: ${linkedNetworkNodesBefore}`)
+  }
+  if (linkedDirectTags.length !== 2 || !linkedDirectTags.includes('e0/0')) {
+    throw new Error(`direct link did not show both port tags: ${JSON.stringify(linkedDirectTags)}`)
   }
   if (linkedAfter[0] !== '1' || linkedAfter[1] !== '1' || linkedAfter[2] !== '1') {
     throw new Error(`node deletion did not detach only its interface: ${linkedAfter}`)
+  }
+  if (linkedNetworkBadgeAfter !== '1') {
+    throw new Error(`network did not stay visible with one attachment: ${linkedNetworkBadgeAfter}`)
   }
   if (linkedRemaining.length !== 1) throw new Error(`node deletion left ${linkedRemaining.length} nodes: ${JSON.stringify(linkedRemaining)}`)
   if (linkedRemaining[0].network_id !== '1') {
@@ -1644,11 +1707,29 @@ try {
   if (savedNetworkListAfterNetworkDelete !== 0 || detachedAfterNetworkDelete !== '') {
     throw new Error(`network deletion did not detach its interfaces: ${savedNetworkListAfterNetworkDelete}/${detachedAfterNetworkDelete}`)
   }
-  if (yamlNetworkCount !== 1 || yamlNetworkLabel !== 'lan-a') {
-    throw new Error(`YAML network did not render: ${yamlNetworkCount}/${yamlNetworkLabel}`)
+  if (collapseStartBadge !== '1' || collapseStartEdges !== 1) {
+    throw new Error(`one-attachment network did not render visibly: ${collapseStartBadge}/${collapseStartEdges}`)
   }
-  if (yamlSavedNetworkName !== 'lan-a' || yamlSavedNetworkInterface !== '1') {
-    throw new Error(`YAML network did not survive a save: ${yamlSavedNetworkName}/${yamlSavedNetworkInterface}`)
+  if (collapsedNetworkNodes !== 0 || collapsedEdges !== 1) {
+    throw new Error(`two-endpoint network did not collapse: ${collapsedNetworkNodes}/${collapsedEdges}`)
+  }
+  if (expandedNetworkNodes !== 1 || expandedBadge !== '3' || expandedEdges !== 3) {
+    throw new Error(`third attachment did not expand the network: ${expandedNetworkNodes}/${expandedBadge}/${expandedEdges}`)
+  }
+  if (!expandedNetwork || expandedRefs.length !== 3) {
+    throw new Error(`expanded network was not saved with three refs: ${JSON.stringify(expandedRefs)}`)
+  }
+  if (yamlNetworkCount !== 0 || yamlDirectEdgeCount !== 1) {
+    throw new Error(`YAML two-endpoint bridge did not render as a direct link: ${yamlNetworkCount}/${yamlDirectEdgeCount}`)
+  }
+  if (!yamlDirectTags.includes('e0/0') || yamlDirectTags.length !== 2) {
+    throw new Error(`YAML direct link lost its port tags: ${JSON.stringify(yamlDirectTags)}`)
+  }
+  if (!yamlTableNetworks.includes('lan-a')) {
+    throw new Error(`YAML network is missing from the Table view: ${yamlTableNetworks}`)
+  }
+  if (yamlSavedNetworkName !== 'lan-a' || yamlSavedNetworkInterface !== '1' || yamlSavedPeerInterface !== '1') {
+    throw new Error(`YAML network did not survive a save: ${yamlSavedNetworkName}/${yamlSavedNetworkInterface}/${yamlSavedPeerInterface}`)
   }
   if (imagesAfterDelete !== 0) throw new Error('image delete failed')
   if (usersRowsAdmin !== 3) throw new Error(`users tab listed ${usersRowsAdmin} users`)

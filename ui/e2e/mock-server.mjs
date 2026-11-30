@@ -208,7 +208,10 @@ export function startMockServer(port = 8099) {
         console: 'telnet', cpu: 1, ram: 512, uuid: '', platform: '', left: 480, top: 100,
         interfaces: [
           { id: 0, name: 'eth0', type: 'ethernet', network_id: '0' },
-          { id: 1, name: 'eth1', type: 'ethernet', network_id: '' }
+          // Free for the link/attach drag tests; eth2 is the third attachment
+          // that keeps network 0 visible instead of collapsing it.
+          { id: 1, name: 'eth1', type: 'ethernet', network_id: '' },
+          { id: 2, name: 'eth2', type: 'ethernet', network_id: '0' }
         ]
       }
     ]
@@ -361,9 +364,10 @@ export function startMockServer(port = 8099) {
       nodeStates.lab1 = {}
       return send(response, 200, { ok: true })
     }
-    // Two IOL nodes linked by a single cable network. Deleting a node detaches
-    // its own interfaces only: the peer stays attached and the standalone
-    // network object remains until it is explicitly deleted.
+    // Two IOL nodes linked by a single cable network. The two endpoints render
+    // as one direct link; deleting a node detaches its own interfaces only, so
+    // the peer stays attached and the network becomes visible with one spoke.
+    // The standalone network object remains until it is explicitly deleted.
     if (request.method === 'POST' && path === '/__linked') {
       lab = {
         ...lab,
@@ -391,8 +395,8 @@ export function startMockServer(port = 8099) {
       return send(response, 200, { ok: true })
     }
     // A lab with one standalone bridge network (lan-a) and two vpcs nodes used
-    // by the network-object flow: add, attach, delete link, delete device and
-    // delete network.
+    // by the network-object flow: add, attach, delete link, delete device,
+    // delete network, and collapse/expand at one, two and three endpoints.
     if (request.method === 'POST' && path === '/__network-lab') {
       lab = {
         ...lab,
