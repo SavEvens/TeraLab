@@ -207,6 +207,12 @@ the list, unless `name` is given. Endpoints must reference declared nodes and
 must not repeat an interface already used by another link or by the node's own
 `links` map. Self-links are rejected.
 
+A `links` entry still creates a stored two-endpoint network, but a `bridge` or
+`ovs` network with exactly two attached interfaces on two different devices is
+drawn in the editor as a direct device-to-device link with both port labels.
+The network remains in the lab and in `network_list`; attach a third interface
+to make the network node visible again.
+
 ### `layout`
 
 | Field | Required | Meaning |
@@ -305,6 +311,14 @@ A point-to-point `links` entry is sugar for a two-endpoint network: it still
 creates a network with exactly the two endpoints named in the entry. A node
 interface can be attached to only one network; moving an interface to another
 network replaces its attachment. The 64-network and 16-port caps are unchanged.
+
+In the editor, a `bridge` or `ovs` network with exactly two attached interfaces
+on two different devices is presented as a direct device-to-device link with
+both port labels, and its network node is hidden. The stored network is
+unchanged and still appears in the Table. Attaching a third interface makes the
+network node visible again with one spoke per interface. Zero- and
+one-attachment networks, same-device pairs and imported types (`pnet*`, `nat0`,
+`internal`, `cloud`) stay visible as network nodes.
 
 `visibility` is preserved metadata and never hides a network in the editor.
 Imported `pnet*`, `nat0`, `internal` and `cloud` networks are rendered and

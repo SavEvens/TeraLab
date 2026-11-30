@@ -64,6 +64,12 @@ Import accepts all three. Save always writes v2.
   or many attached interfaces and stays in the file until it is explicitly
   deleted. Deleting a node detaches that node's interfaces but does not delete
   the network.
+- **Two-endpoint bridge rendering is an editor rule.** The `.unl` format is
+  unchanged: a `bridge`/`ovs` network with exactly two attached interfaces on
+  different devices is still stored as a `<network>` with both `network_id`
+  references. The editor draws one direct link and hides the network node;
+  attaching a third interface shows the node again. The legacy HTML UI keeps
+  its existing network rendering.
 - **Network icons** use the same allowlist as node and template icons: `""` or
   exactly one existing basename from `html/images/icons/` (`lan.png`,
   `lan-segment.png` and `cloud.png` are shipped). The editor renders

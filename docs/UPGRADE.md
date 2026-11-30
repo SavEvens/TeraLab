@@ -11,7 +11,10 @@ and cloud icons now live in `html/images/icons/` (`lan.png`, `lan-segment.png`,
 `cloud.png`), so a source install or package upgrade provides them. Declared
 networks are retained with zero, one or many attachments. Imported `pnet*`,
 `nat0`, `internal` and `cloud` types are preserved and run as isolated bridges,
-and `visibility` remains metadata only.
+and `visibility` remains metadata only. Existing `bridge`/`ovs` networks with
+exactly two attached interfaces on different devices now render as direct
+device-to-device links; attach a third interface to show the network node
+again. Saved network metadata and the `.unl` format are unchanged.
 
 ## v1.6-dev security release: service identities and file modes
 

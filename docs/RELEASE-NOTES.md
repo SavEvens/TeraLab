@@ -65,15 +65,30 @@ editor renders the same assets from `/images/icons/<name>`.
 - A declared network is kept with zero, one or many attached interfaces until it
   is explicitly deleted. Standalone networks survive create, save, import and
   apply.
-- Deleting a node detaches only that node's interfaces. Deleting a link edge
-  detaches only that interface. Deleting a network detaches every interface that
-  used it.
+- Deleting a node detaches only that node's interfaces. Deleting an ordinary
+  spoke edge detaches only that interface. Deleting a network detaches every
+  interface that used it.
 - A node interface belongs to at most one network; attaching or moving it
   replaces its previous attachment.
 - Imported `pnet*`, `nat0`, `internal` and `cloud` networks are preserved and
   rendered, and still run as isolated bridges. The Add network dialog offers
   only `bridge` and `ovs`.
 - `visibility` is preserved metadata; it never hides a network in the editor.
+
+### Two-endpoint direct links
+
+- A `bridge` or `ovs` network with exactly two attached interfaces on two
+  different devices renders as one direct device-to-device edge with both port
+  labels, and its network node is hidden. This applies to declared networks and
+  to networks generated from `links`.
+- The network stays in the lab payload and in the Table; no `visibility` or
+  other network metadata changes.
+- Attaching a third interface makes the network node visible again with one
+  spoke per interface. Zero- and one-attachment networks, two interfaces on the
+  same device, and imported types stay visible.
+- Deleting the direct link detaches both interfaces and removes the now-empty
+  network object. Deleting a connected device detaches only that device; the
+  peer stays attached and the network becomes visible with one attachment.
 
 ## Editor network workflow
 
@@ -86,7 +101,9 @@ editor renders the same assets from `/images/icons/<name>`.
   be moved to another network.
 - Network nodes are selectable, draggable, undoable, and included in fit,
   presentation and the minimap. Each attached interface is drawn as a spoke edge
-  with its port tag beside the device.
+  with its port tag beside the device, except a two-endpoint `bridge`/`ovs`
+  network, which is drawn as one direct device-to-device link (see
+  [Two-endpoint direct links](#two-endpoint-direct-links)).
 - The network inspector edits the name and type (an imported type stays visible
   and preserved), shows the attachment count, and deletes the network.
 - Deleting a device no longer deletes its networks.
