@@ -355,9 +355,6 @@ const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.va
 const yamlSource = computed(() => labExtensions.value?.source || null)
 let autosaveTimer = null
 let suppressWatch = true
-// Set while the editor replaces its own edge array. Vue Flow may report the
-// replacement as removals; those must never detach interfaces.
-let rebuildingEdges = false
 
 function snapshot() {
   return JSON.parse(JSON.stringify({ nodes: nodes.value, name: labName.value }))
@@ -415,24 +412,19 @@ function rebuildEdges() {
     node.hidden = built.directNetworks.has(String(node.data.id))
     node.data.collapsed = node.hidden
   }
-  rebuildingEdges = true
-  try {
-    edges.value = built.edges
-    edgeMetadata.clear()
-    for (const edge of built.edges) {
-      edgeMetadata.set(edge.id, {
-        networkId: edge.data.networkId,
-        collapsed: edge.data.collapsed === true,
-        nodeId: edge.data.nodeId,
-        portIndex: edge.data.portIndex,
-        sourceNodeId: edge.data.sourceNodeId,
-        sourcePortIndex: edge.data.sourcePortIndex,
-        targetNodeId: edge.data.targetNodeId,
-        targetPortIndex: edge.data.targetPortIndex
-      })
-    }
-  } finally {
-    rebuildingEdges = false
+  edges.value = built.edges
+  edgeMetadata.clear()
+  for (const edge of built.edges) {
+    edgeMetadata.set(edge.id, {
+      networkId: edge.data.networkId,
+      collapsed: edge.data.collapsed === true,
+      nodeId: edge.data.nodeId,
+      portIndex: edge.data.portIndex,
+      sourceNodeId: edge.data.sourceNodeId,
+      sourcePortIndex: edge.data.sourcePortIndex,
+      targetNodeId: edge.data.targetNodeId,
+      targetPortIndex: edge.data.targetPortIndex
+    })
   }
 }
 
@@ -852,9 +844,6 @@ function removeEdge(edge) {
 }
 
 function edgesChanged(changes) {
-  // The editor replaces its own edge list in rebuildEdges(); that replacement
-  // is not a user deletion and must not detach interfaces.
-  if (rebuildingEdges) return
   const removed = changes.filter((change) => change.type === 'remove' && edgeMetadata.has(change.id))
   if (!removed.length) return
   record()

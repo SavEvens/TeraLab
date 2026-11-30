@@ -53,6 +53,7 @@ vi.mock('../src/api', () => ({
 
 import { api } from '../src/api'
 import EditorView from '../src/views/EditorView.vue'
+import NetworkInspector from '../src/components/NetworkInspector.vue'
 import { session } from '../src/stores/session'
 
 // A legacy graph with no source marker: the drag must not depend on the lab
@@ -337,6 +338,67 @@ describe('Editor direct links', () => {
     expect(edges).toHaveLength(3)
     expect(edges.every((edge) => edge.data.collapsed !== true)).toBe(true)
     expect(edges.filter((edge) => edge.source === '__network-1' || edge.target === '__network-1')).toHaveLength(3)
+    wrapper.unmount()
+  })
+
+  it('rebuilds when a collapsed network type changes to an imported type', async () => {
+    api.lab.mockResolvedValue({ data: DIRECT_LAB })
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+    expect(flow.props('edges')).toHaveLength(1)
+
+    // Imported types are preserved, not offered as new types, so select the
+    // collapsed network through the Table and deliver the inspector update.
+    await wrapper.findAll('.ed-bottom button').find((button) => button.text() === 'Table').trigger('click')
+    await flushPromises()
+    await wrapper.find('.network-table tbody tr').trigger('click')
+    await flushPromises()
+    wrapper.findComponent(NetworkInspector).vm.$emit('update', { key: 'type', value: 'pnet0' })
+    await flushPromises()
+
+    const network = flow.props('nodes').find((node) => node.type === 'network')
+    expect(network.hidden).toBe(false)
+    expect(network.data.collapsed).toBe(false)
+    expect(network.data.type).toBe('pnet0')
+
+    const edges = flow.props('edges')
+    expect(edges).toHaveLength(2)
+    expect(edges.every((edge) => edge.data.collapsed !== true)).toBe(true)
+    expect(edges.map((edge) => edge.data.networkId)).toEqual(['1', '1'])
+    expect(edges.filter((edge) => edge.source === '__network-1' || edge.target === '__network-1')).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('keeps a collapsed network when one direct-link endpoint cannot be resolved', async () => {
+    api.lab.mockResolvedValue({ data: DIRECT_LAB })
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+    const direct = flow.props('edges')[0]
+    expect(direct.data.collapsed).toBe(true)
+
+    // Stale endpoint metadata: the target lab id no longer matches any device,
+    // while its interface still references the network.
+    const target = flow.props('nodes').find((node) => node.id === '2')
+    target.data.id = '2-stale'
+    flow.vm.$emit('edges-change', [{ id: direct.id, type: 'remove' }])
+    await flushPromises()
+
+    const nodes = flow.props('nodes')
+    const source = nodes.find((node) => node.id === '1')
+    const staleTarget = nodes.find((node) => node.id === '2')
+    expect(source.data.interfaces.map((iface) => iface.network_id)).toEqual(['', ''])
+    expect(staleTarget.data.interfaces[0].network_id).toBe('1')
+
+    const network = nodes.find((node) => node.type === 'network')
+    expect(network).toBeTruthy()
+    expect(network.hidden).toBe(false)
+    expect(network.data.collapsed).toBe(false)
+    expect(network.data.attachments).toBe(1)
+
+    const edges = flow.props('edges')
+    expect(edges).toHaveLength(1)
+    expect(edges[0].data.collapsed).not.toBe(true)
+    expect(edges[0].data.networkId).toBe('1')
     wrapper.unmount()
   })
 })
