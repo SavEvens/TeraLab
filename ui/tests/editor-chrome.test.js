@@ -70,7 +70,7 @@ const LAB = {
       top: 100,
       interfaces: [
         { id: 0, name: 'eth0', type: 'ethernet', network_id: '' },
-        { id: 1, name: 'eth1', type: 'ethernet', network_id: '' }
+        { id: 1, name: 'eth1', type: 'ethernet', network_id: '0' }
       ]
     },
     {
@@ -80,10 +80,12 @@ const LAB = {
       template: 'vpcs',
       left: 320,
       top: 100,
-      interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '' }]
+      interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '0' }]
     }
   ],
-  network_list: [{ id: '0', name: 'Net-1', type: 'bridge', left: 540, top: 100 }]
+  // The network sits between the two devices, so the stored spokes cover both
+  // directions: R1 -> network and network -> R2.
+  network_list: [{ id: '0', name: 'Net-1', type: 'bridge', left: 210, top: 100 }]
 }
 
 beforeEach(() => {
@@ -176,10 +178,12 @@ describe('Editor drag-to-link routing', () => {
     expect(isValid({ source: '1', target: '1' })).toBe(false)
     expect(isValid({ source: '__network-0', target: '1' })).toBe(false)
     expect(isValid({ source: '1', target: 'missing' })).toBe(false)
-    // Vue Flow validates the persisted edges too. A spoke drawn network ->
-    // device must survive; it carries an edge id.
+    // Vue Flow validates the persisted edges too. Stored spokes carry an id and
+    // may run network -> device; they must survive because they are in the
+    // edge list. A connection that merely carries an unknown id does not.
+    expect(isValid({ id: 'e-0-1-1', source: '1', target: '__network-0' })).toBe(true)
     expect(isValid({ id: 'e-0-2-0', source: '__network-0', target: '2' })).toBe(true)
-    expect(isValid({ id: 'e-0-1-0', source: '1', target: '__network-0' })).toBe(true)
+    expect(isValid({ id: 'not-a-stored-edge', source: '__network-0', target: '1' })).toBe(false)
     wrapper.unmount()
   })
 

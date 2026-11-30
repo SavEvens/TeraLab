@@ -721,13 +721,15 @@ function createLink({ sourceId, sourceIndex, targetId, targetIndex }) {
 //
 // Vue Flow also runs this validator over the existing edge list. A saved spoke
 // is drawn network -> device when the device sits to the right of its network,
-// and edges carry an id; keep those valid so the validator can never hide a
-// link that is already stored. Only new drag connections (no id) are narrowed.
+// and stored edges carry an id; keep the ones that are actually in the edge
+// list valid so the validator can never hide a stored link. A connection that
+// merely carries an id is not exempt: drag connections are narrowed below, so
+// the rule fails closed.
 function isValidLinkConnection(connection) {
   const source = nodes.value.find((node) => node.id === connection.source)
   const target = nodes.value.find((node) => node.id === connection.target)
   if (!source || !target || source.id === target.id) return false
-  if (connection.id) return true
+  if (connection.id && edges.value.some((edge) => edge.id === connection.id)) return true
 
   return source.type === 'lab'
     && (target.type === 'lab' || target.type === 'network')
