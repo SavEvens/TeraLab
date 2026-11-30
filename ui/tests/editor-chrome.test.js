@@ -80,12 +80,55 @@ const LAB = {
       template: 'vpcs',
       left: 320,
       top: 100,
-      interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '0' }]
+      interfaces: [
+        { id: 0, name: 'eth0', type: 'ethernet', network_id: '0' },
+        // A third attachment keeps this network visible: two endpoints would
+        // collapse it to a direct link and hide the drag target.
+        { id: 1, name: 'eth1', type: 'ethernet', network_id: '0' }
+      ]
     }
   ],
   // The network sits between the two devices, so the stored spokes cover both
   // directions: R1 -> network and network -> R2.
   network_list: [{ id: '0', name: 'Net-1', type: 'bridge', left: 210, top: 100 }]
+}
+
+// A bridge with exactly two interfaces on different devices collapses to one
+// direct link. R1 keeps a free port so the network can be expanded again.
+const DIRECT_LAB = {
+  name: 'Direct Link Lab',
+  revision: 1,
+  node_list: [
+    {
+      id: '1',
+      name: 'R1',
+      type: 'iol',
+      template: 'iol',
+      left: 100,
+      top: 100,
+      interfaces: [
+        { id: 0, name: 'Ethernet0/0', type: 'ethernet', network_id: '1' },
+        { id: 1, name: 'Ethernet0/1', type: 'ethernet', network_id: '' }
+      ]
+    },
+    {
+      id: '2',
+      name: 'R2',
+      type: 'iol',
+      template: 'iol',
+      left: 400,
+      top: 100,
+      interfaces: [{ id: 0, name: 'Ethernet0/0', type: 'ethernet', network_id: '1' }]
+    }
+  ],
+  network_list: [{
+    id: '1',
+    name: 'link-1',
+    type: 'bridge',
+    left: 250,
+    top: 100,
+    attributes: { icon: 'lan.png', visibility: '0' }
+  }]
 }
 
 beforeEach(() => {
@@ -244,6 +287,56 @@ describe('Editor drag-to-link routing', () => {
       expect(wrapper.find('.link-modal:not(.attach-network-dialog)').exists()).toBe(false)
       expect(wrapper.find('.attach-network-dialog').exists()).toBe(false)
     }
+    wrapper.unmount()
+  })
+})
+
+describe('Editor direct links', () => {
+  it('deletes a collapsed direct link by detaching both ends and removing the network', async () => {
+    api.lab.mockResolvedValue({ data: DIRECT_LAB })
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+    const initialEdges = flow.props('edges')
+
+    expect(initialEdges).toHaveLength(1)
+    expect(initialEdges[0].data.collapsed).toBe(true)
+    const network = flow.props('nodes').find((node) => node.type === 'network')
+    expect(network.hidden).toBe(true)
+
+    flow.vm.$emit('edges-change', [{ id: initialEdges[0].id, type: 'remove' }])
+    await flushPromises()
+
+    const nodes = flow.props('nodes')
+    expect(nodes.filter((node) => node.type === 'network')).toHaveLength(0)
+    expect(nodes.filter((node) => node.type === 'lab')
+      .flatMap((node) => node.data.interfaces.map((iface) => iface.network_id)))
+      .toEqual(['', '', ''])
+    expect(flow.props('edges')).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('shows the network node again when a third interface is attached', async () => {
+    api.lab.mockResolvedValue({ data: DIRECT_LAB })
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+
+    expect(flow.props('edges')).toHaveLength(1)
+    flow.vm.$emit('connect', { source: '1', target: '__network-1' })
+    await flushPromises()
+
+    await wrapper.find('.attach-network-dialog select[aria-label="Interface"]').setValue('1')
+    await wrapper.findAll('button').find((button) => button.text() === 'Attach interface').trigger('click')
+    await flushPromises()
+
+    const network = flow.props('nodes').find((node) => node.type === 'network')
+    expect(network.hidden).toBe(false)
+    expect(network.data.collapsed).toBe(false)
+    expect(network.data.attachments).toBe(3)
+
+    const edges = flow.props('edges')
+    expect(edges).toHaveLength(3)
+    expect(edges.every((edge) => edge.data.collapsed !== true)).toBe(true)
+    expect(edges.filter((edge) => edge.source === '__network-1' || edge.target === '__network-1')).toHaveLength(3)
     wrapper.unmount()
   })
 })

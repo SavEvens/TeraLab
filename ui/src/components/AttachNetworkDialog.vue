@@ -20,7 +20,7 @@
           <label>Network
             <select v-model="networkId" aria-label="Network">
               <option v-for="network in networks" :key="network.id" :value="String(network.id)">
-                {{ network.name || `Net-${network.id}` }} · {{ network.type || 'bridge' }}
+                {{ network.name || `Net-${network.id}` }} · {{ network.type || 'bridge' }}{{ network.collapsed ? ' · direct link (2)' : '' }}
               </option>
             </select>
           </label>

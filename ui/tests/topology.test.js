@@ -9,6 +9,7 @@ import {
   defaultPortName,
   firstFreePort,
   isAttachedNetworkId,
+  networkAttachmentState,
   networkNodeFromLab,
   nextNetworkId,
   nodeControls,
@@ -175,6 +176,121 @@ describe('topology helpers', () => {
     expect(built.edges[0].type).toBe('link')
     expect(built.edges[0].data.sourcePort).toBe('e0/2')
     expect(built.edges[0].data.port).toBe('e0/2')
+  })
+
+  it('groups attachments and marks only two-device bridge links as collapsed', () => {
+    const left = labNode(1, '3', { x: 100, y: 100 })
+    const right = labNode(2, '3', { x: 300, y: 100 })
+    const state = networkAttachmentState([left, right, netNode(3)])
+
+    expect(state.get('3').attachments).toBe(2)
+    expect([...state.get('3').devices]).toEqual(['1', '2'])
+    expect(state.get('3').ports.map((entry) => entry.port)).toEqual(['eth0', 'eth0'])
+    expect(state.get('3').collapsed).toBe(true)
+
+    const sameDevice = labNode(4, '3', { x: 0, y: 0 })
+    sameDevice.data.interfaces.push({ id: 1, name: 'eth1', type: 'ethernet', network_id: '3' })
+    expect(networkAttachmentState([sameDevice, netNode(3)]).get('3').collapsed).toBe(false)
+    expect(networkAttachmentState([netNode(3)]).get('3')).toMatchObject({ attachments: 0, collapsed: false })
+  })
+
+  it('renders a two-endpoint bridge as one direct edge in left-to-right order', () => {
+    const left = labNode(1, '3', { x: 100, y: 100 })
+    const right = labNode(2, '3', { x: 400, y: 100 })
+    // The right device comes first to prove ordering follows positions, not
+    // array order, and the graph is compared afterwards to prove no mutation.
+    const graph = [right, netNode(3, { x: 250, y: 100 }), left]
+    const before = JSON.parse(JSON.stringify(graph))
+    const built = buildEdges(graph)
+
+    expect(graph).toEqual(before)
+    expect(built.edges).toHaveLength(1)
+    const [edge] = built.edges
+    expect(edge.id).toBe('e-3-direct-1-0-2-0')
+    expect(edge.source).toBe('1')
+    expect(edge.target).toBe('2')
+    expect(edge.sourceHandle).toBe('node-s')
+    expect(edge.targetHandle).toBe('node-t')
+    expect(edge.data).toMatchObject({
+      networkId: '3',
+      collapsed: true,
+      sourceNodeId: '1',
+      sourcePortIndex: 0,
+      sourcePort: 'eth0',
+      targetNodeId: '2',
+      targetPortIndex: 0,
+      targetPort: 'eth0'
+    })
+    expect(built.directNetworks.has('3')).toBe(true)
+    expect(built.networks.size).toBe(0)
+  })
+
+  it('collapses OVS two-endpoint networks too', () => {
+    const built = buildEdges([
+      labNode(1, '3', { x: 100, y: 100 }),
+      labNode(2, '3', { x: 400, y: 100 }),
+      netNode(3, { x: 250, y: 100 }, { type: 'ovs' })
+    ])
+
+    expect(built.edges).toHaveLength(1)
+    expect(built.directNetworks.has('3')).toBe(true)
+  })
+
+  it('keeps spokes for zero, one and three-or-more endpoints', () => {
+    const empty = buildEdges([netNode(3)])
+    expect(empty.edges).toEqual([])
+    expect(empty.directNetworks.has('3')).toBe(false)
+
+    const one = buildEdges([labNode(1, '3', { x: 0, y: 0 }), netNode(3, { x: 300, y: 0 })])
+    expect(one.edges).toHaveLength(1)
+    expect(one.edges[0].data.collapsed).toBeUndefined()
+    expect(one.directNetworks.has('3')).toBe(false)
+
+    const three = [
+      labNode(1, '3', { x: 0, y: 0 }),
+      labNode(2, '3', { x: 0, y: 200 }),
+      labNode(3, '3', { x: 0, y: 400 })
+    ]
+    const multi = buildEdges([...three, netNode(3, { x: 300, y: 200 })])
+    expect(multi.edges).toHaveLength(3)
+    expect(multi.directNetworks.size).toBe(0)
+    expect(multi.networks.size).toBe(3)
+  })
+
+  it('keeps a same-device pair visible as spokes', () => {
+    const node = labNode(1, '3', { x: 0, y: 0 })
+    node.data.interfaces.push({ id: 1, name: 'eth1', type: 'ethernet', network_id: '3' })
+    const built = buildEdges([node, netNode(3, { x: 300, y: 0 })])
+
+    expect(built.edges).toHaveLength(2)
+    expect(built.directNetworks.size).toBe(0)
+  })
+
+  it('keeps imported two-endpoint networks visible as spokes', () => {
+    for (const type of ['pnet0', 'cloud']) {
+      const built = buildEdges([
+        labNode(1, '3', { x: 0, y: 0 }),
+        labNode(2, '3', { x: 0, y: 200 }),
+        netNode(3, { x: 300, y: 100 }, { type })
+      ])
+      expect(built.directNetworks.size).toBe(0)
+      expect(built.edges).toHaveLength(2)
+      expect(built.edges.every((edge) => edge.target === '__network-3')).toBe(true)
+    }
+  })
+
+  it('keeps a collapsed network and both interface references in the payload', () => {
+    const graph = [
+      labNode(1, '3', { x: 100, y: 100 }),
+      labNode(2, '3', { x: 400, y: 100 }),
+      netNode(3, { x: 250, y: 100 }, { name: 'link-1' })
+    ]
+    buildEdges(graph)
+    const payload = toPayload('R', 1, graph)
+
+    expect(payload.networks).toHaveLength(1)
+    expect(payload.networks[0]).toMatchObject({ id: '3', name: 'link-1', type: 'bridge' })
+    expect(payload.nodes.map((node) => node.interfaces[0].network_id)).toEqual(['3', '3'])
   })
 
   it('splits the graph into node and network payloads', () => {

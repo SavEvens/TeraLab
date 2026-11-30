@@ -144,22 +144,116 @@ export function portLabel(node, index) {
   return name || `e${index}`
 }
 
-// One spoke edge per attached interface, device <-> network. The edge is
-// oriented by relative x so the port tag stays beside the device: a device on
-// the left is the source, a device on the right is the target.
-export function buildEdges(nodes) {
-  const edges = []
-  const networks = new Map()
-  const networkNodes = new Map()
-  for (const node of nodes) {
-    if (node.type === 'network') networkNodes.set(String(node.data.id), node)
-  }
+// Single grouping source for network attachments. A bridge/OVS network with
+// exactly two attached interfaces on two different devices is a direct link:
+// the editor hides its network node and draws one device-to-device edge.
+// Imported types and 0/1/3+ attachment networks stay visible with spokes.
+const COLLAPSIBLE_NETWORK_TYPES = new Set(['bridge', 'ovs'])
+
+export function networkAttachmentState(nodes) {
+  const state = new Map()
   for (const node of nodes) {
     if (node.type === 'network') continue
     const interfaces = Array.isArray(node.data?.interfaces) ? node.data.interfaces : []
     interfaces.forEach((iface, index) => {
       const networkId = String(iface.network_id ?? '')
       if (!networkId) return
+      let group = state.get(networkId)
+      if (!group) {
+        group = { ports: [], attachments: 0, devices: new Set(), collapsed: false }
+        state.set(networkId, group)
+      }
+      group.ports.push({ node, index, port: portLabel(node, index) })
+    })
+  }
+  for (const node of nodes) {
+    if (node.type !== 'network') continue
+    const networkId = String(node.data.id)
+    let group = state.get(networkId)
+    if (!group) {
+      group = { ports: [], attachments: 0, devices: new Set(), collapsed: false }
+      state.set(networkId, group)
+    }
+    group.attachments = group.ports.length
+    for (const entry of group.ports) {
+      group.devices.add(String(entry.node.data?.id ?? entry.node.id))
+    }
+    const type = String(node.data?.type || 'bridge').toLowerCase()
+    group.collapsed = COLLAPSIBLE_NETWORK_TYPES.has(type)
+      && group.ports.length === 2
+      && group.devices.size === 2
+  }
+
+  return state
+}
+
+// Left-to-right direct-link endpoint order: x, then y, then node id and port
+// index. The left device becomes the edge source so each port tag stays beside
+// its own device.
+function directEndpoints(ports) {
+  return [...ports].sort((a, b) => {
+    const ax = a.node.position?.x ?? 0
+    const bx = b.node.position?.x ?? 0
+    if (ax !== bx) return ax - bx
+    const ay = a.node.position?.y ?? 0
+    const by = b.node.position?.y ?? 0
+    if (ay !== by) return ay - by
+    const aid = String(a.node.data?.id ?? a.node.id)
+    const bid = String(b.node.data?.id ?? b.node.id)
+    if (aid !== bid) return aid < bid ? -1 : 1
+
+    return a.index - b.index
+  })
+}
+
+// One edge per attached interface (device <-> network), except a collapsed
+// bridge/OVS network, which becomes one direct device-to-device edge. Spoke
+// edges are oriented by relative x so the port tag stays beside the device.
+export function buildEdges(nodes) {
+  const edges = []
+  const networks = new Map()
+  const directNetworks = new Set()
+  const networkNodes = new Map()
+  const attachments = networkAttachmentState(nodes)
+  for (const node of nodes) {
+    if (node.type === 'network') networkNodes.set(String(node.data.id), node)
+  }
+
+  for (const [networkId, group] of attachments) {
+    if (!group.collapsed || group.ports.length !== 2) continue
+    const networkNode = networkNodes.get(networkId)
+    if (!networkNode) continue
+    const [left, right] = directEndpoints(group.ports)
+    const sourceNodeId = String(left.node.data?.id ?? left.node.id)
+    const targetNodeId = String(right.node.data?.id ?? right.node.id)
+    edges.push({
+      id: `e-${networkId}-direct-${sourceNodeId}-${left.index}-${targetNodeId}-${right.index}`,
+      source: left.node.id,
+      target: right.node.id,
+      sourceHandle: 'node-s',
+      targetHandle: 'node-t',
+      data: {
+        networkId,
+        collapsed: true,
+        sourceNodeId,
+        sourcePortIndex: left.index,
+        sourcePort: left.port,
+        targetNodeId,
+        targetPortIndex: right.index,
+        targetPort: right.port
+      },
+      type: 'link',
+      style: { stroke: '#5b8cff', strokeWidth: 2 }
+    })
+    directNetworks.add(networkId)
+  }
+
+  for (const node of nodes) {
+    if (node.type === 'network') continue
+    const interfaces = Array.isArray(node.data?.interfaces) ? node.data.interfaces : []
+    interfaces.forEach((iface, index) => {
+      const networkId = String(iface.network_id ?? '')
+      if (!networkId || directNetworks.has(networkId)) return
       const networkNode = networkNodes.get(networkId)
       if (!networkNode) return
       const deviceOnLeft = (node.position?.x ?? 0) <= (networkNode.position?.x ?? 0)
@@ -186,7 +280,7 @@ export function buildEdges(nodes) {
     })
   }
 
-  return { edges, networks }
+  return { edges, networks, directNetworks }
 }
 
 // Network attributes keep imported unknowns and the shared icon allowlist

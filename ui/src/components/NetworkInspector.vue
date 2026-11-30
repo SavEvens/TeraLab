@@ -26,6 +26,9 @@
       <p class="hint network-attachments">
         <strong>{{ attachmentCount }}</strong> attached interface(s)
       </p>
+      <p v-if="node.data.collapsed" class="hint network-direct-hint">
+        Shown as a direct link; attaching a third interface makes the node visible.
+      </p>
       <p v-if="importedType" class="hint network-warning">
         Imported type “{{ node.data.type }}” is preserved; the agent runs this
         network as an isolated bridge.

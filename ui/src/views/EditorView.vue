@@ -49,7 +49,14 @@
           <thead><tr><th>Network</th><th>Type</th><th>Attachments</th></tr></thead>
           <tbody>
             <tr v-for="network in networkNodes" :key="network.id" @click="selected = network">
-              <td>{{ network.data.name }}</td><td>{{ network.data.type }}</td>
+              <td>
+                {{ network.data.name }}
+                <span
+                  v-if="network.data.collapsed"
+                  class="badge direct-link"
+                  title="Drawn as a direct device-to-device link"
+                >direct link</span>
+              </td><td>{{ network.data.type }}</td>
               <td>{{ network.data.attachments || 0 }}</td>
             </tr>
           </tbody>
@@ -338,7 +345,9 @@ const deviceNodes = computed(() => nodes.value.filter((node) => node.type !== 'n
 const networkObjects = computed(() => networkNodes.value.map((node) => ({
   id: node.data.id,
   name: node.data.name,
-  type: node.data.type
+  type: node.data.type,
+  attachments: Math.max(0, Number(node.data.attachments) || 0),
+  collapsed: node.hidden === true || node.data.collapsed === true
 })))
 const selectedNetwork = computed(() => (selected.value?.type === 'network' ? selected.value : null))
 // The device Inspector never receives a network node; NetworkInspector owns it.
@@ -346,6 +355,9 @@ const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.va
 const yamlSource = computed(() => labExtensions.value?.source || null)
 let autosaveTimer = null
 let suppressWatch = true
+// Set while the editor replaces its own edge array. Vue Flow may report the
+// replacement as removals; those must never detach interfaces.
+let rebuildingEdges = false
 
 function snapshot() {
   return JSON.parse(JSON.stringify({ nodes: nodes.value, name: labName.value }))
@@ -381,8 +393,9 @@ function nextNetworkId() {
 }
 
 // Refresh the attachment badge on every network node and rebuild the spokes.
-// Called on load, after link changes and on node-drag stop so edge direction
-// and the port tags follow the authoritative node positions.
+// A collapsed bridge/OVS network hides its graph node and is drawn as one
+// direct edge. Called on load, after link changes and on node-drag stop so edge
+// direction and the port tags follow the authoritative node positions.
 function rebuildEdges() {
   const counts = new Map()
   for (const node of nodes.value) {
@@ -397,10 +410,29 @@ function rebuildEdges() {
     if (node.type === 'network') node.data.attachments = counts.get(String(node.data.id)) || 0
   }
   const built = buildEdges(nodes.value)
-  edges.value = built.edges
-  edgeMetadata.clear()
-  for (const edge of built.edges) {
-    edgeMetadata.set(edge.id, { networkId: edge.data.networkId, nodeId: edge.data.nodeId, portIndex: edge.data.portIndex })
+  for (const node of nodes.value) {
+    if (node.type !== 'network') continue
+    node.hidden = built.directNetworks.has(String(node.data.id))
+    node.data.collapsed = node.hidden
+  }
+  rebuildingEdges = true
+  try {
+    edges.value = built.edges
+    edgeMetadata.clear()
+    for (const edge of built.edges) {
+      edgeMetadata.set(edge.id, {
+        networkId: edge.data.networkId,
+        collapsed: edge.data.collapsed === true,
+        nodeId: edge.data.nodeId,
+        portIndex: edge.data.portIndex,
+        sourceNodeId: edge.data.sourceNodeId,
+        sourcePortIndex: edge.data.sourcePortIndex,
+        targetNodeId: edge.data.targetNodeId,
+        targetPortIndex: edge.data.targetPortIndex
+      })
+    }
+  } finally {
+    rebuildingEdges = false
   }
 }
 
@@ -755,10 +787,51 @@ function connect(params) {
   }
 }
 
-// A spoke edge owns exactly one interface. Deleting it detaches that
-// interface only; the network object and its other spokes remain.
+// Remove a network node without recording undo or detaching interfaces again.
+// detachEdge() already owns both endpoint removals for a collapsed direct link.
+function removeNetworkNode(networkId) {
+  const before = nodes.value.length
+  nodes.value = nodes.value.filter(
+    (item) => !(item.type === 'network' && String(item.data.id) === String(networkId))
+  )
+  if (selected.value?.type === 'network' && String(selected.value.data.id) === String(networkId)) {
+    selected.value = null
+  }
+
+  return nodes.value.length !== before
+}
+
+// A spoke edge owns exactly one interface. Deleting it detaches that interface
+// only; the network object and its other spokes remain. A collapsed direct
+// link owns both interfaces and the now-empty two-endpoint network: detach
+// both, then remove the network node. If an endpoint cannot be resolved, keep
+// the network and let the next rebuild decide whether it is visible.
 function detachEdge(edge) {
   const meta = edge?.data || edgeMetadata.get(edge?.id)
+  if (meta?.collapsed) {
+    const source = nodes.value.find(
+      (item) => item.type !== 'network' && String(item.data.id) === String(meta.sourceNodeId)
+    )
+    const target = nodes.value.find(
+      (item) => item.type !== 'network' && String(item.data.id) === String(meta.targetNodeId)
+    )
+    const sourceIface = source?.data.interfaces?.[Number(meta.sourcePortIndex)]
+    const targetIface = target?.data.interfaces?.[Number(meta.targetPortIndex)]
+    let changed = false
+    if (sourceIface) {
+      sourceIface.network_id = ''
+      changed = true
+    }
+    if (targetIface) {
+      targetIface.network_id = ''
+      changed = true
+    }
+    if (sourceIface && targetIface) {
+      changed = removeNetworkNode(meta.networkId) || changed
+    }
+
+    return changed
+  }
   const node = nodes.value.find(
     (item) => item.type !== 'network' && String(item.data.id) === String(meta?.nodeId)
   )
@@ -779,6 +852,9 @@ function removeEdge(edge) {
 }
 
 function edgesChanged(changes) {
+  // The editor replaces its own edge list in rebuildEdges(); that replacement
+  // is not a user deletion and must not detach interfaces.
+  if (rebuildingEdges) return
   const removed = changes.filter((change) => change.type === 'remove' && edgeMetadata.has(change.id))
   if (!removed.length) return
   record()
@@ -889,6 +965,8 @@ function updateNetwork({ key, value }) {
       icon: network.data.icon,
       visibility: String(network.data.visibility ?? '0')
     }
+    // The collapse rule follows the type and the current attachment count.
+    rebuildEdges()
   }
   dirty.value = true
 }

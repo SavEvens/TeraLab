@@ -398,6 +398,20 @@ describe('AttachNetworkDialog', () => {
     expect(wrapper.find('.link-summary').text()).toContain('PC1 eth1 joins Net-2')
   })
 
+  it('marks a collapsed network as a direct link and still allows selecting it', async () => {
+    const withDirect = [
+      { id: '3', name: 'Link-3', type: 'bridge', attachments: 2, collapsed: true },
+      ...networks
+    ]
+    const wrapper = mountDialog({ networks: withDirect })
+    const option = wrapper.findAll('select[aria-label="Network"] option')
+      .find((item) => item.text().includes('Link-3'))
+
+    expect(option.text()).toContain('· direct link (2)')
+    await wrapper.find('select[aria-label="Network"]').setValue('3')
+    expect(await attach(wrapper)).toEqual({ networkId: '3', nodeId: '1', portIndex: 1 })
+  })
+
   it('treats "0" as free when no network 0 is declared', async () => {
     const wrapper = mountDialog()
     await wrapper.find('select[aria-label="Node"]').setValue('2')
@@ -434,6 +448,13 @@ describe('NetworkInspector', () => {
     expect(wrapper.emitted('update')[0][0]).toEqual({ key: 'name', value: 'core' })
     expect(wrapper.emitted('update')[1][0]).toEqual({ key: 'type', value: 'ovs' })
     expect(wrapper.find('.network-attachments').text()).toContain('2')
+  })
+
+  it('explains a collapsed direct link and how to expand it', () => {
+    const wrapper = mountInspector({ collapsed: true })
+
+    expect(wrapper.find('.network-direct-hint').text()).toContain('direct link')
+    expect(wrapper.find('.network-direct-hint').text()).toContain('third interface')
   })
 
   it('preserves an imported type and warns that it runs as an isolated bridge', () => {

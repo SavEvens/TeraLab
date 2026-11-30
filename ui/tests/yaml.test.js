@@ -391,6 +391,68 @@ describe('EditorView YAML entry point', () => {
     return wrapper
   }
 
+  it('renders a links-generated two-endpoint bridge as one direct edge and keeps the network', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'min reproduction lab',
+        revision: 1,
+        node_list: [{
+          id: '1',
+          name: 'R1',
+          type: 'iol',
+          template: 'iol',
+          left: 100,
+          top: 100,
+          interfaces: [{ id: 0, name: 'Ethernet0/0', type: 'ethernet', network_id: '1' }]
+        }, {
+          id: '2',
+          name: 'R2',
+          type: 'iol',
+          template: 'iol',
+          left: 400,
+          top: 100,
+          interfaces: [{ id: 0, name: 'Ethernet0/0', type: 'ethernet', network_id: '1' }]
+        }],
+        network_list: [{
+          id: '1',
+          name: 'link-1',
+          type: 'bridge',
+          left: 250,
+          top: 100,
+          attributes: { icon: 'lan.png', visibility: '0' }
+        }]
+      }
+    })
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    const flow = wrapper.findComponent({ name: 'VueFlow' })
+    const graphNodes = flow.props('nodes')
+    const networkNode = graphNodes.find((node) => node.type === 'network')
+
+    expect(networkNode.hidden).toBe(true)
+    expect(networkNode.data.collapsed).toBe(true)
+    expect(networkNode.data.attachments).toBe(2)
+
+    const graphEdges = flow.props('edges')
+    expect(graphEdges).toHaveLength(1)
+    expect(graphEdges[0].source).toBe('1')
+    expect(graphEdges[0].target).toBe('2')
+    expect(graphEdges[0].data.collapsed).toBe(true)
+    expect(graphEdges[0].data.sourcePort).toBe('e0/0')
+    expect(graphEdges[0].data.targetPort).toBe('e0/0')
+
+    await showTable(wrapper)
+    expect(wrapper.find('.network-table').text()).toContain('link-1')
+    expect(wrapper.find('.network-table .direct-link').exists()).toBe(true)
+
+    await saveEditor()
+    const payload = savedPayload()
+    expect(payload.networks).toHaveLength(1)
+    expect(payload.networks[0].id).toBe('1')
+    expect(payload.nodes.map((node) => node.interfaces[0].network_id)).toEqual(['1', '1'])
+    wrapper.unmount()
+  })
+
   it('hides the YAML button when the lab has no source marker', async () => {
     const wrapper = await mountEditor()
     expect(wrapper.find('.ed-actions .yaml-source-button').exists()).toBe(false)
