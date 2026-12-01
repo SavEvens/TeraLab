@@ -17,7 +17,9 @@ console dock. No external UI kit or web fonts are used.
 
 - Right-click canvas, node, and link menus: add nodes/links/text/pictures,
   paste, fit, validate, open consoles, start/stop/wipe, delete/rename links,
-  duplicate, and delete.
+  duplicate, and delete. Running nodes offer a **Capture** submenu with one
+  child per canonical interface; disconnected interfaces are disabled, and the
+  submenu opens left near the viewport edge with keyboard/focus support.
 - “+ Add node” opens a template menu grouped into templates that have an image
   mapped and templates that still need one.
 - “Add link” selects the node and interface (`e0/0`, `e0/1`, `eth1`, …) on
@@ -53,6 +55,19 @@ console dock. No external UI kit or web fonts are used.
   subprotocol, never in a URL or log. Activating an existing tab does not
   allocate another token, and an unexpected network close retries the
   still-valid capability with backoff.
+- Live packet capture on a running, connected interface: optional BPF filter,
+  snaplen and packet/byte/time limits. **View in browser** streams pcapng and
+  normalized TShark packet rows/details/hex into the shared bottom dock with
+  counters, stop/clear and a bounded pcapng export. A clean stop keeps the
+  session for export; an interrupted capture is labelled partial and is never
+  automatically retried. Capabilities travel only in the WebSocket
+  subprotocol and are discarded on logout.
+- **Open in desktop Wireshark** is a separate action: it performs a fresh
+  PKCE handshake with the optional loopback TeraLab Capture Helper, authorizes
+  through the normal capture-creation request and hands only a single-use
+  launch code to the helper. No cookie, CSRF, bearer token or raw stream
+  capability is sent to the helper, no custom URI is used, and the browser
+  view/API stay available as fallbacks when the helper or Wireshark is absent.
 - Toast notifications and job progress.
 - Node startup configuration editing/download (IOL injection).
 - Keyboard shortcuts: Ctrl/Cmd+S save, Ctrl/Cmd+Z/Y undo/redo, Ctrl/Cmd+C/V
@@ -65,14 +80,17 @@ npm ci
 npm run dev        # http://127.0.0.1:5173/ui/
 npm test           # Vitest unit tests
 npm run build      # dist/
-npm run e2e        # mock API + Chromium E2E
+npm run e2e        # mock API/WebSocket + Chromium E2E, including live capture
 npm run e2e:real   # real API/agent via Vite + SSH tunnels
 npm run e2e:apache # installed Apache /ui/ + /api + /ws (real stack)
 ```
 
 The dev server proxies `/api` to `TERALAB_UI_API` (default
 `http://127.0.0.1:8094`) and `/ws` to `TERALAB_UI_WS` (default
-`ws://127.0.0.1:8091`).
+`ws://127.0.0.1:8091`). `/ws/capture` is proxied to `/capture` before the
+generic `/ws` rule. The optional desktop helper is contacted only at the fixed
+`http://127.0.0.1:17654` origin when the desktop action is used or the dialog
+checks availability.
 
 ## Production
 

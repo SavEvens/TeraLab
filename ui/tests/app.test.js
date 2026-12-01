@@ -7,7 +7,8 @@ import { createMemoryHistory, createRouter } from 'vue-router'
 
 vi.mock('../src/api', () => ({
   api: {
-    health: vi.fn()
+    health: vi.fn(),
+    logout: vi.fn()
   },
   setCsrf: vi.fn(),
   setCsrfRefreshHandler: vi.fn(),
@@ -18,10 +19,15 @@ vi.mock('../src/api', () => ({
 import App from '../src/App.vue'
 import { api, setCsrf, setCsrfRefreshHandler, setUnauthorizedHandler } from '../src/api'
 import { session } from '../src/stores/session'
+import { captureState } from '../src/stores/captures'
+import { desktopState } from '../src/desktopCapture'
 
 beforeEach(() => {
   vi.resetAllMocks()
   api.health.mockResolvedValue({ version: '1.6-dev' })
+  api.logout.mockResolvedValue({ status: 'success' })
+  captureState.tabs.splice(0, captureState.tabs.length)
+  captureState.active = null
   session.ready = true
   session.user = { id: 'user1', username: 'admin', role: 'admin' }
   session.csrf = 'csrf-token'
@@ -36,6 +42,7 @@ async function mountApp(path) {
     history: createMemoryHistory(),
     routes: [
       { path: '/labs/:id', name: 'editor', component: { template: '<div class="editor-stub" />' } },
+      { path: '/labs', name: 'labs', component: { template: '<div class="labs-stub" />' } },
       { path: '/login', name: 'login', component: { template: '<div class="login-stub" />' } }
     ]
   })
@@ -110,6 +117,41 @@ describe('App session-expiry recovery', () => {
 
     expect(replace).not.toHaveBeenCalled()
     expect(router.currentRoute.value.name).toBe('login')
+    wrapper.unmount()
+  })
+
+  it('closes every browser capture and discards desktop launch state on logout', async () => {
+    const socket = { close: vi.fn() }
+    const tab = { id: 1, token: 'cap-ABC', subprotocol: 'teralab.capture.cap-ABC', wsPath: '/ws/capture', packets: [{ number: 1 }], exportParts: [new Uint8Array([1])], socket, ended: false }
+    captureState.tabs.push(tab)
+    captureState.active = 1
+    desktopState.status = 'ready'
+
+    const { wrapper, router } = await mountApp('/labs')
+    await wrapper.get('button[aria-label="Log out"]').trigger('click')
+    await flushPromises()
+
+    expect(api.logout).toHaveBeenCalledTimes(1)
+    expect(socket.close).toHaveBeenCalledWith(1000, 'user stop')
+    expect(captureState.tabs).toHaveLength(0)
+    expect(captureState.active).toBe(null)
+    expect(tab.token).toBe('')
+    expect(desktopState.status).toBe('idle')
+    expect(router.currentRoute.value.name).toBe('login')
+    wrapper.unmount()
+  })
+
+  it('clears capture state on session-expiry handling', async () => {
+    const socket = { close: vi.fn() }
+    captureState.tabs.push({ id: 2, token: 'cap-XYZ', subprotocol: '', wsPath: '/ws/capture', packets: [], exportParts: [], socket, ended: false })
+    captureState.active = 2
+    const { wrapper } = await mountApp('/labs/lab1')
+
+    unauthorizedHandler()()
+    await flushPromises()
+
+    expect(socket.close).toHaveBeenCalledWith(1000, 'user stop')
+    expect(captureState.tabs).toHaveLength(0)
     wrapper.unmount()
   })
 })

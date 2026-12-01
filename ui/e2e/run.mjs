@@ -2,12 +2,15 @@
 // Copyright (C) 2026 TeraLab contributors
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { chromium } from 'playwright-core'
+import { chromium, selectors } from 'playwright-core'
 import { startMockServer } from './mock-server.mjs'
+
+// The UI uses data-test for stable, distributable test hooks.
+selectors.setTestIdAttribute('data-test')
 
 const uiPort = 5173
 const mockPort = 8099
@@ -655,6 +658,191 @@ try {
     tokenInOutput: /mock\d+/.test(consolePaneText),
     buttonReady: reconnectButtonReady
   }
+
+  // Live capture: canonical interface submenu, browser analyzer, explicit stop,
+  // export, automatic limit/error paths and the loopback desktop-helper actions.
+  const captureEvidence = {}
+  const readCaptureState = async () => (
+    await (await fetch(`http://127.0.0.1:${mockPort}/__capture-state`)).json()
+  ).data
+  const setCaptureMode = async (mode) => {
+    await fetch(`http://127.0.0.1:${mockPort}/__capture-mode`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode })
+    })
+  }
+  const openCaptureDialog = async () => {
+    await page.locator('.lab-node').first().click({ button: 'right' })
+    await page.waitForSelector('.context-menu')
+    const parent = page.locator('.context-item.has-children', { hasText: 'Capture' })
+    await parent.hover()
+    const child = parent.locator('.context-submenu .context-item').first()
+    const submenuText = (await parent.locator('.context-submenu').innerText()).replace(/\s+/g, ' ').trim()
+    captureEvidence.submenuHasPorts = /\beth0\b/.test(submenuText)
+    await child.click()
+    await page.waitForSelector('.capture-start')
+  }
+  const closeCaptureTabs = async () => {
+    let count = await page.locator('.console-dock button[aria-label="Close capture"]:visible').count()
+    while (count > 0) {
+      await page.locator('.console-dock button[aria-label="Close capture"]:visible').first().click()
+      await page.waitForTimeout(60)
+      const next = await page.locator('.console-dock button[aria-label="Close capture"]:visible').count()
+      if (next >= count) throw new Error('capture tab did not close')
+      count = next
+    }
+  }
+  await fetch(`http://127.0.0.1:${mockPort}/__capture-reset`, { method: 'POST' })
+
+  // The helper is not installed in this environment: the desktop action must
+  // be disabled while View in browser stays available.
+  await openCaptureDialog()
+  captureEvidence.helperAbsentDisabled = await page.getByTestId('capture-open-desktop').isDisabled()
+  captureEvidence.helperAbsentGuidance = /Capture Helper|install/i.test(await page.getByTestId('desktop-guidance').innerText())
+  captureEvidence.browserStillEnabled = await page.getByTestId('capture-view-browser').isEnabled()
+  await page.getByTestId('capture-view-browser').click()
+  await page.waitForSelector('.capture-view')
+  await page.waitForFunction(() => document.querySelectorAll('[data-test="capture-rows"] tr').length >= 3, null, { timeout: 12000 })
+  captureEvidence.liveRows = await page.locator('[data-test="capture-rows"] tr').count()
+  const rowText = await page.locator('[data-test="capture-rows"]').innerText()
+  captureEvidence.hasSummary = /ICMP/.test(rowText)
+  captureEvidence.markupRenderedAsText = rowText.includes('<img src=x onerror="alert(1)">')
+  captureEvidence.markupElements = await page.locator('.capture-list img, .capture-list script').count()
+  await page.locator('[data-test="capture-rows"] tr').first().click()
+  captureEvidence.hasDetails = /Internet Protocol/.test(await page.locator('.capture-detail').innerText())
+  captureEvidence.hasHex = /45 00/.test(await page.locator('.hex-bytes').first().innerText())
+  captureEvidence.hasCounters = /captured/i.test(await page.locator('.capture-toolbar').innerText())
+
+  const downloadReady = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export pcapng' }).click()
+  const download = await downloadReady
+  const downloadPath = await download.path()
+  const filename = download.suggestedFilename()
+  captureEvidence.exportFilenameValid = /^.+-.+-.+-.+\.pcapng$/.test(filename) && !/[\\/:*?"<>|]/.test(filename)
+  captureEvidence.exportMagic = readFileSync(downloadPath).subarray(0, 4).toString('hex')
+
+  await page.getByRole('button', { name: 'Stop capture' }).click()
+  captureEvidence.stoppedStatus = await page.getByTestId('capture-status').innerText()
+  captureEvidence.sessionRetained = await page.locator('.capture-view').count()
+  const normalCaptureState = await readCaptureState()
+  captureEvidence.requests = normalCaptureState.requests
+  captureEvidence.connections = normalCaptureState.connections
+  captureEvidence.binaryFrames = normalCaptureState.binaryFrames
+  captureEvidence.eventFrames = normalCaptureState.eventFrames
+  captureEvidence.urlsHaveToken = normalCaptureState.urlsHaveToken
+  captureEvidence.protocolsValid = normalCaptureState.protocolsValid
+
+  // A clean automatic limit ends with a complete session, not a partial one.
+  await closeCaptureTabs()
+  await setCaptureMode('limit')
+  await openCaptureDialog()
+  await page.getByTestId('capture-view-browser').click()
+  await page.waitForFunction(() => /ended: packet_limit/.test(document.querySelector('[data-test="capture-end"]')?.textContent || ''), null, { timeout: 12000 })
+  captureEvidence.limitEnd = await page.getByTestId('capture-end').innerText()
+  captureEvidence.limitStatus = await page.getByTestId('capture-status').innerText()
+
+  // A dissector/capture error must be labelled partial with a fresh-capture hint.
+  await closeCaptureTabs()
+  await setCaptureMode('error')
+  await openCaptureDialog()
+  await page.getByTestId('capture-view-browser').click()
+  await page.waitForSelector('[data-test="capture-error"]', { timeout: 12000 })
+  captureEvidence.errorText = /capture_error/i.test(await page.getByTestId('capture-error').innerText())
+  captureEvidence.errorStatus = await page.getByTestId('capture-status').innerText()
+
+  // Desktop success: intercept only the fixed loopback helper origin.
+  await closeCaptureTabs()
+  await setCaptureMode('normal')
+  const helperLaunchBodies = []
+  let helperHandshakeStatuses = 0
+  const helperRoute = async (route) => {
+    const target = route.request().url()
+    const reply = (payload, status = 200) => route.fulfill({
+      status, contentType: 'application/json', body: JSON.stringify(payload)
+    })
+    if (target.endsWith('/v1/handshake')) {
+      helperHandshakeStatuses += 1
+      return reply({
+        v: 1, launch_id: 'e2e-launch',
+        code_challenge: 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ',
+        code_challenge_method: 'S256', wireshark_installed: true
+      })
+    }
+    if (target.endsWith('/v1/launch')) {
+      helperLaunchBodies.push(route.request().postDataJSON())
+      return reply({ v: 1, status: 'launched' })
+    }
+    return route.abort()
+  }
+  await page.route('http://127.0.0.1:17654/**', helperRoute)
+  await openCaptureDialog()
+  captureEvidence.desktopEnabledWithHelper = await page.getByTestId('capture-open-desktop').isEnabled()
+  await page.getByTestId('capture-open-desktop').click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /Wireshark launched/i.test(toast.textContent || '')), null, { timeout: 12000 })
+  captureEvidence.desktopTabCount = await page.locator('.console-dock button.capture').count()
+  captureEvidence.helperHandshakes = helperHandshakeStatuses
+  const helperBody = helperLaunchBodies[0] || {}
+  captureEvidence.helperLaunchKeys = Object.keys(helperBody).sort()
+  captureEvidence.helperLaunchHandoff = helperBody.launch_code !== undefined
+    && helperBody.launch_id === 'e2e-launch'
+    && helperBody.code_challenge === undefined
+    && helperBody.token === undefined
+    && !JSON.stringify(helperBody).includes('csrf')
+  captureEvidence.desktopCreates = (await readCaptureState()).desktopCreates
+  await page.unroute('http://127.0.0.1:17654/**', helperRoute)
+
+  // Wireshark-missing and absent-helper fallbacks keep the browser action.
+  await page.route('http://127.0.0.1:17654/**', (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({
+      v: 1, launch_id: 'e2e-launch',
+      code_challenge: 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ',
+      code_challenge_method: 'S256', wireshark_installed: false
+    })
+  }))
+  await openCaptureDialog()
+  captureEvidence.wiresharkMissingDisabled = await page.getByTestId('capture-open-desktop').isDisabled()
+  captureEvidence.wiresharkGuidance = /Wireshark|wireshark\.org/i.test(await page.getByTestId('desktop-guidance').innerText())
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  await page.unroute('http://127.0.0.1:17654/**')
+
+  // A running node with a disconnected interface cannot start a capture.
+  await fetch(`http://127.0.0.1:${mockPort}/__capture-disconnected`, { method: 'POST' })
+  // The shared leaveEditor dialog handler accepts the dirty-draft warning.
+  await page.reload()
+  await page.waitForSelector('.lab-node')
+  await waitForEditorIdle(page)
+  await page.locator('.lab-node').first().click({ button: 'right' })
+  await page.waitForSelector('.context-menu')
+  await page.locator('.context-item.has-children', { hasText: 'Capture' }).hover()
+  captureEvidence.disconnectedDisabled = await page.locator('.context-submenu .context-item[aria-disabled="true"]').count()
+  await page.keyboard.press('Escape')
+
+  // Logout closes every browser capture and leaves no capability in the DOM.
+  await openCaptureDialog()
+  await page.getByTestId('capture-view-browser').click()
+  await page.waitForSelector('.capture-view')
+  await leaveEditor()
+  await page.waitForURL('**/ui/labs')
+  const captureDockBeforeLogout = await page.locator('.console-dock button.capture').count()
+  await page.getByRole('button', { name: 'Log out' }).click()
+  await page.waitForURL('**/ui/login')
+  captureEvidence.dockBeforeLogout = captureDockBeforeLogout
+  captureEvidence.dockAfterLogout = await page.locator('.console-dock button.capture').count()
+  captureEvidence.noCapabilityInDom = await page.evaluate(() => !document.body.innerHTML.includes('mockcap'))
+  captureEvidence.noStoredCapture = await page.evaluate(() => Object.keys(localStorage).every((key) => !/capture/i.test(key)))
+  await page.getByLabel('Username').fill('admin')
+  await page.getByLabel('Password').fill('Teralab-Admin-2026!')
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.waitForURL('**/ui/labs')
+  await page.getByRole('link', { name: 'Editor Lab' }).click()
+  await page.waitForURL('**/ui/labs/lab1')
+  await page.waitForSelector('.lab-node')
+  // The disconnected-interface check reloads the page, which clears the
+  // module-level console dock. Restore it so the later console assertions use
+  // the same shared dock as before.
+  await page.locator('.lab-node').first().click()
+  await page.getByRole('button', { name: 'Console' }).click()
+  await page.waitForSelector('.xterm')
 
   await page.waitForTimeout(1000)
   // The conflict was cancelled above, so the draft stays dirty. Intentional
@@ -1314,6 +1502,7 @@ try {
     consoleProtocolCount: mock.wsProtocols.length,
     consoleProtocolsValid: mock.wsProtocols.every((protocol) => /^teralab\.console\.[A-Za-z0-9._~!#$%&'*+\-^`|]+$/.test(protocol || '')),
     consoleReconnect,
+    capture: captureEvidence,
     terminalBounds,
     canvasMenu: canvasMenu.replace(/\s+/g, ' ').trim(),
     nodeMenu: nodeMenu.replace(/\s+/g, ' ').trim(),
@@ -1525,8 +1714,8 @@ try {
     expiredSessionNext,
     pageErrors: errors
   }
-  if (/teralab\.console\./.test(JSON.stringify(result))) {
-    throw new Error('console capability leaked into E2E evidence')
+  if (/teralab\.console\.|teralab\.capture\.|mockcap|mocklaunch/.test(JSON.stringify(result))) {
+    throw new Error('a capability leaked into E2E evidence')
   }
   console.log(JSON.stringify(result, null, 2))
   if (errors.length) throw new Error(`page errors: ${errors.join('; ')}`)
@@ -1657,6 +1846,35 @@ try {
   if (consoleReconnect.tokenInUrl) throw new Error('console capability appeared in a WebSocket URL')
   if (consoleReconnect.tokenInOutput) throw new Error('console capability appeared in the terminal output')
   if (!consoleReconnect.buttonReady) throw new Error('Reconnect button did not return to a usable state after the successful refresh')
+
+  const cap = captureEvidence
+  if (!cap.submenuHasPorts) throw new Error('Capture submenu did not list canonical interfaces')
+  if (!cap.helperAbsentDisabled || !cap.helperAbsentGuidance || !cap.browserStillEnabled) {
+    throw new Error(`absent-helper fallback is wrong: ${JSON.stringify(cap)}`)
+  }
+  if (cap.liveRows < 3 || !cap.hasSummary || !cap.hasDetails || !cap.hasHex || !cap.hasCounters) {
+    throw new Error(`live analyzer did not render rows/details/hex: ${JSON.stringify(cap)}`)
+  }
+  if (!cap.markupRenderedAsText || cap.markupElements !== 0) throw new Error('markup-like packet field was rendered as HTML')
+  if (!cap.exportFilenameValid || cap.exportMagic !== '0a0d0d0a') throw new Error('pcapng export is missing or malformed')
+  if (!/stopped/i.test(cap.stoppedStatus) || cap.sessionRetained !== 1) throw new Error('stop did not retain a completed session')
+  if (cap.requests < 1 || cap.connections < 1 || cap.binaryFrames < 1 || cap.eventFrames < 4) {
+    throw new Error(`capture stream counters are wrong: ${JSON.stringify(cap)}`)
+  }
+  if (cap.urlsHaveToken || !cap.protocolsValid) throw new Error('capture capability leaked into a URL or used a wrong subprotocol')
+  if (!/packet_limit/.test(cap.limitEnd) || !/stopped/i.test(cap.limitStatus)) throw new Error(`automatic limit was not clean: ${JSON.stringify(cap)}`)
+  if (!cap.errorText || !/error/i.test(cap.errorStatus)) throw new Error(`capture error was not labelled: ${JSON.stringify(cap)}`)
+  if (!cap.desktopEnabledWithHelper || cap.helperHandshakes < 2 || cap.desktopTabCount !== 0 || cap.desktopCreates !== 1) {
+    throw new Error(`desktop launch did not stay separate from the browser analyzer: ${JSON.stringify(cap)}`)
+  }
+  if (!cap.helperLaunchHandoff || JSON.stringify(cap.helperLaunchKeys) !== JSON.stringify(['launch_code', 'launch_id', 'server_base', 'v'])) {
+    throw new Error(`helper handoff carried more than the launch code: ${JSON.stringify(cap.helperLaunchKeys)}`)
+  }
+  if (!cap.wiresharkMissingDisabled || !cap.wiresharkGuidance) throw new Error('Wireshark-missing fallback is wrong')
+  if (cap.disconnectedDisabled < 1) throw new Error('a disconnected interface was enabled')
+  if (cap.dockBeforeLogout < 1 || cap.dockAfterLogout !== 0 || !cap.noCapabilityInDom || !cap.noStoredCapture) {
+    throw new Error(`logout did not clear capture state: ${JSON.stringify(cap)}`)
+  }
   if (!(heightAfter > heightBefore + 50)) throw new Error(`dock drag did not resize the console body: ${heightBefore} -> ${heightAfter}`)
   if (!(Number.parseFloat(cssHeightAfter) > Number.parseFloat(cssHeightBefore))) throw new Error(`--console-h did not change: ${cssHeightBefore} -> ${cssHeightAfter}`)
   if (!dockStoredHeight || Number(dockStoredHeight) !== Math.round(Number.parseFloat(cssHeightAfter))) {

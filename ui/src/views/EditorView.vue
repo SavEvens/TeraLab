@@ -216,6 +216,16 @@
       @close="contextMenu = null"
     />
 
+    <CaptureStartDialog
+      v-if="captureDialog"
+      :lab-id="props.id"
+      :node="captureDialog.node"
+      :index="captureDialog.index"
+      :label="captureDialog.label"
+      @start="startCaptureFromDialog"
+      @close="captureDialog = null"
+    />
+
     <YamlSourcePanel
       :open="yamlPanelOpen"
       :lab-id="id"
@@ -260,12 +270,14 @@ import NetworkInspector from '../components/NetworkInspector.vue'
 import TemplatePicker from '../components/TemplatePicker.vue'
 import AddLinkDialog from '../components/AddLinkDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
+import CaptureStartDialog from '../components/CaptureStartDialog.vue'
 import YamlSourcePanel from '../components/YamlSourcePanel.vue'
 import TextNode from '../components/TextNode.vue'
 import PictureNode from '../components/PictureNode.vue'
 import { api } from '../api'
 import { notify, progress, dismiss } from '../stores/toasts'
 import { openConsole, consoleState } from '../stores/consoles'
+import { captureState, startCapture } from '../stores/captures'
 import {
   buildEdges,
   defaultNetworkIcon,
@@ -275,6 +287,7 @@ import {
   nextNetworkId as nextTopologyNetworkId,
   nodeControls,
   nodeFromLab,
+  portLabel,
   sanitizeLinks as sanitizeTopologyLinks,
   toPayload
 } from '../topology'
@@ -325,8 +338,10 @@ const snapshotName = ref('')
 const bulkAction = ref('start')
 const nodeStates = ref({})
 const contextMenu = ref(null)
+const captureDialog = ref(null)
 const zoom = computed(() => Math.round(((viewport.value?.zoom ?? 1)) * 100))
-const consoleOpen = computed(() => consoleState.tabs.length > 0)
+// Capture tabs share the console dock and its canvas offset.
+const consoleOpen = computed(() => consoleState.tabs.length > 0 || captureState.tabs.length > 0)
 const isGuest = computed(() => session.user?.guest === true)
 // GET /docker/images is administrator-only. Editors still edit the container
 // reference, but the picker must not request an endpoint that would 403.
@@ -1158,6 +1173,19 @@ function openNodeMenu(payload) {
     if (controls.start) items.push({ label: 'Start node', action: () => nodeControl('start', node) })
     if (controls.stop) items.push({ label: 'Stop node', action: () => nodeControl('stop', node) })
     if (controls.wipe) items.push({ label: 'Wipe node', action: () => nodeControl('wipe', node) })
+    if (nodeStates.value[String(node.data.id)] === 'running') {
+      const hasZeroNetwork = networkNodes.value.some((network) => String(network.data.id) === '0')
+      const children = (node.data.interfaces || []).map((iface, index) => {
+        const connected = isAttachedNetworkId(iface.network_id, hasZeroNetwork)
+        return {
+          label: portLabel(node, index),
+          hint: connected ? '' : 'not connected',
+          disabled: !connected,
+          action: () => openCaptureDialog(node, index)
+        }
+      })
+      if (children.length) items.push({ label: 'Capture', children })
+    }
     items.push({ label: 'Add link…', action: () => openLinkDialog(node.id), disabled: linkNodes.value.length < 2 })
     items.push({
       label: 'Attach to network…',
@@ -1200,6 +1228,32 @@ function closeContextMenu() {
 async function openNodeConsole(node) {
   try {
     await openConsole(props.id, { id: node.data.id, name: node.data.name })
+  } catch (exception) {
+    notify('error', exception.message)
+  }
+}
+
+function openCaptureDialog(node, index) {
+  // The canonical stored interface position and its display label travel
+  // together; the API never receives an ifname, tap or encoded IOL id.
+  captureDialog.value = { node, index, label: portLabel(node, index) }
+}
+
+async function startCaptureFromDialog(options) {
+  const dialog = captureDialog.value
+  if (!dialog) return
+  const { node, index, label } = dialog
+  try {
+    await startCapture({
+      labId: props.id,
+      nodeId: String(node.data.id),
+      labName: labName.value,
+      nodeName: node.data.name,
+      index,
+      label,
+      options
+    })
+    captureDialog.value = null
   } catch (exception) {
     notify('error', exception.message)
   }

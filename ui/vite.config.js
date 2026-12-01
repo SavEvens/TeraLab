@@ -17,6 +17,9 @@ export default defineConfig({
       '/ws/console': { target: wsTarget, ws: true, rewrite: (path) => path.replace(/^\/ws\/console/, '/ws') },
       '/ws/vnc': { target: wsTarget, ws: true, rewrite: (path) => path.replace(/^\/ws\/vnc/, '/vnc') },
       '/ws/tcp': { target: wsTarget, ws: true, rewrite: (path) => path.replace(/^\/ws\/tcp/, '/tcp') },
+      // Must precede the generic /ws rule: the capture gateway listens on
+      // /capture, not /ws/capture.
+      '/ws/capture': { target: wsTarget, ws: true, rewrite: (path) => path.replace(/^\/ws\/capture/, '/capture') },
       '/ws': { target: wsTarget, ws: true }
     }
   },

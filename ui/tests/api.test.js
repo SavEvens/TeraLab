@@ -4,6 +4,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   api,
+  captureSubprotocol,
+  captureWsPath,
   consoleSubprotocol,
   consoleWsPath,
   setCsrf,
@@ -53,6 +55,104 @@ describe('console capability transport', () => {
   it('keeps absolute WebSocket URLs absolute after stripping', () => {
     expect(consoleWsPath('wss://example.test/ws/console?token=abc&node=2'))
       .toBe('wss://example.test/ws/console?node=2')
+  })
+})
+
+describe('capture capability transport', () => {
+  it('formats the documented capture subprotocol and refuses malformed capabilities', () => {
+    expect(captureSubprotocol('cap-_ABC123')).toBe('teralab.capture.cap-_ABC123')
+    expect(captureSubprotocol('')).toBe('')
+    expect(captureSubprotocol(undefined)).toBe('')
+    expect(captureSubprotocol('bad token')).toBe('')
+    expect(captureSubprotocol('bad;token')).toBe('')
+    expect(captureSubprotocol('bad/token=')).toBe('')
+  })
+
+  it('never lets a token query parameter reach the capture WebSocket URL', () => {
+    expect(captureWsPath('/ws/capture')).toBe('/ws/capture')
+    expect(captureWsPath('/ws/capture?token=cap123&lab=lab1')).toBe('/ws/capture?lab=lab1')
+    expect(captureWsPath('/ws/capture?access_token=cap123')).toBe('/ws/capture')
+    expect(captureWsPath('wss://example.test/ws/capture?token=cap123&node=2'))
+      .toBe('wss://example.test/ws/capture?node=2')
+    expect(captureWsPath('')).toBe('')
+  })
+})
+
+describe('capture API wrappers', () => {
+  const capability = (data = {}) => jsonResponse({
+    data: {
+      id: '0123456789abcdef0123456789abcdef',
+      token: 'cap-_ABC123',
+      expires_in: 60,
+      format: 'pcapng',
+      ws_path: '/ws/capture',
+      subprotocol: 'teralab.capture.cap-_ABC123',
+      limits: { max_packets: 100000, max_bytes: 16777216, max_seconds: 300, snaplen: 0 },
+      ...data
+    }
+  }, 201)
+
+  it('encodes lab/node/index, sends options and keeps the returned token out of the URL', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(capability())
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await api.createCapture('lab 1', 'node/2', 3, { capture_filter: 'icmp', snaplen: 0 })
+
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/v2/labs/lab%201/nodes/node%2F2/interfaces/3/captures')
+    expect(url).not.toContain('cap-_ABC123')
+    expect(options.method).toBe('POST')
+    expect(JSON.parse(options.body)).toEqual({ capture_filter: 'icmp', snaplen: 0 })
+    expect(result.data.token).toBe('cap-_ABC123')
+  })
+
+  it('replays a stale CSRF rejection with the original capture body once', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn().mockResolvedValue('fresh-token')
+    setCsrfRefreshHandler(refresh)
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(apiErrorResponse(403, 'Invalid CSRF token.'))
+      .mockResolvedValueOnce(capability())
+    vi.stubGlobal('fetch', fetchMock)
+
+    const options = { capture_filter: 'tcp port 443', max_packets: 500 }
+    await api.createCapture('lab1', '2', 0, options)
+
+    expect(refresh).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const [firstUrl, firstOptions] = fetchMock.mock.calls[0]
+    const [secondUrl, secondOptions] = fetchMock.mock.calls[1]
+    expect(firstUrl).toBe(secondUrl)
+    expect(firstOptions.headers['X-CSRF-Token']).toBe('stale-token')
+    expect(secondOptions.headers['X-CSRF-Token']).toBe('fresh-token')
+    expect(secondOptions.body).toBe(firstOptions.body)
+    expect(JSON.parse(secondOptions.body)).toEqual(options)
+  })
+
+  it('notifies a 401 once without refreshing or replaying', async () => {
+    setCsrf('stale-token')
+    const refresh = vi.fn()
+    const unauthorized = vi.fn()
+    setCsrfRefreshHandler(refresh)
+    setUnauthorizedHandler(unauthorized)
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(apiErrorResponse(401, 'Authentication required.')))
+
+    await expect(api.createCapture('lab1', '2', 0, {})).rejects.toMatchObject({ status: 401 })
+    expect(unauthorized).toHaveBeenCalledTimes(1)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('encodes the capture id in the DELETE path and never in a query', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ status: 'success' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.deleteCapture('lab 1', 'node/2', 1, 'capture/id')
+
+    const [url, options] = fetchMock.mock.calls[0]
+    expect(url).toBe('/api/v2/labs/lab%201/nodes/node%2F2/interfaces/1/captures/capture%2Fid')
+    expect(url).not.toContain('?')
+    expect(options.method).toBe('DELETE')
   })
 })
 

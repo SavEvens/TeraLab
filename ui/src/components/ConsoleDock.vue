@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
-  <section v-if="state.tabs.length" class="console-dock">
+  <section v-if="dockTabs.length" class="console-dock">
     <div
       class="console-resize"
       role="separator"
@@ -15,12 +15,12 @@
     ></div>
     <div class="tabs" role="tablist">
       <button
-        v-for="tab in state.tabs"
-        :key="tab.id"
+        v-for="tab in dockTabs"
+        :key="tab.key"
         role="tab"
-        :aria-selected="tab.id === state.active"
-        :class="{ active: tab.id === state.active }"
-        @click="activateConsole(tab.id)"
+        :aria-selected="tab.key === activeDock"
+        :class="{ active: tab.key === activeDock, capture: tab.capture }"
+        @click="activateDock(tab)"
       >
         <span class="led" :class="tab.kind"></span>{{ tab.name }} <span class="kind">{{ tab.kind }}</span>
       </button>
@@ -30,25 +30,26 @@
       <button class="ghost" aria-label="Close all consoles" @click="closeAll">Close all</button>
     </div>
     <div v-show="!collapsed" class="console-body">
-      <template v-for="tab in state.tabs" :key="tab.id">
-        <div v-show="tab.id === state.active" class="console-pane">
-          <button class="ghost close" aria-label="Close console" @click="closeConsole(tab.id)">×</button>
+      <template v-for="tab in dockTabs" :key="tab.key">
+        <div v-show="tab.key === activeDock" class="console-pane">
+          <button class="ghost close" :aria-label="tab.capture ? 'Close capture' : 'Close console'" @click="closeDock(tab)">×</button>
+          <CaptureView v-if="tab.capture" :tab="tab.record" />
           <TelnetConsole
-            v-if="tab.kind !== 'vnc'"
-            :key="`telnet-${tab.id}`"
-            :ws-path="tab.wsPath"
-            :token="tab.token"
-            :generation="tab.generation"
-            :reconnect="() => reconnectConsole(tab)"
+            v-else-if="tab.record.kind !== 'vnc'"
+            :key="`telnet-${tab.record.id}`"
+            :ws-path="tab.record.wsPath"
+            :token="tab.record.token"
+            :generation="tab.record.generation"
+            :reconnect="() => reconnectConsole(tab.record)"
           />
           <VncConsole
             v-else
-            :key="`vnc-${tab.id}`"
-            :ws-path="tab.wsPath"
-            :token="tab.token"
-            :password="tab.password"
-            :generation="tab.generation"
-            :reconnect="() => reconnectConsole(tab)"
+            :key="`vnc-${tab.record.id}`"
+            :ws-path="tab.record.wsPath"
+            :token="tab.record.token"
+            :password="tab.record.password"
+            :generation="tab.record.generation"
+            :reconnect="() => reconnectConsole(tab.record)"
           />
         </div>
       </template>
@@ -57,17 +58,30 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { consoleState, closeConsole, activateConsole, refreshConsole } from '../stores/consoles'
+import { captureState, activateCapture, removeCapture } from '../stores/captures'
 import { session } from '../stores/session'
 import TelnetConsole from '../consoles/TelnetConsole.vue'
 import VncConsole from '../consoles/VncConsole.vue'
+import CaptureView from '../captures/CaptureView.vue'
 
 const DEFAULT_HEIGHT = 332
 const MIN_HEIGHT = 140
 const MAX_RATIO = 0.75
 const state = consoleState
 const collapsed = ref(false)
+// Console and capture panes share one dock and one resizer. Ids are namespaced
+// so a console and a capture can never select the same tab.
+const dockTabs = computed(() => [
+  ...consoleState.tabs.map((tab) => ({
+    key: `console-${tab.id}`, id: tab.id, name: tab.name, kind: tab.kind, capture: false, record: tab
+  })),
+  ...captureState.tabs.map((tab) => ({
+    key: `capture-${tab.id}`, id: tab.id, name: tab.name, kind: 'capture', capture: true, record: tab
+  }))
+])
+const activeDock = ref(dockTabs.value[0]?.key ?? null)
 let dragging = false
 let startY = 0
 let startHeight = DEFAULT_HEIGHT
@@ -148,7 +162,31 @@ function onViewportResize() {
 
 function closeAll() {
   for (const tab of [...state.tabs]) closeConsole(tab.id)
+  for (const tab of [...captureState.tabs]) removeCapture(tab.id)
 }
+
+function activateDock(tab) {
+  activeDock.value = tab.key
+  if (tab.capture) activateCapture(tab.id)
+  else activateConsole(tab.id)
+}
+
+function closeDock(tab) {
+  if (tab.capture) removeCapture(tab.id)
+  else closeConsole(tab.id)
+}
+
+watch(dockTabs, (tabs) => {
+  if (!tabs.some((tab) => tab.key === activeDock.value)) {
+    activeDock.value = tabs[0]?.key ?? null
+  }
+})
+watch(() => consoleState.active, (id) => {
+  if (id !== null) activeDock.value = `console-${id}`
+})
+watch(() => captureState.active, (id) => {
+  if (id !== null) activeDock.value = `capture-${id}`
+})
 
 // The store coalesces overlapping refreshes per tab; the console pane owns the
 // visible in-flight/error state and reconnects when the generation changes.

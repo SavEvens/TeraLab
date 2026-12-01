@@ -48,6 +48,8 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { session, logout, clearSession, refreshCsrfToken } from './stores/session'
 import { api, setCsrfRefreshHandler, setUnauthorizedHandler } from './api'
+import { closeAllCaptures } from './stores/captures'
+import { discardDesktopLaunch } from './desktopCapture'
 import ConsoleDock from './components/ConsoleDock.vue'
 import ToastHost from './components/ToastHost.vue'
 
@@ -57,7 +59,14 @@ const version = ref('1.6-dev')
 const bare = computed(() => ['login', 'setup', 'editor'].includes(String(route.name)))
 
 async function doLogout() {
-  await logout()
+  try {
+    await logout()
+  } finally {
+    // Sensitive capture state is memory-only: close every browser socket and
+    // forget not-yet-submitted desktop launch material on any logout result.
+    closeAllCaptures()
+    discardDesktopLaunch()
+  }
   router.push({ name: 'login' })
 }
 
@@ -73,6 +82,8 @@ function handleUnauthorized() {
   const next = current.fullPath
   recoveringSession = true
   clearSession()
+  closeAllCaptures()
+  discardDesktopLaunch()
   Promise.resolve(router.replace({ name: 'login', query: { next } }))
     .finally(() => { recoveringSession = false })
 }

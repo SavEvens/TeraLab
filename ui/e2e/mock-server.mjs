@@ -3,6 +3,7 @@
 
 import http from 'node:http'
 import { WebSocketServer } from 'ws'
+import { captureEnd, captureError, captureEvents, capturePcapng } from './mock-capture.mjs'
 
 const csrf = 'csrf-token'
 
@@ -106,6 +107,21 @@ export function startMockServer(port = 8099) {
   let consoleRejected = 0
   let consoleIssued = 0
   const consoleTokens = new Map()
+  // Capture fixtures: tokens are single-use, deliveries are counted without
+  // exposing codes/capabilities, and modes drive limit/error/disconnect paths.
+  let captureRequests = 0
+  let captureStops = 0
+  let captureIssued = 0
+  let captureConnections = 0
+  let captureBinaryFrames = 0
+  let captureEventFrames = 0
+  let captureDesktopCreates = 0
+  let captureExchanges = 0
+  let captureMode = 'normal'
+  const captureTokens = new Map()
+  const desktopLaunches = new Map()
+  const captureWsUrls = []
+  const captureWsProtocols = []
   const demo = { lastSweepAt: null, memAvailableMb: 8192, nodesRunning: 1 }
   // When enabled, mutations require the per-session CSRF token just like the
   // real API, and GET /auth/me rotates it. Off by default so the older flows
@@ -346,6 +362,63 @@ export function startMockServer(port = 8099) {
     if (request.method === 'POST' && (path === '/__revoke-console' || path === '/__expire-console')) {
       for (const record of consoleTokens.values()) record.revoked = true
       return send(response, 200, { ok: true, revoked: consoleTokens.size })
+    }
+    // Capture evidence contains only counters and safety booleans: never a
+    // capability, launch code, challenge, filter, packet field or pcapng byte.
+    if (request.method === 'GET' && path === '/__capture-state') {
+      return send(response, 200, {
+        data: {
+          requests: captureRequests,
+          stops: captureStops,
+          issued: captureIssued,
+          connections: captureConnections,
+          binaryFrames: captureBinaryFrames,
+          eventFrames: captureEventFrames,
+          desktopCreates: captureDesktopCreates,
+          exchanges: captureExchanges,
+          urlsHaveToken: captureWsUrls.some((url) => /[?&](?:access_?|auth_?)?token=/i.test(url)),
+          protocolsValid: captureWsProtocols.every((protocol) => /^teralab\.capture\.[A-Za-z0-9._~!#$%&'*+\-^`|]+$/.test(protocol || '')),
+          connectionCount: captureWsUrls.length
+        }
+      })
+    }
+    if (request.method === 'POST' && path === '/__capture-mode') {
+      const input = await body(request)
+      captureMode = ['normal', 'limit', 'error', 'disconnect'].includes(input.mode) ? input.mode : 'normal'
+      return send(response, 200, { ok: true, mode: captureMode })
+    }
+    if (request.method === 'POST' && path === '/__capture-reset') {
+      captureRequests = 0
+      captureStops = 0
+      captureIssued = 0
+      captureConnections = 0
+      captureBinaryFrames = 0
+      captureEventFrames = 0
+      captureDesktopCreates = 0
+      captureExchanges = 0
+      captureTokens.clear()
+      desktopLaunches.clear()
+      captureWsUrls.length = 0
+      captureWsProtocols.length = 0
+      return send(response, 200, { ok: true })
+    }
+    if (request.method === 'POST' && path === '/__node-state') {
+      const input = await body(request)
+      const states = nodeStates[input.lab] || (nodeStates[input.lab] = {})
+      states[String(input.node)] = String(input.state || 'stopped')
+      return send(response, 200, { ok: true })
+    }
+    // Give the running R1 one connected and one disconnected interface so the
+    // UI gating can be checked without relying on earlier link-drag mutations.
+    if (request.method === 'POST' && path === '/__capture-disconnected') {
+      const node = lab.node_list.find((candidate) => String(candidate.id) === '1')
+      if (node) {
+        const iface = node.interfaces.find((candidate) => Number(candidate.id) === 1)
+        if (iface) iface.network_id = ''
+        else node.interfaces.push({ id: 1, name: 'eth1', type: 'ethernet', network_id: '' })
+      }
+      nodeStates.lab1['1'] = 'running'
+      return send(response, 200, { ok: true })
     }
     if (request.method === 'POST' && path === '/__fifty') {
       const nodeList = Array.from({ length: 50 }, (_, index) => ({
@@ -969,6 +1042,86 @@ export function startMockServer(port = 8099) {
         }
       })
     }
+    const captureCreateMatch = /^\/api\/v2\/labs\/([^/]+)\/nodes\/([^/]+)\/interfaces\/([^/]+)\/captures$/.exec(path)
+    if (request.method === 'POST' && captureCreateMatch) {
+      const [, encodedLab, encodedNode, encodedIndex] = captureCreateMatch
+      const labId = decodeURIComponent(encodedLab)
+      const nodeId = decodeURIComponent(encodedNode)
+      const index = Number(decodeURIComponent(encodedIndex))
+      const input = await body(request)
+      const limits = {
+        max_packets: Number(input.max_packets) || 100000,
+        max_bytes: Number(input.max_bytes) || 16777216,
+        max_seconds: Number(input.max_seconds) || 300,
+        snaplen: Number(input.snaplen) || 0
+      }
+      if (input.delivery === 'desktop') {
+        if (input.code_challenge_method !== 'S256' || !/^[A-Za-z0-9_-]{43}$/.test(String(input.code_challenge || ''))) {
+          return send(response, 422, { message: 'Invalid desktop PKCE parameters.' })
+        }
+        const launchId = String(input.launch_id || '')
+        const launchCode = `mocklaunch${++captureDesktopCreates}`
+        desktopLaunches.set(launchId, { launchCode, used: false, labId, nodeId, index })
+        captureRequests += 1
+        return send(response, 201, {
+          data: {
+            id: `cap${captureDesktopCreates}`,
+            launch_id: launchId,
+            launch_code: launchCode,
+            expires_in: 60,
+            exchange_path: '/api/v2/capture/desktop/exchange',
+            limits
+          }
+        })
+      }
+      if (captureMode === 'reject') return send(response, 409, { message: 'Capture is unavailable.' })
+      const token = `mockcap${++captureIssued}`
+      captureTokens.set(token, { labId, nodeId, index, used: false, mode: captureMode })
+      captureRequests += 1
+      return send(response, 201, {
+        data: {
+          id: `cap${captureIssued}`,
+          token,
+          expires_in: 60,
+          format: 'pcapng',
+          interface_index: index,
+          stream_method: 'POST',
+          stream_path: '/capture/stream',
+          stream_header: 'X-TeraLab-Capture-Token',
+          ws_path: '/ws/capture',
+          subprotocol: `teralab.capture.${token}`,
+          limits
+        }
+      })
+    }
+    const captureStopMatch = /^\/api\/v2\/labs\/([^/]+)\/nodes\/([^/]+)\/interfaces\/([^/]+)\/captures\/([^/]+)$/.exec(path)
+    if (request.method === 'DELETE' && captureStopMatch) {
+      captureStops += 1
+      for (const record of captureTokens.values()) record.used = true
+      return send(response, 200, { status: 'success' })
+    }
+    if (request.method === 'POST' && path === '/api/v2/capture/desktop/exchange') {
+      const input = await body(request)
+      const launch = desktopLaunches.get(String(input.launch_id || ''))
+      if (!launch || launch.used || launch.launchCode !== String(input.launch_code || '') || typeof input.code_verifier !== 'string') {
+        return send(response, 400, { message: 'Desktop launch proof was rejected.' })
+      }
+      launch.used = true
+      captureExchanges += 1
+      const token = `mockcap${++captureIssued}`
+      captureTokens.set(token, { labId: launch.labId, nodeId: launch.nodeId, index: launch.index, used: false, mode: captureMode })
+      return send(response, 200, {
+        data: {
+          id: `cap${captureIssued}`,
+          token,
+          expires_in: 60,
+          format: 'pcapng',
+          stream_path: '/capture/stream',
+          stream_header: 'X-TeraLab-Capture-Token',
+          limits: { max_packets: 100000, max_bytes: 16777216, max_seconds: 300, snaplen: 0 }
+        }
+      })
+    }
     if (path === '/api/v2/system/host') {
       const actor = requireAdmin(request, response)
       if (!actor) return
@@ -1125,8 +1278,7 @@ export function startMockServer(port = 8099) {
   })
 
   const wss = new WebSocketServer({
-    server,
-    path: '/ws',
+    noServer: true,
     // The UI sends the console capability as `teralab.console.<token>` in
     // Sec-WebSocket-Protocol. Echo it back: a browser aborts the handshake when
     // it requested a subprotocol and the server selects none.
@@ -1179,6 +1331,83 @@ export function startMockServer(port = 8099) {
     })
   })
 
+  // The browser capture gateway is a separate path so console traffic keeps its
+  // own subprotocol and authorization rules. Upgrades are dispatched manually
+  // because two noServer WebSocketServers share this one listener.
+  const captureWss = new WebSocketServer({
+    noServer: true,
+    handleProtocols: (protocols) => {
+      for (const protocol of protocols) {
+        if (/^teralab\.capture\.[A-Za-z0-9._~!#$%&'*+\-^`|]+$/.test(protocol)) return protocol
+      }
+      return false
+    },
+    verifyClient: (info, done) => {
+      const url = new URL(info.req.url || '/', 'http://127.0.0.1')
+      if (url.searchParams.has('token')) {
+        done(false, 401, 'query capture tokens are not accepted')
+        return
+      }
+      const offered = String(info.req.headers['sec-websocket-protocol'] || '')
+        .split(',').map((protocol) => protocol.trim()).filter(Boolean)
+      const capability = offered.find((protocol) => protocol.startsWith('teralab.capture.'))
+      const token = capability ? capability.slice('teralab.capture.'.length) : ''
+      const record = token ? captureTokens.get(token) : null
+      if (!record || record.used) {
+        done(false, 401, 'capture capability is expired or already used')
+        return
+      }
+      record.used = true
+      done(true)
+    }
+  })
+  server.on('upgrade', (request, socket, head) => {
+    const pathname = new URL(request.url || '/', 'http://127.0.0.1').pathname
+    const target = pathname === '/capture' ? captureWss : (pathname === '/ws' ? wss : null)
+    if (!target) {
+      socket.destroy()
+      return
+    }
+    target.handleUpgrade(request, socket, head, (connection) => target.emit('connection', connection, request))
+  })
+  captureWss.on('connection', (socket, request) => {
+    captureConnections += 1
+    captureWsUrls.push(request.url)
+    captureWsProtocols.push(String(request.headers['sec-websocket-protocol'] || ''))
+    const capability = String(request.headers['sec-websocket-protocol'] || '').split(',').map((value) => value.trim())
+      .find((value) => value.startsWith('teralab.capture.')) || ''
+    const token = capability.slice('teralab.capture.'.length)
+    const mode = captureTokens.get(token)?.mode || captureMode
+    const pcap = capturePcapng()
+    const events = captureEvents()
+    const timers = []
+    const sendEvent = (value) => {
+      if (socket.readyState !== 1) return
+      socket.send(JSON.stringify(value))
+      captureEventFrames += 1
+    }
+    const later = (delay, action) => {
+      const timer = setTimeout(() => { if (socket.readyState === 1) action() }, delay)
+      timers.push(timer)
+    }
+
+    for (let offset = 0; offset < pcap.length; offset += 64) {
+      if (socket.readyState !== 1) break
+      socket.send(pcap.subarray(offset, offset + 64))
+      captureBinaryFrames += 1
+    }
+    later(20, () => { sendEvent(events.ready); sendEvent(events.packets[0]) })
+    later(45, () => sendEvent(events.packets[1]))
+    later(70, () => { sendEvent(events.packets[2]); sendEvent(events.status) })
+    later(95, () => {
+      if (mode === 'limit') sendEvent(captureEnd('packet_limit', true))
+      else if (mode === 'error') sendEvent(captureError('capture_error'))
+      else if (mode === 'disconnect') socket.terminate()
+      // Normal mode intentionally stays open until the browser stops/closes.
+    })
+    socket.on('close', () => { for (const timer of timers) clearTimeout(timer) })
+  })
+
   return new Promise((resolve) => {
     server.listen(port, '127.0.0.1', () => resolve({
       server,
@@ -1186,9 +1415,13 @@ export function startMockServer(port = 8099) {
       wsMessages,
       wsUrls,
       wsProtocols,
+      captureWsUrls,
+      captureWsProtocols,
       close: () => {
         for (const client of wss.clients) client.terminate()
+        for (const client of captureWss.clients) client.terminate()
         wss.close()
+        captureWss.close()
         server.closeAllConnections?.()
         server.close()
       }
