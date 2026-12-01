@@ -245,6 +245,62 @@ final class NodeControllerTest extends TestCase
         );
     }
 
+    /**
+     * A running VNC node whose RFB endpoint is unavailable also answers 409
+     * from the agent. It must keep its own message instead of being mislabelled
+     * as "start the lab".
+     */
+    public function testConsolePreservesTheAgentVncUnavailableConflict(): void
+    {
+        [$app, $cookie, $csrf, $lab] = $this->appWithSession(
+            null,
+            static fn (): array => [409, '{"ok":false,"error":{"code":"not_running","message":"node has no vnc console"}}'],
+        );
+
+        $response = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/1/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+
+        self::assertSame(409, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame('node has no vnc console', $this->json($response)['message']);
+        self::assertNotSame(
+            'Node is not running; start the lab before opening the console.',
+            $this->json($response)['message'],
+        );
+    }
+
+    /**
+     * The pending-token caps are 429 from the agent and must not be rewritten
+     * into a start-lab instruction.
+     */
+    public function testConsolePreservesAgentConsoleCapacityErrors(): void
+    {
+        [$app, $cookie, $csrf, $lab] = $this->appWithSession(
+            null,
+            static fn (): array => [429, '{"ok":false,"error":{"code":"console_token_limit","message":"too many pending console tokens for this node"}}'],
+        );
+
+        $response = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/1/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+
+        self::assertSame(429, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame(
+            'too many pending console tokens for this node',
+            $this->json($response)['message'],
+        );
+    }
+
     public function testConsoleDoesNotRewriteAgentServerErrors(): void
     {
         [$app, $cookie, $csrf, $lab] = $this->appWithSession(

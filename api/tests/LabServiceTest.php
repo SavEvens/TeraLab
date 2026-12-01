@@ -78,6 +78,9 @@ final class LabServiceTest extends TestCase
     /** @var list<string> Agent node id suffixes whose /v1/node.status returns an unknown state. */
     private array $unknownStatuses = [];
 
+    /** @var list<string> Agent node id suffixes whose /v1/node.status returns an intermediate "stopping" state. */
+    private array $stoppingStatuses = [];
+
     /** RFC3339 activity the fake reports for running nodes; null omits it. */
     private ?string $nodeLastActivity = null;
 
@@ -737,6 +740,28 @@ final class LabServiceTest extends TestCase
         self::assertSame([], $this->nodeCalls('/v1/node.stop'));
         self::assertSame([], $this->nodeCalls('/v1/node.wipe'));
         self::assertCount(1, $this->nodeCalls('/v1/lab.ensure'), 'bridge preparation is unchanged');
+    }
+
+    /**
+     * B-15: an intermediate runtime state means the node is already on its way
+     * up (or down) and must never receive a duplicate start; the lab request
+     * still succeeds as an idempotent no-op.
+     */
+    public function testStartSkipsANodeInAnIntermediateState(): void
+    {
+        $this->stoppingStatuses = ['1'];
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Stopping State Lab',
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [])],
+        ]);
+
+        $result = $service->start((string) $lab['id']);
+
+        self::assertSame([], $result['nodes'], 'a stopping node is not started twice');
+        self::assertSame([], $this->nodeCalls('/v1/node.start'), 'no duplicate process is launched');
+        self::assertSame([], $this->nodeCalls('/v1/node.stop'), 'the intermediate node is not stopped by this request');
+        self::assertSame([], $this->nodeCalls('/v1/node.wipe'));
     }
 
     /**
@@ -2148,6 +2173,11 @@ final class LabServiceTest extends TestCase
                 foreach ($this->unknownStatuses as $suffix) {
                     if (str_ends_with($id, '-' . $suffix)) {
                         return [200, '{"ok":true,"result":{"state":"unknown"}}'];
+                    }
+                }
+                foreach ($this->stoppingStatuses as $suffix) {
+                    if (str_ends_with($id, '-' . $suffix)) {
+                        return [200, '{"ok":true,"result":{"state":"stopping"}}'];
                     }
                 }
                 foreach ($this->failingStatusesAfterStop as $suffix) {

@@ -49,6 +49,9 @@ final class LabService
     /** Lab-facing error for a console request on a declared node that is not running. */
     private const CONSOLE_NOT_RUNNING = 'Node is not running; start the lab before opening the console.';
 
+    /** Exact agent 409 message for a known node whose runtime process is stopped. */
+    private const AGENT_CONSOLE_NOT_RUNNING = 'node is not running';
+
     /**
      * Runtime states that mean the node is already active. An intermediate
      * state must never trigger a duplicate launch.
@@ -1093,11 +1096,17 @@ final class LabService
             );
         } catch (HttpException $exception) {
             // A declared lab node with no runtime record (agent 404) and a
-            // stopped node (agent 409 not_running) mean the same thing to the
-            // lab: start the lab before opening the console. The distinction
-            // is internal, and exposing it would leak runtime state. Any other
-            // agent response (transport/5xx, token capacity) is not rewritten.
-            if ($exception->status === 404 || $exception->status === 409) {
+            // stopped node (agent 409 "node is not running") mean the same
+            // thing to the lab: start the lab before opening the console. The
+            // distinction is internal, and exposing it would leak runtime
+            // state. Everything else keeps its status and message: notably a
+            // running VNC node whose RFB endpoint is unavailable is also 409
+            // but must not be mislabelled as "start the lab", and capacity
+            // (429) / transport (5xx) failures are not rewritten.
+            if (
+                $exception->status === 404
+                || ($exception->status === 409 && $exception->getMessage() === self::AGENT_CONSOLE_NOT_RUNNING)
+            ) {
                 throw new HttpException(409, self::CONSOLE_NOT_RUNNING);
             }
             throw $exception;
