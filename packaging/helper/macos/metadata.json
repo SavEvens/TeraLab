@@ -1,0 +1,14 @@
+{
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "artifact": "TeraLab Capture Helper.app",
+  "os": "darwin",
+  "install_scope": "current-user",
+  "bundle_identifier": "com.teralab.capture-helper",
+  "install": "install-user.sh",
+  "uninstall": "uninstall.sh",
+  "startup": "optional per-user LaunchAgent in ~/Library/LaunchAgents",
+  "privileges": "none; no root daemon, setuid, setcap or privileged helper",
+  "signing": "codesign and notarytool use TERALAB_MACOS_SIGNING_IDENTITY / TERALAB_MACOS_NOTARY_PROFILE from the environment; no key in repository",
+  "wireshark": "user-installed separately; never bundled",
+  "update": "manual app replacement; no update beacon"
+}

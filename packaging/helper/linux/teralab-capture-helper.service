@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+#
+# systemd --user unit: runs as the logged-in desktop user, never as root.
+
+[Unit]
+Description=TeraLab Capture Helper (per-user)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/teralab-capture-helper --config %h/.config/teralab-capture-helper/settings.json
+Restart=no
+
+[Install]
+WantedBy=default.target

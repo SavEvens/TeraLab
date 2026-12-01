@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 TeraLab contributors -->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>TeraLab Capture Helper</string>
+    <key>CFBundleDisplayName</key>
+    <string>TeraLab Capture Helper</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.teralab.capture-helper</string>
+    <key>CFBundleExecutable</key>
+    <string>teralab-capture-helper</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>12.0</string>
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>

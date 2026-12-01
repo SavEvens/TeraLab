@@ -1,0 +1,13 @@
+{
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "artifact": "teralab-capture-helper.exe",
+  "os": "windows",
+  "install_scope": "current-user",
+  "install": "install.ps1",
+  "uninstall": "uninstall.ps1",
+  "startup": "optional current-user Startup shortcut",
+  "privileges": "none; no Windows service, no RunAs, no administrator requirement",
+  "signing": "signed at release time with TERALAB_WINDOWS_SIGNING_CERT; no key in repository",
+  "wireshark": "user-installed separately; never bundled",
+  "update": "manual installer replacement; no update beacon"
+}

@@ -1,0 +1,13 @@
+{
+  "SPDX-License-Identifier": "AGPL-3.0-or-later",
+  "artifact": "teralab-capture-helper",
+  "os": "linux",
+  "install_scope": "current-user",
+  "install": "install-user.sh",
+  "uninstall": "uninstall-user.sh",
+  "startup": "optional systemd --user unit in ~/.config/systemd/user",
+  "privileges": "none; no root service, setuid, setcap, sudo or privileged helper",
+  "signing": "distribution package signature via the distro toolchain; no key in repository",
+  "wireshark": "user-installed separately; never bundled",
+  "update": "manual binary/package replacement; no update beacon"
+}
