@@ -35,6 +35,7 @@
             :key="`${child.label}-${childIndex}`"
             class="context-item"
             :class="{ danger: child.danger, disabled: child.disabled }"
+            :data-interface-index="childIndex"
             role="menuitem"
             tabindex="-1"
             :aria-disabled="child.disabled ? 'true' : 'false'"

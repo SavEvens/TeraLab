@@ -27,6 +27,7 @@
             <tr
               v-for="(packet, index) in tab.packets"
               :key="`${packet.number}-${index}`"
+              class="capture-row"
               :class="{ selected: packet.number === tab.selected }"
               @click="tab.selected = packet.number"
             >
@@ -41,7 +42,7 @@
         </table>
         <p v-if="!tab.packets.length" class="empty">Waiting for packets…</p>
       </div>
-      <div class="capture-detail">
+      <div class="capture-detail capture-details">
         <h3>Packet details</h3>
         <PacketTree :nodes="selected?.tree || []" />
         <p v-if="!selected" class="empty">Select a packet to inspect its dissected fields.</p>

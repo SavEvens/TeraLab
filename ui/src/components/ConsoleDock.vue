@@ -19,7 +19,8 @@
         :key="tab.key"
         role="tab"
         :aria-selected="tab.key === activeDock"
-        :class="{ active: tab.key === activeDock, capture: tab.capture }"
+        :class="{ active: tab.key === activeDock, capture: tab.capture, 'capture-tab': tab.capture }"
+        :data-capture="tab.capture ? (tab.key === activeDock ? 'active' : 'inactive') : undefined"
         @click="activateDock(tab)"
       >
         <span class="led" :class="tab.kind"></span>{{ tab.name }} <span class="kind">{{ tab.kind }}</span>
@@ -31,7 +32,11 @@
     </div>
     <div v-show="!collapsed" class="console-body">
       <template v-for="tab in dockTabs" :key="tab.key">
-        <div v-show="tab.key === activeDock" class="console-pane">
+        <div
+          v-show="tab.key === activeDock"
+          class="console-pane"
+          :data-capture="tab.capture ? (tab.key === activeDock ? 'active' : 'inactive') : undefined"
+        >
           <button class="ghost close" :aria-label="tab.capture ? 'Close capture' : 'Close console'" @click="closeDock(tab)">×</button>
           <CaptureView v-if="tab.capture" :tab="tab.record" />
           <TelnetConsole
