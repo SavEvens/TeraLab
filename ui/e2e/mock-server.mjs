@@ -98,6 +98,14 @@ export function startMockServer(port = 8099) {
   let lastValidate = null
   let lastYamlApply = null
   let lastDemoSweep = null
+  // Console capabilities are single-use-per-request in this mock: every
+  // console-open call issues a new token, and revoking one makes the next
+  // WebSocket handshake fail until the UI asks for a fresh capability.
+  let consoleRequests = 0
+  let consoleConnections = 0
+  let consoleRejected = 0
+  let consoleIssued = 0
+  const consoleTokens = new Map()
   const demo = { lastSweepAt: null, memAvailableMb: 8192, nodesRunning: 1 }
   // When enabled, mutations require the per-session CSRF token just like the
   // real API, and GET /auth/me rotates it. Off by default so the older flows
@@ -317,6 +325,27 @@ export function startMockServer(port = 8099) {
       csrfRotation = input.rotation !== false
       sessionTokens.clear()
       return send(response, 200, { ok: true, rotation: csrfRotation })
+    }
+    // Reconnect fixtures. The state response never returns a capability so the
+    // E2E evidence cannot leak one; it only reports counters and safety checks.
+    if (request.method === 'GET' && path === '/__console-state') {
+      const records = [...consoleTokens.values()]
+      return send(response, 200, {
+        data: {
+          requests: consoleRequests,
+          connections: consoleConnections,
+          rejected: consoleRejected,
+          issued: consoleIssued,
+          revoked: records.filter((record) => record.revoked).length,
+          distinct: consoleTokens.size > 1,
+          urlsHaveToken: wsUrls.some((url) => /[?&](?:access_?|auth_?)?token=/i.test(url)),
+          protocolsValid: wsProtocols.every((protocol) => /^teralab\.console\.[A-Za-z0-9._~!#$%&'*+\-^`|]+$/.test(protocol || ''))
+        }
+      })
+    }
+    if (request.method === 'POST' && (path === '/__revoke-console' || path === '/__expire-console')) {
+      for (const record of consoleTokens.values()) record.revoked = true
+      return send(response, 200, { ok: true, revoked: consoleTokens.size })
     }
     if (request.method === 'POST' && path === '/__fifty') {
       const nodeList = Array.from({ length: 50 }, (_, index) => ({
@@ -921,12 +950,22 @@ export function startMockServer(port = 8099) {
     }
     const nodeConsoleMatch = /^\/api\/v2\/labs\/([^/]+)\/nodes\/([^/]+)\/console$/.exec(path)
     if (request.method === 'POST' && nodeConsoleMatch) {
+      const labId = decodeURIComponent(nodeConsoleMatch[1])
+      const nodeId = decodeURIComponent(nodeConsoleMatch[2])
+      const node = lab.node_list.find((candidate) => String(candidate.id) === nodeId)
+      const kind = node?.console === 'vnc' ? 'vnc' : 'telnet'
+      const token = `mock${++consoleIssued}`
+      consoleRequests += 1
+      consoleTokens.set(token, { labId, nodeId, kind, revoked: false })
       return send(response, 200, {
         data: {
-          kind: 'telnet',
-          token: 'mock',
-          ws_path: `/ws/console?lab=${encodeURIComponent(nodeConsoleMatch[1])}&node=${encodeURIComponent(nodeConsoleMatch[2])}`,
-          expires_in: 300
+          kind,
+          token,
+          ws_path: kind === 'vnc'
+            ? `/ws/vnc?lab=${encodeURIComponent(labId)}&node=${encodeURIComponent(nodeId)}`
+            : `/ws/console?lab=${encodeURIComponent(labId)}&node=${encodeURIComponent(nodeId)}`,
+          expires_in: 300,
+          ...(kind === 'vnc' ? { password: 'mock-vnc-password' } : {})
         }
       })
     }
@@ -1098,11 +1137,25 @@ export function startMockServer(port = 8099) {
       return false
     },
     // Query tokens are rejected so a regression that puts the capability back
-    // in the URL fails the E2E instead of silently passing.
+    // in the URL fails the E2E instead of silently passing. A capability is
+    // accepted only while it is issued and not revoked.
     verifyClient: (info, done) => {
       const url = new URL(info.req.url || '/', 'http://127.0.0.1')
       if (url.searchParams.has('token')) {
+        consoleRejected += 1
         done(false, 401, 'query console tokens are not accepted')
+        return
+      }
+      const offered = String(info.req.headers['sec-websocket-protocol'] || '')
+        .split(',')
+        .map((protocol) => protocol.trim())
+        .filter(Boolean)
+      const capability = offered.find((protocol) => protocol.startsWith('teralab.console.'))
+      const token = capability ? capability.slice('teralab.console.'.length) : ''
+      const record = token ? consoleTokens.get(token) : null
+      if (!record || record.revoked) {
+        consoleRejected += 1
+        done(false, 401, 'console capability is expired or revoked')
         return
       }
       done(true)
@@ -1115,6 +1168,7 @@ export function startMockServer(port = 8099) {
   const wsProtocols = []
   wss.on('connection', (socket, request) => {
     const messages = []
+    consoleConnections += 1
     wsMessages.push(messages)
     wsUrls.push(request.url)
     wsProtocols.push(request.headers['sec-websocket-protocol'])

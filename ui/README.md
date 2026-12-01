@@ -48,6 +48,11 @@ console dock. No external UI kit or web fonts are used.
 - Autosave with revision conflict detection and reload/overwrite.
 - Validation surface for duplicate names, missing images, and port limits.
 - xterm.js telnet and noVNC VNC console tabs that survive route changes.
+  **Reconnect** asks the API for a fresh short-lived capability instead of
+  replaying an expired token; the capability travels only in the WebSocket
+  subprotocol, never in a URL or log. Activating an existing tab does not
+  allocate another token, and an unexpected network close retries the
+  still-valid capability with backoff.
 - Toast notifications and job progress.
 - Node startup configuration editing/download (IOL injection).
 - Keyboard shortcuts: Ctrl/Cmd+S save, Ctrl/Cmd+Z/Y undo/redo, Ctrl/Cmd+C/V

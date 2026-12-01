@@ -33,8 +33,23 @@
       <template v-for="tab in state.tabs" :key="tab.id">
         <div v-show="tab.id === state.active" class="console-pane">
           <button class="ghost close" aria-label="Close console" @click="closeConsole(tab.id)">×</button>
-          <TelnetConsole v-if="tab.kind !== 'vnc'" :ws-path="tab.wsPath" :token="tab.token" />
-          <VncConsole v-else :ws-path="tab.wsPath" :token="tab.token" :password="tab.password" />
+          <TelnetConsole
+            v-if="tab.kind !== 'vnc'"
+            :key="`telnet-${tab.id}`"
+            :ws-path="tab.wsPath"
+            :token="tab.token"
+            :generation="tab.generation"
+            :reconnect="() => reconnectConsole(tab)"
+          />
+          <VncConsole
+            v-else
+            :key="`vnc-${tab.id}`"
+            :ws-path="tab.wsPath"
+            :token="tab.token"
+            :password="tab.password"
+            :generation="tab.generation"
+            :reconnect="() => reconnectConsole(tab)"
+          />
         </div>
       </template>
     </div>
@@ -43,7 +58,7 @@
 
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { consoleState, closeConsole, activateConsole } from '../stores/consoles'
+import { consoleState, closeConsole, activateConsole, refreshConsole } from '../stores/consoles'
 import { session } from '../stores/session'
 import TelnetConsole from '../consoles/TelnetConsole.vue'
 import VncConsole from '../consoles/VncConsole.vue'
@@ -133,6 +148,12 @@ function onViewportResize() {
 
 function closeAll() {
   for (const tab of [...state.tabs]) closeConsole(tab.id)
+}
+
+// The store coalesces overlapping refreshes per tab; the console pane owns the
+// visible in-flight/error state and reconnects when the generation changes.
+function reconnectConsole(tab) {
+  return refreshConsole(tab.id)
 }
 
 onMounted(() => {

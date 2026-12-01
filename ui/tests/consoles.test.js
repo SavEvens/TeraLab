@@ -2,7 +2,15 @@
 // Copyright (C) 2026 TeraLab contributors
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { openConsole, closeConsole, activateConsole, consoleState } from '../src/stores/consoles'
+import * as consoleStore from '../src/stores/consoles'
+
+const {
+  openConsole,
+  closeConsole,
+  activateConsole,
+  refreshConsole,
+  consoleState
+} = consoleStore
 
 function consoleResponse(data = {}) {
   return {
@@ -18,6 +26,14 @@ function consoleResponse(data = {}) {
         ...data
       }
     })
+  }
+}
+
+function errorResponse(status, message) {
+  return {
+    ok: false,
+    status,
+    text: async () => JSON.stringify({ message })
   }
 }
 
@@ -48,7 +64,10 @@ describe('console store', () => {
       name: 'R2',
       kind: 'telnet',
       token: 'lab-token',
-      password: ''
+      password: '',
+      generation: 1,
+      refreshing: false,
+      refreshError: ''
     })
     // The capability is kept out of the path that becomes the WebSocket URL.
     expect(tab.wsPath).toBe('/ws/console?lab=lab1&node=2')
@@ -92,5 +111,104 @@ describe('console store', () => {
     activateConsole(third.id)
     expect(consoleState.active).toBe(third.id)
     expect(fourth.id).not.toBe(third.id)
+  })
+
+  it('reuses an existing tab before requesting another capability', async () => {
+    const first = await openConsole('lab1', { id: '1', name: 'R1' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+
+    fetch.mockClear()
+    const second = await openConsole('lab1', { id: '1' }, 'Renamed')
+
+    // Activating an existing console must not allocate and discard another
+    // pending capability: the agent allows only five per node.
+    expect(fetch).not.toHaveBeenCalled()
+    expect(second).toEqual(first)
+    expect(second.token).toBe('lab-token')
+    expect(second.generation).toBe(1)
+    expect(consoleState.active).toBe(first.id)
+  })
+
+  it('refreshes every connection field and increments the generation', async () => {
+    const tab = await openConsole('lab1', { id: '2', name: 'R2' })
+    expect(tab.generation).toBe(1)
+
+    fetch.mockResolvedValueOnce(consoleResponse({
+      kind: 'vnc',
+      token: 'fresh-token',
+      ws_path: '/ws/vnc?token=fresh-token&lab=lab1&node=2',
+      password: 'vnc-password'
+    }))
+    fetch.mockClear()
+
+    const refreshed = await refreshConsole(tab.id)
+
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch.mock.calls[0][0]).toBe('/api/v2/labs/lab1/nodes/2/console')
+    expect(refreshed).toEqual(tab)
+    expect(tab).toMatchObject({
+      labId: 'lab1',
+      nodeId: '2',
+      name: 'R2',
+      kind: 'vnc',
+      token: 'fresh-token',
+      password: 'vnc-password',
+      generation: 2,
+      refreshing: false,
+      refreshError: ''
+    })
+    expect(tab.wsPath).toBe('/ws/vnc?lab=lab1&node=2')
+    expect(tab.wsPath).not.toContain('fresh-token')
+  })
+
+  it('coalesces concurrent refreshes into one capability request and generation', async () => {
+    const tab = await openConsole('lab1', { id: '2', name: 'R2' })
+    let release
+    fetch.mockImplementationOnce(() => new Promise((resolve) => { release = resolve }))
+    fetch.mockClear()
+
+    const first = refreshConsole(tab.id)
+    const second = refreshConsole(tab.id)
+
+    expect(second).toBe(first)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(tab.refreshing).toBe(true)
+
+    release(consoleResponse({ token: 'refreshed-token', ws_path: '/ws/console?lab=lab1&node=2' }))
+    await Promise.all([first, second])
+
+    expect(tab.token).toBe('refreshed-token')
+    expect(tab.generation).toBe(2)
+    expect(tab.refreshing).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a recoverable error state when the capability request fails', async () => {
+    const tab = await openConsole('lab1', { id: '2', name: 'R2' })
+    fetch.mockResolvedValueOnce(errorResponse(409, 'Node is not running; start the lab before opening the console.'))
+    fetch.mockClear()
+
+    await expect(refreshConsole(tab.id)).rejects.toThrow(/start the lab/)
+    expect(tab.token).toBe('lab-token')
+    expect(tab.generation).toBe(1)
+    expect(tab.refreshing).toBe(false)
+    expect(tab.refreshError).toMatch(/start the lab/)
+
+    fetch.mockResolvedValueOnce(consoleResponse({ token: 'retry-token', ws_path: '/ws/console?lab=lab1&node=2' }))
+    await refreshConsole(tab.id)
+
+    expect(tab.token).toBe('retry-token')
+    expect(tab.generation).toBe(2)
+    expect(tab.refreshError).toBe('')
+  })
+
+  it('rejects a refresh for a tab that is already closed', async () => {
+    const tab = await openConsole('lab1', { id: '2', name: 'R2' })
+    closeConsole(tab.id)
+    fetch.mockClear()
+
+    await expect(refreshConsole(tab.id)).rejects.toThrow(/closed/i)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(consoleState.tabs).toHaveLength(0)
   })
 })

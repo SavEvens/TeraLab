@@ -48,6 +48,36 @@ and no `.unl` format change.
   the existing revision-conflict dialog, which still offers Reload remote and
   Overwrite with mine without silent overwrite.
 
+## Starting labs and recovering consoles
+
+- **Start lab** repairs a mixed lab: nodes that are already running are left
+  alone and only stopped nodes are started. A healthy node is never restarted
+  or rolled back because a peer was already running.
+- Opening the console of a node that has never been started now reports that the
+  node is not running and asks you to start the lab, instead of leaking the
+  agent's internal “node not found”. A node that is not part of the lab keeps
+  the existing lab-node not-found response.
+- **Reconnect** in a telnet or VNC console now requests a fresh short-lived
+  capability through the existing node-console endpoint instead of retrying the
+  expired or revoked one. The new token is applied together with its WebSocket
+  path, console kind and VNC password, so the tab keeps its identity and never
+  combines a new capability with stale connection settings.
+- The Reconnect button is disabled and relabelled while the request is in
+  flight. A failed request leaves the tab visibly disconnected and recoverable;
+  the button becomes usable again for a later retry.
+- Activating an existing console tab no longer allocates and discards another
+  capability, so it does not consume the five-pending-token limit per node. An
+  unexpected network close keeps retrying the still-valid capability with
+  backoff; a rejected handshake stops that loop and points at Reconnect.
+- IOL readiness now recognises a prompt as it arrives in the boot console stream
+  and retries after a missed prompt, so later console logging no longer hides an
+  observed prompt. Readiness still requires a usable prompt and resets when the
+  node stops.
+- The obsolete “close and reopen the console” instruction is replaced by
+  “Reconnect for a new token; verify the allowed origin if a refreshed handshake
+  is still rejected.” No console token is ever placed in a WebSocket URL or a
+  log.
+
 ## Network icons are part of the static set
 
 The shipped LAN and cloud images are now copied into `html/images/icons/` as

@@ -615,6 +615,47 @@ try {
     return { screenBottom: screen?.bottom ?? 0, paneBottom: pane?.bottom ?? 0 }
   })
   const consoleTab = await page.locator('.console-dock .tabs button').first().innerText()
+
+  // B-16: an explicit Reconnect must request a fresh capability. Revoke the
+  // first capability after the initial handshake, then require a second
+  // console-open request and a successful connection with a different token.
+  const readConsoleState = async () => (
+    await (await fetch(`http://127.0.0.1:${mockPort}/__console-state`)).json()
+  ).data
+  const initialConsoleDeadline = Date.now() + 10000
+  let consoleBefore = await readConsoleState()
+  while (consoleBefore.connections < 1 && Date.now() < initialConsoleDeadline) {
+    await sleep(100)
+    consoleBefore = await readConsoleState()
+  }
+  if (consoleBefore.connections < 1) {
+    throw new Error(`console never connected before Reconnect: ${JSON.stringify(consoleBefore)}`)
+  }
+  await fetch(`http://127.0.0.1:${mockPort}/__revoke-console`, { method: 'POST' })
+  await page.getByRole('button', { name: 'Reconnect', exact: true }).click()
+  let consoleAfter = consoleBefore
+  const reconnectDeadline = Date.now() + 20000
+  while (
+    (consoleAfter.requests < consoleBefore.requests + 1
+      || consoleAfter.connections < consoleBefore.connections + 1)
+    && Date.now() < reconnectDeadline
+  ) {
+    await sleep(150)
+    consoleAfter = await readConsoleState()
+  }
+  await page.waitForTimeout(250)
+  const reconnectButtonReady = await page.getByRole('button', { name: 'Reconnect', exact: true }).isEnabled()
+  const consolePaneText = await page.locator('.console-pane').innerText().catch(() => '')
+  const consoleReconnect = {
+    requests: consoleAfter.requests - consoleBefore.requests,
+    connections: consoleAfter.connections - consoleBefore.connections,
+    distinctTokens: consoleAfter.distinct,
+    rejected: consoleAfter.rejected - consoleBefore.rejected,
+    tokenInUrl: consoleAfter.urlsHaveToken,
+    tokenInOutput: /mock\d+/.test(consolePaneText),
+    buttonReady: reconnectButtonReady
+  }
+
   await page.waitForTimeout(1000)
   // The conflict was cancelled above, so the draft stays dirty. Intentional
   // navigation now goes through the same discard warning as session expiry.
@@ -1249,8 +1290,11 @@ try {
     loginMs,
     editorMs,
     consoleMs,
-    consoleUrls: mock.wsUrls,
-    consoleProtocols: mock.wsProtocols,
+    consoleUrlCount: mock.wsUrls.length,
+    consoleUrlsClean: !mock.wsUrls.some((url) => /[?&](?:access_?|auth_?)?token=/i.test(url)),
+    consoleProtocolCount: mock.wsProtocols.length,
+    consoleProtocolsValid: mock.wsProtocols.every((protocol) => /^teralab\.console\.[A-Za-z0-9._~!#$%&'*+\-^`|]+$/.test(protocol || '')),
+    consoleReconnect,
     terminalBounds,
     canvasMenu: canvasMenu.replace(/\s+/g, ' ').trim(),
     nodeMenu: nodeMenu.replace(/\s+/g, ' ').trim(),
@@ -1462,6 +1506,9 @@ try {
     expiredSessionNext,
     pageErrors: errors
   }
+  if (/teralab\.console\./.test(JSON.stringify(result))) {
+    throw new Error('console capability leaked into E2E evidence')
+  }
   console.log(JSON.stringify(result, null, 2))
   if (errors.length) throw new Error(`page errors: ${errors.join('; ')}`)
   if (addedNodes !== initialNodes + 1) throw new Error('palette add failed')
@@ -1578,6 +1625,19 @@ try {
   if (mock.wsProtocols.some((protocol) => !/^teralab\.console\.[A-Za-z0-9._~!#$%&'*+\-^`|]+$/.test(protocol || ''))) {
     throw new Error(`console did not use the capability subprotocol: ${JSON.stringify(mock.wsProtocols)}`)
   }
+  if (consoleReconnect.requests !== 1) {
+    throw new Error(`Reconnect did not request exactly one fresh capability: ${JSON.stringify(consoleReconnect)}`)
+  }
+  if (consoleReconnect.connections !== 1) {
+    throw new Error(`Reconnect did not establish exactly one new console session: ${JSON.stringify(consoleReconnect)}`)
+  }
+  if (!consoleReconnect.distinctTokens) throw new Error('Reconnect replayed the revoked capability instead of a fresh one')
+  if (consoleReconnect.rejected !== 0) {
+    throw new Error(`a revoked console capability was retried: ${JSON.stringify(consoleReconnect)}`)
+  }
+  if (consoleReconnect.tokenInUrl) throw new Error('console capability appeared in a WebSocket URL')
+  if (consoleReconnect.tokenInOutput) throw new Error('console capability appeared in the terminal output')
+  if (!consoleReconnect.buttonReady) throw new Error('Reconnect did not become usable after a failed capability')
   if (!(heightAfter > heightBefore + 50)) throw new Error(`dock drag did not resize the console body: ${heightBefore} -> ${heightAfter}`)
   if (!(Number.parseFloat(cssHeightAfter) > Number.parseFloat(cssHeightBefore))) throw new Error(`--console-h did not change: ${cssHeightBefore} -> ${cssHeightAfter}`)
   if (!dockStoredHeight || Number(dockStoredHeight) !== Math.round(Number.parseFloat(cssHeightAfter))) {
