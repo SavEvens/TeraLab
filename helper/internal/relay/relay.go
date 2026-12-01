@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/SavEvens/TeraLab/helper/internal/apierr"
+	"github.com/SavEvens/TeraLab/helper/internal/httpclient"
 )
 
 const (
@@ -131,6 +132,11 @@ func (r *Relay) Stream(ctx context.Context, conn net.Conn, streamURL, header, to
 		return apierr.New(apierr.CodeRelayFailed, "capture stream request is invalid")
 	}
 	request.Header.Set(header, token)
+	// A capability header is not in Go's sensitive-header set. Refuse redirects
+	// even for an injected client so the token cannot be replayed elsewhere.
+	if httpClient, ok := client.(*http.Client); ok {
+		client = httpclient.RefuseRedirects(httpClient)
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return apierr.Wrap(apierr.CodeRelayFailed, "capture stream could not be opened", err)

@@ -58,8 +58,11 @@ capabilities, cookies, capture filters or Wireshark paths.
 The verifier stays in helper memory.
 
 `POST http://127.0.0.1:17654/v1/launch` with
-`{"v":1,"launch_id":...,"launch_code":...,"server_base":...}` exchanges the
-code over TLS and starts the relay. It returns `{"v":1,"status":"launched"}`.
+`{"v":1,"launch_id":...,"launch_code":...,"code_challenge":...,"server_base":...}`
+exchanges the code over TLS and starts the relay. `code_challenge` is the exact
+S256 value from the handshake reply and is mandatory: a missing, malformed or
+mismatched challenge is rejected as `invalid_launch`. The launch reply is
+`{"v":1,"status":"launched"}`.
 
 Both endpoints require the exact enrolled `Origin`, JSON content type, no
 cookies/authorization, a small body, and support narrow CORS and private
@@ -71,8 +74,10 @@ The exchange posts only `{launch_id, launch_code, code_verifier}` to
 `{server_base}/api/v2/capture/desktop/exchange`. It validates the server with
 the system TLS trust store (TLS 1.2+, no skip-verify option), accepts plain
 HTTP only for a loopback development server, and discards the PHP-only `audit`
-object. The one-shot stream capability never reaches the browser and is never
-written to disk or logged.
+object. HTTP redirects are refused: an enrolled server's 3xx is treated as a
+failure, so neither the exchange proof nor the capability header can be
+replayed to another host. The one-shot stream capability never reaches the
+browser and is never written to disk or logged.
 
 The helper binds an ephemeral `127.0.0.1` port, starts exactly one Wireshark
 process as `wireshark -k -i TCP@127.0.0.1:<port>` (no shell, no elevation),

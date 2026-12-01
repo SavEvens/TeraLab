@@ -11,15 +11,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/SavEvens/TeraLab/helper/internal/apierr"
+	"github.com/SavEvens/TeraLab/helper/internal/httpclient"
 	"github.com/SavEvens/TeraLab/helper/internal/origin"
 	"github.com/SavEvens/TeraLab/helper/internal/token"
 )
@@ -34,7 +33,6 @@ const (
 	StreamHeader = "X-TeraLab-Capture-Token"
 
 	maxExchangeBody = 16 * 1024
-	clientTimeout   = 15 * time.Second
 )
 
 // Doer is the narrow HTTP surface used by the exchange and relay packages.
@@ -60,25 +58,20 @@ type Client struct {
 	Origins origin.Set
 }
 
-// NewClient binds an HTTP client to the enrolled origins.
+// NewClient binds an HTTP client to the enrolled origins. Any *http.Client is
+// wrapped so redirects are refused even when a test or caller injects it.
 func NewClient(httpClient Doer, origins origin.Set) *Client {
+	if client, ok := httpClient.(*http.Client); ok {
+		httpClient = httpclient.RefuseRedirects(client)
+	}
 	return &Client{HTTP: httpClient, Origins: origins}
 }
 
 // NewHTTPClient builds the production client. There is no option to skip TLS
 // verification: the system root pool is always used and TLS 1.2 is required.
+// Redirects are refused so the exchange proof cannot reach another host.
 func NewHTTPClient() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	roots, err := x509.SystemCertPool()
-	if err == nil && roots != nil {
-		transport.TLSClientConfig = &tls.Config{
-			MinVersion: tls.VersionTLS12,
-			RootCAs:    roots,
-		}
-	} else {
-		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	}
-	return &http.Client{Transport: transport, Timeout: clientTimeout}
+	return httpclient.New()
 }
 
 // exchangeRequest is deliberately closed: a caller cannot add a user id, a

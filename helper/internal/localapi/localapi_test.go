@@ -219,9 +219,14 @@ func handshake(t *testing.T, h *testHarness) string {
 	return launchID
 }
 
+func challengeFor(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
 func makeLaunchBody(launchID string) string {
-	return fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"server_base":"https://lab.example.com/teralab"}`,
-		launchID, testCode)
+	return fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"code_challenge":%q,"server_base":"https://lab.example.com/teralab"}`,
+		launchID, testCode, challengeFor(testVerifier))
 }
 
 func TestLoopbackBindAndOccupiedPort(t *testing.T) {
@@ -469,11 +474,13 @@ func TestLaunchProofAndLifecycleContext(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	launchID := handshake(t, h)
-	mismatch := strings.Replace(makeLaunchBody(launchID), `"server_base":`, `"code_challenge":"AAAA","server_base":`, 1)
+	mismatch := fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"code_challenge":%q,"server_base":"https://lab.example.com/teralab"}`,
+		launchID, testCode, challengeFor("another-verifier"))
 	expectError(t, h.post(launchPath, enrolledOrigin, mismatch, nil),
 		http.StatusBadRequest, string(apierr.CodeInvalidLaunch))
 
-	remote := fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"server_base":"http://192.168.1.10"}`, launchID, testCode)
+	remote := fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"code_challenge":%q,"server_base":"http://192.168.1.10"}`,
+		launchID, testCode, challengeFor(testVerifier))
 	expectError(t, h.post(launchPath, enrolledOrigin, remote, nil),
 		http.StatusForbidden, string(apierr.CodeOriginNotEnrolled))
 
@@ -512,6 +519,45 @@ func TestLaunchProofAndLifecycleContext(t *testing.T) {
 	cancel()
 	if contexts[0] == requestContext || contexts[0].Err() != nil {
 		t.Fatal("launcher must use a live lifecycle context, not the cancelled browser request context")
+	}
+}
+
+// TestLaunchRequiresMatchingChallenge pins plan §5.5: the helper verifies the
+// launch id, the S256 challenge and the pending verifier together. A missing
+// or malformed challenge is rejected before the pending handshake is consumed;
+// a valid-looking but different challenge is rejected by the constant-time
+// comparison in take.
+func TestLaunchRequiresMatchingChallenge(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWith(t, true, 100, nil)
+	launchID := handshake(t, h)
+	withoutChallenge := fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"server_base":"https://lab.example.com/teralab"}`,
+		launchID, testCode)
+	expectError(t, h.post(launchPath, enrolledOrigin, withoutChallenge, nil),
+		http.StatusBadRequest, string(apierr.CodeInvalidLaunch))
+
+	malformed := fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"code_challenge":"AAAA","server_base":"https://lab.example.com/teralab"}`,
+		launchID, testCode)
+	expectError(t, h.post(launchPath, enrolledOrigin, malformed, nil),
+		http.StatusBadRequest, string(apierr.CodeInvalidLaunch))
+
+	// Rejection happened before take: the same launch id must still work with
+	// the exact challenge returned by the handshake.
+	response := h.post(launchPath, enrolledOrigin, makeLaunchBody(launchID), nil)
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("correct challenge failed after invalid attempts: %d %s", response.StatusCode, body)
+	}
+	response.Body.Close()
+
+	secondID := handshake(t, h)
+	wrongChallenge := fmt.Sprintf(`{"v":1,"launch_id":%q,"launch_code":%q,"code_challenge":%q,"server_base":"https://lab.example.com/teralab"}`,
+		secondID, testCode, challengeFor("wrong-verifier"))
+	expectError(t, h.post(launchPath, enrolledOrigin, wrongChallenge, nil),
+		http.StatusBadRequest, string(apierr.CodeInvalidLaunch))
+	calls, _ := h.launcher.snapshot()
+	if len(calls) != 1 {
+		t.Fatalf("invalid challenge reached the launcher; calls = %d", len(calls))
 	}
 }
 

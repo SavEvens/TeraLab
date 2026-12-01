@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/SavEvens/TeraLab/helper/internal/apierr"
+	"github.com/SavEvens/TeraLab/helper/internal/httpclient"
 )
 
 const (
@@ -424,6 +425,57 @@ func TestFullRelayTokenOnlyMockServer(t *testing.T) {
 	if err == nil {
 		_ = second.Close()
 		t.Error("a second Wireshark connection was accepted")
+	}
+}
+
+// TestStreamRefusesRedirectWithoutLeakingToken pins the relay's fail-closed
+// behaviour: the stream endpoint's 3xx is not followed, the capability header
+// never reaches the redirect target, and no redirect body enters Wireshark.
+func TestStreamRefusesRedirectWithoutLeakingToken(t *testing.T) {
+	t.Parallel()
+	var otherRequests atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherRequests.Add(1)
+		if values := r.Header.Values(streamHeader); len(values) != 0 {
+			t.Errorf("capability header leaked across redirect: %v", values)
+		}
+		_, _ = io.WriteString(w, "redirect body must not reach wireshark")
+	}))
+	defer other.Close()
+
+	var sourceRequests atomic.Int32
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sourceRequests.Add(1)
+		if got := r.Header.Get(streamHeader); got != testToken {
+			t.Errorf("source stream token = %q, want %q", got, testToken)
+		}
+		w.Header().Set("Location", other.URL+"/collect")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer source.Close()
+
+	serverConn, clientConn := loopbackPipe(t, loopbackAddr(12345))
+	defer clientConn.Close()
+	_ = clientConn.SetReadDeadline(time.Now().Add(time.Second))
+	forwarded := make(chan []byte, 1)
+	go func() {
+		body, _ := io.ReadAll(clientConn)
+		forwarded <- body
+	}()
+	err := New(Config{}).Stream(context.Background(), serverConn,
+		source.URL+streamPath, streamHeader, testToken, httpclient.New())
+	if !apierr.Is(err, apierr.CodeRelayFailed) {
+		t.Fatalf("redirect error = %v, want relay_failed", err)
+	}
+	body := <-forwarded
+	if len(body) != 0 {
+		t.Fatalf("redirect response was forwarded: %q", body)
+	}
+	if otherRequests.Load() != 0 {
+		t.Fatalf("token was replayed to the redirect target (%d requests)", otherRequests.Load())
+	}
+	if sourceRequests.Load() != 1 {
+		t.Fatalf("source received %d requests, want 1", sourceRequests.Load())
 	}
 }
 

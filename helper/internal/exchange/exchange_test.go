@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -84,6 +85,52 @@ func TestExchangeSuccessOverTLS(t *testing.T) {
 	if len(request) != 3 || request["launch_id"] != "launch-id-1234" ||
 		request["launch_code"] != testCode || request["code_verifier"] != testVerifier {
 		t.Fatalf("unexpected exchange body: %v", request)
+	}
+}
+
+// TestExchangeRefusesRedirectWithoutLeakingProof ensures a hostile or
+// misconfigured server cannot redirect the PKCE proof (launch code plus
+// verifier) to another host. NewClient refuses redirects even for an injected
+// *http.Client, so the 3xx is treated as a failed exchange.
+func TestExchangeRefusesRedirectWithoutLeakingProof(t *testing.T) {
+	t.Parallel()
+	var otherRequests atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherRequests.Add(1)
+		if values := r.Header.Values(StreamHeader); len(values) != 0 {
+			t.Errorf("capability header leaked across redirect: %v", values)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), testCode) || strings.Contains(string(body), testVerifier) {
+			t.Error("PKCE proof leaked across redirect")
+		}
+		_, _ = io.WriteString(w, goodReply())
+	}))
+	defer other.Close()
+
+	var enrolledRequests atomic.Int32
+	enrolledServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		enrolledRequests.Add(1)
+		w.Header().Set("Location", other.URL+"/collect")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer enrolledServer.Close()
+
+	client := NewClient(enrolledServer.Client(), enrolled(t, enrolledServer.URL))
+	wrapped, ok := client.HTTP.(*http.Client)
+	if !ok || wrapped.CheckRedirect == nil ||
+		!errors.Is(wrapped.CheckRedirect(&http.Request{}, nil), http.ErrUseLastResponse) {
+		t.Fatal("exchange client must refuse redirects")
+	}
+	_, err := client.Exchange(context.Background(), enrolledServer.URL, "launch-id-1234", testCode, testVerifier)
+	if !apierr.Is(err, apierr.CodeExchangeFailed) {
+		t.Fatalf("redirect error = %v, want exchange_failed", err)
+	}
+	if otherRequests.Load() != 0 {
+		t.Fatalf("redirect forwarded the proof to another host (%d requests)", otherRequests.Load())
+	}
+	if enrolledRequests.Load() != 1 {
+		t.Fatalf("enrolled server received %d requests, want 1", enrolledRequests.Load())
 	}
 }
 
@@ -206,6 +253,9 @@ func TestHTTPClientUsesSystemRootsWithoutSkipOption(t *testing.T) {
 	}
 	if config.RootCAs == nil {
 		t.Fatal("system trust store is required")
+	}
+	if client.CheckRedirect == nil || !errors.Is(client.CheckRedirect(&http.Request{}, nil), http.ErrUseLastResponse) {
+		t.Fatal("production exchange client must refuse redirects")
 	}
 }
 

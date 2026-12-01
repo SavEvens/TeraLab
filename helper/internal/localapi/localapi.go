@@ -94,9 +94,9 @@ func (s *pendingStore) create(launchID, verifier, challenge string) {
 	}
 }
 
-// take consumes a pending handshake atomically. Only the first caller with a
-// matching optional challenge succeeds; expiry and wrong challenges are
-// indistinguishable from an unknown id.
+// take consumes a pending handshake atomically. The S256 challenge is
+// mandatory and must match; a missing, malformed or wrong challenge, expiry,
+// and reuse are all indistinguishable from an unknown id.
 func (s *pendingStore) take(launchID, challenge string) (pending, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -107,7 +107,7 @@ func (s *pendingStore) take(launchID, challenge string) (pending, bool) {
 		return pending{}, false
 	}
 	delete(s.entries, launchID)
-	if challenge != "" && subtle.ConstantTimeCompare([]byte(challenge), []byte(entry.challenge)) != 1 {
+	if !token.Valid(challenge) || subtle.ConstantTimeCompare([]byte(challenge), []byte(entry.challenge)) != 1 {
 		return pending{}, false
 	}
 	return entry, true
@@ -397,6 +397,11 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request, requestOrigin, c
 	if !token.Valid(body.LaunchID) || !token.Valid(body.LaunchCode) {
 		s.reject(w, r, requestOrigin, http.StatusBadRequest,
 			apierr.New(apierr.CodeInvalidLaunch, "launch proof is invalid"), clientKey)
+		return
+	}
+	if !token.Valid(body.CodeChallenge) {
+		s.reject(w, r, requestOrigin, http.StatusBadRequest,
+			apierr.New(apierr.CodeInvalidLaunch, "launch challenge is missing or invalid"), clientKey)
 		return
 	}
 	if !s.serverAllowed(body.ServerBase) {
