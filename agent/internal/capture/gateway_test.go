@@ -752,6 +752,47 @@ func TestStreamCleanupIsIdempotent(t *testing.T) {
 	cleanupWorkDir(session.WorkDir)
 }
 
+// Regression for the drain-timeout panic: the EK reader can still be blocked
+// in emit when the drain deadline fires. Closing the frame channel with a
+// blocked sender panics; the writer must instead be stopped only after the
+// analysis goroutine has been aborted and has exited.
+func TestAnalyzerDrainTimeoutDoesNotSendOnClosedChannel(t *testing.T) {
+	manager, _ := newTestManager(t)
+	flood := []byte(`{"timestamp":"2026-12-01T00:00:00Z","layers":{"frame":{"frame.number":"1","frame.len":"11","frame.info":"` +
+		strings.Repeat("x", 200) + `"}}}` + "\n")
+	starter := &scriptedStarter{
+		dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark,
+		pcapng: syntheticPCAPNG, ek: bytes.Repeat(flood, 20000),
+	}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, err := manager.Open(validOpenRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	previousFrame, previousWrite, previousDrain := frameTimeout, writeTimeout, drainTimeout
+	frameTimeout = 10 * time.Second
+	writeTimeout = time.Second
+	drainTimeout = 500 * time.Millisecond
+	t.Cleanup(func() {
+		frameTimeout, writeTimeout, drainTimeout = previousFrame, previousWrite, previousDrain
+	})
+
+	connection := dialCaptureWS(t, server, opened.Token)
+	defer connection.Close()
+	// Deliberately never read from the socket: the write loop stalls on the
+	// socket and the frame queue fills, leaving the EK callback blocked in emit
+	// when the drain timeout fires. On the parent the final events then wait
+	// behind that blocked sender and close(out) races with it; the fix aborts
+	// the reader, waits for it to exit, and only then stops the writer.
+	waitFor(t, func() bool {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.sessions) == 0
+	})
+}
+
 func TestGatewayDelegatesConsolePaths(t *testing.T) {
 	manager, _ := newTestManager(t)
 	fallback := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

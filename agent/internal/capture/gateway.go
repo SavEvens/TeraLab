@@ -29,10 +29,14 @@ const (
 // Timeouts are variables so lifecycle and backpressure tests can use short
 // deadlines without waiting for production values.
 var (
-	frameTimeout = 2 * time.Second
-	writeTimeout = 10 * time.Second
-	drainTimeout = 5 * time.Second
+	frameTimeout     = 2 * time.Second
+	writeTimeout     = 10 * time.Second
+	drainTimeout     = 5 * time.Second
+	abortWaitTimeout = time.Second
 )
+
+// errAnalysisAborted stops the EK callback when the drain deadline fires.
+var errAnalysisAborted = errors.New("analysis aborted by drain timeout")
 
 // Gateway serves the two loopback stream endpoints. Everything else is
 // delegated to the composed console handler so existing console behavior is
@@ -332,6 +336,16 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 
 	out := make(chan streamFrame, frameQueueSize)
 	writeDone := make(chan struct{})
+	// out is never closed: a closed channel could still be selected by a
+	// concurrent sender and panic. Instead the writer is stopped explicitly
+	// after every sender (including the EK reader) has finished.
+	writeStop := make(chan struct{})
+	var stopOnce sync.Once
+	stopWriting := func() { stopOnce.Do(func() { close(writeStop) }) }
+	// abort tells the EK callback to stop emitting on a drain timeout.
+	abort := make(chan struct{})
+	var abortOnce sync.Once
+	abortAnalysis := func() { abortOnce.Do(func() { close(abort) }) }
 	var seq atomic.Uint64
 	var captured atomic.Uint64
 	var bytesSeen atomic.Uint64
@@ -344,8 +358,17 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 			return err
 		}
 		select {
+		case <-abort:
+			return context.Canceled
+		default:
+		}
+		select {
 		case out <- streamFrame{data: body}:
 			return nil
+		case <-abort:
+			return context.Canceled
+		case <-writeStop:
+			return context.Canceled
 		case <-session.ctx.Done():
 			return context.Canceled
 		case <-time.After(frameTimeout):
@@ -355,8 +378,17 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 	}
 	emitBinary := func(data []byte) error {
 		select {
+		case <-abort:
+			return context.Canceled
+		default:
+		}
+		select {
 		case out <- streamFrame{binary: true, data: data}:
 			return nil
+		case <-abort:
+			return context.Canceled
+		case <-writeStop:
+			return context.Canceled
 		case <-session.ctx.Done():
 			return context.Canceled
 		case <-time.After(frameTimeout):
@@ -377,6 +409,7 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 		}
 		select {
 		case out <- streamFrame{data: body}:
+		case <-writeStop:
 		case <-time.After(frameTimeout):
 		}
 	}
@@ -400,22 +433,48 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 		}
 	}
 
+	writeFrame := func(frame streamFrame) bool {
+		_ = connection.SetWriteDeadline(time.Now().Add(writeTimeout))
+		messageType := websocket.TextMessage
+		if frame.binary {
+			messageType = websocket.BinaryMessage
+		}
+		if err := connection.WriteMessage(messageType, frame.data); err != nil {
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				session.stop(EndBackpressure)
+			} else {
+				session.stop(EndDisconnect)
+			}
+			return false
+		}
+		return true
+	}
 	go func() {
 		defer close(writeDone)
-		for frame := range out {
-			_ = connection.SetWriteDeadline(time.Now().Add(writeTimeout))
-			messageType := websocket.TextMessage
-			if frame.binary {
-				messageType = websocket.BinaryMessage
-			}
-			if err := connection.WriteMessage(messageType, frame.data); err != nil {
-				var netErr net.Error
-				if errors.As(err, &netErr) && netErr.Timeout() {
-					session.stop(EndBackpressure)
-				} else {
-					session.stop(EndDisconnect)
+		// If the writer exits on a socket error there is no consumer left;
+		// unblock all pending emit calls instead of letting them wait for the
+		// full frame timeout.
+		defer stopWriting()
+		for {
+			select {
+			case frame := <-out:
+				if !writeFrame(frame) {
+					return
 				}
-				return
+			case <-writeStop:
+				// All senders have finished. Drain what is already queued
+				// without blocking, so the end event stays final.
+				for {
+					select {
+					case frame := <-out:
+						if !writeFrame(frame) {
+							return
+						}
+					default:
+						return
+					}
+				}
 			}
 		}
 	}()
@@ -452,7 +511,7 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 		_ = readErr
 		emitFinal(EventError, ErrorData{Code: ErrCodeStartup, Message: "capture could not start"})
 		emitFinal(EventEnd, EndData{Reason: EndError, Complete: false})
-		close(out)
+		stopWriting()
 		<-writeDone
 		return EndError
 	}
@@ -470,7 +529,7 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 		session.stop(EndByteLimit)
 	}
 	if err := emitBinary(append([]byte(nil), firstChunk...)); err != nil {
-		close(out)
+		stopWriting()
 		<-writeDone
 		return session.Reason()
 	}
@@ -480,8 +539,15 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 	}
 
 	analysisDone := make(chan error, 1)
+	analysisExited := make(chan struct{})
 	go func() {
+		defer close(analysisExited)
 		analysisDone <- ReadEK(stream.tsharkOut, func(packet PacketData) error {
+			select {
+			case <-abort:
+				return errAnalysisAborted
+			default:
+			}
 			captured.Add(1)
 			return emit(EventPacket, packet)
 		})
@@ -526,8 +592,20 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 	select {
 	case analysisErr = <-analysisDone:
 	case <-time.After(drainTimeout):
+		// A slow dissector must not keep the stream open forever. Abort its
+		// callback, then wait for that goroutine to leave before stopping the
+		// writer: no sender may still be active when the final events are
+		// queued, and out is intentionally never closed.
+		abortAnalysis()
 		session.stop(EndError)
 		analysisErr = ErrEKMalformed
+		select {
+		case <-analysisExited:
+		case <-time.After(abortWaitTimeout):
+			// The watchdog closes the TShark pipes on stop, so ReadEK normally
+			// returns here. If it cannot, emit still honours abort/writeStop,
+			// so no late send can panic or block the writer.
+		}
 	}
 	reason := session.Reason()
 	if reason == "" {
@@ -552,7 +630,7 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 		Captured: counters.Captured, Displayed: counters.Displayed,
 		Dropped: counters.Dropped, Bytes: counters.Bytes,
 	})
-	close(out)
+	stopWriting()
 	<-writeDone
 	return reason
 }
