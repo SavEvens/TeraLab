@@ -516,9 +516,16 @@ capture executables before applying host state, so install `tshark` and
 ```sh
 grep -F 'AF_PACKET' /etc/systemd/system/teralab-agent.service
 command -v dumpcap && command -v tshark
-curl -sI http://127.0.0.1/capture/stream | grep -iE 'cache-control|content-type'
+grep -F '/capture/stream' /etc/apache2/conf-available/teralab.conf
 systemctl status teralab-agent
 ```
+
+The raw stream accepts only `POST /capture/stream` with a fresh
+`X-TeraLab-Capture-Token` header; a bare `GET`/`HEAD` probe is rejected with
+405 and needs no probing here. An end-to-end check creates a capture through
+the authenticated API first, then streams its short-lived capability; the
+exact-commit live suite does this in a temporary directory and never prints the
+capability. See `docs/API.md` for the curl client flow.
 
 ## Client capture helper (optional)
 

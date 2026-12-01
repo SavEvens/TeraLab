@@ -68,7 +68,8 @@ p7_build_fixture() {
 
 	rm -rf -- "$dest"
 	mkdir -p "$dest/repo/scripts" "$dest/repo/api/vendor/bin" \
-		"$dest/repo/agent" "$dest/repo/ui/node_modules" "$dest/repo/tests/ci" \
+		"$dest/repo/agent" "$dest/repo/helper" "$dest/repo/ui/node_modules" \
+		"$dest/repo/tests/ci" \
 		"$dest/tools" "$dest/core" "$dest/home" "$dest/data" "$dest/tmp" \
 		"$dest/attempts"
 
@@ -122,6 +123,9 @@ p7_build_fixture() {
 	chmod 0755 "$dest/repo/api/vendor/bin/phpstan"
 	: >"$dest/repo/api/vendor/autoload.php"
 	: >"$dest/repo/api/phpstan.neon"
+	# test-all.sh requires the separate capture-helper module as a gate
+	# prerequisite; a throwaway empty go.mod is enough for the fixture.
+	: >"$dest/repo/helper/go.mod"
 
 	cp "$P7_STUB" "$dest/repo/tests/ci/workflow-tools.sh"
 	chmod 0755 "$dest/repo/tests/ci/workflow-tools.sh"
