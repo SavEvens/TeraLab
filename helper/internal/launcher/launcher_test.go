@@ -81,6 +81,11 @@ func fakeStreamServer(t *testing.T, exchangeStatus int) (*httptest.Server, chan 
 			if len(r.Header.Values(exchange.StreamHeader)) != 1 || r.Header.Get(exchange.StreamHeader) != fakeToken {
 				t.Errorf("unexpected raw stream token headers: %v", r.Header.Values(exchange.StreamHeader))
 			}
+			// The corrected server authorises token-only POSTs; an Origin, if
+			// present, would be allowlist-checked. The helper sends none.
+			if r.Header.Get("Origin") != "" {
+				t.Errorf("raw stream request carried Origin %q", r.Header.Get("Origin"))
+			}
 			if r.URL.RawQuery != "" {
 				t.Error("capability must never appear in a URL")
 			}

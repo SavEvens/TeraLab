@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,27 @@ const (
 	streamPath   = "/capture/stream"
 	streamHeader = "X-TeraLab-Capture-Token"
 )
+
+// captureDoer intercepts the outgoing stream request before the transport adds
+// its own defaults, so tests can assert the exact header set the relay builds.
+type captureDoer struct {
+	mu       sync.Mutex
+	request  *http.Request
+	response *http.Response
+}
+
+func (d *captureDoer) Do(request *http.Request) (*http.Response, error) {
+	d.mu.Lock()
+	d.request = request
+	d.mu.Unlock()
+	return d.response, nil
+}
+
+func (d *captureDoer) captured() *http.Request {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.request
+}
 
 type timeoutError struct{}
 
@@ -219,6 +241,10 @@ func TestStreamCopiesOnlyPcapngBodyWithFixedBuffer(t *testing.T) {
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 			t.Error("stream request carried browser credentials")
 		}
+		if _, present := r.Header["Origin"]; present {
+			t.Errorf("stream request must not carry Origin: %v", r.Header.Values("Origin"))
+		}
+		w.Header().Set("X-Frame-Marker", "HTTP-FRAMING-MUST-NOT-REACH-WIRESHARK")
 		w.Header().Set("Content-Type", "application/x-pcapng")
 		w.WriteHeader(http.StatusOK)
 		for _, part := range [][]byte{block, payload[6:9], payload[9:]} {
@@ -247,8 +273,157 @@ func TestStreamCopiesOnlyPcapngBodyWithFixedBuffer(t *testing.T) {
 	if !bytes.Equal(data, payload) {
 		t.Fatalf("relayed %d bytes, want %d exact pcapng bytes", len(data), len(payload))
 	}
+	if bytes.Contains(data, []byte("HTTP-FRAMING-MUST-NOT-REACH-WIRESHARK")) {
+		t.Fatal("HTTP response framing was relayed to Wireshark")
+	}
 	if bufferLength != CopyBufferSize {
 		t.Fatalf("copy buffer = %d, want fixed %d", bufferLength, CopyBufferSize)
+	}
+}
+
+// TestStreamRequestCarriesOnlyTokenHeaderNoOrigin pins the bare HTTP shape of
+// the raw stream request. The server contract authorises a token-only POST
+// with no Origin; an Origin, if sent, would be subject to the server allowlist.
+func TestStreamRequestCarriesOnlyTokenHeaderNoOrigin(t *testing.T) {
+	t.Parallel()
+	payload := []byte("\x0a\x0d\x0d\xa4TOKEN-ONLY-PCAPNG")
+	marker := "HTTP-FRAMING-MUST-NOT-REACH-WIRESHARK"
+	doer := &captureDoer{response: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"X-Frame-Marker": []string{marker}},
+		Body:       io.NopCloser(bytes.NewReader(payload)),
+	}}
+	serverConn, clientConn := loopbackPipe(t, loopbackAddr(12345))
+	received := make(chan []byte, 1)
+	go func() {
+		data, _ := io.ReadAll(clientConn)
+		received <- data
+	}()
+	if err := New(Config{}).Stream(context.Background(), serverConn,
+		"http://127.0.0.1:1"+streamPath, streamHeader, testToken, doer); err != nil {
+		t.Fatal(err)
+	}
+
+	request := doer.captured()
+	if request == nil {
+		t.Fatal("relay did not issue a stream request")
+	}
+	if request.Method != http.MethodPost {
+		t.Errorf("stream method = %q, want POST", request.Method)
+	}
+	if request.URL.Path != streamPath || request.URL.RawQuery != "" {
+		t.Errorf("stream URL = %q, want token-only %s with no query", request.URL.String(), streamPath)
+	}
+	if len(request.Header) != 1 {
+		t.Errorf("stream headers = %v, want exactly the single capability header", request.Header)
+	}
+	for name := range request.Header {
+		if !strings.EqualFold(name, streamHeader) {
+			t.Errorf("unexpected stream header %q", name)
+		}
+	}
+	values := request.Header.Values(streamHeader)
+	if len(values) != 1 || values[0] != testToken {
+		t.Errorf("capability headers = %v, want exactly one %q", values, testToken)
+	}
+	for _, forbidden := range []string{"Origin", "Cookie", "Authorization", "Referer"} {
+		if _, present := request.Header[http.CanonicalHeaderKey(forbidden)]; present {
+			t.Errorf("stream request must not carry %s", forbidden)
+		}
+	}
+	if request.Body != nil {
+		t.Error("stream request must have no body")
+	}
+	data := <-received
+	if !bytes.Equal(data, payload) || bytes.Contains(data, []byte(marker)) {
+		t.Fatalf("relayed %q, want only the exact pcapng body %q", data, payload)
+	}
+}
+
+type streamObservation struct {
+	method   string
+	path     string
+	rawQuery string
+	origin   string
+	tokens   []string
+}
+
+// TestFullRelayTokenOnlyMockServer drives Listen, Accept and Stream against a
+// mock implementing the corrected raw-stream contract: no Origin is required
+// for a token-only POST, while an Origin if present would be allowlist-checked.
+func TestFullRelayTokenOnlyMockServer(t *testing.T) {
+	t.Parallel()
+	payload := []byte("\x0a\x0d\x0d\xa4CORRECTED-CONTRACT-PCAPNG-STREAM")
+	marker := "FRAMING-MUST-NOT-REACH-WIRESHARK"
+	observed := make(chan streamObservation, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observed <- streamObservation{
+			method:   r.Method,
+			path:     r.URL.Path,
+			rawQuery: r.URL.RawQuery,
+			origin:   r.Header.Get("Origin"),
+			tokens:   append([]string(nil), r.Header.Values(streamHeader)...),
+		}
+		if r.Header.Get("Origin") != "" || len(r.Header.Values(streamHeader)) != 1 ||
+			r.Header.Get(streamHeader) != testToken {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("X-Frame-Marker", marker)
+		w.Header().Set("Content-Type", "application/x-pcapng")
+		w.WriteHeader(http.StatusOK)
+		for _, part := range [][]byte{payload[:8], payload[8:16], payload[16:]} {
+			_, _ = w.Write(part)
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer server.Close()
+
+	service := New(Config{AcceptTimeout: 2 * time.Second})
+	listener, port, err := service.Listen(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		connection, err := service.Accept(context.Background(), listener)
+		if err != nil {
+			result <- err
+			return
+		}
+		result <- service.Stream(context.Background(), connection,
+			server.URL+streamPath, streamHeader, testToken, server.Client())
+	}()
+
+	wireshark, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(wireshark)
+	_ = wireshark.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatalf("token-only relay failed: %v", err)
+	}
+	observation := <-observed
+	if observation.method != http.MethodPost || observation.path != streamPath || observation.rawQuery != "" {
+		t.Errorf("unexpected stream request: %+v", observation)
+	}
+	if observation.origin != "" {
+		t.Error("relay sent Origin; the corrected server would allowlist-check and reject it")
+	}
+	if len(observation.tokens) != 1 || observation.tokens[0] != testToken {
+		t.Errorf("unexpected capability headers: %v", observation.tokens)
+	}
+	if !bytes.Equal(data, payload) || bytes.Contains(data, []byte(marker)) {
+		t.Fatalf("relayed %q, want only the exact pcapng body %q", data, payload)
+	}
+	second, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(port))
+	if err == nil {
+		_ = second.Close()
+		t.Error("a second Wireshark connection was accepted")
 	}
 }
 
