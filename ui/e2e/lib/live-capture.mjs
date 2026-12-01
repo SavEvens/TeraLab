@@ -335,6 +335,44 @@ export async function streamPcapng(client, info, destination, {
 }
 
 /**
+ * Pin the documented curl/helper flow: POST /capture/stream with exactly one
+ * X-TeraLab-Capture-Token header and no Origin at all. The raw endpoint applies
+ * the Origin allowlist only when an Origin is present, unlike the WebSocket.
+ * Returns the normal stream result plus a boolean for safe evidence.
+ */
+export async function streamWithoutOrigin(client, info, destination, options = {}) {
+  const requests = []
+  const recordingFetch = async (url, init = {}) => {
+    requests.push({
+      url: String(url),
+      method: String(init.method || 'GET').toUpperCase(),
+      headers: { ...(init.headers || {}) }
+    })
+    return (options.fetchImpl || client.fetch)(url, init)
+  }
+  const stream = await streamPcapng(client, info, destination, {
+    ...options,
+    fetchImpl: recordingFetch
+  })
+  if (requests.length !== 1) throw new Error('raw stream did not issue exactly one request')
+  const request = requests[0]
+  if (!request.url.endsWith(info.streamPath)) throw new Error('raw stream used an unexpected path')
+  if (request.method !== 'POST') throw new Error('raw stream must be POST')
+  const names = Object.keys(request.headers)
+  if (names.some((name) => name.toLowerCase() === 'origin')) {
+    throw new Error('raw stream request included an Origin header')
+  }
+  const tokenNames = names.filter((name) => name.toLowerCase() === info.streamHeader.toLowerCase())
+  if (tokenNames.length !== 1) {
+    throw new Error('raw stream must carry exactly one capability header')
+  }
+  if (request.headers[tokenNames[0]] !== info.token) {
+    throw new Error('raw stream token header does not match the capability')
+  }
+  return { ...stream, noOriginAccepted: true }
+}
+
+/**
  * Validate a saved pcapng with capinfos and tshark -n -r. Tool functions can be
  * injected; the default implementation execs the binaries with no shell.
  */
@@ -581,7 +619,8 @@ export async function runLiveCaptureChecks(client, labId, {
       max_seconds: 60
     })
     const rawFile = path.join(directory, 'raw.pcapng')
-    const stream = await streamPcapng(client, raw, rawFile, { fetchImpl, timeoutMs: timeouts.stream })
+    const stream = await streamWithoutOrigin(client, raw, rawFile,
+      { fetchImpl, timeoutMs: timeouts.stream })
     const validated = await validatePcapng(rawFile, {
       capinfos: tools.capinfos,
       tshark: tools.tshark,
@@ -597,6 +636,7 @@ export async function runLiveCaptureChecks(client, labId, {
       packets: validated.packets,
       dissected: validated.dissected,
       trafficMatched: validated.icmp,
+      noOriginAccepted: stream.noOriginAccepted,
       noStore: stream.noStore,
       uncompressed: stream.uncompressed
     }

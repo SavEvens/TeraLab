@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Phase 5 inventory: the live smoke harness exercised against
-# tests/ci/mock-live-server.mjs without Chromium or a live host (120 cases).
+# tests/ci/mock-live-server.mjs without Chromium or a live host (121 cases).
 # Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
 # risk, mutation note (the local change that must make the case fail), owner.
 # IDs are unique across tests/ci/inventory.tsv and every phase inventory.
@@ -127,3 +127,4 @@ P5-CAP-016	5	CAP	a full live run executes the five capture scenarios safely	L3	<
 P5-CAP-017	5	CAP	evidence carries no capability, filter or packet field	L3	<10s	P5-CAP-017	include the capture filter in evidence	tl-ui
 P5-CAP-018	5	CAP	cleanup refuses surviving capture processes and temp files	L3	<10s	P5-CAP-018	treat surviving dumpcap/tshark processes as clean	tl-ui
 P5-CAP-019	5	CAP	event validation pins the stable envelope	L3	<10s	P5-CAP-019	accept an end reason outside the stable set	tl-ui
+P5-CAP-020	5	CAP	a token-only raw stream without Origin is accepted	L3	<10s	P5-CAP-020	require an Origin header on the raw capture stream	tl-ui

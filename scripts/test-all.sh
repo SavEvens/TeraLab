@@ -85,6 +85,7 @@ api/audit                (cd api) composer audit --locked --no-interaction
 go/fmt                   (cd agent) gofmt -l .
 go/vet                   (cd agent) go vet ./...
 go/test                  (cd agent) go test ./...
+go/capture-race          (cd agent) go test -race ./internal/capture/...
 go/build                 (cd agent) go build ./...
 helper/fmt               (cd helper) gofmt -l .
 helper/vet               (cd helper) go vet ./...
@@ -243,6 +244,21 @@ parameters:
     tmpDir: $WORK/phpstan-cache
 EOF
 
+# Run a Go command inside one module. The descriptive label is consumed
+# before the command vector, and an empty/non-executable command fails closed,
+# so a label can never be interpreted as the program to execute.
+run_go_suite() {
+	local id="$1" description="$2" module="$3"
+	shift 3
+	if [ "$#" -eq 0 ] || ! command -v "$1" >/dev/null 2>&1; then
+		printf 'invalid Go suite invocation for %s\n' "$id" >&2
+		record FAIL "$id" "$description"
+		FAIL=1
+		return 1
+	fi
+	run_argv "$id" "$description" "$module" "$@"
+}
+
 run_gofmt_for() {
 	local module="$1" id="$2" description="$3"
 	local log="$WORK/logs/${id//\//_}.log" rc=0 files=""
@@ -271,7 +287,9 @@ run_helper_builds() {
 		output="$WORK/helper-dist/$os-$arch"
 		mkdir -p "$output"
 		name="teralab-capture-helper"
-		[ "$os" = windows ] && name="teralab-capture-helper.exe"
+		if [ "$os" = windows ]; then
+			name="teralab-capture-helper.exe"
+		fi
 		( cd "$ROOT/helper" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
 			go build -trimpath -o "$output/$name" ./cmd/teralab-capture-helper ) \
 			>>"$log" 2>&1 || rc=$?
@@ -302,11 +320,12 @@ run_argv "api/audit" "API dependency advisories" api composer audit --locked --n
 run_gofmt_for agent go/fmt "Go formatting"
 run_argv "go/vet" "Go vet" agent go vet ./...
 run_argv "go/test" "Go unit tests" agent go test ./...
+run_go_suite go/capture-race "Agent capture race tests" agent go test -race ./internal/capture/...
 run_argv "go/build" "Go build" agent go build ./...
 run_gofmt_for helper helper/fmt "Capture helper formatting"
-run_argv "helper/vet" "Capture helper vet" helper go vet ./...
-run_argv "helper/test" "Capture helper unit tests" helper go test ./...
-run_argv "helper/race" "Capture helper race tests" helper go test -race ./...
+run_go_suite helper/vet "Capture helper vet" helper go vet ./...
+run_go_suite helper/test "Capture helper unit tests" helper go test ./...
+run_go_suite helper/race "Capture helper race tests" helper go test -race ./...
 run_helper_builds
 run_argv "ui/test" "UI unit tests" ui npm test
 

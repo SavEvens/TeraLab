@@ -53,6 +53,7 @@ import {
   runLiveCaptureChecks,
   s256Challenge,
   streamPcapng,
+  streamWithoutOrigin,
   summarizeEvents,
   validateEvent,
   validatePcapng
@@ -1258,6 +1259,7 @@ test('P5-CAP-016 a full live run executes the five capture scenarios safely', as
   assert.equal(result.capture.executed, true)
   assert.equal(result.capture.raw.format, 'pcapng')
   assert.equal(result.capture.raw.trafficMatched, true)
+  assert.equal(result.capture.raw.noOriginAccepted, true)
   assert.equal(result.capture.browser.limit.endReason, 'packet_limit')
   assert.equal(result.capture.browser.stop.endReason, 'user')
   assert.equal(result.capture.desktop.replayRejected, true)
@@ -1294,6 +1296,31 @@ test('P5-CAP-019 event validation pins the stable envelope', () => {
     { v: 1, type: 'end', id: 'a'.repeat(32), seq: 2, data: { reason: 'user' } }
   ], 'user'), { packets: 1, statuses: 0, endReason: 'user', complete: false })
   assert.throws(() => validateEvent({ v: 2, type: 'end', id: 'x', seq: 1, data: {} }), /version/)
+})
+
+test('P5-CAP-020 a token-only raw stream without Origin is accepted', async (t) => {
+  const { server, client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-origin-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const file = path.join(directory, 'raw.pcapng')
+  const result = await streamWithoutOrigin(client, info, file)
+  assert.equal(result.noOriginAccepted, true)
+  assert.equal(result.format, 'pcapng')
+  assert.equal(hasPcapngMagic(await readFile(file)), true)
+
+  const request = server.requests.find((entry) => entry.path === '/capture/stream')
+  assert.equal(Boolean(request), true)
+  assert.equal(request.status, 200)
+  assert.equal(request.headers.origin, undefined)
+  const tokenHeaders = Object.keys(request.headers)
+    .filter((name) => name.toLowerCase() === 'x-teralab-capture-token')
+  assert.equal(tokenHeaders.length, 1)
+  assert.equal(request.headers[tokenHeaders[0]], info.token)
+  // Evidence stays a boolean/count/format result: no token or filter text.
+  const evidence = json({ noOriginAccepted: result.noOriginAccepted, format: result.format })
+  assert.equal(evidence.includes(info.token), false)
+  assert.equal(evidence.includes('icmp'), false)
 })
 
 async function createLiveClientStop(client, labId, captureId) {
