@@ -861,19 +861,38 @@ try {
   const collapsedNetworkNodes = await page.locator('.network-node').count()
   const collapsedEdges = await page.locator('.vue-flow__edge').count()
 
+  // A second attachment makes the network a direct link; a third brings the
+  // network node and its three spokes back.
   await attach(0, '1', 1)
   await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 10000 })
   await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 3, null, { timeout: 10000 })
   const expandedNetworkNodes = await page.locator('.network-node').count()
   const expandedBadge = await page.locator('.network-node .network-badge').innerText()
   const expandedEdges = await page.locator('.vue-flow__edge').count()
-  await page.keyboard.press('Control+s')
-  await page.waitForTimeout(500)
-  const expandedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
-  const expandedNetwork = expandedState.network_list.find((network) => network.name === 'lan-a')
-  const expandedRefs = expandedState.node_list
-    .flatMap((node) => node.interfaces.map((iface) => iface.network_id))
-    .filter((networkId) => String(networkId) === '1')
+
+  // The third attachment schedules the editor's debounced autosave, and the
+  // editor coalesces saves: a Ctrl+S pressed while an earlier save is in flight
+  // is intentionally dropped. Wait for the editor's save state to settle and
+  // explicitly save from an idle state, then wait for the mock to persist all
+  // three references instead of reading after a fixed delay.
+  const expandedDeadline = Date.now() + 15000
+  let expandedState = null
+  let expandedRefs = []
+  while (Date.now() < expandedDeadline) {
+    expandedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+    expandedRefs = expandedState.node_list
+      .flatMap((node) => node.interfaces.map((iface) => iface.network_id))
+      .filter((networkId) => String(networkId) === '1')
+    if (expandedRefs.length === 3) break
+    const saveLabel = (await page.locator('.save-state').innerText().catch(() => '')).trim()
+    // "Saving…" means a save is in flight and Ctrl+S would be dropped;
+    // "Unsaved changes" means the debounced autosave is still pending.
+    if (saveLabel && !/Saving|Unsaved/i.test(saveLabel)) {
+      await page.keyboard.press('Control+s')
+    }
+    await sleep(150)
+  }
+  const expandedNetwork = expandedState?.network_list.find((network) => network.name === 'lan-a')
 
   // YAML source panel: hidden without a marker, Apply greyed while a node runs
   // or the text is unchanged, then apply and staleness after a canvas edit.
@@ -1637,7 +1656,7 @@ try {
   }
   if (consoleReconnect.tokenInUrl) throw new Error('console capability appeared in a WebSocket URL')
   if (consoleReconnect.tokenInOutput) throw new Error('console capability appeared in the terminal output')
-  if (!consoleReconnect.buttonReady) throw new Error('Reconnect did not become usable after a failed capability')
+  if (!consoleReconnect.buttonReady) throw new Error('Reconnect button did not return to a usable state after the successful refresh')
   if (!(heightAfter > heightBefore + 50)) throw new Error(`dock drag did not resize the console body: ${heightBefore} -> ${heightAfter}`)
   if (!(Number.parseFloat(cssHeightAfter) > Number.parseFloat(cssHeightBefore))) throw new Error(`--console-h did not change: ${cssHeightBefore} -> ${cssHeightAfter}`)
   if (!dockStoredHeight || Number(dockStoredHeight) !== Math.round(Number.parseFloat(cssHeightAfter))) {

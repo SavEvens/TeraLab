@@ -382,6 +382,55 @@ describe('vnc console connection', () => {
     expect(logs.join('\n')).not.toContain('secondtoken')
   })
 
+  it('closes the old RFB session when a manual refresh fails and never reuses it', async () => {
+    const tab = await openStoreTab({ token: 'firsttoken', kind: 'vnc', password: 'oldpassword' })
+    const wrapper = mountVnc(tab)
+    await flushPromises()
+    expect(rfbMock.instances).toHaveLength(1)
+    const original = rfbMock.instances[0]
+    original.dispatch('connect')
+    await nextTick()
+    expect(wrapper.find('.console-status').text()).toBe('connected')
+
+    fetch.mockResolvedValueOnce(errorResponse(409, 'Node is not running; start the lab before opening the console.'))
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+
+    // The failed refresh must leave no live session on the old capability.
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(rfbMock.instances).toHaveLength(1)
+    expect(original.disconnected).toBe(true)
+    expect(rfbMock.instances.filter((instance) => !instance.disconnected)).toHaveLength(0)
+    expect(wrapper.find('.console-status').text()).toBe('reconnect failed')
+    expect(wrapper.find('.vnc-wrap .error').text()).toContain('Reconnect failed')
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('button').text()).toBe('Reconnect')
+    expect(tab.token).toBe('firsttoken')
+    expect(tab.generation).toBe(1)
+
+    fetch.mockResolvedValueOnce(jsonResponse(capability({
+      token: 'secondtoken',
+      kind: 'vnc',
+      password: 'newpassword'
+    })))
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    await syncCapabilityProps(wrapper, tab)
+    await flushPromises()
+
+    expect(tab.generation).toBe(2)
+    expect(rfbMock.instances).toHaveLength(2)
+    const active = rfbMock.instances.filter((instance) => !instance.disconnected)
+    expect(active).toHaveLength(1)
+    expect(active[0].options).toEqual({
+      credentials: { password: 'newpassword' },
+      wsProtocols: ['teralab.console.secondtoken']
+    })
+    expect(active[0].url).not.toContain('secondtoken')
+    expect(wrapper.html()).not.toContain('secondtoken')
+    expect(logs.join('\n')).not.toContain('secondtoken')
+  })
+
   it('reports a rejected VNC handshake without retrying an expired token', async () => {
     const wrapper = mount(VncConsole, {
       props: { wsPath: '/ws/vnc', token: TOKEN }
