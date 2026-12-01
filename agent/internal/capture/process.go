@@ -220,9 +220,13 @@ func wrapperCommand(spec ProcessSpec) (*exec.Cmd, error) {
 	command.Stdin = spec.Stdin
 	command.Stdout = spec.Stdout
 	command.Stderr = spec.Stderr
+	// Noctty is deliberately NOT set. It makes the child call
+	// ioctl(0, TIOCNOTTY); capture children have no stdin (fd 0 is /dev/null),
+	// so that ioctl fails with ENOTTY and Cmd.Start aborts before dumpcap or
+	// TShark can run. Setpgid and Pdeathsig give the owned process group and
+	// parent-death cleanup without needing a controlling terminal.
 	attribute := &syscall.SysProcAttr{
 		Setpgid:   spec.Setpgid,
-		Noctty:    true,
 		Pdeathsig: spec.Pdeathsig,
 	}
 	if spec.UID > 0 || spec.GID > 0 {

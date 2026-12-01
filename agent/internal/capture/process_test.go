@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -14,6 +15,19 @@ import (
 
 	"github.com/SavEvens/TeraLab/agent/internal/engine"
 )
+
+// TestMain lets the test binary stand in for the agent's hidden exec wrapper.
+// wrapperCommand points at os.Executable(), so a spawned child re-enters here
+// with ExecSubcommand and RunExec execs the harmless fake capture program.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == ExecSubcommand {
+		if err := RunExec(os.Args[2:]); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 func TestDumpcapArgvAndEnvironment(t *testing.T) {
 	options := Options{
@@ -183,6 +197,9 @@ func TestWrapperCommandAppliesPrivilegeControls(t *testing.T) {
 		attribute.Unshareflags != syscall.CLONE_NEWNET {
 		t.Fatalf("SysProcAttr is wrong: %#v", attribute)
 	}
+	if attribute.Noctty {
+		t.Fatal("Noctty must not be set: capture children have no stdin and TIOCNOTTY fails with ENOTTY")
+	}
 	if attribute.Credential == nil || attribute.Credential.Uid != 200001 || attribute.Credential.Gid != 200001 ||
 		!slices.Equal(attribute.Credential.Groups, spec.Groups) {
 		t.Fatalf("credential was not installed: %#v", attribute.Credential)
@@ -192,6 +209,46 @@ func TestWrapperCommandAppliesPrivilegeControls(t *testing.T) {
 	}
 	if formatLimit(execCPUEnv, 42) != execCPUEnv+"=42" {
 		t.Fatal("rlimit encoding is wrong")
+	}
+}
+
+// Regression for the live 502 capture_start_failed: Noctty made the child
+// call ioctl(0, TIOCNOTTY) even with stdin nil (fd 0 is /dev/null), so
+// Cmd.Start failed with ENOTTY before the capture program ever ran. Start a
+// harmless real child through wrapperCommand with the production attrs and
+// nil stdin, then require its output to arrive.
+func TestWrapperCommandStartsWithNilStdin(t *testing.T) {
+	root := t.TempDir()
+	program := filepath.Join(root, "fake-program")
+	if err := os.WriteFile(program, []byte("#!/bin/sh\nprintf 'pcapng-header'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	spec := ProcessSpec{
+		Path:            program,
+		Env:             []string{"PATH=/usr/bin:/bin", "HOME=" + root},
+		Dir:             root,
+		Setpgid:         true,
+		Pdeathsig:       syscall.SIGKILL,
+		NoNewPrivileges: true,
+		Limits:          RLimitSpec{CPU: 60, FSIZE: 1 << 20, NOFILE: 64},
+		// Stdin is deliberately nil, exactly like dumpcap.
+		Stdout: &stdout,
+		Stderr: &stderr,
+	}
+	command, err := wrapperCommand(spec)
+	if err != nil {
+		t.Fatalf("wrapperCommand: %v", err)
+	}
+	if err := command.Start(); err != nil {
+		t.Fatalf("start with production SysProcAttr and nil stdin: %v", err)
+	}
+	if err := command.Wait(); err != nil {
+		t.Fatalf("wrapper child failed: %v (stderr: %s)", err, stderr.String())
+	}
+	if stdout.String() != "pcapng-header" {
+		t.Fatalf("child output = %q, want pcapng-header", stdout.String())
 	}
 }
 
