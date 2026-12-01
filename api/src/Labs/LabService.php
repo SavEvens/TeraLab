@@ -46,6 +46,15 @@ final class LabService
     /** Node types the agent can run. */
     private const ENGINES = ['qemu', 'vpcs', 'iol', 'dynamips', 'docker'];
 
+    /** Lab-facing error for a console request on a declared node that is not running. */
+    private const CONSOLE_NOT_RUNNING = 'Node is not running; start the lab before opening the console.';
+
+    /**
+     * Runtime states that mean the node is already active. An intermediate
+     * state must never trigger a duplicate launch.
+     */
+    private const ACTIVE_RUNTIME_STATES = ['running', 'starting', 'stopping'];
+
     public function __construct(
         private readonly Config $config,
         private readonly UnlParser $parser,
@@ -793,11 +802,35 @@ final class LabService
             $this->locks->acquire((string) $lab['id'], $userId, $isAdmin);
         }
         $bridges = $this->ensureNetworks($lab);
+
+        // Reconcile against the live runtime before starting anything: a lab
+        // start repairs stopped nodes and must never restart a healthy one.
+        // A missing record means "never started"; a status failure or an
+        // untrustworthy state is surfaced before any start side effect.
+        try {
+            $pending = $this->nodesNeedingStart($lab, $nodes);
+        } catch (HttpException $exception) {
+            // Nothing was started. Remove bridges only when every node is
+            // definitively stopped: an untrusted state must keep live links.
+            $this->cleanupLabIfStopped((string) $lab['id']);
+            if ($userId !== null) {
+                $this->locks->release((string) $lab['id'], $userId, $isAdmin);
+            }
+            throw $exception;
+        }
+
         $started = [];
-        foreach ($nodes as $node) {
+        foreach ($pending as $node) {
+            $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
             try {
                 $started[] = $this->agent->start($this->spec($lab, $node, $bridges));
             } catch (HttpException $exception) {
+                // Status/start race: another caller may have started this node
+                // between the preflight and this call. Only a fresh status that
+                // genuinely reports running may turn the failure into success.
+                if ($this->runtimeRunning($agentID)) {
+                    continue;
+                }
                 foreach ($started as $info) {
                     $this->safeStop($this->stringValue($info, 'id'));
                 }
@@ -807,12 +840,86 @@ final class LabService
                 }
                 throw new HttpException(
                     $exception->status,
-                    'Node ' . ($node['name'] !== '' ? $node['name'] : $node['id']) . ': ' . $exception->getMessage(),
+                    'Node ' . $this->nodeLabel($node) . ': ' . $exception->getMessage(),
                 );
             }
         }
 
         return ['lab_id' => $lab['id'], 'nodes' => $started];
+    }
+
+    /**
+     * Engine nodes that still need a start, without touching any of them.
+     *
+     * A 404 from the agent means the node has no runtime record (never started
+     * or already wiped) and must be started. A stopped record must be started.
+     * Active and intermediate states are skipped so a duplicate process is
+     * never launched. Any other status failure, or a response whose state
+     * TeraLab does not understand, is surfaced before anything starts.
+     *
+     * @param array<string, mixed> $lab
+     * @param list<array<string, mixed>> $nodes
+     * @return list<array<string, mixed>>
+     */
+    private function nodesNeedingStart(array $lab, array $nodes): array
+    {
+        $pending = [];
+        foreach ($nodes as $node) {
+            $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
+            try {
+                $info = $this->agent->nodeStatus($agentID);
+            } catch (HttpException $exception) {
+                if ($exception->status === 404) {
+                    $pending[] = $node;
+                    continue;
+                }
+                throw new HttpException(
+                    $exception->status,
+                    'Node ' . $this->nodeLabel($node) . ': ' . $exception->getMessage(),
+                );
+            }
+            $state = $this->stringValue($info, 'state');
+            if ($state === 'stopped') {
+                $pending[] = $node;
+                continue;
+            }
+            if (in_array($state, self::ACTIVE_RUNTIME_STATES, true)) {
+                continue;
+            }
+            throw new HttpException(
+                502,
+                'Node ' . $this->nodeLabel($node) . ': the agent reported an unknown runtime state.',
+            );
+        }
+
+        return $pending;
+    }
+
+    /**
+     * Confirm from a fresh status read that a node is genuinely running.
+     *
+     * Any status failure is unconfirmed, so the caller follows its normal
+     * error and rollback path instead of suppressing an arbitrary start error.
+     */
+    private function runtimeRunning(string $agentID): bool
+    {
+        try {
+            $info = $this->agent->nodeStatus($agentID);
+        } catch (HttpException) {
+            return false;
+        }
+
+        return $this->stringValue($info, 'state') === 'running';
+    }
+
+    /**
+     * @param array<string, mixed> $node
+     */
+    private function nodeLabel(array $node): string
+    {
+        $name = (string) ($node['name'] ?? '');
+
+        return $name !== '' ? $name : (string) ($node['id'] ?? '');
     }
 
     /**
@@ -979,10 +1086,22 @@ final class LabService
         [$lab] = $this->loadById($id);
         $node = $this->findNode($lab, $nodeID);
 
-        return $this->agent->openConsole(
-            $this->agentNodeID((string) $lab['id'], (string) $node['id']),
-            $userId,
-        );
+        try {
+            return $this->agent->openConsole(
+                $this->agentNodeID((string) $lab['id'], (string) $node['id']),
+                $userId,
+            );
+        } catch (HttpException $exception) {
+            // A declared lab node with no runtime record (agent 404) and a
+            // stopped node (agent 409 not_running) mean the same thing to the
+            // lab: start the lab before opening the console. The distinction
+            // is internal, and exposing it would leak runtime state. Any other
+            // agent response (transport/5xx, token capacity) is not rewritten.
+            if ($exception->status === 404 || $exception->status === 409) {
+                throw new HttpException(409, self::CONSOLE_NOT_RUNNING);
+            }
+            throw $exception;
+        }
     }
 
     /**

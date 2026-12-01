@@ -281,6 +281,9 @@ final class DemoAdminApiTest extends TestCase
         return new AgentClient(
             $config,
             function (string $method, string $path, array $payload): array {
+                if (str_starts_with($path, '/v1/node.status')) {
+                    return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
+                }
                 $result = match ($path) {
                     '/v1/system/status' => ['nodes' => $this->agentNodes],
                     '/v1/node.start' => [

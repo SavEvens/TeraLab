@@ -1579,6 +1579,7 @@ paths:
                   data: { $ref: '#/components/schemas/ConsoleSession' }
         '403': { description: "Lab edit role or CSRF required" }
         '404': { description: Lab or node not found }
+        '409': { description: "Declared lab node not running: Node is not running; start the lab before opening the console." }
         '502': { description: The agent did not return a console token }
   /api/v2/labs/{id}/nodes/{node}/status:
     get:

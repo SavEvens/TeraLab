@@ -48,6 +48,36 @@ final class LabServiceTest extends TestCase
     /** @var list<string> Node names whose /v1/node.stop must fail. */
     private array $failingStops = [];
 
+    /**
+     * Node names whose /v1/node.start reports the agent's "already running"
+     * error after the node has genuinely become running (status/start race).
+     *
+     * @var list<string>
+     */
+    private array $racesToRunning = [];
+
+    /**
+     * Node names whose /v1/node.start reports "already running" without the
+     * node actually running, so a status re-read must not confirm it.
+     *
+     * @var list<string>
+     */
+    private array $unconfirmedAlreadyRunning = [];
+
+    /**
+     * Agent node id suffixes whose /v1/node.status fails only after a stop, so
+     * the rollback cleanup path sees an unknown state instead of "stopped".
+     *
+     * @var list<string>
+     */
+    private array $failingStatusesAfterStop = [];
+
+    /** @var array<string, string> Agent node id => name for stopped-but-known nodes. */
+    private array $stopped = [];
+
+    /** @var list<string> Agent node id suffixes whose /v1/node.status returns an unknown state. */
+    private array $unknownStatuses = [];
+
     /** RFC3339 activity the fake reports for running nodes; null omits it. */
     private ?string $nodeLastActivity = null;
 
@@ -570,7 +600,9 @@ final class LabServiceTest extends TestCase
     public function testFailedFullStartKeepsLinksWhenNodeStateIsUnknown(): void
     {
         $this->failingStarts = ['PC2'];
-        $this->failingStatuses = ['1'];
+        // Preflight sees PC1 as not started; only after the rollback stop does
+        // its status become unreadable, so cleanup must keep the links.
+        $this->failingStatusesAfterStop = ['1'];
         $service = $this->service();
         $lab = $service->create([
             'name' => 'Rollback Unknown State Lab',
@@ -588,6 +620,298 @@ final class LabServiceTest extends TestCase
         }
 
         self::assertSame([], $this->cleanupCalls(), 'an unknown node state must keep the lab links');
+    }
+
+    /**
+     * B-15: a mixed lab must repair the stopped node and never touch a healthy
+     * one, whichever order they appear in.
+     */
+    public function testStartSkipsRunningNodesAndStartsAStoppedNode(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Mixed Running Lab',
+            'nodes' => [
+                $this->node('1', 'PC1', 'vpcs', '', []),
+                $this->node('2', 'PC2', 'vpcs', '', []),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+        // PC2 has a real stopped record; PC1 is healthy.
+        $service->startNode($labID, '2');
+        $service->stopNode($labID, '2');
+        $service->startNode($labID, '1');
+        $this->calls = [];
+
+        $result = $service->start($labID);
+
+        self::assertSame($labID, $result['lab_id']);
+        self::assertCount(1, $result['nodes'], 'only the stopped node is started');
+        self::assertSame('PC2', $result['nodes'][0]['name'] ?? null);
+        $starts = $this->nodeCalls('/v1/node.start');
+        self::assertCount(1, $starts);
+        self::assertSame('PC2', $starts[0]['payload']['name']);
+        self::assertSame([], $this->nodeCalls('/v1/node.stop'), 'a healthy node is never stopped');
+        self::assertSame([], $this->nodeCalls('/v1/node.wipe'), 'a healthy node is never wiped');
+    }
+
+    /**
+     * B-15: a node without any agent record (never started or wiped) is not
+     * treated as an error; the lab start attempts it.
+     */
+    public function testStartAttemptsANodeWithoutAnAgentRecord(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Never Started Lab',
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [])],
+        ]);
+
+        $result = $service->start((string) $lab['id']);
+
+        self::assertCount(1, $result['nodes']);
+        self::assertSame('PC1', $result['nodes'][0]['name'] ?? null);
+        self::assertCount(1, $this->nodeCalls('/v1/node.start'));
+    }
+
+    /**
+     * B-15: a node that was previously started and stopped still has an agent
+     * record; it must start without rolling back when a peer is already running.
+     */
+    public function testStartStartsAStoppedNodeAndLeavesTheRunningNodeAlone(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Stopped Before Running',
+            'nodes' => [
+                $this->node('1', 'PC1', 'vpcs', '', []),
+                $this->node('2', 'PC2', 'vpcs', '', []),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+        $service->startNode($labID, '1');
+        $service->stopNode($labID, '1');
+        $service->startNode($labID, '2');
+        $this->calls = [];
+
+        $result = $service->start($labID);
+
+        self::assertCount(1, $result['nodes']);
+        self::assertSame('PC1', $result['nodes'][0]['name'] ?? null);
+        $starts = $this->nodeCalls('/v1/node.start');
+        self::assertCount(1, $starts);
+        self::assertSame('PC1', $starts[0]['payload']['name']);
+        self::assertSame([], $this->nodeCalls('/v1/node.stop'), 'the pre-existing running node is never stopped');
+        self::assertSame([], $this->nodeCalls('/v1/node.wipe'), 'nothing is wiped by a repair start');
+
+        $nodes = $service->nodes($labID)['nodes'];
+        self::assertSame('running', $nodes[0]['state'], 'the repaired node stays running');
+        self::assertSame('running', $nodes[1]['state'], 'the healthy node was not disturbed');
+    }
+
+    /**
+     * B-15: starting an all-running lab is an idempotent success with the
+     * existing job/API shape, not an "already running" failure.
+     */
+    public function testStartIsIdempotentWhenEveryNodeIsRunning(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'All Running Lab',
+            'networks' => [['id' => '0', 'name' => 'Net-1']],
+            'nodes' => [
+                $this->node('1', 'PC1', 'vpcs', '', [0]),
+                $this->node('2', 'PC2', 'vpcs', '', [0]),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+        $service->startNode($labID, '1');
+        $service->startNode($labID, '2');
+        $this->calls = [];
+
+        $result = $service->start($labID);
+
+        self::assertSame($labID, $result['lab_id']);
+        self::assertSame([], $result['nodes'], 'no node is started, so the response lists none');
+        self::assertSame([], $this->nodeCalls('/v1/node.start'));
+        self::assertSame([], $this->nodeCalls('/v1/node.stop'));
+        self::assertSame([], $this->nodeCalls('/v1/node.wipe'));
+        self::assertCount(1, $this->nodeCalls('/v1/lab.ensure'), 'bridge preparation is unchanged');
+    }
+
+    /**
+     * B-15: an unexpected status failure aborts the lab start before any node
+     * is launched, with the existing per-node context.
+     */
+    public function testStartSurfacesAPreflightStatusFailureBeforeStartingAnything(): void
+    {
+        $this->failingStatuses = ['2'];
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Preflight Failure Lab',
+            'nodes' => [
+                $this->node('1', 'PC1', 'vpcs', '', []),
+                $this->node('2', 'PC2', 'vpcs', '', []),
+            ],
+        ]);
+
+        try {
+            $service->start((string) $lab['id']);
+            self::fail('a preflight status failure must fail the lab start');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+            self::assertSame('Node PC2: agent error', $exception->getMessage());
+        }
+
+        self::assertSame(
+            [],
+            $this->nodeCalls('/v1/node.start'),
+            'the first node is not started before the preflight completes',
+        );
+        self::assertSame([], $this->nodeCalls('/v1/node.stop'));
+    }
+
+    /**
+     * B-15: "unknown" is not "stopped". An unreadable runtime state aborts the
+     * whole preflight rather than launching a node that may already exist.
+     */
+    public function testStartRefusesAnUnknownRuntimeStateBeforeStartingAnything(): void
+    {
+        $this->unknownStatuses = ['2'];
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Unknown State Lab',
+            'nodes' => [
+                $this->node('1', 'PC1', 'vpcs', '', []),
+                $this->node('2', 'PC2', 'vpcs', '', []),
+            ],
+        ]);
+
+        try {
+            $service->start((string) $lab['id']);
+            self::fail('an unknown runtime state must fail the lab start');
+        } catch (HttpException $exception) {
+            self::assertSame(502, $exception->status);
+            self::assertSame(
+                'Node PC2: the agent reported an unknown runtime state.',
+                $exception->getMessage(),
+            );
+        }
+
+        self::assertSame([], $this->nodeCalls('/v1/node.start'), 'an unknown state is never started over');
+    }
+
+    /**
+     * B-15: rollback owns only the nodes this request started. A healthy
+     * pre-existing node must survive a later new-node failure untouched.
+     */
+    public function testFailedNewNodeRollsBackOnlyStartsFromThisRequest(): void
+    {
+        $this->failingStarts = ['PC3'];
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Partial Rollback Lab',
+            'nodes' => [
+                $this->node('1', 'PC1', 'vpcs', '', []),
+                $this->node('2', 'PC2', 'vpcs', '', []),
+                $this->node('3', 'PC3', 'vpcs', '', []),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+        $service->startNode($labID, '1');
+        $this->calls = [];
+
+        try {
+            $service->start($labID);
+            self::fail('the start must fail when the third node cannot start');
+        } catch (HttpException $exception) {
+            self::assertSame(400, $exception->status);
+            self::assertSame('Node PC3: the engine failed to launch', $exception->getMessage());
+        }
+
+        $stops = $this->nodeCalls('/v1/node.stop');
+        self::assertCount(1, $stops, 'only the node started by this request is rolled back');
+        self::assertSame($this->agentID($lab, '2'), $stops[0]['payload']['id']);
+        self::assertSame([], $this->nodeCalls('/v1/node.wipe'));
+        self::assertArrayHasKey($this->agentID($lab, '1'), $this->running, 'the healthy node stays running');
+    }
+
+    /**
+     * B-15: when start reports "already running" after preflight, a fresh
+     * status read that confirms running turns the race into success.
+     */
+    public function testStartAcceptsAStatusConfirmedAlreadyRunningRace(): void
+    {
+        $this->racesToRunning = ['PC1'];
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Confirmed Race Lab',
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [])],
+        ]);
+
+        $result = $service->start((string) $lab['id']);
+
+        self::assertSame([], $result['nodes'], 'the raced node was not started by this request');
+        self::assertSame([], $this->nodeCalls('/v1/node.stop'), 'an accepted race is not rolled back');
+        self::assertSame([], $this->nodeCalls('/v1/node.wipe'));
+        self::assertArrayHasKey($this->agentID($lab, '1'), $this->running);
+    }
+
+    /**
+     * B-15: an "already running" error that a fresh status read cannot confirm
+     * keeps the original contextual error and rolls back only this request's
+     * earlier new starts.
+     */
+    public function testStartDoesNotAcceptAnUnconfirmedAlreadyRunningResult(): void
+    {
+        $this->unconfirmedAlreadyRunning = ['PC2'];
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Unconfirmed Race Lab',
+            'nodes' => [
+                $this->node('1', 'PC1', 'vpcs', '', []),
+                $this->node('2', 'PC2', 'vpcs', '', []),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+
+        try {
+            $service->start($labID);
+            self::fail('an unconfirmed already-running result must keep the start failure');
+        } catch (HttpException $exception) {
+            self::assertSame(400, $exception->status);
+            self::assertSame('Node PC2: node is already running', $exception->getMessage());
+        }
+
+        $stops = $this->nodeCalls('/v1/node.stop');
+        self::assertCount(1, $stops);
+        self::assertSame($this->agentID($lab, '1'), $stops[0]['payload']['id']);
+
+        // The status confirmation is attempted for the failed node before any
+        // rollback; the original start error is never matched by message.
+        $start = null;
+        $status = null;
+        $stop = null;
+        foreach ($this->calls as $index => $call) {
+            if ($call['path'] === '/v1/node.start' && ($call['payload']['name'] ?? '') === 'PC2') {
+                $start = $index;
+            }
+            if ($start !== null && $index > $start && $status === null
+                && str_starts_with($call['path'], '/v1/node.status')
+                && str_contains($call['path'], rawurlencode($this->agentID($lab, '2')))
+            ) {
+                $status = $index;
+            }
+            if ($call['path'] === '/v1/node.stop'
+                && ($call['payload']['id'] ?? '') === $this->agentID($lab, '1')
+            ) {
+                $stop = $index;
+            }
+        }
+        self::assertNotNull($start);
+        self::assertNotNull($status);
+        self::assertNotNull($stop);
+        self::assertLessThan($stop, $status, 'status is re-read before rollback');
     }
 
     public function testTextObjectsAreSavedButNotStarted(): void
@@ -1765,10 +2089,23 @@ final class LabServiceTest extends TestCase
             if ($path === '/v1/node.start') {
                 $id = (string) ($payload['id'] ?? '');
                 $name = (string) ($payload['name'] ?? '');
-                if (in_array($name, $this->failingStarts, true) || isset($this->running[$id])) {
+                if (in_array($name, $this->unconfirmedAlreadyRunning, true)) {
+                    return [400, '{"ok":false,"error":{"code":"start_failed","message":"node is already running"}}'];
+                }
+                if (in_array($name, $this->racesToRunning, true)) {
+                    $this->running[$id] = $name;
+                    unset($this->stopped[$id]);
+
+                    return [400, '{"ok":false,"error":{"code":"start_failed","message":"node is already running"}}'];
+                }
+                if (in_array($name, $this->failingStarts, true)) {
+                    return [400, '{"ok":false,"error":{"code":"start_failed","message":"the engine failed to launch"}}'];
+                }
+                if (isset($this->running[$id])) {
                     return [400, '{"ok":false,"error":{"code":"start_failed","message":"node is already running"}}'];
                 }
                 $this->running[$id] = $name;
+                unset($this->stopped[$id]);
 
                 return [200, json_encode([
                     'ok' => true,
@@ -1784,6 +2121,9 @@ final class LabServiceTest extends TestCase
                 $id = (string) ($payload['id'] ?? '');
                 if (in_array($this->running[$id] ?? '', $this->failingStops, true)) {
                     return [500, '{"ok":false,"error":{"code":"stop_failed","message":"the node cannot be stopped"}}'];
+                }
+                if (isset($this->running[$id])) {
+                    $this->stopped[$id] = $this->running[$id];
                 }
                 unset($this->running[$id]);
 
@@ -1804,6 +2144,19 @@ final class LabServiceTest extends TestCase
                     }
 
                     return [200, json_encode(['ok' => true, 'result' => $result], JSON_THROW_ON_ERROR)];
+                }
+                foreach ($this->unknownStatuses as $suffix) {
+                    if (str_ends_with($id, '-' . $suffix)) {
+                        return [200, '{"ok":true,"result":{"state":"unknown"}}'];
+                    }
+                }
+                foreach ($this->failingStatusesAfterStop as $suffix) {
+                    if (str_ends_with($id, '-' . $suffix) && isset($this->stopped[$id])) {
+                        return [500, '{"ok":false,"error":{"code":"status_failed","message":"agent error"}}'];
+                    }
+                }
+                if (isset($this->stopped[$id])) {
+                    return [200, '{"ok":true,"result":{"state":"stopped","ready":false}}'];
                 }
 
                 return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
@@ -1829,6 +2182,27 @@ final class LabServiceTest extends TestCase
             demoGuard: $demoGuard,
             settings: new SettingsService($this->pdo),
         );
+    }
+
+    /**
+     * @return list<array{method: string, path: string, payload: array<string, mixed>}>
+     */
+    private function nodeCalls(string $path): array
+    {
+        return array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['path'] === $path,
+        ));
+    }
+
+    /**
+     * @param array<string, mixed> $lab
+     */
+    private function agentID(array $lab, string $nodeID): string
+    {
+        $value = (string) preg_replace('/[^A-Za-z0-9_.-]/', '-', (string) $lab['id'] . '-' . $nodeID);
+
+        return substr(ltrim($value, '.-'), 0, 64);
     }
 
     /**

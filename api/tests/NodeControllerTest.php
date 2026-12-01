@@ -188,6 +188,103 @@ final class NodeControllerTest extends TestCase
         self::assertSame([], $this->calls);
     }
 
+    /**
+     * B-14: a declared lab node that has never been started has no agent
+     * record. The internal 404 must become a lab-facing not-running answer.
+     */
+    public function testConsoleTranslatesAMissingAgentRecordToNotRunning(): void
+    {
+        [$app, $cookie, $csrf, $lab] = $this->appWithSession(
+            null,
+            static fn (): array => [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'],
+        );
+
+        $response = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/1/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+
+        self::assertSame(409, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame(
+            'Node is not running; start the lab before opening the console.',
+            $this->json($response)['message'],
+        );
+        self::assertCount(1, $this->calls);
+        self::assertSame('/v1/console.open', $this->calls[0]['path']);
+    }
+
+    /**
+     * B-14: a previously started and stopped node reaches the agent's 409
+     * not_running branch. It must expose the same clear start-required error,
+     * without a second UI workaround or a leaked runtime distinction.
+     */
+    public function testConsoleTranslatesAStoppedNodeToTheSameNotRunningError(): void
+    {
+        [$app, $cookie, $csrf, $lab] = $this->appWithSession(
+            null,
+            static fn (): array => [409, '{"ok":false,"error":{"code":"not_running","message":"node is not running"}}'],
+        );
+
+        $response = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/1/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+
+        self::assertSame(409, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame(
+            'Node is not running; start the lab before opening the console.',
+            $this->json($response)['message'],
+        );
+    }
+
+    public function testConsoleDoesNotRewriteAgentServerErrors(): void
+    {
+        [$app, $cookie, $csrf, $lab] = $this->appWithSession(
+            null,
+            static fn (): array => [500, '{"ok":false,"error":{"code":"token_failed","message":"cannot issue console token"}}'],
+        );
+
+        $response = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/1/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+
+        self::assertSame(500, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame('cannot issue console token', $this->json($response)['message']);
+    }
+
+    public function testConsoleDoesNotRewriteAgentTransportFailures(): void
+    {
+        [$app, $cookie, $csrf, $lab] = $this->appWithSession(
+            null,
+            static fn (): array => [503, '{"ok":false,"error":{"code":"unavailable","message":"the agent is unavailable"}}'],
+        );
+
+        $response = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/1/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+
+        self::assertSame(503, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame('the agent is unavailable', $this->json($response)['message']);
+    }
+
     public function testLabNodesReportStateAndReady(): void
     {
         [$app, $cookie, , $lab] = $this->appWithSession();
@@ -318,16 +415,22 @@ PHP;
     /**
      * @return array{SlimApp<\DI\Container>, string, string, array<string, mixed>}
      */
-    private function appWithSession(?\Closure $consoleResponse = null): array
-    {
+    private function appWithSession(
+        ?\Closure $consoleResponse = null,
+        ?\Closure $consoleFailure = null,
+    ): array {
         $config = Config::forTests($this->root, $this->root . '/data');
-        $client = new AgentClient($config, function (string $method, string $path, array $payload) use ($consoleResponse): array {
+        $client = new AgentClient($config, function (string $method, string $path, array $payload) use ($consoleResponse, $consoleFailure): array {
             $this->calls[] = ['method' => $method, 'path' => $path, 'payload' => $payload];
 
             if (str_starts_with($path, '/v1/node.status')) {
                 return [200, '{"ok":true,"result":{"id":"node","state":"stopped","ready":false}}'];
             }
             if ($path === '/v1/console.open') {
+                if ($consoleFailure !== null) {
+                    return $consoleFailure();
+                }
+
                 return [200, $consoleResponse !== null
                     ? $consoleResponse()
                     : '{"ok":true,"result":{"kind":"telnet","token":"token1","expires_in":300}}'];

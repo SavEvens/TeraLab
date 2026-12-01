@@ -175,6 +175,69 @@ final class LabApiTest extends TestCase
         self::assertSame(405, $this->request('GET', '/api/labs/' . $path . '/nodes/1/wipe', [], [], $v1Cookie)->getStatusCode());
     }
 
+    /**
+     * B-15 at the route level: a mixed lab starts only the stopped node and an
+     * all-running lab start keeps the existing 202 job response as a no-op.
+     */
+    public function testStartRouteRepairsAMixedLabAndIsIdempotentWhenAllRun(): void
+    {
+        $create = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Mixed API Lab',
+            'networks' => [['id' => '0', 'name' => 'Net-1']],
+            'nodes' => [
+                [
+                    'id' => '1',
+                    'name' => 'PC1',
+                    'type' => 'vpcs',
+                    'interfaces' => [['id' => 0, 'network_id' => '0']],
+                ],
+                [
+                    'id' => '2',
+                    'name' => 'PC2',
+                    'type' => 'vpcs',
+                    'interfaces' => [['id' => 0, 'network_id' => '0']],
+                ],
+            ],
+        ]);
+        self::assertSame(201, $create->getStatusCode(), (string) $create->getBody());
+        $labID = (string) $this->json($create)['data']['id'];
+
+        // One healthy node already runs; the second has no agent record.
+        self::assertSame(
+            200,
+            $this->request('POST', '/api/v2/labs/' . $labID . '/nodes/1/start')->getStatusCode(),
+        );
+        $this->calls = [];
+
+        $start = $this->request('POST', '/api/v2/labs/' . $labID . '/start');
+        self::assertSame(202, $start->getStatusCode(), (string) $start->getBody());
+        $body = $this->json($start);
+        self::assertSame('success', $body['status']);
+        self::assertArrayHasKey('job_id', $body);
+        self::assertCount(1, $body['data']['nodes'], 'only the stopped node is started');
+        self::assertSame($labID . '-2', $body['data']['nodes'][0]['id']);
+
+        $starts = $this->callsTo('/v1/node.start');
+        self::assertCount(1, $starts);
+        self::assertSame('PC2', $starts[0]['payload']['name']);
+        self::assertSame(
+            [],
+            $this->callsTo('/v1/node.stop', '/v1/node.wipe'),
+            'the healthy node is not stopped or wiped',
+        );
+
+        // Every node now runs: the same route is an idempotent success.
+        $this->calls = [];
+        $again = $this->request('POST', '/api/v2/labs/' . $labID . '/start');
+        self::assertSame(202, $again->getStatusCode(), (string) $again->getBody());
+        self::assertSame([], $this->json($again)['data']['nodes']);
+        self::assertSame(
+            [],
+            $this->callsTo('/v1/node.start', '/v1/node.stop', '/v1/node.wipe'),
+            'an all-running lab start does not touch any node',
+        );
+    }
+
     public function testSaveIncrementsRevisionAndRejectsStaleWrites(): void
     {
         $create = $this->request('POST', '/api/v2/labs', ['name' => 'Revision Lab']);
@@ -922,6 +985,17 @@ final class LabApiTest extends TestCase
             strlen($content),
             UPLOAD_ERR_OK,
         );
+    }
+
+    /**
+     * @return list<array{path: string, payload: array<string, mixed>}>
+     */
+    private function callsTo(string ...$paths): array
+    {
+        return array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => in_array($call['path'], $paths, true),
+        ));
     }
 
     /**
