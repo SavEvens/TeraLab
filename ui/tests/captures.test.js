@@ -163,6 +163,36 @@ describe('browser capture store transport', () => {
     expect(tab.totalPackets).toBe(502)
   })
 
+  it('accounts retained bytes once across successive flushes, matching one equivalent batch', async () => {
+    // More packets than the 500-packet ring: the byte estimate of all packets
+    // ever seen exceeds 32 MiB, while the retained 500 do not. A flush that
+    // re-adds every retained packet therefore evicts far too many packets.
+    const total = captures.CAPTURE_PACKET_LIMIT + 150
+    const streamed = await start()
+    const batched = await start()
+    const streamSocket = FakeSocket.instances[0]
+    const batchSocket = FakeSocket.instances[1]
+    const packetEvents = Array.from({ length: total }, (_, index) => event('packet', {
+      number: index + 1,
+      summary: { info: `frame ${index + 1}` }
+    }))
+
+    for (const payload of packetEvents) {
+      streamSocket.receive(payload)
+      flushFrames()
+    }
+    for (const payload of packetEvents) batchSocket.receive(payload)
+    flushFrames()
+
+    const retainedNumbers = Array.from({ length: captures.CAPTURE_PACKET_LIMIT }, (_, index) => total - captures.CAPTURE_PACKET_LIMIT + index + 1)
+    expect(streamed.packets.map((packet) => packet.number)).toEqual(retainedNumbers)
+    expect(batched.packets.map((packet) => packet.number)).toEqual(retainedNumbers)
+    expect(streamed.packetBytes).toBe(batched.packetBytes)
+    expect(streamed.packetBytes).toBeLessThanOrEqual(captures.CAPTURE_BYTE_LIMIT)
+    expect(streamed.totalPackets).toBe(total)
+    expect(streamed.packets).toHaveLength(captures.CAPTURE_PACKET_LIMIT)
+  })
+
   it('caps the export at the negotiated max_bytes and labels an overrun partial', async () => {
     const tab = await start()
     const socket = FakeSocket.instances[0]

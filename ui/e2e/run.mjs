@@ -784,9 +784,13 @@ try {
   captureEvidence.helperLaunchKeys = Object.keys(helperBody).sort()
   captureEvidence.helperLaunchHandoff = helperBody.launch_code !== undefined
     && helperBody.launch_id === 'e2e-launch'
-    && helperBody.code_challenge === undefined
+    && helperBody.code_challenge === 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'
+    && helperBody.code_challenge_method === undefined
     && helperBody.token === undefined
+    && helperBody.code_verifier === undefined
+    && helperBody.cookie === undefined
     && !JSON.stringify(helperBody).includes('csrf')
+    && !JSON.stringify(helperBody).includes('Bearer')
   captureEvidence.desktopCreates = (await readCaptureState()).desktopCreates
   await page.unroute('http://127.0.0.1:17654/**', helperRoute)
 
@@ -1867,7 +1871,7 @@ try {
   if (!cap.desktopEnabledWithHelper || cap.helperHandshakes < 2 || cap.desktopTabCount !== 0 || cap.desktopCreates !== 1) {
     throw new Error(`desktop launch did not stay separate from the browser analyzer: ${JSON.stringify(cap)}`)
   }
-  if (!cap.helperLaunchHandoff || JSON.stringify(cap.helperLaunchKeys) !== JSON.stringify(['launch_code', 'launch_id', 'server_base', 'v'])) {
+  if (!cap.helperLaunchHandoff || JSON.stringify(cap.helperLaunchKeys) !== JSON.stringify(['code_challenge', 'launch_code', 'launch_id', 'server_base', 'v'])) {
     throw new Error(`helper handoff carried more than the launch code: ${JSON.stringify(cap.helperLaunchKeys)}`)
   }
   if (!cap.wiresharkMissingDisabled || !cap.wiresharkGuidance) throw new Error('Wireshark-missing fallback is wrong')

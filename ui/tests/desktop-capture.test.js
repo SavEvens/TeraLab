@@ -131,7 +131,7 @@ describe('loopback helper client', () => {
     expect(desktopState.hint).toMatch(/Enroll this TeraLab address/i)
   })
 
-  it('uses two separate deliveries: desktop creation plus a launch-code-only helper handoff', async () => {
+  it('uses two separate deliveries: desktop creation plus a challenge-bound helper handoff', async () => {
     vi.stubGlobal('fetch', routingFetch())
     const open = vi.spyOn(window, 'open')
 
@@ -156,8 +156,11 @@ describe('loopback helper client', () => {
       v: 1,
       launch_id: 'launch-ABC123',
       launch_code: 'single-use-launch-code',
+      code_challenge: HANDSHAKE.code_challenge,
       server_base: 'https://teralab.example'
     })
+    // The helper fixes S256 at handshake; the method is not part of the launch body.
+    expect(helperCalls[1].body).not.toHaveProperty('code_challenge_method')
     expect(sockets).toHaveLength(0)
     expect(open).not.toHaveBeenCalled()
     expect(window.location.href).not.toContain('capture:')
@@ -173,10 +176,15 @@ describe('loopback helper client', () => {
     for (const call of helperCalls) {
       expect(call.options.credentials).toBe('omit')
       expect(call.options.headers['Content-Type']).toBe('application/json')
-      expect(JSON.stringify(call.options)).not.toMatch(/session-csrf|Bearer|raw-stream-capability|teralab_session/)
-      expect(call.body).not.toHaveProperty('code_challenge')
+      expect(JSON.stringify(call.options)).not.toMatch(/session-csrf|Bearer|raw-stream-capability|teralab_session|code_verifier/)
       expect(call.body).not.toHaveProperty('token')
+      expect(call.body).not.toHaveProperty('code_verifier')
+      expect(call.body).not.toHaveProperty('code_challenge_method')
     }
+    // The public challenge comes from the helper's own handshake; the private
+    // verifier stays inside the helper and is never sent by the browser.
+    expect(helperCalls[0].body).toEqual({ v: 1 })
+    expect(helperCalls[1].body.code_challenge).toBe(HANDSHAKE.code_challenge)
     // Only the authenticated creation request may carry the CSRF token.
     expect(apiCalls[0].options.headers['X-CSRF-Token']).toBe('session-csrf')
   })

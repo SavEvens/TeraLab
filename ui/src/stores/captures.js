@@ -99,9 +99,14 @@ const schedule = typeof requestAnimationFrame === 'function'
 
 function flushPackets(tab) {
   if (!tab.pending.length) return
-  tab.packets.push(...tab.pending)
+  // Count each packet exactly once as it enters the ring. Re-summing all
+  // retained packets on every flush made the byte total grow across flushes
+  // and evicted far more packets than the advertised bounds allow.
+  for (const packet of tab.pending) {
+    tab.packets.push(packet)
+    tab.packetBytes += packetBytes(packet)
+  }
   tab.pending.length = 0
-  for (const packet of tab.packets) tab.packetBytes += packetBytes(packet)
   while (tab.packets.length > CAPTURE_PACKET_LIMIT || tab.packetBytes > CAPTURE_BYTE_LIMIT) {
     const removed = tab.packets.shift()
     tab.packetBytes -= packetBytes(removed)

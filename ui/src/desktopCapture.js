@@ -194,11 +194,14 @@ export async function launchDesktopCapture({ labId, nodeId, index, options = {},
     }
 
     report('launching', 'Handing the code to the helper and starting Wireshark…')
-    // Exactly the documented body: no cookie, CSRF, bearer token, raw stream
-    // capability, challenge or verifier is sent to the helper.
+    // The helper requires the public S256 challenge from its own handshake to
+    // bind this launch to the pending verifier. No cookie, CSRF, bearer token,
+    // raw stream capability or verifier crosses this boundary, and the method
+    // is already fixed by the helper handshake (S256), so it is not repeated.
     const response = await helperPost('/v1/launch', {
       launch_id: challenge.launchId,
       launch_code: launchCode,
+      code_challenge: challenge.codeChallenge,
       server_base: String(serverBase() || '')
     })
     await helperPayload(response)
