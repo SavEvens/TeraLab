@@ -377,8 +377,19 @@ func TestConsolePromptSeen(t *testing.T) {
 		{name: "vpcs prompt", text: "VPCS>", want: true},
 		{name: "prompt with trailing spaces", text: "R1#   ", want: true},
 		{name: "hostname with a dot", text: "lab-sw1.edge#", want: true},
+		{name: "prompt followed by syslog", text: "R1#\r\n%LINK-3-UPDOWN: Interface Ethernet0/0, changed state to up\r\n", want: true},
+		{name: "prompt followed by L1 chatter", text: "R1#\r\n%LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet0/0, changed state to up\r\n", want: true},
+		{name: "prompt split across lines", text: "R1#\nshow version\n", want: true},
 		{name: "boot notice", text: "Press RETURN to get started!", want: false},
 		{name: "setup question", text: "Would you like to enter the initial configuration dialog? [yes/no]: ", want: false},
+		{name: "echoed command", text: "R1#show running-config", want: false},
+		{name: "echoed config command", text: "R1(config)#interface Ethernet0/0", want: false},
+		{name: "progress counter ending in greater-than", text: "100%complete>", want: false},
+		{name: "device path ending in greater-than", text: "/dev/sda1>", want: false},
+		{name: "banner sentence ending in greater-than", text: "Welcome to the TeraLab console>", want: false},
+		{name: "checksum ending in hash", text: "config checksum 0xdeadbeef#", want: false},
+		{name: "bare hash", text: "#", want: false},
+		{name: "bare greater-than", text: ">", want: false},
 		{name: "empty", text: "", want: false},
 	}
 
@@ -388,6 +399,98 @@ func TestConsolePromptSeen(t *testing.T) {
 				t.Fatalf("consolePromptSeen(%q) = %v, want %v", test.text, got, test.want)
 			}
 		})
+	}
+}
+
+// TestConsoleReaderPromptSurvivesConsoleChatter pins the stream behaviour: a
+// prompt is recognized when it arrives, so syslog/L1 chatter after it, a
+// later burst, or a burst larger than the diagnostic window cannot erase it.
+func TestConsoleReaderPromptSurvivesConsoleChatter(t *testing.T) {
+	chatter := "%SYS-5-CONFIG_I: Configured from console by console\r\n%LINK-3-UPDOWN: Interface Ethernet0/0, changed state to up\r\n"
+	large := bytes.Repeat([]byte("x"), consoleWindowBytes+1024)
+
+	tests := []struct {
+		name   string
+		chunks [][]byte
+		want   bool
+	}{
+		{
+			name:   "prompt then syslog",
+			chunks: [][]byte{[]byte("R1#\r\n"), []byte(chatter)},
+			want:   true,
+		},
+		{
+			name:   "prompt then chatter in one burst",
+			chunks: [][]byte{append(append([]byte("R1#\r\n"), chatter...), '\n')},
+			want:   true,
+		},
+		{
+			name:   "prompt then oversized same burst",
+			chunks: [][]byte{append([]byte("R1#\r\n"), large...)},
+			want:   true,
+		},
+		{
+			name:   "prompt then oversized later burst",
+			chunks: [][]byte{[]byte("R1#\r\n"), large},
+			want:   true,
+		},
+		{
+			name:   "prompt split across reads with crlf",
+			chunks: [][]byte{[]byte("R1"), []byte("#\r\n" + chatter)},
+			want:   true,
+		},
+		{
+			name:   "prompt split across reads with lf",
+			chunks: [][]byte{[]byte("R1"), []byte("#\n" + chatter)},
+			want:   true,
+		},
+		{
+			name:   "prompt terminated by carriage return",
+			chunks: [][]byte{[]byte("R1#\r" + chatter)},
+			want:   true,
+		},
+		{
+			name:   "prompt followed by blank lines and chatter",
+			chunks: [][]byte{[]byte("\r\nR1#\r\n\r\n"), []byte(chatter)},
+			want:   true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			reader, _ := newTestConsoleReader(&Node{Spec: Spec{ID: "node1", Engine: "iol"}})
+			for _, chunk := range test.chunks {
+				reader.push(chunk)
+			}
+			if got := reader.awaitPrompt(0); got != test.want {
+				t.Fatalf("awaitPrompt = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// TestConsoleReaderIgnoresPromptLookalikes pins that echoed commands, boot
+// banners, progress counters, and arbitrary text containing prompt characters
+// never set readiness.
+func TestConsoleReaderIgnoresPromptLookalikes(t *testing.T) {
+	lookalikes := [][]byte{
+		[]byte("Press RETURN to get started!\r\n"),
+		[]byte("Would you like to enter the initial configuration dialog? [yes/no]: \r\n"),
+		[]byte("R1#show running-config\r\n"),
+		[]byte("R1(config)#interface Ethernet0/0\r\n"),
+		[]byte("Loading IOL image\r\n"),
+		[]byte("\r\n100%complete>\r\n"),
+		[]byte("/dev/sda1>\r\n"),
+		[]byte("Welcome to the TeraLab console>\r\n"),
+		[]byte("config checksum 0xdeadbeef#\r\n"),
+	}
+
+	reader, _ := newTestConsoleReader(&Node{Spec: Spec{ID: "node1", Engine: "iol"}})
+	for _, chunk := range lookalikes {
+		reader.push(chunk)
+	}
+	if reader.awaitPrompt(0) {
+		t.Fatal("an echoed command or banner must not mark the console ready")
 	}
 }
 

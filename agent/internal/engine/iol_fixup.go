@@ -140,8 +140,10 @@ func iolFixupCommands(interfaces []string) []string {
 }
 
 // startIOLPostBoot watches an IOL node console and replays the admin state of
-// IPv6-only interfaces once the device answers with a prompt. It is
-// best-effort: a timeout logs a warning and never fails the node start.
+// IPv6-only interfaces once the device answers with a prompt. Readiness is
+// retried by the console probe while the node runs; the replay itself runs
+// only once. It is best-effort: a timeout logs a warning and never fails the
+// node start.
 func (m *Manager) startIOLPostBoot(node *Node) {
 	m.startConsoleProbe(node, func(reader *consoleReader) {
 		if node.Spec.Ethernet == 0 {

@@ -6,8 +6,10 @@ package engine
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -154,5 +156,94 @@ func TestPTYSessionWriteWithoutTargetFails(t *testing.T) {
 
 	if _, err := session.Write([]byte("show version\n")); err == nil {
 		t.Fatal("writing to a detached session must fail")
+	}
+}
+
+// TestReadyResetsWhenEngineProcessExits pins the readiness lifecycle: a ready
+// node becomes not-ready when its engine process exits, and the lifecycle
+// channel closes so a console probe can stop promptly.
+func TestReadyResetsWhenEngineProcessExits(t *testing.T) {
+	manager := testConsoleManager(t)
+
+	command := exec.Command("true")
+	if err := command.Start(); err != nil {
+		t.Fatalf("start helper process: %v", err)
+	}
+	node := &Node{
+		Spec:        Spec{ID: "node1", Name: "R1", Engine: "iol"},
+		Cmd:         command,
+		State:       "running",
+		Done:        make(chan struct{}),
+		consoleDone: make(chan struct{}),
+		subscribers: map[chan []byte]struct{}{},
+	}
+	manager.nodes[node.Spec.ID] = node
+	node.Ready.Store(true)
+
+	manager.wait(node)
+
+	if node.State != "stopped" {
+		t.Fatalf("state = %q, want stopped", node.State)
+	}
+	if node.Ready.Load() {
+		t.Fatal("ready must reset when the engine process exits")
+	}
+	select {
+	case <-node.Done:
+	default:
+		t.Fatal("process exit must close the node lifecycle channel")
+	}
+}
+
+// TestStartConsoleProbeMarksReadyOnPromptBeforeChatter runs the manager-level
+// probe over a real pty stream. The prompt is terminated by a bare carriage
+// return (real console output uses CR as well as CRLF) and is followed by
+// syslog chatter; a matcher that normalizes CR away only sees one long line.
+func TestStartConsoleProbeMarksReadyOnPromptBeforeChatter(t *testing.T) {
+	manager := testConsoleManager(t)
+	pipeReader, pipeWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := &Node{
+		Spec:        Spec{ID: "node1", Name: "R1", Engine: "iol"},
+		PTY:         pipeReader,
+		State:       "running",
+		Done:        make(chan struct{}),
+		consoleDone: make(chan struct{}),
+		subscribers: map[chan []byte]struct{}{},
+	}
+	manager.nodes[node.Spec.ID] = node
+	go manager.pumpPTY(node)
+	t.Cleanup(func() {
+		_ = pipeWriter.Close()
+		_ = pipeReader.Close()
+	})
+
+	var calls atomic.Int32
+	callback := make(chan struct{})
+	var callbackOnce sync.Once
+	manager.startConsoleProbe(node, func(*consoleReader) {
+		calls.Add(1)
+		callbackOnce.Do(func() { close(callback) })
+	})
+
+	if _, err := pipeWriter.Write([]byte(
+		"R1#\r%LINK-3-UPDOWN: Interface Ethernet0/0, changed state to up\r\n" +
+			"%LINEPROTO-5-UPDOWN: Line protocol on Interface Ethernet0/0, changed state to up\r\n",
+	)); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-callback:
+	case <-time.After(2 * time.Second):
+		t.Fatal("a prompt followed by console chatter must mark the console ready")
+	}
+	if !node.Ready.Load() {
+		t.Fatal("the node must report ready after the prompt")
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("post-boot callback ran %d times, want 1", got)
 	}
 }

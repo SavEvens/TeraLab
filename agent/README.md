@@ -138,9 +138,14 @@ same-origin default and never accepts `*`.
 
 Node status carries `ready` next to `state`: it is true once the engine console
 can be driven (a prompt was seen on the IOL or VPCS pty, or a QEMU guest wrote
-to its serial console) and false again when the node stops. The probe is
-best-effort and never delays a start; a guest that never shows a prompt is left
-`ready: false`.
+to its serial console) and false again when the node stops. The IOL/VPCS probe
+recognizes a prompt-shaped line as it arrives, so later syslog or L1 chatter
+does not erase an observed prompt, and retries with a bounded 60-second budget
+and a 5–30-second backoff while the node remains running and not ready. At most
+one probe console session is attached at a time; probing stops once the node is
+ready or its lifecycle (stop, wipe, process exit, console close) ends, and the
+post-boot IOL replay runs only once. The probe is best-effort and never delays a
+start; a guest that never shows a prompt is left `ready: false`.
 
 ## Engines
 
