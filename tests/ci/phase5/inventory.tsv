@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Phase 5 inventory: the live smoke harness exercised against
-# tests/ci/mock-live-server.mjs without Chromium or a live host (123 cases).
+# tests/ci/mock-live-server.mjs without Chromium or a live host (124 cases).
 # Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
 # risk, mutation note (the local change that must make the case fail), owner.
 # IDs are unique across tests/ci/inventory.tsv and every phase inventory.
@@ -130,3 +130,4 @@ P5-CAP-019	5	CAP	event validation pins the stable envelope	L3	<10s	P5-CAP-019	ac
 P5-CAP-020	5	CAP	a token-only raw stream without Origin is accepted	L3	<10s	P5-CAP-020	require an Origin header on the raw capture stream	tl-ui
 P5-CAP-021	5	CAP	both VPCS nodes are addressed before an echo reply is accepted	L3	<10s	P5-CAP-021	configure only node 2 before pinging node 1	tl-ui
 P5-CAP-022	5	CAP	a Request timeout line never counts as an echo reply	L3	<10s	P5-CAP-022	accept icmp_seq lines as proof of a reply	tl-ui
+P5-CAP-023	5	CAP	the deployed VPCS reply shape is accepted and timeouts are not	L3	<10s	P5-CAP-023	match only "bytes from" wording and miss real VPCS replies	tl-ui

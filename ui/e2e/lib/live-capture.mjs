@@ -491,10 +491,21 @@ function hasPromptAfter(text, command) {
   return at >= 0 && />/.test(text.slice(at + command.length))
 }
 
-/** True only for an actual echo reply, never for a "Request timeout" line. */
-function hasEchoReply(text, address) {
+/**
+ * True only for an actual echo reply, never for a "Request timeout" line.
+ * VPCS 0.5b2 prints `10.10.10.1 icmp_seq=1 ttl=64 time=1.234 ms`; older
+ * builds print `N bytes from ...` / `Reply from ...`. Both are accepted, but
+ * the address must be on the same line as the reply evidence.
+ */
+export function hasEchoReply(text, address) {
   const escaped = address.replace(/\./g, '\\.')
-  const reply = new RegExp(`(?:\\d+\\s+bytes\\s+from\\s+${escaped}|reply\\s+from\\s+${escaped}|icmp\\s+echo\\s+reply[^\\n]*${escaped})`, 'i')
+  const reply = new RegExp(
+    `(?:${escaped}\\s+icmp_seq=\\d+\\s+ttl=\\d+`
+    + `|\\d+\\s+bytes\\s+from\\s+${escaped}`
+    + `|reply\\s+from\\s+${escaped}`
+    + `|icmp\\s+echo\\s+reply[^\\n]*${escaped})`,
+    'i'
+  )
   return text.split(/\r?\n/).some((line) =>
     !/request\s+timeout|timeout\s+for\s+icmp_seq/i.test(line) && reply.test(line))
 }

@@ -48,6 +48,7 @@ import {
   finishCaptureChecks,
   generateIcmpTraffic,
   ICMP_ADDRESSES,
+  hasEchoReply,
   hasPcapngMagic,
   parseCaptureInfo,
   parseDesktopInfo,
@@ -1350,6 +1351,20 @@ test('P5-CAP-021 both VPCS nodes are addressed before an echo reply is accepted'
   for (const session of server.state.sessions.values()) {
     assert.equal(evidence.includes(session.csrf), false)
   }
+})
+
+test('P5-CAP-023 the deployed VPCS reply shape is accepted, timeouts are not', () => {
+  const address = ICMP_ADDRESSES.target
+  const real = '10.10.10.1 icmp_seq=1 ttl=64 time=1.234 ms'
+  assert.equal(hasEchoReply(`VPCS> ping ${address}\r\n${real}\r\nVPCS> `, address), true)
+  // Older VPCS wording stays accepted for other deployments.
+  assert.equal(hasEchoReply(`84 bytes from ${address} icmp_seq=1 ttl=64`, address), true)
+  assert.equal(hasEchoReply(`Reply from ${address}: bytes=84 time=1ms`, address), true)
+  // Timeout lines, other addresses and the echoed ping command are not replies.
+  assert.equal(hasEchoReply(`Request timeout for icmp_seq 1\r\nVPCS> `, address), false)
+  assert.equal(hasEchoReply(`${address} icmp_seq=1 ttl=64 Request timeout for icmp_seq 2`, address), false)
+  assert.equal(hasEchoReply('10.10.10.9 icmp_seq=1 ttl=64 time=1ms', address), false)
+  assert.equal(hasEchoReply(`VPCS> ping ${address}`, address), false)
 })
 
 test('P5-CAP-022 a Request timeout line never counts as an echo reply', async (t) => {

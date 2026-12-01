@@ -914,7 +914,9 @@ export async function startMockLiveServer({
       } else if (/^ping\s+/i.test(command)) {
         const response = requestModes.pingReply === 'timeout'
           ? 'Request timeout for icmp_seq 1'
-          : '84 bytes from 10.10.10.1 icmp_seq=1 ttl=64 time=1.234 ms'
+          // VPCS 0.5b2 (the deployed build) reply shape, not the older
+          // "N bytes from ..." wording.
+          : '10.10.10.1 icmp_seq=1 ttl=64 time=1.234 ms'
         socket.write(wsFrame(`${command}\r\n${response}\r\nVPCS> `))
       }
     })
