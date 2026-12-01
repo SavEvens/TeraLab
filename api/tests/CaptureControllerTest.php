@@ -25,6 +25,16 @@ final class CaptureControllerTest extends TestCase
     private const PASSWORD = 'Teralab-Capture-Admin-2026!';
     private const USER_PASSWORD = 'Teralab-Capture-User-2026!';
     private const CAPTURE_ID = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    /** Raw 32-byte capabilities as Go RawURLEncoding emits them. */
+    private const URL_CAPABILITY_DASH = 'oFWyXFbr6z-muPvFjID3cGQLyNxfI6Ozhv6Da3NB7C4';
+    private const URL_CAPABILITY_UNDERSCORE = 'k5uqY17mQUwOdRzhbAeS2k_sVJMJkjRVvjPOd1smqbs';
+    private const URL_CAPABILITY_BOTH = 'tUnvLYs_Q2xItwYWPkCvWVlHAI_gyClw0HrZN-jlHV0';
+    private const DEFAULT_CAPTURE_LIMITS = [
+        'max_packets' => 100000,
+        'max_bytes' => 16777216,
+        'max_seconds' => 300,
+        'snaplen' => 0,
+    ];
 
     private string $root;
     private string $labId = '';
@@ -549,6 +559,99 @@ final class CaptureControllerTest extends TestCase
         self::assertSame([], $this->calls);
     }
 
+    /**
+     * A real Go RawURLEncoding capability contains `-` and/or `_` for almost
+     * every random 32-byte value. PHP's strict base64_decode does not accept
+     * that alphabet unless it is translated first.
+     *
+     * @return array<string, array{string}>
+     */
+    public static function urlCapabilityProvider(): array
+    {
+        return [
+            'dash only' => [self::URL_CAPABILITY_DASH],
+            'underscore only' => [self::URL_CAPABILITY_UNDERSCORE],
+            'dash and underscore' => [self::URL_CAPABILITY_BOTH],
+        ];
+    }
+
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidCapabilityProvider(): array
+    {
+        return [
+            'standard base64 plus' => [str_repeat('A', 20) . '+' . str_repeat('A', 22)],
+            'standard base64 slash' => [str_repeat('A', 20) . '/' . str_repeat('A', 22)],
+            'padded' => [str_repeat('A', 42) . '='],
+            'whitespace' => [str_repeat('A', 21) . ' ' . str_repeat('A', 21)],
+            'too short' => [str_repeat('A', 42)],
+            'too long' => [str_repeat('A', 44)],
+            'wrong decoded length' => [str_repeat('A', 41) . 'B'],
+        ];
+    }
+
+    #[DataProvider('urlCapabilityProvider')]
+    public function testNormalOpenAcceptsUrlSafeCapability(string $capability): void
+    {
+        $this->respondWith('/v1/capture.open', $this->openEnvelope($capability));
+        $response = $this->create();
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getBody());
+        $data = $this->json($response)['data'];
+        self::assertSame($capability, $data['token']);
+        self::assertSame('teralab.capture.' . $capability, $data['subprotocol']);
+    }
+
+    #[DataProvider('urlCapabilityProvider')]
+    public function testDesktopOpenAcceptsUrlSafeLaunchCode(string $capability): void
+    {
+        $this->respondWith('/v1/capture.open', $this->desktopOpenEnvelope($capability));
+        $response = $this->create($this->desktopBody());
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getBody());
+        $data = $this->json($response)['data'];
+        self::assertSame($capability, $data['launch_code']);
+        self::assertArrayNotHasKey('token', $data);
+    }
+
+    #[DataProvider('urlCapabilityProvider')]
+    public function testDesktopCreationAcceptsUrlSafeChallenge(string $capability): void
+    {
+        $body = $this->desktopBody();
+        $body['code_challenge'] = $capability;
+        $response = $this->create($body);
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame($capability, $this->captureCall('/v1/capture.open')['payload']['code_challenge']);
+    }
+
+    #[DataProvider('urlCapabilityProvider')]
+    public function testDesktopExchangeAcceptsUrlSafeCapabilities(string $capability): void
+    {
+        $body = $this->exchangeBody();
+        $body['launch_code'] = $capability;
+        $this->respondWith('/v1/capture.exchange', $this->exchangeEnvelope($capability));
+        $response = $this->exchange($body);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+        $data = $this->json($response)['data'];
+        self::assertSame($capability, $data['token']);
+        self::assertSame($capability, $this->captureCall('/v1/capture.exchange')['payload']['launch_code']);
+    }
+
+    #[DataProvider('invalidCapabilityProvider')]
+    public function testInvalidCapabilitiesAreRejectedOnOpenAndExchange(string $capability): void
+    {
+        $this->respondWith('/v1/capture.open', $this->openEnvelope($capability));
+        $opened = $this->create();
+        self::assertSame(502, $opened->getStatusCode(), (string) $opened->getBody());
+        self::assertSame('The agent returned an invalid capture capability.', $this->json($opened)['message']);
+
+        $body = $this->exchangeBody();
+        $body['launch_code'] = $capability;
+        $exchanged = $this->exchange($body);
+        self::assertSame(400, $exchanged->getStatusCode(), (string) $exchanged->getBody());
+        self::assertSame('Desktop capture exchange was rejected.', $this->json($exchanged)['message']);
+        self::assertSame(0, $this->callCount('/v1/capture.exchange'));
+    }
+
     public function testExchangeNeedsNoCookieSessionOrCsrf(): void
     {
         $app = $this->app;
@@ -646,6 +749,66 @@ final class CaptureControllerTest extends TestCase
     private static function capability(string $letter): string
     {
         return rtrim(strtr(base64_encode(str_repeat($letter, 32)), '+/', '-_'), '=');
+    }
+
+    /**
+     * @return array{int, string}
+     */
+    private function openEnvelope(string $token): array
+    {
+        return self::successEnvelope([
+            'id' => self::CAPTURE_ID,
+            'expires_in' => 60,
+            'format' => 'pcapng',
+            'interface_index' => 0,
+            'token' => $token,
+            'stream_method' => 'POST',
+            'stream_path' => '/capture/stream',
+            'stream_header' => 'X-TeraLab-Capture-Token',
+            'ws_path' => '/capture',
+            'subprotocol' => 'teralab.capture.' . $token,
+            'limits' => self::DEFAULT_CAPTURE_LIMITS,
+        ]);
+    }
+
+    /**
+     * @return array{int, string}
+     */
+    private function desktopOpenEnvelope(string $launchCode): array
+    {
+        return self::successEnvelope([
+            'id' => self::CAPTURE_ID,
+            'launch_id' => 'launch-abcdefgh',
+            'launch_code' => $launchCode,
+            'expires_in' => 60,
+            'format' => 'pcapng',
+            'interface_index' => 0,
+            'exchange_path' => '/v1/capture.exchange',
+            'limits' => self::DEFAULT_CAPTURE_LIMITS,
+        ]);
+    }
+
+    /**
+     * @return array{int, string}
+     */
+    private function exchangeEnvelope(string $token): array
+    {
+        return self::successEnvelope([
+            'id' => self::CAPTURE_ID,
+            'token' => $token,
+            'expires_in' => 60,
+            'format' => 'pcapng',
+            'stream_method' => 'POST',
+            'stream_path' => '/capture/stream',
+            'stream_header' => 'X-TeraLab-Capture-Token',
+            'limits' => self::DEFAULT_CAPTURE_LIMITS,
+            'audit' => [
+                'lab_id' => $this->labId,
+                'node_id' => '1',
+                'interface_index' => 0,
+                'user_id' => $this->adminId,
+            ],
+        ]);
     }
 
     /**

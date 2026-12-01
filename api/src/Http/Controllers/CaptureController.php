@@ -384,7 +384,11 @@ final class CaptureController
         if (!is_string($value) || strlen($value) !== 43 || preg_match('/^[A-Za-z0-9_-]+\z/', $value) !== 1) {
             return false;
         }
-        $decoded = base64_decode($value, true);
+        // The agent emits Go RawURLEncoding (43 chars, no padding). PHP's
+        // base64_decode only understands the standard alphabet, so translate
+        // '-'/'_' back to '+'/'/' before strict decoding. The regex above has
+        // already rejected standard-base64 '+', '/' and '=' padding.
+        $decoded = base64_decode(strtr($value, '-_', '+/'), true);
 
         return $decoded !== false && strlen($decoded) === 32;
     }
