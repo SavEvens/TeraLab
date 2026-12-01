@@ -568,7 +568,10 @@ own local-network permission prompt on first use; deny it and browser captures
 still work. The helper validates the server with the system TLS trust store
 and offers no insecure-skip-verify switch. Plain HTTP is accepted only when
 the configured TeraLab server is itself loopback (development); use HTTPS for
-a remote server. The launch code travels only in JSON bodies, never a URL or
+a remote server. For edge-terminated TLS, follow
+[Desktop capture exchange and TLS state](#desktop-capture-exchange-and-tls-state)
+so the exchange sees a trusted forwarded protocol. The launch code travels
+only in JSON bodies, never a URL or
 custom scheme, and the browser never sends its session cookie, CSRF token, API
 token or a raw stream capability to the helper.
 
@@ -590,6 +593,27 @@ For a TLS-terminating reverse proxy, forward `X-Forwarded-Proto: https`, or set
 `TERALAB_COOKIE_SECURE=1` (environment) / `'cookie_secure' => true` in
 `/etc/teralab/config.php`. Do not expose the agent or the API without TLS in
 production.
+
+### Desktop capture exchange and TLS state
+
+`POST /api/v2/capture/desktop/exchange` is deliberately public (a short-lived
+code plus S256 proof) and accepts it only over HTTPS, except on a loopback
+development server. The shipped Apache configuration passes TLS state to
+PHP-FPM in both supported deployments:
+
+- **Apache terminates TLS:** mod_ssl supplies `HTTPS`/`SERVER_PORT`, and the
+  shipped `teralab.conf` also sets `X-Forwarded-Proto: https` for `/api`
+  requests under `<If "%{HTTPS} == 'on'">`. No extra configuration is needed.
+- **TLS terminates at an edge proxy:** the edge must **overwrite** (not append)
+  `X-Forwarded-Proto: https` on the request to Apache, and the edge's address
+  must be listed in `TERALAB_TRUSTED_PROXIES` or `trusted_proxies` (see below).
+  PHP discards a forwarded protocol from any other peer, so a client cannot
+  declare its own TLS. Without the narrow trusted-proxy entry the exchange
+  answers `403 Desktop capture exchange requires HTTPS.` even when the public
+  URL is `https://`.
+
+This does not affect browser captures or the raw API stream; only the public
+launch-code exchange checks transport.
 
 ### Client address behind a proxy
 

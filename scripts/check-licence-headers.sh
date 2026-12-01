@@ -45,7 +45,10 @@ check_file() {
 	fi
 }
 
-for dir in api ui agent tests packaging docs .github; do
+# helper/ is intentional product source (the optional per-user capture
+# helper). Its ignored build output is pruned by the find expression below,
+# exactly like agent/bin and ui/dist.
+for dir in api ui agent helper tests packaging docs .github; do
 	[ -d "$dir" ] || continue
 	while IFS= read -r -d '' file; do
 		check_file "$file"
