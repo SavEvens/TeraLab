@@ -31,6 +31,16 @@ git merge-base --is-ancestor 8ef51974b448318697e5dd18a4e10496f2f56b39 HEAD
 - No code, assets, CSS, templates, lab files or metadata may be copied from an
   external reference deployment.
 - The QEMU/Dynamips/IOUtools/kernel components remain separate GPLv2 packages.
+- Live capture adds no vendored Wireshark material. TShark/dumpcap/Wireshark
+  (GPL-2.0-or-later) and libpcap (BSD-3-Clause) are separate Debian
+  packages/processes; the agent executes the programs but never links their
+  code into the AGPL work. No Wireshark source, executable, library, artwork
+  or logo is imported or bundled, and the name is used descriptively only.
+- The optional per-user TeraLab Capture Helper (`helper/`, AGPL-3.0-or-later,
+  standard library only) and its packaging metadata (`packaging/helper/`) are
+  new TeraLab code distributed separately from the server package. Generated
+  binaries/installers stay in ignored build directories and signing keys are
+  never committed.
 
 ## Replaced upstream assets
 

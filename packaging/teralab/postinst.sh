@@ -20,6 +20,15 @@ if command -v systemctl >/dev/null 2>&1; then
 	systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 
+# The package depends on tshark/wireshark-common. Verify both executables the
+# agent starts before applying state, so a broken host reports a real failure
+# instead of installing an unusable capture proxy. Nothing here enables setuid
+# dumpcap, setcap, a Wireshark desktop group, or unprivileged raw capture.
+for capture_program in dumpcap tshark; do
+	command -v "$capture_program" >/dev/null 2>&1 \
+		|| { printf 'teralab: %s is required for live capture\n' "$capture_program" >&2; exit 1; }
+done
+
 # Every directory, identity, secret, helper, drop-in, symlink, enablement,
 # start and reload step. A genuine failure (for example a missing php8.4-fpm
 # installation) fails the install.

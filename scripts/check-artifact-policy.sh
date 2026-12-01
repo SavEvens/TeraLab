@@ -49,6 +49,14 @@ for file in "${files[@]}"; do
 			status=1
 			continue
 			;;
+		helper/build/*|packaging/helper/build/*)
+			# helper/build/ is the ignored output directory for cross-compiled
+			# helper binaries. Generated installers and signatures never enter
+			# git; only helper source and packaging metadata are product code.
+			printf 'forbidden generated helper artifact: %s\n' "$file" >&2
+			status=1
+			continue
+			;;
 	esac
 
 	# Screenshots, captures, logs, vendor images, and credentials.
@@ -60,6 +68,14 @@ for file in "${files[@]}"; do
 			;;
 		*.qcow2|*.qcow2.part|*.iso|*.img|*.bin|*.pcap|*.vmdk|*.ova|*.ovf|*.log|*.pem|*.key|*.p12|*.pfx)
 			printf 'forbidden binary/test artifact: %s\n' "$file" >&2
+			status=1
+			continue
+			;;
+		*.exe|*.dll|*.dmg|*.pkg|*.msi|*.ipa|*.app|*.deb|*.rpm|*.tgz|*.tar.gz \
+		|*.cer|*.crt|*.p8|*.mobileprovision|*.provisionprofile)
+			# Generated per-OS helper installers, application bundles and
+			# signing/notarisation material are release outputs, never source.
+			printf 'forbidden generated installer or signing artifact: %s\n' "$file" >&2
 			status=1
 			continue
 			;;
@@ -81,9 +97,12 @@ for file in "${files[@]}"; do
 	esac
 
 	# Everything must live under a known product/tooling directory or be a
-	# known root file.
+	# known root file. helper/ is intentional product source (the optional
+	# per-user capture helper, a separate unprivileged Go application); its
+	# packaging metadata lives under packaging/helper/, already covered by
+	# packaging/*. Generated helper build output is rejected above.
 	case "$file" in
-		html/*|scripts/*|etc/*|LICENSES/*|api/*|ui/*|agent/*|packaging/*|tests/*|docs/*|.github/*)
+		html/*|scripts/*|etc/*|LICENSES/*|api/*|ui/*|agent/*|helper/*|packaging/*|tests/*|docs/*|.github/*)
 			;;
 		LICENSE|NOTICE|PROVENANCE.md|README|VERSION|TERALAB_VERSION|.gitignore)
 			;;

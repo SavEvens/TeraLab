@@ -32,6 +32,13 @@ depends:
   - qemu-system-x86
   - qemu-utils
   - logrotate
+  # Live capture: the agent executes /usr/bin/dumpcap (root, raw frames only)
+  # and /usr/bin/tshark (unprivileged dissector) directly. Both are separate
+  # Wireshark distribution programs, never linked into the AGPL agent and never
+  # bundled here. The desktop Wireshark GUI and the per-user capture helper are
+  # deliberately not part of this server package.
+  - tshark
+  - wireshark-common
 recommends:
   - vpcs
 suggests:

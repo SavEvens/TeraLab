@@ -59,6 +59,13 @@ fi
 
 command -v rsync >/dev/null || { echo "rsync is required" >&2; exit 1; }
 command -v setfacl >/dev/null || { echo "setfacl is required (install the acl package)" >&2; exit 1; }
+# Live capture: dumpcap captures raw frames and tshark dissects for the browser
+# analyzer. Install them from the distribution before running this installer;
+# neither the helper nor the Wireshark GUI belongs on the server.
+for capture_program in dumpcap tshark; do
+	command -v "$capture_program" >/dev/null \
+		|| { echo "$capture_program is required for live capture (install tshark wireshark-common)" >&2; exit 1; }
+done
 
 if [ ! -d "$SOURCE/api" ]; then
 	printf 'source tree not found: %s\n' "$SOURCE" >&2

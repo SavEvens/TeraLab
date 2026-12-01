@@ -39,6 +39,25 @@ import {
 } from '../../ui/e2e/lib/live-checks.mjs'
 import { createPlaywrightSmoke } from '../../ui/e2e/lib/live-ui.mjs'
 import {
+  captureLabBody,
+  collectBrowserCapture,
+  createCapture,
+  createDesktopCapture,
+  desktopProof,
+  exchangeDesktopCode,
+  finishCaptureChecks,
+  hasPcapngMagic,
+  parseCaptureInfo,
+  parseDesktopInfo,
+  processSnapshot,
+  runLiveCaptureChecks,
+  s256Challenge,
+  streamPcapng,
+  summarizeEvents,
+  validateEvent,
+  validatePcapng
+} from '../../ui/e2e/lib/live-capture.mjs'
+import {
   parseMockModes,
   startMockLiveServer
 } from './mock-live-server.mjs'
@@ -1049,3 +1068,236 @@ test('P5-UI-004 closing after a failed launch is idempotent', async () => {
   assert.equal(smoke.closed, true)
   await assert.rejects(smoke.run(), /playwright smoke is already closed/)
 })
+
+// --- Live capture scenarios ------------------------------------------------
+
+const CAPTURE_TOOLS = {
+  capinfos: async () => ({ ok: true, packets: 3 }),
+  tshark: async () => ({ lines: 3, icmp: true })
+}
+const NO_PROCESSES = async () => ({ stdout: '' })
+const PING = async () => ({ icmp: true, via: 'test' })
+
+function captureRunOptions(extra = {}) {
+  return {
+    runCapture: true,
+    captureOptions: {
+      tools: CAPTURE_TOOLS,
+      exec: NO_PROCESSES,
+      sendPing: PING,
+      ...extra
+    }
+  }
+}
+
+async function captureLab(t, options = {}) {
+  const server = await mock(t, options)
+  const client = clientFor(server, options)
+  await checkLogin(client)
+  await checkAuthMe(client)
+  const lab = (await client.call('POST', '/labs', {
+    name: `capture-${server.port}`,
+    nodes: [{ id: '1', name: 'CAP1', type: 'vpcs', interfaces: [{ id: 0, network_id: '0' }] }],
+    networks: [{ id: '0', name: 'CapNet' }]
+  })).data
+  return { server, client, labId: String(lab.id) }
+}
+
+test('P5-CAP-001 the disposable lab has two connected VPCS nodes', () => {
+  const lab = captureLabBody('two vpcs')
+  assert.equal(lab.nodes.length, 2)
+  assert.deepEqual(lab.nodes.map((node) => node.type), ['vpcs', 'vpcs'])
+  assert.equal(lab.nodes.every((node) => node.interfaces[0].network_id === '0'), true)
+  assert.equal(lab.networks.some((network) => network.id === '0'), true)
+})
+
+test('P5-CAP-002 the creation response pins the documented stream contract', async (t) => {
+  const { client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId)
+  assert.equal(info.format, 'pcapng')
+  assert.equal(info.expiresIn, 60)
+  assert.equal(info.streamPath, '/capture/stream')
+  assert.equal(info.streamHeader, 'X-TeraLab-Capture-Token')
+  assert.equal(info.wsPath, '/ws/capture')
+  assert.equal(info.subprotocol, `teralab.capture.${info.token}`)
+  assert.equal(json(client.secrets()).includes(info.token), true)
+})
+
+test('P5-CAP-003 a creation response without a subprotocol fails closed', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { capture: 'bad-shape' } })
+  await assert.rejects(createCapture(client, labId), /subprotocol does not bind/)
+})
+
+test('P5-CAP-004 desktop creation never returns a raw or browser capability', async (t) => {
+  const { client, labId } = await captureLab(t)
+  const proof = desktopProof()
+  const desktop = await createDesktopCapture(client, labId, proof)
+  assert.equal(desktop.launchId, proof.launchId)
+  assert.equal(desktop.exchangePath, '/api/v2/capture/desktop/exchange')
+  assert.equal(desktop.limits.max_seconds > 0, true)
+  assert.throws(() => parseDesktopInfo({
+    ...proof, launch_id: proof.launchId, id: desktop.id, launch_code: 'x'.repeat(40),
+    exchange_path: '/api/v2/capture/desktop/exchange',
+    token: 'raw-token-should-never-reach-the-browser', limits: { max_seconds: 60 }
+  }), /must not expose token/)
+})
+
+test('P5-CAP-005 S256 challenges bind the verifier without exposing it', () => {
+  const proof = desktopProof()
+  assert.equal(proof.challenge, s256Challenge(proof.verifier))
+  assert.notEqual(proof.challenge, proof.verifier)
+  assert.equal(proof.challenge.includes(proof.verifier), false)
+})
+
+test('P5-CAP-006 a validated raw stream yields pcapng bytes and safe counts', async (t) => {
+  const { client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-unit-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const file = path.join(directory, 'raw.pcapng')
+  const stream = await streamPcapng(client, info, file)
+  assert.equal(stream.format, 'pcapng')
+  assert.equal(stream.bytes > 0, true)
+  assert.equal(stream.noStore, true)
+  assert.equal(stream.uncompressed, true)
+  const validated = await validatePcapng(file, CAPTURE_TOOLS)
+  assert.equal(validated.packets, 3)
+  assert.equal(hasPcapngMagic(await readFile(file)), true)
+})
+
+test('P5-CAP-007 a non-pcapng stream is rejected before validation', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { stream: 'bad-magic' } })
+  const info = await createCapture(client, labId)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-unit-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await assert.rejects(streamPcapng(client, info, path.join(directory, 'raw.pcapng')), /not pcapng/)
+})
+
+test('P5-CAP-008 a raw capability is single-use across streams', async (t) => {
+  const { client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-unit-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  await streamPcapng(client, info, path.join(directory, 'one.pcapng'))
+  await assert.rejects(streamPcapng(client, info, path.join(directory, 'two.pcapng')), /401/)
+})
+
+test('P5-CAP-009 the analyzer receives exact binary pcapng and normalized events', async (t) => {
+  const { client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId, '1', 0, { max_packets: 2 })
+  const result = await collectBrowserCapture(client, info)
+  assert.equal(result.format, 'pcapng')
+  assert.equal(result.bytes > 0, true)
+  assert.equal(result.binaryFrames >= 1, true)
+  assert.equal(result.packets, 3)
+  assert.equal(result.endReason, 'packet_limit')
+  assert.equal(result.complete, true)
+})
+
+test('P5-CAP-010 a malformed event envelope fails the analyzer check', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { wsCapture: 'bad-event' } })
+  const info = await createCapture(client, labId)
+  await assert.rejects(collectBrowserCapture(client, info), /version|event/)
+})
+
+test('P5-CAP-011 a wrong WebSocket subprotocol is refused', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { wsCapture: 'wrong-protocol' } })
+  const info = await createCapture(client, labId)
+  await assert.rejects(collectBrowserCapture(client, info))
+})
+
+test('P5-CAP-012 an explicit stop produces a clean user end event', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { captureEndReason: 'user' } })
+  const info = await createCapture(client, labId)
+  const result = await collectBrowserCapture(client, info, {
+    expectedEnd: 'user',
+    onOpen: () => createLiveClientStop(client, labId, info.id)
+  })
+  assert.equal(result.endReason, 'user')
+  assert.equal(result.complete, true)
+})
+
+test('P5-CAP-013 the desktop exchange returns a one-shot raw capability', async (t) => {
+  const { client, labId } = await captureLab(t)
+  const desktop = await createDesktopCapture(client, labId, desktopProof())
+  const info = await exchangeDesktopCode(client, desktop)
+  assert.equal(info.format, 'pcapng')
+  assert.equal(info.token.length >= 32, true)
+  assert.equal(json(client.secrets()).includes(info.token), true)
+})
+
+test('P5-CAP-014 exchange replay and bad S256 proofs are rejected', async (t) => {
+  const { client, labId } = await captureLab(t)
+  const desktop = await createDesktopCapture(client, labId, desktopProof())
+  const proof = desktopProof()
+  const bad = await createDesktopCapture(client, labId, proof)
+  assert.equal(await exchangeDesktopCode(client, desktop, { statusOnly: true }), 200)
+  assert.ok(await exchangeDesktopCode(client, desktop, { statusOnly: true }) >= 400)
+  assert.ok(await exchangeDesktopCode(client, {
+    ...bad, codeVerifier: desktopProof().verifier
+  }, { statusOnly: true }) >= 400)
+})
+
+test('P5-CAP-015 the public exchange request carries no cookie or CSRF header', async (t) => {
+  const { server, client, labId } = await captureLab(t)
+  const desktop = await createDesktopCapture(client, labId, desktopProof())
+  await exchangeDesktopCode(client, desktop)
+  const exchange = server.requests.find((entry) => entry.path === '/api/v2/capture/desktop/exchange')
+  assert.equal(Boolean(exchange), true)
+  assert.equal(exchange.headers.cookie, undefined)
+  assert.equal(exchange.headers['x-csrf-token'], undefined)
+  assert.equal(exchange.body.launch_code, desktop.launchCode)
+})
+
+test('P5-CAP-016 a full live run executes the five capture scenarios safely', async (t) => {
+  const { result } = await fullRun(t, { run: captureRunOptions() })
+  assert.equal(result.pass, true, json(result))
+  assert.equal(check(result, 'capture-scenarios')?.pass, true, json(result))
+  assert.equal(check(result, 'capture-cleanup')?.pass, true)
+  assert.equal(check(result, 'capture-lab-cleanup')?.pass, true)
+  assert.equal(result.capture.executed, true)
+  assert.equal(result.capture.raw.format, 'pcapng')
+  assert.equal(result.capture.raw.trafficMatched, true)
+  assert.equal(result.capture.browser.limit.endReason, 'packet_limit')
+  assert.equal(result.capture.browser.stop.endReason, 'user')
+  assert.equal(result.capture.desktop.replayRejected, true)
+  assert.equal(result.capture.desktop.badProofRejected, true)
+  assert.equal(result.capture.cleanup.tempFiles, 0)
+  assert.equal(json(result).includes(PASSWORD), false)
+})
+
+test('P5-CAP-017 evidence carries no capability, filter or packet field', async (t) => {
+  const { server, result } = await fullRun(t, { run: captureRunOptions() })
+  const tokens = [...server.state.captureTokens, ...[...server.state.launches.values()].map((launch) => launch.launchCode)]
+  assert.equal(tokens.length > 0, true)
+  const evidence = json(result)
+  for (const secret of tokens) assert.equal(evidence.includes(secret), false)
+  assert.equal(evidence.includes('icmp'), false)
+  assert.equal(evidence.includes('mock frame'), false)
+})
+
+test('P5-CAP-018 cleanup refuses surviving capture processes and temp files', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-cleanup-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const before = await processSnapshot({ exec: NO_PROCESSES })
+  const busy = async () => ({ stdout: '4242\n4243\n4244\n' })
+  await assert.rejects(finishCaptureChecks({ directory, before, exec: busy }), /survived cleanup/)
+  const clean = await finishCaptureChecks({ directory, before, exec: NO_PROCESSES })
+  assert.equal(clean.tempFiles, 0)
+  assert.equal(typeof clean.dumpcap, 'number')
+})
+
+test('P5-CAP-019 event validation pins the stable envelope', () => {
+  assert.deepEqual(summarizeEvents([
+    { v: 1, type: 'ready', id: 'a'.repeat(32), seq: 0, data: {} },
+    { v: 1, type: 'packet', id: 'a'.repeat(32), seq: 1, data: {} },
+    { v: 1, type: 'end', id: 'a'.repeat(32), seq: 2, data: { reason: 'user' } }
+  ], 'user'), { packets: 1, statuses: 0, endReason: 'user', complete: false })
+  assert.throws(() => validateEvent({ v: 2, type: 'end', id: 'x', seq: 1, data: {} }), /version/)
+})
+
+async function createLiveClientStop(client, labId, captureId) {
+  const result = await client.api('DELETE',
+    `/labs/${labId}/nodes/1/interfaces/0/captures/${captureId}`)
+  return result.response.ok || result.status === 404
+}

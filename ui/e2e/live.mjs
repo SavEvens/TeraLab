@@ -22,6 +22,10 @@
 //   TERALAB_E2E_OUT         artifact directory (outside the repository)
 //   TERALAB_EVIDENCE        optional evidence JSON path (or directory)
 //   TERALAB_CHROME          default /usr/bin/chromium
+//   TERALAB_LIVE_CAPTURE    default 1; set 0 to skip the capture scenarios
+//   TERALAB_LIVE_CAPTURE_OUT  temp root for capture pcapng (default os.tmpdir())
+//   TERALAB_DUMPCAP / TERALAB_TSHARK / TERALAB_CAPINFOS
+//                           installed tool paths (defaults under /usr/bin)
 //
 // Exit status is nonzero on any failed check. The JSON result is written to
 // TERALAB_EVIDENCE when set and always printed to stdout.
@@ -36,6 +40,7 @@ import {
   normalizeBaseUrl,
   writeEvidenceFile
 } from './lib/live-checks.mjs'
+import { defaultTools } from './lib/live-capture.mjs'
 
 const outDir = path.resolve(process.env.TERALAB_E2E_OUT || path.join(os.tmpdir(), 'teralab-live-e2e'))
 const chromePath = process.env.TERALAB_CHROME || '/usr/bin/chromium'
@@ -46,6 +51,7 @@ let password
 let expectVersion
 try {
   assertOutDirOutsideRepo(outDir)
+  assertOutDirOutsideRepo(path.resolve(process.env.TERALAB_LIVE_CAPTURE_OUT || os.tmpdir()))
   base = normalizeBaseUrl(process.env.TERALAB_LIVE_URL || 'http://127.0.0.1')
   password = adminPassword(process.env).password
   expectVersion = expectedVersion(process.env)
@@ -55,7 +61,19 @@ try {
 }
 mkdirSync(outDir, { recursive: true })
 
-const run = createLiveRun({ base, adminUser, password, expectVersion, chromePath })
+const captureEnabled = !['0', 'false', 'no'].includes(
+  String(process.env.TERALAB_LIVE_CAPTURE ?? '1').toLowerCase()
+)
+const captureTempRoot = process.env.TERALAB_LIVE_CAPTURE_OUT || os.tmpdir()
+const run = createLiveRun({
+  base,
+  adminUser,
+  password,
+  expectVersion,
+  chromePath,
+  runCapture: captureEnabled,
+  captureOptions: { tempRoot: captureTempRoot, tools: defaultTools(process.env) }
+})
 
 // Keep the listeners installed while cleanup runs: a second signal must not
 // terminate the process before the disposable lab is gone.

@@ -4,7 +4,7 @@
 # TeraLab test suite
 
 This directory holds the distributable test layers for the v1.6 stability
-program: 739 named cases across nine phases. Nothing in the fast, CLI, or mock
+program: 758 named cases across nine phases. Nothing in the fast, CLI, or mock
 layers needs root, Docker, the network, or a live TeraLab host; every case runs
 inside a temporary directory that is removed on exit. Only Phase 8 touches a
 host, and it does so inside a disposable Debian 13 VM created from a cloud
@@ -54,8 +54,8 @@ minimum fails the run, and a phase that executes zero cases always fails.
 | `ci/tap_runner.py` | unittest-to-TAP wrapper used by the phase runner |
 | `ci/phase<N>/` | one directory per phase: `run.sh`, `minimum`, `inventory.tsv`, case scripts |
 | `ci/live_evidence_test.py` | unit tests for `scripts/lib/live_evidence.py` |
-| `ci/mock-live-server.mjs` | loopback mock `/api/v2`, `/ui/`, and console WebSocket |
-| `ci/live-mjs.test.mjs` | `node:test` cases for `ui/e2e/lib/` against the mock |
+| `ci/mock-live-server.mjs` | loopback mock `/api/v2`, `/ui/`, console and capture WebSocket/stream endpoints |
+| `ci/live-mjs.test.mjs` | `node:test` cases for `ui/e2e/lib/` against the mock, including P5-CAP capture scenarios |
 | `ci/fixtures/` | stamps, evidence, fake `/proc`, fake docker output, synthetic logs, legacy oracle |
 | `ci/shims/` | fake `systemctl`, `curl`, `docker`, `df`, `du`, `apt-get`, `dpkg`, `tar`, `runuser`, `ip`, `journalctl`, `getent` |
 | `vm/provision.sh` | disposable Debian 13 VM lifecycle (TCG, hostfwd only) |
@@ -79,11 +79,11 @@ minimum fails the run, and a phase that executes zero cases always fails.
 | 2 | `deploy-local` preflight, provenance, refusals | 122 | 120 |
 | 3 | `deploy-local` lifecycle, failures, rollback, signals | 101 | 100 |
 | 4 | `live-check` modes, suites, verify, cleanup | 100 | 100 |
-| 5 | `live.mjs` mock integration (API, labs, evidence) | 100 | 100 |
+| 5 | `live.mjs` mock integration (API, labs, capture, evidence) | 120 | 119 |
 | 6 | Diagnostics redaction, no-mutation, output sections | 83 | 80 |
 | 7 | `test-all.sh`, CI, and meta-tests | 62 | 60 |
 | 8 | Debian 13 VM integration | 30 | 30 |
-| **Core total** | | **739** | **720** |
+| **Core total** | | **758** | **739** |
 
 Phase 9 (RPM/Arch) is conditional and is not part of the v1.6 gate.
 

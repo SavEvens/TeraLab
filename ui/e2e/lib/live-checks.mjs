@@ -29,8 +29,15 @@ import {
   createLiveLab,
   deleteLab,
   openConsole,
-  stopLab
+  startLab,
+  stopLab,
+  waitForNodeUp
 } from './live-api.mjs'
+import {
+  captureLabBody,
+  finishCaptureChecks,
+  runLiveCaptureChecks
+} from './live-capture.mjs'
 import { createPlaywrightSmoke } from './live-ui.mjs'
 
 /** Repository root, resolved from ui/e2e/lib/live-checks.mjs. */
@@ -110,7 +117,9 @@ export function createRecorder(initial = 'environment') {
  *   sleep?: (ms: number) => Promise<unknown>,
  *   clock?: () => number,
  *   randomSuffix?: string,
- *   fetchImpl?: typeof fetch
+ *   fetchImpl?: typeof fetch,
+ *   runCapture?: boolean,
+ *   captureOptions?: object
  * }} options
  */
 export function createLiveRun({
@@ -126,7 +135,9 @@ export function createLiveRun({
   sleep = defaultSleep,
   clock = Date.now,
   randomSuffix,
-  fetchImpl
+  fetchImpl,
+  runCapture = false,
+  captureOptions = {}
 }) {
   const client = createLiveClient({ base, adminUser, password, expectVersion, timeouts, fetchImpl })
   const recorder = createRecorder()
@@ -135,9 +146,14 @@ export function createLiveRun({
   const stamp = startedAt.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
   const suffix = randomSuffix ?? randomBytes(4).toString('hex')
   const prefix = labPrefix ?? `TeraLab live ${stamp}-${suffix}`
+  const capturePrefix = `${prefix} capture`
 
   const cleanup = { attempted: false, stopped: false, deleted: false, purged: false, gone: null }
+  const captureCleanup = { attempted: false, stopped: false, deleted: false, purged: false, gone: null }
   let currentLabId = ''
+  let captureLabId = ''
+  let captureContext = null
+  let captureDetail = null
   let failure = null
   let failureDetail = ''
   let cleanupPromise = null
@@ -158,11 +174,29 @@ export function createLiveRun({
   async function cleanupAll() {
     if (!cleanupPromise) {
       cleanupPromise = (async () => {
+        // Remove the capture lab first: its name starts with the main prefix,
+        // so leaving it behind would look like a leftover of the main lab.
+        if (captureLabId) {
+          try {
+            await cleanupLab(client, captureLabId, capturePrefix, captureCleanup)
+          } catch (error) {
+            captureCleanup.error = client.safe(error.message)
+            captureCleanup.gone = false
+          }
+        }
         try {
           await cleanupLab(client, currentLabId, prefix, cleanup)
         } catch (error) {
           cleanup.error = client.safe(error.message)
           cleanup.gone = false
+        }
+        if (captureContext) {
+          try {
+            captureDetail = await finishCaptureChecks({ ...captureContext, ...captureOptions })
+          } catch (error) {
+            captureCleanup.cleanupError = client.safe(error.message)
+          }
+          captureContext = null
         }
         try { await uiSmoke?.close() } catch {}
         uiSmoke = null
@@ -186,7 +220,19 @@ export function createLiveRun({
       },
       checks: recorder.checks,
       pageErrors: recorder.pageErrors,
-      cleanup
+      cleanup,
+      // Only safe counts/booleans/format/reasons are included here. Tokens,
+      // filters, packet fields and pcapng bytes never enter the evidence.
+      capture: runCapture
+        ? {
+            executed: captureDetail !== null,
+            raw: captureDetail?.raw || {},
+            browser: captureDetail?.browser || {},
+            desktop: captureDetail?.desktop || {},
+            traffic: captureDetail?.traffic || {},
+            cleanup: captureDetail?.cleanup || {}
+          }
+        : { executed: false }
     }
     if (!evidence.pass && failure) {
       evidence.error = client.safe(failureDetail || failure.message).slice(0, 800)
@@ -212,6 +258,43 @@ export function createLiveRun({
       await step('standalone-network', () => checkStandaloneNetwork(client, currentLabId))
       await step('lab-start', () => checkLabStart(client, currentLabId, { sleep, now: clock }))
       await step('console', () => openConsole(client, currentLabId))
+
+      if (runCapture) {
+        await step('capture-lab-create', async () => {
+          const lab = (await client.call('POST', '/labs', captureLabBody(capturePrefix))).data
+          captureLabId = String(lab?.id || '')
+          if (!captureLabId) throw new Error('capture lab create response has no id')
+          return { id: captureLabId }
+        })
+        await step('capture-lab-start', async () => {
+          await startLab(client, captureLabId)
+          const state = await waitForNodeUp(client, captureLabId, { sleep, now: clock })
+          return { state }
+        })
+        await step('capture-scenarios', async () => {
+          captureContext = await runLiveCaptureChecks(client, captureLabId, captureOptions)
+          captureDetail = captureContext.detail
+          return { executed: true }
+        })
+        await step('capture-lab-stop', async () => {
+          await stopLab(client, captureLabId)
+          captureCleanup.stopped = true
+        })
+        await step('capture-lab-delete', async () => {
+          const detail = await deleteLab(client, captureLabId, capturePrefix)
+          captureCleanup.deleted = true
+          captureCleanup.purged = true
+          captureCleanup.gone = true
+          return detail
+        })
+        await step('capture-cleanup', async () => {
+          const cleaned = await finishCaptureChecks({ ...captureContext, ...captureOptions })
+          captureContext = null
+          captureDetail.cleanup = cleaned
+          return cleaned
+        })
+      }
+
       await step('lab-stop', async () => {
         await stopLab(client, currentLabId)
       })
@@ -265,6 +348,25 @@ export function createLiveRun({
       })
       if (cleanup.gone !== true && !failure) {
         failure = new Error('cleanup did not remove the disposable lab')
+      }
+    }
+
+    if (captureLabId) {
+      recorder.checks.push({
+        name: 'capture-lab-cleanup',
+        pass: captureCleanup.gone === true,
+        detail: captureCleanup.gone === true
+          ? { leftovers: 0 }
+          : client.safe(JSON.stringify({
+              leftovers: captureCleanup.leftovers ?? null,
+              stop: captureCleanup.stopError || null,
+              delete: captureCleanup.deleteError || null,
+              purge: captureCleanup.purgeError || null,
+              list: captureCleanup.listError || null
+            }))
+      })
+      if (captureCleanup.gone !== true && !failure) {
+        failure = new Error('cleanup did not remove the disposable capture lab')
       }
     }
 

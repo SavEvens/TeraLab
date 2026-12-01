@@ -312,11 +312,11 @@ suggests="$(dpkg-deb -f "$DEB" Suggests)"
 
 depends_list="$(printf '%s\n' "$depends" | tr ',' '\n' | sed 's/^ *//; s/ *$//')"
 for pkg in acl apache2 php8.4-fpm php8.4-cli php8.4-sqlite3 php8.4-mbstring php8.4-xml \
-	qemu-system-x86 qemu-utils logrotate; do
+	qemu-system-x86 qemu-utils logrotate tshark wireshark-common; do
 	grep -qx "$pkg" <<<"$depends_list" || fail "Depends is missing $pkg"
 done
 depends_count="$(printf '%s\n' "$depends_list" | grep -c .)"
-[ "$depends_count" -eq 10 ] || fail "Depends has $depends_count entries, expected 10"
+[ "$depends_count" -eq 12 ] || fail "Depends has $depends_count entries, expected 12"
 case "$recommends" in
 	*vpcs*) ;;
 	*) fail "Recommends is missing vpcs" ;;
@@ -391,6 +391,38 @@ if grep -Eq '\.(qcow2|iso|img)$' <<<"$listing"; then
 	fail "payload contains a vendor/test disk image"
 fi
 printf 'No development trees or disk images: ok\n'
+
+# Live capture packaging contract. These are build-time assertions over the
+# rendered conffiles: an operator can still override the unit with a drop-in,
+# but the package must never ship a capture proxy or unit that silently cannot
+# open a packet socket.
+APACHE_RENDERED="$ETC/apache2/conf-available/teralab.conf"
+UNIT_RENDERED="$ETC/systemd/system/teralab-agent.service"
+for needle in \
+	'ProxyPass        /ws/capture ws://127.0.0.1:8091/capture' \
+	'ProxyPassReverse /ws/capture ws://127.0.0.1:8091/capture' \
+	'<Location /capture/stream>' \
+	'disablereuse=on retry=0 timeout=3900' \
+	'http://127.0.0.1:17654'; do
+	grep -Fq -- "$needle" "$APACHE_RENDERED" \
+		|| fail "rendered Apache configuration is missing: $needle"
+done
+if grep -Eiq '^[[:space:]]*flushpackets([[:space:]]|$)' "$APACHE_RENDERED"; then
+	fail 'mod_proxy_http must not use the AJP/FastCGI-only flushpackets option'
+fi
+for needle in \
+	'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET' \
+	'Environment=TERALAB_DUMPCAP=/usr/bin/dumpcap' \
+	'Environment=TERALAB_TSHARK=/usr/bin/tshark'; do
+	grep -Fxq -- "$needle" "$UNIT_RENDERED" \
+		|| fail "packaged agent unit is missing: $needle"
+done
+if grep -Eiq '^[[:space:]]*Exec(Start|StartPre|StartPost)=.*(setcap|wireshark-desktop)' "$UNIT_RENDERED" \
+	|| contains './usr/bin/dumpcap' || contains './usr/bin/wireshark' \
+	|| contains './opt/teralab/helper' || contains 'teralab-capture-helper'; then
+	fail 'the server package must not enable unprivileged capture or bundle the helper/GUI'
+fi
+printf 'Live capture proxy and agent unit: ok\n'
 
 CTRL="$BUILD/.control"
 safe_rm "$CTRL"

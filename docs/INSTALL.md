@@ -17,6 +17,11 @@ the kernel remain separate components with their own licences.
 - Apache 2.4 with `mod_proxy`, `mod_proxy_fcgi`, `mod_proxy_wstunnel`,
   `mod_setenvif`, `mod_rewrite`, and `mod_headers` (the browser security
   headers and CSP come from `mod_headers`)
+- `tshark` and `wireshark-common` for live capture (they provide
+  `/usr/bin/tshark` and `/usr/bin/dumpcap`, and pull in `libpcap`). Both are
+  package dependencies. They are separate Wireshark programs, executed as
+  independent processes; no Wireshark GUI, source, artwork or logo is bundled
+  with TeraLab.
 - Optional: `openvswitch-switch` for LACP forwarding
 - Optional: Docker Engine (`docker` CLI and daemon) for `kind: docker` nodes
 - Optional: KSM for memory deduplication (`--ksm`); needs kernel 6.4+ and
@@ -64,21 +69,23 @@ of the same version with `sudo apt-get install --reinstall ./teralab_<version>_a
 
 `apt-get install ./file.deb` resolves the dependencies: `acl`, `apache2`,
 `php8.4-fpm`, `php8.4-cli`, `php8.4-sqlite3`, `php8.4-mbstring`,
-`php8.4-xml`, `qemu-system-x86`, `qemu-utils` and `logrotate`; `vpcs` is
-recommended and `teralab-dynamips` is suggested. `php8.4-cli` provides the
-`php` binary used by the postinst checks and by `import-legacy.php`. With
-`dpkg -i` instead, install those packages first:
+`php8.4-xml`, `qemu-system-x86`, `qemu-utils`, `logrotate`, `tshark` and
+`wireshark-common`; `vpcs` is recommended and `teralab-dynamips` is suggested.
+`php8.4-cli` provides the `php` binary used by the postinst checks and by
+`import-legacy.php`. With `dpkg -i` instead, install those packages first:
 
 ```sh
 sudo apt-get install acl apache2 php8.4-fpm php8.4-cli php8.4-sqlite3 \
-    php8.4-mbstring php8.4-xml qemu-system-x86 qemu-utils logrotate
+    php8.4-mbstring php8.4-xml qemu-system-x86 qemu-utils logrotate \
+    tshark wireshark-common
 sudo dpkg -i teralab_<version>_amd64.deb
 sudo apt-get -f install
 ```
 
 The package's `postinst` then:
 
-1. checks PHP, QEMU and PHP-FPM;
+1. checks PHP, QEMU, PHP-FPM and both capture executables (`dumpcap`,
+   `tshark`);
 2. creates the `teralab` group, the system user `teralab-api` (primary group
    `teralab`), the `teralab-vm` fallback engine user and the `teralab-images`
    group, and never adds `www-data` to any of them;
@@ -327,7 +334,17 @@ when PHP-FPM is unavailable. `curl -i http://127.0.0.1/api/v2/health` must
 return JSON, not PHP source.
 
 `/ws/console`, `/ws/vnc`, and `/ws/tcp` proxy to the loopback agent gateway.
-The agent is the only privileged process; the web tier never starts QEMU.
+`/ws/capture` proxies the browser capture analyzer to the same gateway, and
+`/capture/stream` proxies the raw pcapng byte stream to
+`http://127.0.0.1:8091/capture/stream`. The agent is the only privileged
+process; the web tier never starts QEMU and PHP never carries capture bytes.
+Both capture proxies are covered by `ProxyPreserveHost` so the agent can
+validate the browser's `Origin`; the raw stream adds `disablereuse=on`,
+`retry=0` and a 3900-second inactivity timeout (above the 3600-second hard
+capture lifetime) with `Cache-Control: no-store`, no compression and
+`nosniff`. `flushpackets` is deliberately not used: it is an AJP/FastCGI
+option, not a `mod_proxy_http` option. Incremental delivery is proved by the
+Apache live test instead.
 
 ### Console tokens and WebSocket origin
 
@@ -383,16 +400,22 @@ Apache adds a fixed set of browser-facing security headers to `/ui/`,
 | `X-Frame-Options` | `DENY` |
 | `X-Content-Type-Options` | `nosniff` |
 | `Referrer-Policy` | `no-referrer` |
-| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), usb=(), payment=()` |
-| `Content-Security-Policy` | `default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' wss: https://challenges.cloudflare.com; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` |
+| `Permissions-Policy` | `camera=(), microphone=(), geolocation=(), usb=(), payment=(), loopback-network=(self), local-network-access=(self)` |
+| `Content-Security-Policy` | `default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; connect-src 'self' wss: https://challenges.cloudflare.com http://127.0.0.1:17654; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` |
 
 The policy allows the built Vue bundle, xterm/Vue inline styles, same-origin
-API calls, the `/ws/console`, `/ws/vnc` and `/ws/tcp` sockets, and Cloudflare
-Turnstile. `'self'` covers a same-origin `ws://` socket on a plain-HTTP
-deployment and `wss://` on a TLS one, so the consoles work either way. `/api`
-responses are not touched: the Slim middleware
+API calls, the `/ws/console`, `/ws/vnc`, `/ws/tcp` and `/ws/capture` sockets,
+and Cloudflare Turnstile. `'self'` covers a same-origin `ws://` socket on a
+plain-HTTP deployment and `wss://` on a TLS one, so the consoles work either
+way. The only extra `connect-src` target is the optional local capture helper
+at `http://127.0.0.1:17654`; the narrow `loopback-network=(self)` and
+`local-network-access=(self)` permissions let a browser reach it while CSP
+still blocks other loopback ports, LAN addresses and custom schemes. The helper
+is optional and browser captures do not need it. `/api` responses are not
+touched: the Slim middleware
 (`api/src/Http/Middleware/SecurityHeadersMiddleware.php`) keeps its own,
-stricter `default-src 'none'` policy and `Cache-Control: no-store`.
+stricter `default-src 'none'` policy and `Cache-Control: no-store`; loopback
+is never added to the API policy.
 
 `mod_headers` is required. The installer and the package enable it
 (`a2enmod headers`); the configuration deliberately fails `apache2ctl -t`
@@ -443,7 +466,118 @@ different Turnstile hostname, add it to all three directives.
 
 After changing the policy, re-test login and setup with Turnstile enabled and
 open a console (telnet/VNC) from `/ui/`; the browser console must stay free of
-CSP violations.
+CSP violations. A capture started from the same menu must also work without
+CSP errors; if the desktop Wireshark action is used, the helper's exact loopback
+origin must remain in `connect-src`.
+
+## Live packet capture (server)
+
+Capture one connected interface on one running node at a time. The API issues a
+60-second, single-use capability; the agent starts capture only when that
+capability is used. Nothing is written to a server capture file, and no PHP-FPM
+worker holds a stream open.
+
+Privilege model:
+
+- `/usr/bin/dumpcap` is the only privileged Wireshark component. The agent
+  launches it directly with a derived tap interface and `-w -`; it captures raw
+  frames but runs no dissectors. The packaged unit supplies `CAP_NET_RAW` and
+  `AF_PACKET` in `RestrictAddressFamilies`.
+- `/usr/bin/tshark` runs unprivileged as the lab's numeric uid/gid, with no
+  supplementary image/KVM groups, no user Lua/plugins, a private temporary
+  directory, `NoNewPrivileges`, `-n` and a new empty network namespace. It
+  dissects pcapng from stdin for the browser analyzer only.
+- There is **no setuid dumpcap**, no `setcap`, no Wireshark desktop group and no
+  unprivileged packet capture: the agent brokers every capture. Do not enable
+  any of those to "fix" a capture failure; check the unit's hardening and the
+  installed binaries instead.
+
+Proxy behaviour (all in the shipped `teralab.conf`):
+
+- `/ws/capture` → `ws://127.0.0.1:8091/capture` for the browser analyzer. The
+  capability is in `Sec-WebSocket-Protocol: teralab.capture.<token>`.
+- `/capture/stream` → `http://127.0.0.1:8091/capture/stream` for raw pcapng.
+  It sets `disablereuse=on`, `retry=0` and a 3900-second inactivity timeout;
+  responses are `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`
+  and uncompressed. There is no `Content-Length`.
+- `ProxyPreserveHost On` is required for the agent's same-origin origin check.
+  If an edge rewrites `Host`, set `TERALAB_CONSOLE_ALLOWED_ORIGINS` instead (see
+  above). The API's stricter CSP is unchanged.
+
+Upgrade/restart implications: the Apache configuration and the agent unit are
+dpkg conffiles, so local edits survive upgrades. An upgrade that replaces them
+must reload Apache and restart `teralab-agent` (the package `postinst` does
+this on upgrade); source installs apply the new unit on the next restart and
+print a warning while labs are running. Never restart the agent while labs are
+running without the owner's approval. Source installs and upgrades check both
+capture executables before applying host state, so install `tshark` and
+`wireshark-common` first. Verify a deployment with:
+
+```sh
+grep -F 'AF_PACKET' /etc/systemd/system/teralab-agent.service
+command -v dumpcap && command -v tshark
+curl -sI http://127.0.0.1/capture/stream | grep -iE 'cache-control|content-type'
+systemctl status teralab-agent
+```
+
+## Client capture helper (optional)
+
+**Open in desktop Wireshark** is optional, is **not a browser extension** and
+is not required for browser analysis or API streaming. It uses a separate,
+unprivileged, per-user *TeraLab Capture Helper* on the user's own computer;
+Wireshark itself is user-installed and is never bundled with TeraLab, the
+server package, or the helper. No Wireshark logo or endorsement is implied.
+
+Install and start (per OS):
+
+- **Windows:** run the current-user installer
+  (`packaging/helper/windows/install.ps1`) from the release artifacts. It
+  installs under `%LOCALAPPDATA%` and optionally adds a current-user Startup
+  entry. No service and no administrator rights are required.
+- **macOS:** install the signed/notarised per-user `.app` produced by
+  `packaging/helper/macos/build-app.sh` with `macos/install-user.sh`; an
+  optional LaunchAgent is in `~/Library/LaunchAgents`.
+- **Linux:** run `packaging/helper/linux/install-user.sh` to place the binary in
+  `~/.local/bin`; the optional `systemd --user` unit is
+  `packaging/helper/linux/teralab-capture-helper.service`. No root service,
+  setuid, setcap or sudo is involved. A foreground command is documented in
+  `helper/README.md`.
+
+Create a per-user settings file (for example
+`~/.config/teralab-capture-helper/settings.json`) with `origins` listing the
+**exact** TeraLab browser origins you use (`scheme://host[:port]`), and an
+optional `wireshark_path`. Wildcards, subdomains and paths are rejected; the
+helper has no default enrolment. An unlisted origin gets no handshake. Start
+the helper before using the desktop action; a button click performs a fresh
+handshake — the page does not poll the helper.
+
+Wireshark discovery checks the standard per-OS install locations and `PATH`,
+plus the optional local override. Only installed/compatible status is reported
+to the browser; no local path is exposed to the page or the server. The helper
+launches `wireshark -k -i TCP@127.0.0.1:<ephemeral-port>` directly, with no
+shell and no elevation. It listens on `127.0.0.1:17654` only, accepts one short
+loopback connection, closes the listener, and copies only authenticated pcapng
+bytes to that socket; no capture file, launch code, verifier, capability or
+credential is written to disk or logged. Closing Wireshark stops the remote
+stream.
+
+The browser must be allowed to reach the helper: keep the narrow
+`loopback-network`/`local-network-access` Permissions Policy and the single
+`http://127.0.0.1:17654` `connect-src` entry above. Your browser may show its
+own local-network permission prompt on first use; deny it and browser captures
+still work. The helper validates the server with the system TLS trust store
+and offers no insecure-skip-verify switch. Plain HTTP is accepted only when
+the configured TeraLab server is itself loopback (development); use HTTPS for
+a remote server. The launch code travels only in JSON bodies, never a URL or
+custom scheme, and the browser never sends its session cookie, CSRF token, API
+token or a raw stream capability to the helper.
+
+Updates are manual or package-manager driven; there is no update beacon or
+telemetry. To uninstall, use `windows/uninstall.ps1`, `macos/uninstall.sh` or
+`linux/uninstall-user.sh` respectively, and delete the local settings file.
+Reinstalling the helper does not change the server package. See
+`helper/README.md` and `packaging/helper/README.md` for exact commands and
+source/build notes.
 
 ## TLS and cookies
 
@@ -1109,7 +1243,15 @@ curl -fsS http://127.0.0.1/api/v2/version
 systemctl status teralab-agent
 ```
 
-See `docs/API.md` for the lab lifecycle endpoints.
+The exact-commit live suite additionally creates a disposable two-VPCS lab and
+validates a pcapng stream with `capinfos` and `tshark -n -r`, a browser capture
+with live events and an automatic limit, and a desktop code+PKCE exchange. It
+writes all pcapng files and evidence to a temporary directory outside the
+repository and removes them on exit. `TERALAB_DUMPCAP`, `TERALAB_TSHARK`,
+`TERALAB_CAPINFOS` and `TERALAB_CHROME` can point the harness at the installed
+binaries when they are not on `PATH`.
+
+See `docs/API.md` for the lab lifecycle and capture endpoints.
 
 ## Local deploy and live validation (maintainers)
 
@@ -1151,6 +1293,7 @@ Maintainers run three dependency audits before a release:
 (cd agent && go install golang.org/x/vuln/cmd/govulncheck@v1.10.0 &&
   "$(go env GOPATH)/bin/govulncheck" ./...)
 (cd ui && npm ci --no-fund && npm audit --omit=dev && npm audit)
+(cd helper && go list -m all)   # standard-library-only module; pinned toolchain
 ```
 
 The first `npm audit` covers the production graph and must be clean. The second

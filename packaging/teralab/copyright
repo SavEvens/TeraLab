@@ -39,6 +39,27 @@ GPL-2.0. They are not part of this package and are not linked into TeraLab.
 Install them from the Debian archives or from the separate teralab-dynamips
 package, with their own licence texts and source.
 
+Separate Wireshark components (not linked or bundled)
+-----------------------------------------------------
+
+Live capture uses two separately packaged Wireshark programs from the Debian
+archive. They are executed as independent processes by the TeraLab agent; no
+Wireshark source, executable, library, artwork or logo is imported into,
+linked with, or bundled in TeraLab.
+
+  tshark / dumpcap / libpcap
+    Upstream: https://www.wireshark.org/ and https://www.tcpdump.org/
+    Licence: GPL-2.0-or-later (Wireshark programs), BSD-3-Clause (libpcap)
+    Debian packages: tshark, wireshark-common (GPL-2.0); libpcap0.8t64
+      (BSD-3-Clause), pulled in by those packages.
+    dumpcap runs with the agent's privilege to open a raw packet socket and
+      writes pcapng to stdout; it does not run dissectors.
+    tshark runs as an unprivileged per-lab identity in an isolated network
+      namespace and reads pcapng from stdin.
+    Full upstream notices and source are provided by the Debian packages;
+      the Wireshark GUI and the optional per-user capture helper are not part
+      of this server package.
+
 Build tooling
 -------------
 

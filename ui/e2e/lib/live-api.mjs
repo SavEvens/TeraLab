@@ -69,10 +69,19 @@ export function createLiveClient({
     session: null,
     consoleToken: '',
     socket: null,
+    captureSecrets: [],
+
+    /** Remember a short-lived capture token/code so safe() can redact it. */
+    rememberSecret(value) {
+      if (typeof value === 'string' && value !== '' && !client.captureSecrets.includes(value)) {
+        client.captureSecrets.push(value)
+      }
+    },
 
     /** Every live secret that must never reach stdout or the evidence file. */
     secrets() {
-      return [client.password, client.consoleToken, client.session?.csrf, client.session?.cookie].filter(
+      return [client.password, client.consoleToken, client.session?.csrf, client.session?.cookie,
+        ...client.captureSecrets].filter(
         (value) => typeof value === 'string' && value !== ''
       )
     },

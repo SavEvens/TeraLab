@@ -66,6 +66,21 @@ need_value() {
 	fi
 }
 
+# Replace a generated conffile/unit in one rename, so a reload never observes
+# a half-written proxy or service definition. Only used in source-install mode:
+# package mode leaves dpkg-owned conffiles to dpkg.
+install_atomic() {
+	local source="$1" destination="$2" temporary
+	temporary="$(mktemp "$(dirname -- "$destination")/.teralab.XXXXXX")" \
+		|| return 1
+	if install -m 0644 -- "$source" "$temporary"; then
+		mv -f -- "$temporary" "$destination"
+	else
+		rm -f -- "$temporary"
+		return 1
+	fi
+}
+
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--root) need_value "$1" "${2-}"; ROOT="$2"; shift 2 ;;
@@ -101,6 +116,15 @@ command -v qemu-img >/dev/null || { echo "qemu-img is required" >&2; exit 1; }
 command -v setfacl >/dev/null || { echo "setfacl is required (install the acl package)" >&2; exit 1; }
 php -r 'exit(PHP_VERSION_ID >= 80400 ? 0 : 1);' || { echo "PHP 8.4+ is required" >&2; exit 1; }
 php -m | grep -qx sqlite3 || { echo "php sqlite3 is required" >&2; exit 1; }
+# Live capture executes both Wireshark command-line programs directly: dumpcap
+# is the only privileged component (raw frames, no dissectors), tshark runs
+# unprivileged for the browser analyzer. Missing programs make capture
+# unavailable, never other engines unavailable; installation must still fail
+# loudly so the proxy is not installed without a working backend.
+for capture_program in dumpcap tshark; do
+	command -v "$capture_program" >/dev/null \
+		|| { echo "$capture_program is required for live capture (install tshark wireshark-common)" >&2; exit 1; }
+done
 
 # Image uploads (IOL/Dynamips/ISO/qcow2) need limits above the 2M PHP default.
 # In package mode dpkg owns the seven conffiles this script would otherwise
@@ -355,12 +379,16 @@ if [ "$PACKAGE_MODE" -eq 0 ]; then
 		exit 1
 	fi
 	if [ -d /etc/apache2/conf-available ]; then
+		# Render to a sibling temp file and rename once: Apache never reads a
+		# partially written capture proxy definition during a reload.
+		apache_tmp="$(mktemp /etc/apache2/conf-available/.teralab.XXXXXX)"
 		{
 			while IFS= read -r line || [ -n "$line" ]; do
 				printf '%s\n' "${line//@ROOT@/$ROOT}"
 			done < "$apache_template"
-		} > /etc/apache2/conf-available/teralab.conf
-		chmod 0644 /etc/apache2/conf-available/teralab.conf
+		} > "$apache_tmp"
+		chmod 0644 "$apache_tmp"
+		mv -f "$apache_tmp" /etc/apache2/conf-available/teralab.conf
 	else
 		printf 'warning: /etc/apache2/conf-available is missing; is Apache installed?\n' >&2
 	fi
@@ -433,7 +461,8 @@ if [ "$INSTALL_SYSTEMD" -eq 1 ] && command -v systemctl >/dev/null; then
 			unit_src="${pair%%:*}"
 			unit_dst="${pair#*:}"
 			if [ -f "$unit_src" ]; then
-				install -m 0644 "$unit_src" "$unit_dst"
+				install_atomic "$unit_src" "$unit_dst" \
+					|| printf 'warning: could not install %s atomically\n' "$unit_dst" >&2
 			elif [ -f "$unit_dst" ]; then
 				printf 'note: keeping the installed unit %s (no template shipped)\n' "$unit_dst" >&2
 			else

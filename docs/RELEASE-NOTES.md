@@ -33,6 +33,33 @@ start again under the hardened agent unit: the unit now grants `CAP_FOWNER` so
 `/tmp/netl1<uid>` directories after their chown. There is no database migration
 and no `.unl` format change.
 
+## Live packet capture
+
+- A write-authorized API client or a browser editor can capture one connected
+  interface on one running node and receive Wireshark-compatible pcapng with
+  bounded packet/byte/time limits. The capability is single-use, short-lived
+  and travels in a header or WebSocket subprotocol, never in a URL.
+- The browser analyzer shows live dissected rows, details, hex, counters and a
+  pcapng export; statistics come from a server-side, unprivileged TShark
+  process. No JavaScript dissector or server capture archive is added.
+- An optional per-user TeraLab Capture Helper launches a locally installed
+  Wireshark through a one-shot, authenticated loopback relay. It is not a
+  browser extension, needs no elevation, and never receives the session cookie,
+  CSRF token, API token or raw capability. Browser capture remains available
+  without it.
+- Packaging: the server `.deb` now depends on `tshark` and `wireshark-common`
+  (12 runtime dependencies). Apache proxies `/ws/capture` and
+  `/capture/stream` to the loopback agent; the stream proxy disables connection
+  reuse/retries and uses a 3900-second inactivity timeout. The agent unit adds
+  `AF_PACKET` and the dumpcap/tshark paths. No setuid dumpcap, setcap or
+  Wireshark desktop group is enabled, and neither the helper nor the Wireshark
+  GUI is part of the server package.
+- Licensing: Wireshark/TShark/dumpcap (GPL-2.0-or-later) and libpcap
+  (BSD-3-Clause) are separate distribution packages/processes, never linked or
+  bundled into the AGPL agent. `NOTICE`, `PROVENANCE.md`, `docs/SBOM.md` and the
+  package copyright record this and the helper's separate build/runtime
+  dependencies. No Wireshark source, executable, artwork or logo is included.
+
 ## Session and mutation recovery
 
 - A valid session whose CSRF token went stale (for example after another tab

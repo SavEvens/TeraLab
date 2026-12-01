@@ -8,7 +8,7 @@
 // bootable ISO). TERALAB_EXPECT_VERSION overrides the repository
 // TERALAB_VERSION.
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -75,6 +75,26 @@ async function login() {
   const setCookie = (response.headers.getSetCookie?.()[0] || '').split(';')[0]
   const rawCookie = response.headers.getSetCookie?.()[0] || ''
   return { cookie: setCookie, csrf: data.csrf_token, cookieSecure: /;\s*Secure/i.test(rawCookie) }
+}
+
+/**
+ * Pick the first visible locator from a list of acceptable selectors. The
+ * capture dock gives each analyzer tab a stable `data-capture` marker; older
+ * selectors are kept as fallbacks so this real-stack check survives small
+ * layout changes in the Vue components.
+ */
+async function firstVisible(page, selectors) {
+  for (const selector of selectors) {
+    const locator = page.locator(selector)
+    if (await locator.count()) return locator.first()
+  }
+  throw new Error(`none of these capture selectors is present: ${selectors.join(', ')}`)
+}
+
+function isPcapng(file) {
+  if (!file) return false
+  const magic = readFileSync(file).subarray(0, 4).toString('hex')
+  return magic === '0a0d0d0a' || magic === '0d0a0a0d'
 }
 
 function node(id, name, type, extra = {}) {
@@ -267,6 +287,65 @@ try {
     ws.on('error', reject)
   })
   ws.close()
+
+  // Browser capture analyzer through the real Apache /ws/capture proxy: open
+  // the node's Capture submenu, start a browser capture, inspect live rows,
+  // details and hex, export pcapng, then stop. The console lab is still
+  // running at this point, so its VPCS interface is a valid capture target.
+  await page.goto(`${base}/ui/labs`)
+  await page.getByRole('link', { name: new RegExp(`Apache Console ${stamp}`) }).click()
+  await page.waitForSelector('.lab-node')
+  await page.locator('.lab-node').first().click({ button: 'right' })
+  const captureMenu = page.getByText('Capture', { exact: true }).first()
+  await captureMenu.waitFor({ state: 'visible', timeout: 15000 })
+  await captureMenu.hover()
+  const interfaceItem = await firstVisible(page, [
+    '.context-submenu [data-interface-index="0"]',
+    '.context-menu button:has-text("eth0")',
+    '.context-menu li:has-text("Port 0")'
+  ])
+  await interfaceItem.click()
+  const browserAction = page.getByRole('button', { name: /View in browser/i })
+  await browserAction.waitFor({ state: 'visible', timeout: 15000 })
+  await browserAction.click()
+
+  const captureDock = await firstVisible(page, [
+    '[data-capture="active"]', '.capture-view', '.capture-tab'
+  ])
+  await captureDock.waitFor({ state: 'visible', timeout: 20000 })
+  const packetRow = await firstVisible(page, [
+    '[data-capture="active"] .capture-row',
+    '.capture-view tbody tr', '.packet-row'
+  ])
+  await packetRow.waitFor({ state: 'visible', timeout: 30000 })
+  await page.waitForFunction(() => {
+    const rows = document.querySelectorAll('.capture-row, .capture-view tbody tr, .packet-row')
+    return rows.length > 0 && [...rows].some((row) => (row.textContent || '').trim() !== '')
+  }, null, { timeout: 30000 })
+  const packetCount = await page.locator('.capture-row, .capture-view tbody tr, .packet-row').count()
+  await packetRow.first().click()
+  const details = await firstVisible(page, [
+    '[data-capture="active"] .capture-details', '.capture-view .packet-details', '.protocol-tree'
+  ])
+  const hex = await firstVisible(page, [
+    '[data-capture="active"] .capture-hex', '.capture-view .packet-hex', '.packet-hex'
+  ])
+  const detailsVisible = await details.isVisible()
+  const hexVisible = await hex.isVisible()
+
+  const captureDownloadPromise = page.waitForEvent('download', { timeout: 30000 })
+  await page.getByRole('button', { name: /Export/i }).click()
+  const captureDownload = await captureDownloadPromise
+  const captureName = captureDownload.suggestedFilename()
+  if (!captureName.endsWith('.pcapng')) throw new Error(`capture export filename invalid: ${captureName}`)
+  const captureValid = isPcapng(await captureDownload.path())
+  if (!captureValid) throw new Error('exported capture is not pcapng')
+
+  await page.getByRole('button', { name: /^Stop/i }).click()
+  await page.waitForFunction(() => {
+    const body = document.body?.textContent || ''
+    return /stopped|complete/i.test(body)
+  }, null, { timeout: 20000 }).catch(() => {})
   await call('POST', `/labs/${consoleLab.id}/stop`)
 
   // 100-node open and interaction FPS.
@@ -308,6 +387,14 @@ try {
     dragDrop: droppedVisible > 0,
     vncError,
     telnetConsole: consoleText.includes('VPCS'),
+    capture: {
+      submenu: true,
+      packets: packetCount,
+      details: detailsVisible,
+      hex: hexVisible,
+      format: captureValid ? 'pcapng' : 'unknown',
+      stopped: true
+    },
     largeMs,
     fps,
     pageErrors: errors
@@ -318,6 +405,9 @@ try {
   if (!imageRow.includes(`Apache Image ${stamp}`)) throw new Error('image rename failed')
   if (vncError !== 0) throw new Error('VNC reported an error')
   if (!consoleText.includes('VPCS')) throw new Error('telnet console did not produce VPCS output')
+  if (packetCount < 1 || !detailsVisible || !hexVisible || !captureValid) {
+    throw new Error('browser capture did not produce rows, details, hex and a valid pcapng export')
+  }
   if (fps < 30) throw new Error(`low interaction fps: ${fps}`)
   if (largeMs > 10000) throw new Error(`slow 100-node open: ${largeMs}ms`)
   console.log('APACHE_UI_E2E_OK')

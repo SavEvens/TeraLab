@@ -37,8 +37,9 @@ Options:
   -h, --help  Show this help.
 
 The full gate runs the policy gates, PHP lint, the API validate/lint/PHPStan/
-PHPUnit/audit suites, the Go format/vet/test/build suites, the UI unit/build/
-mock-E2E suites, shellcheck, the workflow-tool tests, the Phase 0 stability
+PHPUnit/audit suites, the agent and capture-helper Go format/vet/test/build
+suites (including race tests and cross-platform helper builds), the UI unit/
+build/mock-E2E suites, shellcheck, the workflow-tool tests, the Phase 0 stability
 harness (tests/ci/run-all.sh --phase 0), the shared evidence-module unit
 tests, and the read-only install-permission checker when the data directory is
 readable.
@@ -85,6 +86,11 @@ go/fmt                   (cd agent) gofmt -l .
 go/vet                   (cd agent) go vet ./...
 go/test                  (cd agent) go test ./...
 go/build                 (cd agent) go build ./...
+helper/fmt               (cd helper) gofmt -l .
+helper/vet               (cd helper) go vet ./...
+helper/test              (cd helper) go test ./...
+helper/race              (cd helper) go test -race ./...
+helper/build             linux/windows/macOS builds into a temp dir
 ui/test                  (cd ui) npm test
 ui/build                 (cd ui) npm run build (output in a temp dir)
 ui/e2e                   (cd ui) npm run e2e (artifacts in a temp dir)
@@ -142,6 +148,7 @@ need_file() {
 need_cmd php "install PHP 8.4"
 need_cmd composer "install Composer"
 need_file api/vendor/autoload.php "cd api && composer install"
+need_file helper/go.mod "the capture helper module is missing"
 need_cmd go "expected at ~/.local/go/bin/go"
 need_cmd gofmt "ships with Go"
 need_cmd node "expected at ~/.local/node/bin/node"
@@ -236,20 +243,51 @@ parameters:
     tmpDir: $WORK/phpstan-cache
 EOF
 
-run_gofmt() {
-	local log="$WORK/logs/go_fmt.log" rc=0 files=""
-	printf '\n== go/fmt: Go formatting ==\n'
-	files="$( cd "$ROOT/agent" && gofmt -l . )" || rc=$?
+run_gofmt_for() {
+	local module="$1" id="$2" description="$3"
+	local log="$WORK/logs/${id//\//_}.log" rc=0 files=""
+	printf '\n== %s: %s ==\n' "$id" "$description"
+	files="$( cd "$ROOT/$module" && gofmt -l . )" || rc=$?
 	if [ "$rc" -eq 0 ] && [ -z "$files" ]; then
-		record PASS "go/fmt" "Go formatting"
+		record PASS "$id" "$description"
 		return 0
 	fi
 	if [ -n "$files" ]; then
 		printf 'unformatted files:\n%s\n' "$files" >&2
 	fi
 	printf 'gofmt failed (exit %d)\n' "$rc" >&2
-	record FAIL "go/fmt" "Go formatting"
+	record FAIL "$id" "$description"
 	FAIL=1
+}
+
+run_helper_builds() {
+	local id="helper/build" description="Capture helper cross-platform builds"
+	local log="$WORK/logs/helper_build.log" rc=0
+	local target os arch output name
+	printf '\n== %s: %s ==\n' "$id" "$description"
+	for target in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
+		os="${target%/*}"
+		arch="${target#*/}"
+		output="$WORK/helper-dist/$os-$arch"
+		mkdir -p "$output"
+		name="teralab-capture-helper"
+		[ "$os" = windows ] && name="teralab-capture-helper.exe"
+		( cd "$ROOT/helper" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+			go build -trimpath -o "$output/$name" ./cmd/teralab-capture-helper ) \
+			>>"$log" 2>&1 || rc=$?
+		if [ "$rc" -ne 0 ]; then
+			printf 'helper build failed for %s (exit %d)\n' "$target" "$rc" >&2
+			break
+		fi
+	done
+	if [ "$rc" -eq 0 ]; then
+		record PASS "$id" "$description"
+	else
+		printf 'helper cross-platform builds failed; last log lines: --\n' >&2
+		tail -n 40 "$log" >&2 || true
+		record FAIL "$id" "$description"
+		FAIL=1
+	fi
 }
 
 run_argv "policy/artifact" "tracked-file artifact policy" . ./scripts/check-artifact-policy.sh --tracked
@@ -261,10 +299,15 @@ run_argv "api/lint" "API PHP lint" api composer lint
 run_argv "api/stan" "API PHPStan level 6" api ./vendor/bin/phpstan analyse --no-progress -c "$WORK/phpstan.neon"
 run_argv "api/test" "API PHPUnit" api composer test -- --cache-directory "$WORK/phpunit-cache" --do-not-cache-result
 run_argv "api/audit" "API dependency advisories" api composer audit --locked --no-interaction
-run_gofmt
+run_gofmt_for agent go/fmt "Go formatting"
 run_argv "go/vet" "Go vet" agent go vet ./...
 run_argv "go/test" "Go unit tests" agent go test ./...
 run_argv "go/build" "Go build" agent go build ./...
+run_gofmt_for helper helper/fmt "Capture helper formatting"
+run_argv "helper/vet" "Capture helper vet" helper go vet ./...
+run_argv "helper/test" "Capture helper unit tests" helper go test ./...
+run_argv "helper/race" "Capture helper race tests" helper go test -race ./...
+run_helper_builds
 run_argv "ui/test" "UI unit tests" ui npm test
 
 if [ "$MODE" = fast ]; then

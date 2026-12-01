@@ -41,6 +41,25 @@ Exact versions and hashes: `api/composer.lock`.
 | golang.org/x/net | BSD-3-Clause | HTTP proxy dialer used by the fixed gorilla/websocket |
 | golang.org/x/sys | BSD-3-Clause | TUN/TAP ioctls |
 
+## Capture helper dependencies (`helper/go.mod`, separate module)
+
+The optional per-user desktop helper is a separate Go module with **no third-party
+Go dependencies** (standard library only). It is not part of the server package
+and never links into the AGPL agent.
+
+| Component | Licence | Use |
+|---|---|---|
+| TeraLab Capture Helper (`helper/`) | AGPL-3.0-or-later | Optional unprivileged desktop application |
+| Go standard library (build/runtime) | BSD-3-Clause | Stdlib only; no module dependencies pinned in `helper/go.mod` |
+
+Helper packaging is metadata/scripts only under `packaging/helper/`. Generated
+binaries and installers go to the ignored `helper/build/` directory and are not
+distributed with the server `.deb`. Per-user Windows/macOS/Linux installers and
+optional startup entries are described in `packaging/helper/README.md`; signing
+and notarisation credentials come from the release environment and are never
+committed. Wireshark is a separate user-installed program under GPL-2.0, is not
+bundled with the helper, and no Wireshark artwork or logo is imported.
+
 ## UI dependencies (`ui/package-lock.json`)
 
 | Package | Licence | Use |
@@ -86,6 +105,8 @@ processes, not linked into TeraLab:
 | `qemu-system-x86`, `qemu-utils` | GPL-2.0-or-later | Engine and image tooling (separate programs) |
 | `logrotate` | GPL-2.0-or-later | Runtime log rotation |
 | `acl` | GPL-2.0-or-later (tools), LGPL-2.1-or-later (libacl) | `setfacl` for the `teralab-vm`/image traverse ACLs and the Apache FastCGI socket ACL |
+| `tshark`, `wireshark-common` | GPL-2.0-or-later | Live capture: `dumpcap` (privileged raw frames only) and `tshark` (unprivileged dissector); separate processes |
+| `libpcap0.8t64` (transitive) | BSD-3-Clause | Packet capture library used by the separate Wireshark programs; not linked into TeraLab |
 
 ## System components (separate processes/packages)
 
@@ -97,6 +118,8 @@ processes, not linked into TeraLab:
 | VPCS 0.5b2 | BSD-3-Clause | Distribution package |
 | Open vSwitch 3.5 (optional) | Apache-2.0 | Distribution package |
 | Linux kernel/OVMF | GPL-2.0 / BSD | Distribution packages |
+| TShark / dumpcap (Wireshark) | GPL-2.0-or-later | Distribution packages, executed by the agent; no source, binary or artwork is bundled |
+| libpcap | BSD-3-Clause | Transitive library of TShark/dumpcap; separate package/process boundary |
 
 The Docker CLI is executed by the agent as a separate program; it is not
 linked into TeraLab and is not distributed with it, so it is not a bundled

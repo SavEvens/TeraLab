@@ -23,6 +23,16 @@ Separate engine components (not vendored by this baseline):
   Linux kernel — GPLv2
   These are separate programs/packages and remain under their own licences.
 
+Separate live-capture components (not vendored or linked):
+  TShark / dumpcap / Wireshark — GPL-2.0-or-later
+  libpcap — BSD-3-Clause
+  These are separately packaged programs and libraries executed by the agent
+  (dumpcap with privilege, tshark unprivileged) or installed by the user. No
+  Wireshark source, executable, library, artwork or logo is imported or bundled
+  into TeraLab, and no endorsement is implied. The optional per-user TeraLab
+  Capture Helper is AGPL-3.0-or-later and is distributed separately from the
+  server package; it uses only the Go standard library.
+
 Third-party libraries:
   Their original licences apply; see the package manifests and source headers.
 

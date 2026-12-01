@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Phase 5 inventory: the live smoke harness exercised against
-# tests/ci/mock-live-server.mjs without Chromium or a live host (101 cases).
+# tests/ci/mock-live-server.mjs without Chromium or a live host (120 cases).
 # Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
 # risk, mutation note (the local change that must make the case fail), owner.
 # IDs are unique across tests/ci/inventory.tsv and every phase inventory.
@@ -108,3 +108,22 @@ P5-EV-013	5	EV	client.safe redacts the password, cookie, CSRF and console token	
 P5-UI-003	5	UI	a non-Chromium executable fails the launch without a browser	L3	<10s	P5-UI-003	report a launch instead of failing without a browser	tl-ui
 P5-UI-004	5	UI	closing after a failed launch is idempotent	L3	<10s	P5-UI-004	leave the closed flag unset after a failed launch	tl-ui
 P5-LAB-031	5	LAB	the disposable lab keeps its one-attachment network on re-read	L3	<10s	P5-LAB-031	drop the standalone-network step from createLiveRun	tl-ui
+P5-CAP-001	5	CAP	the disposable lab has two connected VPCS nodes	L3	<10s	P5-CAP-001	declare one VPCS node instead of two on one bridge	tl-ui
+P5-CAP-002	5	CAP	the creation response pins the documented stream contract	L3	<10s	P5-CAP-002	drop the subprotocol from the parsed capture contract	tl-ui
+P5-CAP-003	5	CAP	a creation response without a subprotocol fails closed	L3	<10s	P5-CAP-003	accept a capture response with no capability binding	tl-ui
+P5-CAP-004	5	CAP	desktop creation never returns a raw or browser capability	L3	<10s	P5-CAP-004	allow a token in the desktop creation response	tl-ui
+P5-CAP-005	5	CAP	S256 challenges bind the verifier without exposing it	L3	<10s	P5-CAP-005	return the verifier as the challenge	tl-ui
+P5-CAP-006	5	CAP	a validated raw stream yields pcapng bytes and safe counts	L3	<10s	P5-CAP-006	skip the capinfos/tshark validation of the stream	tl-ui
+P5-CAP-007	5	CAP	a non-pcapng stream is rejected before validation	L3	<10s	P5-CAP-007	accept arbitrary bytes as pcapng	tl-ui
+P5-CAP-008	5	CAP	a raw capability is single-use across streams	L3	<10s	P5-CAP-008	allow a capability to open two streams	tl-ui
+P5-CAP-009	5	CAP	the analyzer receives exact binary pcapng and normalized events	L3	<10s	P5-CAP-009	drop binary frames from the analyzer collection	tl-ui
+P5-CAP-010	5	CAP	a malformed event envelope fails the analyzer check	L3	<10s	P5-CAP-010	accept an unversioned event envelope	tl-ui
+P5-CAP-011	5	CAP	a wrong WebSocket subprotocol is refused	L3	<10s	P5-CAP-011	accept any capture subprotocol at the handshake	tl-ui
+P5-CAP-012	5	CAP	an explicit stop produces a clean user end event	L3	<10s	P5-CAP-012	never emit the user end reason on stop	tl-ui
+P5-CAP-013	5	CAP	the desktop exchange returns a one-shot raw capability	L3	<10s	P5-CAP-013	return no stream token from the public exchange	tl-ui
+P5-CAP-014	5	CAP	exchange replay and bad S256 proofs are rejected	L3	<10s	P5-CAP-014	accept a replayed or mismatched PKCE proof	tl-ui
+P5-CAP-015	5	CAP	the public exchange request carries no cookie or CSRF header	L3	<10s	P5-CAP-015	send the session cookie with the exchange request	tl-ui
+P5-CAP-016	5	CAP	a full live run executes the five capture scenarios safely	L3	<10s	P5-CAP-016	skip the capture scenarios in the live run	tl-ui
+P5-CAP-017	5	CAP	evidence carries no capability, filter or packet field	L3	<10s	P5-CAP-017	include the capture filter in evidence	tl-ui
+P5-CAP-018	5	CAP	cleanup refuses surviving capture processes and temp files	L3	<10s	P5-CAP-018	treat surviving dumpcap/tshark processes as clean	tl-ui
+P5-CAP-019	5	CAP	event validation pins the stable envelope	L3	<10s	P5-CAP-019	accept an end reason outside the stable set	tl-ui

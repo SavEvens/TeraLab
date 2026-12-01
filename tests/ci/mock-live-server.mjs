@@ -45,6 +45,14 @@ export const DEFAULT_MODES = Object.freeze({
   trash: 'ok', // ok | not-array
   console: 'ok', // ok | no-token | 403 | expired | 500
   ws: 'ok', // ok | fail | no-banner | chunked | wrong-protocol | close
+  capture: 'ok', // ok | 500 | 403 | bad-shape | no-token
+  desktop: 'ok', // ok | 500 | no-code | bad-proof
+  exchange: 'ok', // ok | 500 | bad-proof | replay
+  stream: 'ok', // ok | bad-magic | 500 | no-token
+  wsCapture: 'ok', // ok | wrong-protocol | no-events | bad-event | no-token
+  capturePackets: 3, // number of synthetic packet events before the end event
+  captureEndReason: 'packet_limit', // end reason emitted by the mock WS
+
   csrf: 'enforce', // enforce | ignore
   auth: 'enforce', // enforce | open
   delays: {}
@@ -87,7 +95,7 @@ export function parseQueryModes(searchParams) {
     if (separator <= 0) continue
     const key = part.slice(0, separator).trim()
     const value = part.slice(separator + 1).trim()
-    modes[key] = key === 'nodePollsBeforeReady' ? Number(value) : value
+    modes[key] = (key === 'nodePollsBeforeReady' || key === 'capturePackets') ? Number(value) : value
   }
   return modes
 }
@@ -114,23 +122,52 @@ function wsAccept(key) {
   return createHash('sha1').update(key + WS_GUID).digest('base64')
 }
 
-function wsFrame(text) {
-  const payload = Buffer.from(text, 'utf8')
-  if (payload.length < 126) {
-    return Buffer.concat([Buffer.from([0x81, payload.length]), payload])
+function wsDataFrame(payload, opcode = 0x1) {
+  const bytes = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8')
+  const flag = 0x80 | opcode
+  if (bytes.length < 126) {
+    return Buffer.concat([Buffer.from([flag, bytes.length]), bytes])
   }
-  if (payload.length < 65536) {
+  if (bytes.length < 65536) {
     const header = Buffer.alloc(4)
-    header[0] = 0x81
+    header[0] = flag
     header[1] = 126
-    header.writeUInt16BE(payload.length, 2)
-    return Buffer.concat([header, payload])
+    header.writeUInt16BE(bytes.length, 2)
+    return Buffer.concat([header, bytes])
   }
   const header = Buffer.alloc(10)
-  header[0] = 0x81
+  header[0] = flag
   header[1] = 127
-  header.writeBigUInt64BE(BigInt(payload.length), 2)
-  return Buffer.concat([header, payload])
+  header.writeBigUInt64BE(BigInt(bytes.length), 2)
+  return Buffer.concat([header, bytes])
+}
+
+function wsFrame(text) {
+  return wsDataFrame(text, 0x1)
+}
+
+/** A small synthetic pcapng section header plus one fake enhanced packet block. */
+function syntheticPcapng() {
+  const section = Buffer.from('0a0d0d0a1c0000004d3c2b1a01000000ffffffffffffffff0800000055534800000000', 'hex')
+  const block = Buffer.from('06000000240000000000000000000000000000000400000004000000deadbeef24000000', 'hex')
+  return Buffer.concat([section, block])
+}
+
+function syntheticCaptureId(next) {
+  return String(next).padStart(8, '0').padEnd(32, 'a')
+}
+
+function captureLimits(body) {
+  return {
+    max_packets: Number(body?.max_packets) || 100000,
+    max_bytes: Number(body?.max_bytes) || 16777216,
+    max_seconds: Number(body?.max_seconds) || 300,
+    snaplen: Number(body?.snaplen) || 0
+  }
+}
+
+function desktopChallenge(verifier) {
+  return createHash('sha256').update(String(verifier), 'ascii').digest('base64url')
 }
 
 /**
@@ -162,9 +199,13 @@ export async function startMockLiveServer({
     trash: new Map(),
     sessions: new Map(),
     consoleTokens: new Set(),
+    captureTokens: new Set(),
+    captureEndReasons: new Map(),
+    launches: new Map(),
     nextLab: 1,
     nextSession: 1,
-    nextToken: 1
+    nextToken: 1,
+    nextCapture: 1
   }
   const requests = []
   const sockets = new Set()
@@ -502,6 +543,135 @@ export async function startMockLiveServer({
         return send(response, entry, 200, { data: payload })
       }
 
+      // Live capture creation (browser/API or desktop delivery). The same
+      // session+CSRF rule as consoles applies to both; the public exchange
+      // below does not require either.
+      params = matchPath(pathname, '/api/v2/labs/:id/nodes/:node/interfaces/:index/captures')
+      if (method === 'POST' && params) {
+        const session = requireSession(request, response, entry, requestModes)
+        if (!session) return
+        if (!requireCsrf(request, response, entry, requestModes, session)) return
+        if (!state.labs.get(params.id)) return send(response, entry, 404, { error: 'Lab not found.' })
+        if (requestModes.capture === '500') return send(response, entry, 500, { error: 'Capture open failed.' })
+        if (requestModes.capture === '403') return send(response, entry, 403, { error: 'Capture denied.' })
+        const index = Number(params.index)
+        const id = syntheticCaptureId(state.nextCapture++)
+        const limits = captureLimits(body)
+        if (body?.delivery === 'desktop') {
+          if (requestModes.desktop === '500') return send(response, entry, 500, { error: 'Launch failed.' })
+          if (typeof body.launch_id !== 'string' || typeof body.code_challenge !== 'string'
+            || body.code_challenge_method !== 'S256') {
+            return send(response, entry, 422, { error: 'Invalid desktop launch.' })
+          }
+          const launchCode = `mock-launch-code-${state.nextToken++}-0123456789abcdef`
+          state.launches.set(body.launch_id, {
+            id,
+            launchCode,
+            challenge: body.code_challenge,
+            used: false,
+            index
+          })
+          const payload = requestModes.desktop === 'no-code'
+            ? { id, launch_id: body.launch_id, exchange_path: '/api/v2/capture/desktop/exchange', limits }
+            : {
+                id,
+                launch_id: body.launch_id,
+                launch_code: launchCode,
+                expires_in: 60,
+                exchange_path: '/api/v2/capture/desktop/exchange',
+                limits
+              }
+          return send(response, entry, 201, { status: 'success', data: payload })
+        }
+        const token = `mock-capture-token-${state.nextToken++}-0123456789abcdef`
+        if (requestModes.capture !== 'no-token') {
+          state.captureTokens.add(token)
+          state.captureEndReasons.set(token,
+            limits.max_packets <= 2 ? 'packet_limit' : 'user')
+        }
+        const payload = {
+          id,
+          token,
+          expires_in: 60,
+          format: 'pcapng',
+          interface_index: index,
+          stream_method: 'POST',
+          stream_path: '/capture/stream',
+          stream_header: 'X-TeraLab-Capture-Token',
+          ws_path: '/ws/capture',
+          subprotocol: `teralab.capture.${token}`,
+          limits
+        }
+        if (requestModes.capture === 'bad-shape') delete payload.subprotocol
+        return send(response, entry, 201, { status: 'success', data: payload })
+      }
+
+      params = matchPath(pathname, '/api/v2/labs/:id/nodes/:node/interfaces/:index/captures/:capture')
+      if (method === 'DELETE' && params) {
+        const session = requireSession(request, response, entry, requestModes)
+        if (!session) return
+        if (!requireCsrf(request, response, entry, requestModes, session)) return
+        return send(response, entry, 200, { status: 'success', stopped: true })
+      }
+
+      // Deliberately public: the short-lived launch code + S256 proof is the
+      // only authorization artifact. No cookie/CSRF header is required.
+      if (method === 'POST' && pathname === '/api/v2/capture/desktop/exchange') {
+        if (requestModes.exchange === '500') return send(response, entry, 500, { error: 'Exchange failed.' })
+        const launch = state.launches.get(body?.launch_id)
+        const proofOk = Boolean(launch) && !launch.used
+          && launch.launchCode === body?.launch_code
+          && launch.challenge === desktopChallenge(body?.code_verifier)
+        if (!proofOk || requestModes.exchange === 'bad-proof') {
+          if (launch) launch.used = true
+          return send(response, entry, 400, { error: 'Exchange proof rejected.' })
+        }
+        launch.used = true
+        const token = `mock-exchange-token-${state.nextToken++}-0123456789abcdef`
+        state.captureTokens.add(token)
+        return send(response, entry, 200, {
+          status: 'success',
+          data: {
+            id: launch.id,
+            token,
+            expires_in: 60,
+            format: 'pcapng',
+            interface_index: launch.index,
+            stream_method: 'POST',
+            stream_path: '/capture/stream',
+            stream_header: 'X-TeraLab-Capture-Token',
+            limits: { max_packets: 100000, max_bytes: 16777216, max_seconds: 300, snaplen: 0 }
+          }
+        })
+      }
+
+      // Raw pcapng byte stream. A capability is accepted once by either this
+      // route or the capture WebSocket, mirroring the real gateway.
+      if (method === 'POST' && pathname === '/capture/stream') {
+        const token = request.headers['x-teralab-capture-token']
+        if (!token || !state.captureTokens.has(token) || requestModes.stream === 'no-token') {
+          return send(response, entry, 401, { error: 'Capture token rejected.' })
+        }
+        state.captureTokens.delete(token)
+        if (requestModes.stream === '500') return send(response, entry, 500, { error: 'Capture failed.' })
+        entry.status = 200
+        const bytes = requestModes.stream === 'bad-magic'
+          ? Buffer.from('not-a-pcapng-stream', 'utf8')
+          : syntheticPcapng()
+        response.writeHead(200, {
+          'Content-Type': 'application/x-pcapng',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Transfer-Encoding': 'chunked'
+        })
+        // Two writes prove the client consumes the body incrementally.
+        response.write(bytes.subarray(0, 12))
+        later(() => {
+          if (!response.destroyed && !response.writableEnded) response.end(bytes.subarray(12))
+        }, 5)
+        return
+      }
+
       params = matchPath(pathname, '/api/v2/labs/trash/:id')
       if (method === 'DELETE' && params) {
         const session = requireSession(request, response, entry, requestModes)
@@ -596,8 +766,12 @@ export async function startMockLiveServer({
       socket.destroy()
     }
 
-    if (url.pathname !== '/ws/console') return reject(404, 'Not Found')
-    if (requestModes.ws === 'fail') return reject(403, 'Forbidden')
+    if (url.pathname !== '/ws/console' && url.pathname !== '/ws/capture') {
+      return reject(404, 'Not Found')
+    }
+    if (url.pathname === '/ws/console' && requestModes.ws === 'fail') {
+      return reject(403, 'Forbidden')
+    }
 
     const key = request.headers['sec-websocket-key']
     if (!key) return reject(400, 'Bad Request')
@@ -606,6 +780,64 @@ export async function startMockLiveServer({
       .split(',')
       .map((value) => value.trim())
       .filter(Boolean)
+
+    if (url.pathname === '/ws/capture') {
+      if (requestModes.wsCapture === 'fail') return reject(403, 'Forbidden')
+      const requestedCapture = protocols.find((value) => value.startsWith('teralab.capture.'))
+      const captureToken = requestedCapture
+        ? requestedCapture.slice('teralab.capture.'.length) : ''
+      if (!requestedCapture || !state.captureTokens.has(captureToken)) {
+        return reject(403, 'Forbidden')
+      }
+      state.captureTokens.delete(captureToken)
+      const selectedCapture = requestModes.wsCapture === 'wrong-protocol'
+        ? 'teralab.capture.other' : requestedCapture
+      entry.status = 101
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\n'
+        + 'Upgrade: websocket\r\n'
+        + 'Connection: Upgrade\r\n'
+        + `Sec-WebSocket-Accept: ${wsAccept(key)}\r\n`
+        + `Sec-WebSocket-Protocol: ${selectedCapture}\r\n\r\n`
+      )
+      if (requestModes.wsCapture === 'no-events') {
+        later(() => socket.destroy(), 5)
+      } else {
+        const id = syntheticCaptureId(state.nextCapture++)
+        const packetCount = Math.max(1, Number(requestModes.capturePackets) || 1)
+        const events = [
+          { v: 1, type: 'ready', id, seq: 0, data: { format: 'pcapng', interface_index: 0 } }
+        ]
+        for (let index = 0; index < packetCount; index += 1) {
+          events.push({
+            v: 1, type: 'packet', id, seq: index + 1,
+            data: { number: index + 1, length: 4, summary: 'mock frame', tree: [], hex: '' }
+          })
+        }
+        events.push({ v: 1, type: 'status', id, seq: packetCount + 1, data: { captured: packetCount } })
+        events.push({
+          v: 1, type: 'end', id, seq: packetCount + 2,
+          data: {
+            reason: state.captureEndReasons.get(captureToken)
+              || requestModes.captureEndReason || 'packet_limit',
+            complete: true
+          }
+        })
+        if (requestModes.wsCapture === 'bad-event') events[1] = { v: 2, type: 'packet' }
+        later(() => {
+          try {
+            socket.write(wsDataFrame(syntheticPcapng(), 0x2))
+            for (const event of events) socket.write(wsFrame(JSON.stringify(event)))
+          } catch {}
+        }, 10)
+      }
+      socket.on('data', (chunk) => {
+        if (!Buffer.isBuffer(chunk) || chunk.length === 0) return
+        if ((chunk[0] & 0x0f) === 0x8) socket.destroy()
+      })
+      return
+    }
+
     const requested = protocols.find((value) => value.startsWith('teralab.console.'))
     const token = requested ? requested.slice('teralab.console.'.length) : ''
     if (!requested || !state.consoleTokens.has(token)) return reject(403, 'Forbidden')

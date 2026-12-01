@@ -11,9 +11,11 @@ third-party licences.
 ## Requirements
 
 - Debian 13 (trixie) with Apache 2.4 and PHP 8.4 (`pdo_sqlite`, `mbstring`)
-- Go 1.27+ to build the agent
+- Go 1.27+ to build the agent (and the optional separate helper module)
 - Node 20+ to build the web UI
 - QEMU/KVM (`qemu-system-x86_64`, `qemu-img`)
+- `tshark` and `wireshark-common` for live capture (`dumpcap`, `tshark`); separate
+  GPL-2.0 programs, never linked into TeraLab
 
 Cisco IOL and Dynamips are separate programs: TeraLab never redistributes
 vendor images, IOS files or IOU/`iourc` credentials. Users supply those.
@@ -33,20 +35,35 @@ and is the supported upgrade path. See `docs/INSTALL.md` and
 | Path | Purpose |
 |---|---|
 | `api/` | PHP 8.4 Slim API (v2 plus the v1 compatibility adapter) |
-| `agent/` | Go agent: engines, port mapping, console gateway |
-| `ui/` | Vue 3 + Vite web UI |
+| `agent/` | Go agent: engines, port mapping, console/capture gateway |
+| `ui/` | Vue 3 + Vite web UI with the browser capture analyzer |
+| `helper/` | Optional per-user capture helper (separate Go module) |
 | `html/` | Document root: Vue build, templates, icons and the About page |
-| `packaging/` | Installer and the separate Dynamips package build |
+| `packaging/` | Installer, Dynamips package and separate helper packaging metadata |
 | `scripts/` | CI, release and development gates |
 | `tests/` | Shared CI configuration |
 | `docs/` | Published user documentation |
+
+## Live capture
+
+A write-authorized client or a browser user can capture one connected interface
+on a running node and stream Wireshark-compatible pcapng. API clients pipe the
+raw stream to `wireshark -k -i -`; the browser shows live dissected packets,
+details, hex and a pcapng export. An optional, separate **Open in desktop
+Wireshark** action uses the per-user helper in `helper/` to relay the
+authenticated stream to a local Wireshark over loopback — it is not a browser
+extension, and no session credential is handed to the helper. See
+`docs/INSTALL.md` for server requirements and the client-helper section, and
+`docs/API.md` for the API contract.
 
 ## Tests
 
 ```sh
 cd api && composer test && composer stan
-cd agent && go test ./...
+cd agent && go test ./... && go test -race ./...
 cd ui && npm test && npm run build
+cd helper && go vet ./... && go test ./... && go test -race ./...
+sh packaging/helper/build.sh
 ```
 
 Release gates:
