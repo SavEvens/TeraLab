@@ -46,6 +46,8 @@ import {
   desktopProof,
   exchangeDesktopCode,
   finishCaptureChecks,
+  generateIcmpTraffic,
+  ICMP_ADDRESSES,
   hasPcapngMagic,
   parseCaptureInfo,
   parseDesktopInfo,
@@ -1321,6 +1323,39 @@ test('P5-CAP-020 a token-only raw stream without Origin is accepted', async (t) 
   const evidence = json({ noOriginAccepted: result.noOriginAccepted, format: result.format })
   assert.equal(evidence.includes(info.token), false)
   assert.equal(evidence.includes('icmp'), false)
+})
+
+test('P5-CAP-021 both VPCS nodes are addressed before an echo reply is accepted', async (t) => {
+  const { server, client, labId } = await captureLab(t)
+  const result = await generateIcmpTraffic(client, labId, { timeoutMs: 1500 })
+  assert.equal(result.matched, true)
+  assert.equal(result.configuredNodes, 2)
+  assert.equal(result.replies, 1)
+  assert.equal(result.via, 'console')
+
+  const consoleCalls = server.requests.filter((entry) => /\/nodes\/\d+\/console$/.test(entry.path))
+  assert.deepEqual(consoleCalls.map((entry) => entry.node), ['1', '2', '2'])
+  const upgrades = server.requests.filter((entry) => entry.path === '/ws/console')
+  assert.equal(upgrades.length, 3)
+  assert.deepEqual(upgrades[0].commands, [`ip ${ICMP_ADDRESSES.target}`])
+  assert.deepEqual(upgrades[1].commands, [`ip ${ICMP_ADDRESSES.source}`])
+  assert.deepEqual(upgrades[2].commands,
+    [`ip ${ICMP_ADDRESSES.source}`, `ping ${ICMP_ADDRESSES.target}`])
+
+  // No console text, capability, filter or packet field enters the evidence.
+  const evidence = json(result)
+  assert.equal(evidence.includes('84 bytes'), false)
+  assert.equal(evidence.includes('icmp_seq'), false)
+  assert.equal(evidence.includes('10.10.10.'), false)
+  for (const session of server.state.sessions.values()) {
+    assert.equal(evidence.includes(session.csrf), false)
+  }
+})
+
+test('P5-CAP-022 a Request timeout line never counts as an echo reply', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { pingReply: 'timeout' } })
+  await assert.rejects(generateIcmpTraffic(client, labId, { timeoutMs: 350 }),
+    /ICMP console \(no echo reply\) timed out/)
 })
 
 async function createLiveClientStop(client, labId, captureId) {

@@ -45,6 +45,7 @@ export const DEFAULT_MODES = Object.freeze({
   trash: 'ok', // ok | not-array
   console: 'ok', // ok | no-token | 403 | expired | 500
   ws: 'ok', // ok | fail | no-banner | chunked | wrong-protocol | close
+  pingReply: 'reply', // reply | timeout (mock VPCS console ping response)
   capture: 'ok', // ok | 500 | 403 | bad-shape | no-token
   desktop: 'ok', // ok | 500 | no-code | bad-proof
   exchange: 'ok', // ok | 500 | bad-proof | replay
@@ -146,6 +147,31 @@ function wsFrame(text) {
   return wsDataFrame(text, 0x1)
 }
 
+/** Decode the small masked text frames a `ws` client sends to the mock console. */
+function decodeWsText(chunk) {
+  if (!Buffer.isBuffer(chunk) || chunk.length < 2) return ''
+  const opcode = chunk[0] & 0x0f
+  if (opcode !== 0x1) return ''
+  let length = chunk[1] & 0x7f
+  let offset = 2
+  if (length === 126) {
+    if (chunk.length < 4) return ''
+    length = chunk.readUInt16BE(2)
+    offset = 4
+  } else if (length === 127) {
+    if (chunk.length < 10) return ''
+    length = Number(chunk.readBigUInt64BE(2))
+    offset = 10
+  }
+  if ((chunk[1] & 0x80) === 0 || chunk.length < offset + 4 + length) return ''
+  const mask = chunk.subarray(offset, offset + 4)
+  const payload = Buffer.from(chunk.subarray(offset + 4, offset + 4 + length))
+  for (let index = 0; index < payload.length; index += 1) {
+    payload[index] ^= mask[index % 4]
+  }
+  return payload.toString('utf8')
+}
+
 /** A small synthetic pcapng section header plus one fake enhanced packet block. */
 function syntheticPcapng() {
   const section = Buffer.from('0a0d0d0a1c0000004d3c2b1a01000000ffffffffffffffff0800000055534800000000', 'hex')
@@ -199,6 +225,7 @@ export async function startMockLiveServer({
     trash: new Map(),
     sessions: new Map(),
     consoleTokens: new Set(),
+    consoleNode: '',
     captureTokens: new Set(),
     captureEndReasons: new Map(),
     launches: new Map(),
@@ -533,6 +560,8 @@ export async function startMockLiveServer({
         if (!session) return
         if (!requireCsrf(request, response, entry, requestModes, session)) return
         if (!state.labs.get(params.id)) return send(response, entry, 404, { error: 'Lab not found.' })
+        state.consoleNode = params.node
+        entry.node = params.node
         const mode = requestModes.console
         if (mode === '500') return send(response, entry, 500, { error: 'Console open failed.' })
         if (mode === '403') return send(response, entry, 403, { error: 'Console access denied.' })
@@ -867,13 +896,27 @@ export async function startMockLiveServer({
       later(() => { try { socket.write(wsFrame('VP')) } catch {} }, 10)
       later(() => { try { socket.write(wsFrame('CS v0.8 mock\r\n')) } catch {} }, 25)
     } else {
-      later(() => { try { socket.write(wsFrame('VPCS v0.8 mock\r\n')) } catch {} }, 10)
+      later(() => { try { socket.write(wsFrame('VPCS v0.8 mock\r\nVPCS> ')) } catch {} }, 10)
     }
 
-    // Minimal client frame handling: close when the peer asks to close.
+    entry.node = state.consoleNode
+    entry.commands = []
+    // Minimal client frame handling: echo VPCS commands and emit either a
+    // real-looking ICMP echo reply or a timeout line, never both.
     socket.on('data', (chunk) => {
       if (!Buffer.isBuffer(chunk) || chunk.length === 0) return
-      if ((chunk[0] & 0x0f) === 0x8) closeSoon()
+      if ((chunk[0] & 0x0f) === 0x8) return closeSoon()
+      const command = decodeWsText(chunk).trim()
+      if (command === '') return
+      entry.commands.push(command)
+      if (/^ip\s+/i.test(command)) {
+        socket.write(wsFrame(`${command}\r\nVPCS> `))
+      } else if (/^ping\s+/i.test(command)) {
+        const response = requestModes.pingReply === 'timeout'
+          ? 'Request timeout for icmp_seq 1'
+          : '84 bytes from 10.10.10.1 icmp_seq=1 ttl=64 time=1.234 ms'
+        socket.write(wsFrame(`${command}\r\n${response}\r\nVPCS> `))
+      }
     })
   })
 

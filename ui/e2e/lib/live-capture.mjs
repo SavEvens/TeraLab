@@ -30,7 +30,10 @@ export const CAPTURE_TIMEOUTS = Object.freeze({
   wsHandshake: 15000,
   wsEnd: 30000,
   exchange: 15000,
-  traffic: 20000,
+  // Three sequential console phases (configure node 1, configure node 2,
+  // ping on node 2); each gets its own bounded deadline so a slow prompt
+  // cannot hang the live run, while a real echo reply normally takes seconds.
+  traffic: 45000,
   tool: 30000
 })
 
@@ -52,9 +55,17 @@ export function defaultTools(env = process.env) {
   }
 }
 
+/** Addresses assigned through the two VPCS consoles before generating ICMP. */
+export const ICMP_ADDRESSES = Object.freeze({
+  target: '10.10.10.1',
+  source: '10.10.10.2'
+})
+
 /**
  * A disposable two-VPCS lab on one bridge. Node 1 is the capture target and
- * node 2 generates known ICMP traffic; each has one canonical interface.
+ * node 2 generates known ICMP traffic; each has one canonical interface. Both
+ * nodes are explicitly addressed before the ping so a reply is guaranteed by
+ * the lab itself, not by any DHCP or guest-image behaviour.
  */
 export function captureLabBody(name) {
   return {
@@ -474,7 +485,54 @@ export async function collectBrowserCapture(client, info, {
   }
 }
 
-/** Send known ICMP traffic from node 2 through its console. */
+/** True once a command has been echoed and the VPCS prompt returned. */
+function hasPromptAfter(text, command) {
+  const at = text.lastIndexOf(command)
+  return at >= 0 && />/.test(text.slice(at + command.length))
+}
+
+/** True only for an actual echo reply, never for a "Request timeout" line. */
+function hasEchoReply(text, address) {
+  const escaped = address.replace(/\./g, '\\.')
+  const reply = new RegExp(`(?:\\d+\\s+bytes\\s+from\\s+${escaped}|reply\\s+from\\s+${escaped}|icmp\\s+echo\\s+reply[^\\n]*${escaped})`, 'i')
+  return text.split(/\r?\n/).some((line) =>
+    !/request\s+timeout|timeout\s+for\s+icmp_seq/i.test(line) && reply.test(line))
+}
+
+/** Open a short-lived VPCS console through the normal capability contract. */
+async function openVpcsConsole(client, labId, node, WebSocketImpl, timeoutMs) {
+  const info = (await client.call('POST', `/labs/${labId}/nodes/${node}/console`)).data
+  const token = typeof info?.token === 'string' ? info.token : ''
+  if (!token) throw new Error(`VPCS console for node ${node} has no capability token`)
+  client.rememberSecret(token)
+  const url = new URL(info.ws_path || '/ws/console', client.base)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.search = ''
+  return new WebSocketImpl(url, [`teralab.console.${token}`], {
+    origin: client.base,
+    handshakeTimeout: timeoutMs
+  })
+}
+
+/** Wait for an event (prompt/reply) instead of sleeping a fixed interval. */
+function waitForSocket(socket, timeoutMs, label, onMessage) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), timeoutMs)
+    const finish = (error) => { clearTimeout(timer); if (error) reject(error); else resolve() }
+    socket.on('message', (data) => {
+      try { if (onMessage(data.toString())) finish() } catch (error) { finish(error) }
+    })
+    socket.on('error', (error) => finish(error))
+    socket.on('close', () => finish(new Error(`${label} closed before it completed`)))
+  })
+}
+
+/**
+ * Address both VPCS nodes and generate a known ICMP request from node 2 to
+ * node 1. Each step is event-driven and bounded; only an explicit echo reply
+ * succeeds, so a "Request timeout for icmp_seq" line can never be mistaken
+ * for traffic. The `sendPing` injection keeps mock tests deterministic.
+ */
 export async function generateIcmpTraffic(client, labId, {
   WebSocketImpl = WebSocket,
   timeoutMs = CAPTURE_TIMEOUTS.traffic,
@@ -484,37 +542,54 @@ export async function generateIcmpTraffic(client, labId, {
     const result = await sendPing(client, labId)
     return { matched: result?.icmp !== false, via: result?.via || 'injected' }
   }
-  const info = (await client.call('POST', `/labs/${labId}/nodes/2/console`)).data
-  const token = typeof info?.token === 'string' ? info.token : ''
-  if (!token) throw new Error('ICMP generator console response has no token')
-  client.rememberSecret(token)
-  const url = new URL(info.ws_path || '/ws/console', client.base)
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.search = ''
-  const socket = new WebSocketImpl(url, [`teralab.console.${token}`], {
-    origin: client.base,
-    handshakeTimeout: timeoutMs
-  })
-  let text = ''
+
+  const target = ICMP_ADDRESSES.target
+  const source = ICMP_ADDRESSES.source
+  for (const [node, address] of [['1', target], ['2', source]]) {
+    const socket = await openVpcsConsole(client, labId, node, WebSocketImpl, timeoutMs)
+    try {
+      let text = ''
+      let sent = false
+      await waitForSocket(socket, timeoutMs, `VPCS console for node ${node} configuration`,
+        (chunk) => {
+          text += chunk
+          if (!sent && /VPCS/i.test(text) && />/.test(text)) {
+            sent = true
+            socket.send(`ip ${address}\r`)
+          } else if (sent && hasPromptAfter(text, `ip ${address}`)) {
+            return true
+          }
+          return false
+        })
+    } finally {
+      try { socket.close() } catch {}
+    }
+  }
+
+  const socket = await openVpcsConsole(client, labId, '2', WebSocketImpl, timeoutMs)
   try {
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('ICMP console timed out')), timeoutMs)
-      const finish = (error) => { clearTimeout(timer); if (error) reject(error); else resolve() }
-      socket.on('message', (data) => {
-        text += data.toString()
-        if (/VPCS/i.test(text)) {
-          socket.send('ip 10.10.10.2\r')
-          socket.send('ping 10.10.10.1\r')
+    let text = ''
+    let addressed = false
+    let pinged = false
+    await waitForSocket(socket, timeoutMs, 'ICMP console (no echo reply)',
+      (chunk) => {
+        text += chunk
+        if (!addressed && /VPCS/i.test(text) && />/.test(text)) {
+          addressed = true
+          socket.send(`ip ${source}\r`)
+          return false
         }
-        if (/reply from|bytes from|icmp_seq/i.test(text)) finish()
+        if (addressed && !pinged && hasPromptAfter(text, `ip ${source}`)) {
+          pinged = true
+          socket.send(`ping ${target}\r`)
+          return false
+        }
+        return pinged && hasEchoReply(text, target)
       })
-      socket.on('error', (error) => finish(error))
-      socket.on('close', () => finish(new Error('ICMP console closed before a reply')))
-    })
   } finally {
     try { socket.close() } catch {}
   }
-  return { matched: true, via: 'console' }
+  return { matched: true, via: 'console', configuredNodes: 2, replies: 1 }
 }
 
 /** Explicit DELETE stop; an already-ended capture answers 404. */
