@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/SavEvens/TeraLab/agent/internal/capture"
 	"github.com/SavEvens/TeraLab/agent/internal/config"
 	"github.com/SavEvens/TeraLab/agent/internal/engine"
 	"github.com/SavEvens/TeraLab/agent/internal/images"
@@ -247,6 +248,93 @@ func (s *Server) handleDockerImages(writer http.ResponseWriter, request *http.Re
 	}
 
 	writeJSON(writer, http.StatusOK, apiResponse{OK: true, Result: map[string]any{"images": images}})
+}
+
+// handleCaptureOpen issues a one-shot stream capability or a desktop launch
+// code. It never starts a capture process. All identifiers are validated by
+// the trusted agent against live node state, not by the request.
+func (s *Server) handleCaptureOpen(writer http.ResponseWriter, request *http.Request) {
+	var payload capture.OpenRequest
+	if err := readCaptureJSON(request, &payload); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "invalid capture request")
+		return
+	}
+	result, err := s.capture.Open(payload)
+	if err != nil {
+		writeCaptureError(writer, err, "open")
+		return
+	}
+	writeJSON(writer, http.StatusOK, apiResponse{OK: true, Result: result})
+}
+
+// handleCaptureExchange validates the PKCE proof and returns the one-shot raw
+// capability plus trusted audit metadata. Exchange failures stay generic.
+func (s *Server) handleCaptureExchange(writer http.ResponseWriter, request *http.Request) {
+	var payload capture.ExchangeRequest
+	if err := readCaptureJSON(request, &payload); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_exchange", "invalid exchange request")
+		return
+	}
+	result, err := s.capture.Exchange(payload)
+	if err != nil {
+		writeCaptureError(writer, err, "exchange")
+		return
+	}
+	writeJSON(writer, http.StatusOK, apiResponse{OK: true, Result: result})
+}
+
+// handleCaptureStop verifies capture id, node, interface and owning user. A
+// same-lab user cannot stop another user's capture.
+func (s *Server) handleCaptureStop(writer http.ResponseWriter, request *http.Request) {
+	var payload capture.StopRequest
+	if err := readCaptureJSON(request, &payload); err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", "invalid stop request")
+		return
+	}
+	if err := s.capture.Stop(payload); err != nil {
+		writeCaptureError(writer, err, "stop")
+		return
+	}
+	writeJSON(writer, http.StatusOK, apiResponse{OK: true, Result: map[string]any{"state": "stopped"}})
+}
+
+// writeCaptureError maps capture failures to stable public codes. Internal
+// details, capabilities, filters and program output never reach a response.
+func writeCaptureError(writer http.ResponseWriter, err error, operation string) {
+	switch {
+	case errors.Is(err, capture.ErrInvalidRequest), errors.Is(err, capture.ErrInvalidCapability),
+		errors.Is(err, capture.ErrInvalidLaunch), errors.Is(err, capture.ErrInvalidProof):
+		code := "invalid_request"
+		if operation == "exchange" {
+			code = "invalid_exchange"
+		}
+		writeError(writer, http.StatusBadRequest, code, "capture request was rejected")
+	case errors.Is(err, capture.ErrNotFound), errors.Is(err, capture.ErrOwnership):
+		// Both look the same to a caller probing for another user's capture.
+		writeError(writer, http.StatusNotFound, "not_found", "capture not found")
+	case errors.Is(err, capture.ErrCapacity), errors.Is(err, capture.ErrUserCapacity),
+		errors.Is(err, capture.ErrInterfaceCapacity):
+		writeError(writer, http.StatusTooManyRequests, "capture_limit", "capture capacity is full")
+	case errors.Is(err, capture.ErrUnavailable), errors.Is(err, capture.ErrProgramsMissing):
+		writeError(writer, http.StatusServiceUnavailable, "capture_unavailable", "capture is unavailable")
+	default:
+		writeError(writer, http.StatusInternalServerError, "capture_failed", "capture request failed")
+	}
+}
+
+// readCaptureJSON is strict: unknown fields, trailing JSON and oversized
+// bodies are rejected before any capture state is touched.
+func readCaptureJSON(request *http.Request, destination any) error {
+	reader := io.LimitReader(request.Body, maxRequestBody+1)
+	decoder := json.NewDecoder(reader)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("trailing JSON data")
+	}
+	return nil
 }
 
 func (s *Server) handleImageInspect(writer http.ResponseWriter, request *http.Request) {

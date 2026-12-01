@@ -36,6 +36,8 @@ go test ./...
 | `TERALAB_QEMU_IMG` | `/usr/bin/qemu-img` | qemu-img binary |
 | `TERALAB_VPCS` | `/usr/bin/vpcs` | VPCS binary |
 | `TERALAB_DYNAMIPS` | `/usr/bin/dynamips` | Dynamips binary (separate package) |
+| `TERALAB_DUMPCAP` | `/usr/bin/dumpcap` | Privileged capture program (Wireshark package) |
+| `TERALAB_TSHARK` | `/usr/bin/tshark` | Unprivileged dissector used by the browser analyzer |
 | `TERALAB_DISABLE_KVM` | `0` | Force TCG (nested-VM debugging only) |
 | `TERALAB_NETWORK_BACKEND` | `auto` | `linux`, `ovs`, or `auto` |
 | `TERALAB_BRIDGE_GROUP_FWD_MASK` | `0x5` | Per-port `group_fwd_mask` (STP + LACP); `0` disables |
@@ -188,6 +190,43 @@ start; a guest that never shows a prompt is left `ready: false`.
   or `enable password` skips the replay (it cannot reach configuration mode
   without credentials) with a warning. Both fixups are idempotent, bounded, and
   logged; they never fail a node start.
+
+## Live capture
+
+The agent brokers one connected interface on one running node at a time. The
+API resolves the canonical interface index and calls the small authenticated
+Unix-socket RPCs `POST /v1/capture.open`, `/v1/capture.exchange` and
+`POST /v1/capture.stop`. A successful open returns a 256-bit, base64url,
+single-use capability with a 60-second TTL (or, for desktop delivery, a
+PKCE-bound launch code). No process is started until the capability is
+redeemed on the loopback stream listener.
+
+- `POST /capture/stream` takes exactly one `X-TeraLab-Capture-Token` header and
+  streams unmodified pcapng with `Content-Type: application/x-pcapng`,
+  `no-store`, `nosniff` and an id-derived attachment name. No query token is
+  accepted. Startup failures return JSON before the 200 header.
+- `GET /capture` takes `Sec-WebSocket-Protocol: teralab.capture.<capability>`.
+  Binary frames are consecutive pcapng bytes; text frames are versioned JSON
+  events (`ready`, `packet`, `status`, `end`, `error`). It requires the same
+  `Origin` policy as consoles and rejects query strings and ambiguous
+  subprotocols.
+
+Raw streams start only `/usr/bin/dumpcap` (pcapng to stdout, derived tap, one
+BPF argv value, autostop limits, process group, parent-death signal and hard
+rlimits). Analyzer streams also start `/usr/bin/tshark` as the lab's numeric
+uid/gid with no supplementary groups, `no_new_privileges`, an empty fresh user
+configuration in a private temp directory, a new empty network namespace and
+`-n` (no name resolution). TShark receives pcapng on stdin and emits bounded
+EK JSON, which the agent normalizes into text events. No capture file is
+written on the server; queues are bounded and a slow consumer terminates the
+capture with a `backpressure` end reason.
+
+Limits: 16 active captures globally, 2 per user and 1 per node interface.
+Capabilities and launch codes are single-use, never logged, and revoked on
+stop, wipe, node exit, reconciliation, disconnect or agent shutdown. The
+systemd unit includes `AF_PACKET` in `RestrictAddressFamilies` and retains all
+existing hardening. Missing dumpcap/TShark executables make capture
+unavailable; other engines are unaffected.
 
 ## Networking
 

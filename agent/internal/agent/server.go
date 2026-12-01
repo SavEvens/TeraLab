@@ -6,13 +6,17 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/SavEvens/TeraLab/agent/internal/capture"
 	"github.com/SavEvens/TeraLab/agent/internal/config"
 	"github.com/SavEvens/TeraLab/agent/internal/console"
 	"github.com/SavEvens/TeraLab/agent/internal/engine"
@@ -24,23 +28,32 @@ type Server struct {
 	logger     *slog.Logger
 	manager    *engine.Manager
 	tokens     *token.Store
-	gateway    *console.Gateway
+	console    *console.Gateway
+	capture    *capture.Manager
+	stream     *capture.Gateway
+	listener   net.Listener
 	httpServer *http.Server
 }
 
 func New(cfg config.Config, logger *slog.Logger) *Server {
 	manager := engine.NewManager(cfg, logger)
 	tokens := token.New()
+	captureManager := capture.NewManager(capture.Config{
+		Dumpcap:  cfg.DumpcapBinary,
+		TShark:   cfg.TSharkBinary,
+		Resolver: manager,
+		Logger:   logger,
+	})
+	// The engine only knows the narrow lifecycle interface, so capture stays
+	// uninformed of engine internals and no import cycle is introduced.
+	manager.RegisterCaptureLifecycle(captureManager)
 
 	return &Server{
 		cfg:     cfg,
 		logger:  logger,
 		manager: manager,
 		tokens:  tokens,
-		gateway: console.New(cfg.ConsoleAddr, manager, tokens, console.Options{
-			AllowedOrigins: cfg.ConsoleAllowedOrigins,
-			Logger:         logger,
-		}),
+		capture: captureManager,
 	}
 }
 
@@ -108,9 +121,38 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
-	if err := s.gateway.Start(); err != nil {
+	// The console gateway keeps its own listener behind a loopback proxy; the
+	// capture gateway owns the public loopback listener and delegates every
+	// non-capture path to it. Console URLs returned to the API still point at
+	// the configured address, so no existing console client changes.
+	internalAddr, err := freeLoopbackAddr()
+	if err != nil {
 		return err
 	}
+	s.console = console.New(internalAddr, s.manager, s.tokens, console.Options{
+		AllowedOrigins: s.cfg.ConsoleAllowedOrigins,
+		Logger:         s.logger,
+	})
+	if err := s.console.Start(); err != nil {
+		return err
+	}
+	proxyTarget := &url.URL{Scheme: "http", Host: internalAddr}
+	s.stream = capture.NewGateway(s.capture, s.cfg.ConsoleAllowedOrigins,
+		httputil.NewSingleHostReverseProxy(proxyTarget), s.logger)
+	if host, _, splitErr := net.SplitHostPort(s.cfg.ConsoleAddr); splitErr != nil ||
+		(host != "127.0.0.1" && host != "localhost") {
+		_ = s.console.Shutdown(context.Background())
+		return fmt.Errorf("stream listener must bind to loopback: %s", s.cfg.ConsoleAddr)
+	}
+	front, err := net.Listen("tcp", s.cfg.ConsoleAddr)
+	if err != nil {
+		_ = s.console.Shutdown(context.Background())
+		return err
+	}
+	s.listener = front
+	go func() {
+		_ = s.stream.Serve(front)
+	}()
 
 	s.httpServer = &http.Server{
 		Handler:           s.routes(),
@@ -123,14 +165,17 @@ func (s *Server) Run(ctx context.Context) error {
 	go func() {
 		serveErr <- s.httpServer.Serve(listener)
 	}()
-	s.logger.Info("agent listening", "socket", s.cfg.SocketPath, "console", s.cfg.ConsoleAddr)
+	s.logger.Info("agent listening", "socket", s.cfg.SocketPath,
+		"console", s.cfg.ConsoleAddr, "capture", s.cfg.ConsoleAddr)
 
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = s.httpServer.Shutdown(shutdownCtx)
-		_ = s.gateway.Shutdown(shutdownCtx)
+		_ = s.stream.Shutdown(shutdownCtx)
+		_ = s.console.Shutdown(shutdownCtx)
+		s.capture.Shutdown()
 		s.manager.Shutdown()
 		return nil
 	case err := <-serveErr:
@@ -139,6 +184,18 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		return err
 	}
+}
+
+// freeLoopbackAddr reserves an ephemeral loopback port for the internal
+// console listener. It is never exposed outside the host.
+func freeLoopbackAddr() (string, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	addr := listener.Addr().String()
+	_ = listener.Close()
+	return addr, nil
 }
 
 func (s *Server) routes() http.Handler {
@@ -156,6 +213,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /v1/engines", s.requireAuth(s.handleEngines))
 	mux.HandleFunc("POST /v1/image.inspect", s.requireAuth(s.handleImageInspect))
 	mux.HandleFunc("GET /v1/docker/images", s.requireAuth(s.handleDockerImages))
+	mux.HandleFunc("POST /v1/capture.open", s.requireAuth(s.handleCaptureOpen))
+	mux.HandleFunc("POST /v1/capture.exchange", s.requireAuth(s.handleCaptureExchange))
+	mux.HandleFunc("POST /v1/capture.stop", s.requireAuth(s.handleCaptureStop))
 
 	return mux
 }

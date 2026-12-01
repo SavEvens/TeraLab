@@ -34,6 +34,11 @@ Environment=TERALAB_IMAGES_DIR=/var/lib/teralab/images
 Environment=TERALAB_IMAGE_EXTRA_ROOTS=/opt/unetlab/addons
 Environment=TERALAB_QEMU=/usr/bin/qemu-system-x86_64
 Environment=TERALAB_QEMU_IMG=/usr/bin/qemu-img
+# Live capture: dumpcap is the only privileged Wireshark component; TShark
+# runs unprivileged in an isolated network namespace. Missing programs make
+# capture unavailable, never other engines unavailable.
+Environment=TERALAB_DUMPCAP=/usr/bin/dumpcap
+Environment=TERALAB_TSHARK=/usr/bin/tshark
 Environment=TERALAB_VM_USER=teralab-vm
 # Per-lab numeric identities. The agent allocates uid=gid=LAB_UID_FIRST+slot
 # per lab and persists the map in StateDir/uidmap.json (0600, flock). Set
@@ -64,7 +69,8 @@ ReadWritePaths=/var/lib/teralab /var/lib/teralab/state /run/teralab
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=no
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+# AF_PACKET is required by dumpcap to open a raw packet socket.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
 # CAP_SYS_ADMIN is required to enter the container network namespace and
 # configure the veth peer (nsenter/setns). Moving the link itself is
 # CAP_NET_ADMIN. Containers themselves are never privileged.

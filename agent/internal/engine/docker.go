@@ -962,6 +962,7 @@ func (m *Manager) stopDocker(id string, node *Node) error {
 			err,
 		)
 	}
+	m.notifyCaptureInvalidated(nodeID)
 	m.cleanupTaps(taps)
 
 	m.mu.Lock()

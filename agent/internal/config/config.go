@@ -78,8 +78,13 @@ type Config struct {
 	VPCSBinary      string
 	DynamipsBinary  string
 	DockerBinary    string
-	IOLIourc        string
-	NetworkBackend  string
+	// DumpcapBinary is the only privileged capture program. TSharkBinary runs
+	// unprivileged and only dissects bytes already captured by dumpcap.
+	// Missing programs make capture unavailable, never other engines.
+	DumpcapBinary  string
+	TSharkBinary   string
+	IOLIourc       string
+	NetworkBackend string
 	// BridgeGroupFwdMask is written to each lab bridge port so STP and LACP
 	// frames cross the emulated segment. 0 disables the per-port write.
 	BridgeGroupFwdMask uint16
@@ -123,6 +128,8 @@ func Load() (Config, error) {
 		VPCSBinary:        env("TERALAB_VPCS", "/usr/bin/vpcs"),
 		DynamipsBinary:    env("TERALAB_DYNAMIPS", "/usr/bin/dynamips"),
 		DockerBinary:      env("TERALAB_DOCKER", "/usr/bin/docker"),
+		DumpcapBinary:     env("TERALAB_DUMPCAP", "/usr/bin/dumpcap"),
+		TSharkBinary:      env("TERALAB_TSHARK", "/usr/bin/tshark"),
 		IOLIourc:          env("TERALAB_IOL_IOURC", "/etc/teralab/iourc"),
 		NetworkBackend:    env("TERALAB_NETWORK_BACKEND", "auto"),
 		VMUser:            env("TERALAB_VM_USER", "teralab-vm"),

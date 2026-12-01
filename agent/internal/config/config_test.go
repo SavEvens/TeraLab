@@ -36,6 +36,29 @@ func TestLoadFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoadCaptureProgramPaths(t *testing.T) {
+	t.Setenv("TERALAB_AGENT_SECRET", strings.Repeat("s", 32))
+	t.Setenv("TERALAB_DUMPCAP", "/usr/bin/dumpcap")
+	t.Setenv("TERALAB_TSHARK", "/usr/bin/tshark")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load failed: %v", err)
+	}
+	if cfg.DumpcapBinary != "/usr/bin/dumpcap" || cfg.TSharkBinary != "/usr/bin/tshark" {
+		t.Fatalf("capture binaries not loaded: %q %q", cfg.DumpcapBinary, cfg.TSharkBinary)
+	}
+
+	t.Setenv("TERALAB_DUMPCAP", "/custom/dumpcap")
+	overridden, err := Load()
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	if overridden.DumpcapBinary != "/custom/dumpcap" {
+		t.Fatalf("dumpcap override ignored: %q", overridden.DumpcapBinary)
+	}
+}
+
 func TestLoadParsesImageExtraRoots(t *testing.T) {
 	t.Setenv("TERALAB_AGENT_SECRET", strings.Repeat("s", 32))
 	t.Setenv("TERALAB_IMAGE_EXTRA_ROOTS", "/opt/unetlab/addons::/srv/teralab/extra/")

@@ -161,6 +161,10 @@ func (m *Manager) Reconcile(keepLabIDs []string) (ReconcileResult, error) {
 			continue
 		}
 
+		// Reconciliation invalidates the node too: a crash may have left
+		// capture processes behind even though no explicit Stop ran.
+		m.notifyCaptureInvalidated(state.ID)
+
 		// A docker state PID is the container init process, not an engine the
 		// agent spawned; it must never be signalled here. For every other
 		// engine the record passed path, executable, PID and start-time

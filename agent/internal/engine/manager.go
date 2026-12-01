@@ -148,6 +148,10 @@ type Manager struct {
 	// uidProbe reports whether any live process holds a uid. It is nil in
 	// production (the agent scans /proc) and replaceable in tests.
 	uidProbe func(uint32) bool
+
+	// captureHook is the composition-root cleanup hook. The engine stays
+	// unaware of the concrete capture package; see capture.go.
+	captureHook CaptureLifecycle
 }
 
 func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
@@ -527,6 +531,9 @@ func (m *Manager) Stop(id string) error {
 		}
 	}
 
+	// Stop capture processes before the tap disappears, while the session can
+	// still be attributed to this node.
+	m.notifyCaptureInvalidated(id)
 	m.mu.Lock()
 	m.cleanupTaps(node.Taps)
 	node.Taps = nil
@@ -762,6 +769,10 @@ func (m *Manager) wait(node *Node) {
 		close(node.Done)
 	}
 	m.mu.Unlock()
+	// An engine exit invalidates the node even when no explicit Stop ran.
+	// Notify outside the lock: the capture manager calls back into the engine
+	// to touch activity while it tears sessions down.
+	m.notifyCaptureInvalidated(node.Spec.ID)
 }
 
 func (m *Manager) info(node *Node) NodeInfo {
