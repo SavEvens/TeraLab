@@ -439,9 +439,13 @@ func (s *Store) sweepLocked(now time.Time) {
 }
 
 // counts returns the number of pending items globally, for one user and for
-// one node/interface pair. Calls into the manager hold the manager lock only;
-// the store lock is taken here so no session can slip between check and issue.
+// one node/interface pair. Callers may hold the manager lock; this method takes
+// the store lock itself because the sweep goroutine, redemption and revocation
+// mutate the same maps concurrently. No store method calls back into the
+// manager, so the manager -> store lock order cannot deadlock.
 func (s *Store) counts(userID, nodeID string, index int) (global, user, iface int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, item := range s.raw {
 		global++
 		if item.UserID == userID {

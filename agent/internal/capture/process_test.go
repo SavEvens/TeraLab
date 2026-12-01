@@ -86,7 +86,7 @@ func TestTSharkPrivilegeIsolation(t *testing.T) {
 	if spec.Path != "/usr/bin/tshark" {
 		t.Fatalf("binary = %q", spec.Path)
 	}
-	want := []string{"-T", "ek", "-P", "-V", "-x", "-l", "-i", "-"}
+	want := []string{"-n", "-T", "ek", "-P", "-V", "-x", "-l", "-i", "-"}
 	if !slices.Equal(spec.Args, want) {
 		t.Fatalf("argv = %#v, want %#v", spec.Args, want)
 	}

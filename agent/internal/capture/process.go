@@ -148,7 +148,7 @@ func buildDumpcapSpec(binary string, target engine.CaptureTarget, options Option
 // and a new empty network namespace so captured addresses cause no DNS or
 // other outbound traffic. -n disables name resolution explicitly.
 func buildTSharkSpec(binary string, target engine.CaptureTarget, options Options, workDir string, stdin io.Reader, stdout, stderr io.Writer) ProcessSpec {
-	args := []string{"-T", "ek", "-P", "-V", "-x", "-l", "-i", "-"}
+	args := []string{"-n", "-T", "ek", "-P", "-V", "-x", "-l", "-i", "-"}
 	env := minimalEnv(workDir,
 		"XDG_CONFIG_HOME="+workDir,
 		"XDG_DATA_HOME="+workDir,

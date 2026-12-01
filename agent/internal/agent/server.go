@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/SavEvens/TeraLab/agent/internal/capture"
@@ -125,15 +126,8 @@ func (s *Server) Run(ctx context.Context) error {
 	// capture gateway owns the public loopback listener and delegates every
 	// non-capture path to it. Console URLs returned to the API still point at
 	// the configured address, so no existing console client changes.
-	internalAddr, err := freeLoopbackAddr()
+	internalAddr, err := s.startConsoleGateway()
 	if err != nil {
-		return err
-	}
-	s.console = console.New(internalAddr, s.manager, s.tokens, console.Options{
-		AllowedOrigins: s.cfg.ConsoleAllowedOrigins,
-		Logger:         s.logger,
-	})
-	if err := s.console.Start(); err != nil {
 		return err
 	}
 	proxyTarget := &url.URL{Scheme: "http", Host: internalAddr}
@@ -184,6 +178,38 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		return err
 	}
+}
+
+// reserveLoopbackAddr is replaceable in tests so the EADDRINUSE retry can be
+// exercised deterministically.
+var reserveLoopbackAddr = freeLoopbackAddr
+
+// startConsoleGateway binds the internal console listener on a fresh loopback
+// port. Reserving a port and closing it before the gateway rebinds leaves an
+// EADDRINUSE race, so retry with a new port when it loses that race.
+func (s *Server) startConsoleGateway() (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 16; attempt++ {
+		addr, err := reserveLoopbackAddr()
+		if err != nil {
+			return "", err
+		}
+		gateway := console.New(addr, s.manager, s.tokens, console.Options{
+			AllowedOrigins: s.cfg.ConsoleAllowedOrigins,
+			Logger:         s.logger,
+		})
+		if err := gateway.Start(); err != nil {
+			lastErr = err
+			_ = gateway.Shutdown(context.Background())
+			if errors.Is(err, syscall.EADDRINUSE) {
+				continue
+			}
+			return "", err
+		}
+		s.console = gateway
+		return addr, nil
+	}
+	return "", fmt.Errorf("cannot bind internal console listener: %w", lastErr)
 }
 
 // freeLoopbackAddr reserves an ephemeral loopback port for the internal

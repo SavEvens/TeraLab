@@ -117,7 +117,12 @@ func (g *Gateway) handleRaw(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !g.checkOrigin(request) {
+	// The raw stream is also consumed by non-browser clients (curl piped into
+	// Wireshark and the loopback desktop helper) which send the capability
+	// header but no Origin. Enforce the allowlist only when an Origin is
+	// actually present; the WebSocket handshake below stays strict because
+	// browsers always send Origin there.
+	if request.Header.Get("Origin") != "" && !g.checkOrigin(request) {
 		g.reject(request, "origin")
 		http.Error(writer, "capture origin is not allowed", http.StatusForbidden)
 		return
@@ -486,16 +491,24 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 		buffer := make([]byte, rawChunkSize)
 		n, err := stream.dumpcapOut.Read(buffer)
 		if n > 0 {
+			original := n
 			remaining := uint64(session.Binding.Options.MaxBytes) - bytesSeen.Load()
 			if uint64(n) > remaining {
 				n = int(remaining)
 				session.stop(EndByteLimit)
 			}
-			bytesSeen.Add(uint64(n))
-			if emitBinary(append([]byte(nil), buffer[:n]...)) != nil {
-				break
+			if n > 0 {
+				bytesSeen.Add(uint64(n))
+				if emitBinary(append([]byte(nil), buffer[:n]...)) != nil {
+					break
+				}
+				if feedTShark(buffer[:n]) != nil {
+					break
+				}
 			}
-			if feedTShark(buffer[:n]) != nil {
+			// At the byte limit the read can truncate to zero. Never emit a
+			// zero-length binary frame, and never keep draining afterwards.
+			if n == 0 || n != original || session.Reason() != "" {
 				break
 			}
 		}

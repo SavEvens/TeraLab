@@ -40,6 +40,7 @@ type scriptedStarter struct {
 	ek          []byte
 	blockTShark bool
 	keepOpen    bool
+	splitWrites bool
 	specs       []ProcessSpec
 }
 
@@ -52,7 +53,16 @@ func (s *scriptedStarter) start(spec ProcessSpec) (*managedProcess, error) {
 		writer, _ := spec.Stdout.(io.WriteCloser)
 		go func() {
 			if len(s.pcapng) > 0 {
-				_, _ = writer.Write(s.pcapng)
+				if s.splitWrites {
+					half := len(s.pcapng) / 2
+					_, _ = writer.Write(s.pcapng[:half])
+					// io.Pipe reads never coalesce separate writes; the delay
+					// makes two distinct pcapng chunks deterministic.
+					time.Sleep(20 * time.Millisecond)
+					_, _ = writer.Write(s.pcapng[half:])
+				} else {
+					_, _ = writer.Write(s.pcapng)
+				}
 			}
 			if !s.keepOpen {
 				_ = writer.Close()
@@ -168,11 +178,11 @@ func TestRawStreamAuthorizationRejections(t *testing.T) {
 		extra  string
 		status int
 	}{
-		{name: "missing origin", header: opened.Token, status: http.StatusForbidden},
-		{name: "bad origin", origin: "http://evil.test", header: opened.Token, status: http.StatusForbidden},
-		{name: "query token", origin: allowedCaptureOrigin[0], query: "?token=" + opened.Token, status: http.StatusUnauthorized},
-		{name: "no header", origin: allowedCaptureOrigin[0], status: http.StatusUnauthorized},
-		{name: "duplicate header", origin: allowedCaptureOrigin[0], header: opened.Token, extra: opened.Token, status: http.StatusUnauthorized},
+		{name: "foreign origin", origin: "http://evil.test", header: opened.Token, status: http.StatusForbidden},
+		{name: "query token no origin", query: "?token=" + opened.Token, header: opened.Token, status: http.StatusUnauthorized},
+		{name: "no header no origin", status: http.StatusUnauthorized},
+		{name: "duplicate header no origin", header: opened.Token, extra: opened.Token, status: http.StatusUnauthorized},
+		{name: "no header with allowed origin", origin: allowedCaptureOrigin[0], status: http.StatusUnauthorized},
 	}
 	for index, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -213,6 +223,39 @@ func TestRawStreamAuthorizationRejections(t *testing.T) {
 	_ = response.Body.Close()
 	if response.StatusCode != http.StatusOK || !bytes.Equal(body, syntheticPCAPNG) {
 		t.Fatalf("valid stream after rejections: status=%d body=%x", response.StatusCode, body)
+	}
+}
+
+// Regression: curl and the desktop helper send only the token header, with
+// no Origin. The raw endpoint must accept that client, while the WebSocket
+// handshake stays strict.
+func TestRawStreamAcceptsTokenOnlyWithoutOrigin(t *testing.T) {
+	manager, _ := newTestManager(t)
+	starter := &scriptedStarter{dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark, pcapng: syntheticPCAPNG}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, _ := openRawToken(t, manager)
+
+	request, err := http.NewRequest(http.MethodPost, server.URL+StreamPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately no Origin header: token-only client.
+	request.Header.Set(StreamHeader, opened.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (token-only client), body = %s", response.StatusCode, body)
+	}
+	if !bytes.Equal(body, syntheticPCAPNG) {
+		t.Fatalf("pcapng bytes changed: %x", body)
 	}
 }
 
@@ -544,6 +587,56 @@ func TestRawStreamByteLimitIsClean(t *testing.T) {
 	}
 	if len(body) != 4 {
 		t.Fatalf("byte limit was not enforced: %d bytes", len(body))
+	}
+}
+
+// Regression: when the byte limit truncates a read to zero in the analyzer
+// pump loop, the old code emitted an empty binary frame and kept draining.
+func TestAnalyzerByteLimitEmitsNoEmptyBinaryFrame(t *testing.T) {
+	manager, _ := newTestManager(t)
+	starter := &scriptedStarter{
+		dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark,
+		pcapng: syntheticPCAPNG, splitWrites: true,
+	}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, err := manager.Open(OpenRequest{
+		LabID: "lab-1", NodeID: "node-1", UserID: "user-byte-limit", InterfaceIndex: 0,
+		MaxBytes: len(syntheticPCAPNG) / 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection := dialCaptureWS(t, server, opened.Token)
+	defer connection.Close()
+
+	binaryFrames, emptyFrames := 0, 0
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = connection.SetReadDeadline(time.Now().Add(4 * time.Second))
+		messageType, data, err := connection.ReadMessage()
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		if messageType == websocket.BinaryMessage {
+			binaryFrames++
+			if len(data) == 0 {
+				emptyFrames++
+			}
+			continue
+		}
+		if len(data) > 0 && data[0] == '{' {
+			var event Event
+			if json.Unmarshal(data, &event) == nil && event.Type == EventEnd {
+				break
+			}
+		}
+	}
+	if emptyFrames != 0 {
+		t.Fatalf("emitted %d empty binary frames at the byte limit", emptyFrames)
+	}
+	if binaryFrames != 1 {
+		t.Fatalf("binary frames = %d, want exactly the first chunk", binaryFrames)
 	}
 }
 

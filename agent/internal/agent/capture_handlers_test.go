@@ -4,9 +4,11 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +17,9 @@ import (
 	"testing"
 
 	"github.com/SavEvens/TeraLab/agent/internal/capture"
+	"github.com/SavEvens/TeraLab/agent/internal/config"
+	"github.com/SavEvens/TeraLab/agent/internal/engine"
+	"github.com/SavEvens/TeraLab/agent/internal/token"
 )
 
 func captureTestServer(t *testing.T) *Server {
@@ -29,6 +34,45 @@ func captureTestServer(t *testing.T) *Server {
 	})
 	t.Cleanup(manager.Shutdown)
 	return &Server{capture: manager}
+}
+
+// Regression: a reserved loopback port can be stolen before the internal
+// console gateway rebinds. The gateway must retry with a fresh port instead of
+// failing agent startup with EADDRINUSE.
+func TestStartConsoleGatewayRetriesEADDRINUSE(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	occupiedAddr := occupied.Addr().String()
+
+	previous := reserveLoopbackAddr
+	t.Cleanup(func() { reserveLoopbackAddr = previous })
+	calls := 0
+	reserveLoopbackAddr = func() (string, error) {
+		calls++
+		if calls == 1 {
+			return occupiedAddr, nil
+		}
+		return freeLoopbackAddr()
+	}
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := config.Config{ConsoleAllowedOrigins: []string{"http://capture.test"}}
+	server := &Server{
+		cfg: cfg, logger: logger,
+		manager: engine.NewManager(cfg, logger),
+		tokens:  token.New(),
+	}
+	addr, err := server.startConsoleGateway()
+	if err != nil {
+		t.Fatalf("startConsoleGateway: %v", err)
+	}
+	defer server.console.Shutdown(context.Background())
+	if addr == occupiedAddr || calls < 2 {
+		t.Fatalf("retry did not happen: addr=%q occupied=%q calls=%d", addr, occupiedAddr, calls)
+	}
 }
 
 func postCaptureJSON(t *testing.T, handler http.HandlerFunc, body string) *httptest.ResponseRecorder {

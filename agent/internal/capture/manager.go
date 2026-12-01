@@ -430,6 +430,12 @@ func (m *Manager) StartSession(capability string, mode Mode) (*Session, error) {
 		m.store.RevokeCapture(pending.ID)
 		return nil, ErrUnavailable
 	}
+	// TShark must never run as root. Fail closed before a session can reach
+	// the analyzer gateway if the lab identity is missing in rollback mode.
+	if mode == ModeAnalyzer && (target.LabUID == 0 || target.LabGID == 0) {
+		m.store.RevokeCapture(pending.ID)
+		return nil, ErrUnavailable
+	}
 	m.mu.Lock()
 	if _, exists := m.sessions[pending.ID]; exists {
 		m.mu.Unlock()
@@ -571,6 +577,11 @@ type captureStream struct {
 
 func (m *Manager) startStream(session *Session) (*captureStream, error) {
 	if !m.programsAvailable(session.Mode) {
+		return nil, ErrUnavailable
+	}
+	// Hard invariant: the dissector is never launched with a root identity,
+	// even if a target somehow reached here without the StartSession check.
+	if session.Mode == ModeAnalyzer && (session.Target.LabUID == 0 || session.Target.LabGID == 0) {
 		return nil, ErrUnavailable
 	}
 	if err := prepareWorkDir(session.WorkDir, session.Target); err != nil {

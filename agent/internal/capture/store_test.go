@@ -6,6 +6,7 @@ package capture
 import (
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -178,6 +179,56 @@ func TestDesktopLaunchExpiryReplayAndFailedProofInvalidation(t *testing.T) {
 	if _, err := store.IssueLaunch(binding, "launch-bad-challenge", "not-a-challenge"); !errors.Is(err, ErrInvalidLaunch) {
 		t.Fatalf("bad challenge accepted: %v", err)
 	}
+}
+
+// Regression for the unsynchronized counts/sweep race. On the parent commit
+// counts() iterates s.raw and s.launches without s.mu while other goroutines
+// insert/delete entries, so -race reports a data race and the runtime can
+// abort with "concurrent map iteration and map write".
+func TestProbeCountsSweepRace(t *testing.T) {
+	store := newStoreAt(time.Now)
+	const readers, writers = 8, 8
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for index := 0; index < readers; index++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					store.counts("user-1", "node-1", 0)
+				}
+			}
+		}()
+	}
+	for index := 0; index < writers; index++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			verifier := fmt.Sprintf("race-verifier-race-verifier-race-verifier-%04d", worker)
+			challenge := S256Challenge(verifier)
+			for attempt := 0; attempt < 250; attempt++ {
+				binding := testBinding()
+				binding.ID = fmt.Sprintf("%032x", worker*1000+attempt)
+				if issued, err := store.IssueRaw(binding); err == nil && attempt%2 == 0 {
+					store.ConsumeRaw(issued.Capability)
+				}
+				if attempt%7 == 0 {
+					store.Cleanup()
+				}
+				launchID := fmt.Sprintf("launch-race-%d-%d", worker, attempt)
+				if code, err := store.IssueLaunch(binding, launchID, challenge); err == nil {
+					_, _ = store.Exchange(launchID, code, verifier)
+				}
+			}
+		}(index)
+	}
+	time.Sleep(60 * time.Millisecond)
+	close(stop)
+	wg.Wait()
 }
 
 func TestStorePendingBounds(t *testing.T) {

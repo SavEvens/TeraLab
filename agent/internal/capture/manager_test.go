@@ -181,6 +181,38 @@ func TestOpenRejectsCrossLabAndUnavailablePrograms(t *testing.T) {
 	}
 }
 
+func TestAnalyzerRefusesRootLabIdentity(t *testing.T) {
+	manager, resolver := newTestManager(t)
+	resolver.target.LabUID = 0
+	resolver.target.LabGID = 0
+	opened, err := manager.Open(validOpenRequest())
+	if err != nil {
+		t.Fatalf("raw open must still work: %v", err)
+	}
+	if _, err := manager.StartSession(opened.Token, ModeAnalyzer); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("analyzer session with root identity was accepted: %v", err)
+	}
+
+	// Defense in depth: startStream also fails closed even if a session was
+	// somehow prepared with a zero identity.
+	request := validOpenRequest()
+	request.UserID = "user-root-check"
+	opened, err = manager.Open(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := manager.StartSession(opened.Token, ModeRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.Mode = ModeAnalyzer
+	session.Target.LabUID = 0
+	session.Target.LabGID = 0
+	if _, err := manager.startStream(session); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("startStream launched a root dissector: %v", err)
+	}
+}
+
 func TestDesktopLaunchNeedsOnlyDumpcap(t *testing.T) {
 	manager, _ := newTestManager(t)
 	manager.cfg.TShark = "/nonexistent/tshark"
