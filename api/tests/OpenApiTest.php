@@ -49,6 +49,10 @@ final class OpenApiTest extends TestCase
             '/api/v2/labs/{id}/export',
             '/api/v2/labs/import',
             '/api/v2/labs/{id}/nodes/{node}/console',
+            '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures',
+            '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}',
+            '/api/v2/capture/desktop/exchange',
+            '/capture/stream',
             '/api/v2/labs/{id}/nodes/{node}/status',
             '/api/v2/templates',
             '/api/v2/images',
@@ -118,6 +122,89 @@ final class OpenApiTest extends TestCase
             '#/components/schemas/NodeStatus',
             $get['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'],
         );
+    }
+
+    public function testCaptureRoutesAndSchemasAreDocumented(): void
+    {
+        $paths = $this->spec['paths'];
+        $create = $paths['/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures']['post'];
+        self::assertSame('captures', $create['tags'][0]);
+        self::assertSame(
+            ['id', 'node', 'index'],
+            array_column($create['parameters'], 'name'),
+        );
+        self::assertStringContainsString('CSRF', (string) ($create['description'] ?? ''));
+        $requestRefs = array_column(
+            $create['requestBody']['content']['application/json']['schema']['oneOf'],
+            '$ref',
+        );
+        self::assertSame([
+            '#/components/schemas/CaptureRequest',
+            '#/components/schemas/DesktopCaptureRequest',
+        ], $requestRefs);
+        $dataSchema = $create['responses']['201']['content']['application/json']['schema']['properties']['data'];
+        self::assertSame([
+            '#/components/schemas/CaptureSession',
+            '#/components/schemas/DesktopCaptureLaunch',
+        ], array_column($dataSchema['oneOf'], '$ref'));
+        foreach (['401', '403', '404', '409', '422', '429', '502', '503'] as $status) {
+            self::assertArrayHasKey($status, $create['responses'], 'missing create response ' . $status);
+        }
+
+        $delete = $paths['/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}']['delete'];
+        self::assertSame('captures', $delete['tags'][0]);
+        self::assertSame(
+            ['id', 'node', 'index', 'capture'],
+            array_column($delete['parameters'], 'name'),
+        );
+        self::assertSame(
+            '#/components/schemas/CaptureStopResult',
+            $delete['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'],
+        );
+
+        $exchange = $paths['/api/v2/capture/desktop/exchange']['post'];
+        self::assertSame([], $exchange['security'], 'public exchange must not inherit cookie auth');
+        self::assertSame(
+            '#/components/schemas/DesktopExchangeRequest',
+            $exchange['requestBody']['content']['application/json']['schema']['$ref'],
+        );
+        self::assertSame(
+            '#/components/schemas/DesktopExchangeResult',
+            $exchange['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref'],
+        );
+        foreach (['400', '403', '429', '503'] as $status) {
+            self::assertArrayHasKey($status, $exchange['responses']);
+        }
+
+        $stream = $paths['/capture/stream']['post'];
+        self::assertSame([], $stream['security']);
+        self::assertSame('X-TeraLab-Capture-Token', $stream['parameters'][0]['name']);
+        self::assertSame('header', $stream['parameters'][0]['in']);
+        $binary = $stream['responses']['200']['content']['application/x-pcapng']['schema'];
+        self::assertSame('string', $binary['type']);
+        self::assertSame('binary', $binary['format']);
+
+        $schemas = $this->spec['components']['schemas'];
+        self::assertFalse($schemas['CaptureRequest']['additionalProperties']);
+        self::assertFalse($schemas['DesktopExchangeRequest']['additionalProperties']);
+        self::assertSame(['delivery', 'launch_id', 'code_challenge', 'code_challenge_method'], $schemas['DesktopCaptureRequest']['allOf'][1]['required']);
+        foreach (['token', 'ws_path', 'subprotocol', 'stream_path', 'stream_header'] as $field) {
+            self::assertArrayNotHasKey($field, $schemas['DesktopCaptureLaunch']['properties']);
+        }
+        self::assertArrayNotHasKey('audit', $schemas['DesktopExchangeResult']['properties']);
+        self::assertSame('/ws/capture', $schemas['CaptureSession']['properties']['ws_path']['enum'][0]);
+        self::assertSame('/capture/stream', $schemas['CaptureSession']['properties']['stream_path']['enum'][0]);
+        self::assertSame(
+            '/api/v2/capture/desktop/exchange',
+            $schemas['DesktopCaptureLaunch']['properties']['exchange_path']['enum'][0],
+        );
+
+        // Adjacent stale query-token wording must be gone; console behavior is
+        // unchanged and still documents the subprotocol transport.
+        $consoleSession = $schemas['ConsoleSession'];
+        self::assertStringNotContainsString('query parameter', (string) $consoleSession['properties']['ws_path']['description']);
+        self::assertStringNotContainsString('plan 07', (string) $consoleSession['properties']['token']['description']);
+        self::assertArrayHasKey('subprotocol', $consoleSession['properties']);
     }
 
     public function testEveryOperationHasSummaryAndResponses(): void

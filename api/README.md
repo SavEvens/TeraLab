@@ -42,6 +42,11 @@ the file:
 | `TERALAB_CONSOLE_PATH` | `/ws/console` | Same-origin serial console path |
 | `TERALAB_CONSOLE_VNC_PATH` | `/ws/vnc` | Same-origin VNC console path |
 | `TERALAB_CONSOLE_TCP_PATH` | `/ws/tcp` | Engine TCP console path |
+| `TERALAB_CAPTURE_PATH` | `/ws/capture` | Same-origin browser capture WebSocket proxy |
+| `TERALAB_CAPTURE_STREAM_PATH` | `/capture/stream` | Same-origin raw pcapng stream proxy |
+
+The desktop exchange path is fixed at
+`/api/v2/capture/desktop/exchange`; it is not client-configurable.
 
 ## Development
 
@@ -67,11 +72,11 @@ privileged Go agent. The web tier never launches QEMU itself.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/api/v2/nodes/start` | Start a node from a spec |
-| `POST` | `/api/v2/nodes/stop` | Stop a node |
-| `POST` | `/api/v2/nodes/wipe` | Stop and delete node state |
-| `GET` | `/api/v2/nodes/status?id=...` | Read node state |
-| `POST` | `/api/v2/nodes/console` | Issue a console token and path |
+| `POST` | `/api/v2/labs/{id}/nodes/{node}/start` | Start one lab node |
+| `POST` | `/api/v2/labs/{id}/nodes/{node}/stop` | Stop one lab node |
+| `POST` | `/api/v2/labs/{id}/nodes/{node}/wipe` | Stop and delete one lab node's state |
+| `GET` | `/api/v2/labs/{id}/nodes/{node}/status` | Read one node's agent state |
+| `POST` | `/api/v2/labs/{id}/nodes/{node}/console` | Issue a console token and path |
 | `POST` | `/api/v2/labs/{id}/networks` | Create lab bridges |
 | `POST` | `/api/v2/labs/{id}/networks/cleanup` | Remove lab bridges |
 | `POST` | `/api/v2/maintenance/reconcile` | Reconcile orphaned resources |
@@ -114,7 +119,31 @@ Browsers cannot reach the agent's loopback WebSocket or VNC ports directly.
 Proxy both paths with the Apache snippet in `etc/teralab-console.conf`:
 `/ws/console` maps to `ws://127.0.0.1:8091/ws`, `/ws/vnc` to
 `ws://127.0.0.1:8091/vnc`, and `/ws/tcp` to `ws://127.0.0.1:8091/tcp` for
-engines such as Dynamips that expose a TCP console.
+engines such as Dynamips that expose a TCP console. Tokens travel in
+`Sec-WebSocket-Protocol`, never in a URL or query string.
+
+## Live captures
+
+`POST /api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures` opens a live
+pcapng capture on one stored, connected interface. It uses the same lab-editor,
+CSRF and bearer-write rules as consoles; the `index` is a zero-based stored
+interface position and the agent node id is always derived server-side. With
+`delivery: "desktop"` and a helper-provided launch id/challenge the response
+contains only a single-use launch code and the fixed exchange path. Otherwise
+it contains a one-shot stream capability, the public `/capture/stream` header
+transport and the `/ws/capture` WebSocket path with its
+`teralab.capture.<capability>` subprotocol.
+
+`DELETE /api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}`
+stops a capture; the agent also verifies the owning user. The narrow public
+`POST /api/v2/capture/desktop/exchange` accepts only a launch code and PKCE
+proof from the loopback helper (HTTPS required except on loopback development
+servers), and returns no browser capability.
+
+PHP never handles capture bytes and never holds a worker for a stream: the raw
+pcapng and browser WebSocket are served by the agent's loopback gateway
+through the same-origin proxies `/capture/stream` and `/ws/capture`. See
+`docs/API.md` for the request options, limits, event envelope and error table.
 
 The legacy `html/api.php` entry point loads this application and serves both
 `/api/v2/*` and the v1 compatibility routes (`/api/auth`, `/api/status`,

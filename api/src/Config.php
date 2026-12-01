@@ -34,6 +34,11 @@ final class Config
         public readonly int $maxUploadBytes = 34359738368,
         public readonly array $trustedProxies = [],
         public readonly string $setupTokenFile = '/etc/teralab/setup.token',
+        // Public paths are the same-origin Apache proxies. The agent's own
+        // loopback listener paths are deliberately different and never exposed.
+        public readonly string $capturePath = '/ws/capture',
+        public readonly string $captureStreamPath = '/capture/stream',
+        public readonly string $captureExchangePath = '/api/v2/capture/desktop/exchange',
     ) {
     }
 
@@ -121,6 +126,14 @@ final class Config
             setupTokenFile: self::env(
                 'TERALAB_SETUP_TOKEN_FILE',
                 self::stringValue($values, 'setup_token_file', '/etc/teralab/setup.token'),
+            ),
+            capturePath: self::env(
+                'TERALAB_CAPTURE_PATH',
+                self::stringValue($values, 'capture_path', '/ws/capture'),
+            ),
+            captureStreamPath: self::env(
+                'TERALAB_CAPTURE_STREAM_PATH',
+                self::stringValue($values, 'capture_stream_path', '/capture/stream'),
             ),
         );
     }

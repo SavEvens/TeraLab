@@ -1114,6 +1114,216 @@ final class LabService
     }
 
     /**
+     * Open a capture on one canonical stored interface.
+     *
+     * No client-supplied ifname, tap, bridge or agent node id reaches this
+     * method: the lab+node pair is authorized before the call and the interface
+     * is a zero-based position in the stored array. The agent revalidates the
+     * running node and derives the actual capture point itself.
+     *
+     * @param array<string, mixed> $options Validated capture options
+     * @param array<string, string> $desktop Desktop launch fields, empty for raw
+     * @param array<string, mixed> $labels Client labels, empty for stored names
+     * @return array<string, mixed>
+     */
+    public function openCapture(
+        string $id,
+        string $nodeID,
+        int $interfaceIndex,
+        string $userId,
+        array $options,
+        array $desktop = [],
+        array $labels = [],
+    ): array {
+        [$lab, $node, $agentID, $interfaces] = $this->captureTarget($id, $nodeID, $interfaceIndex);
+
+        // A declared but stopped node cannot be captured. Asking the agent first
+        // keeps this a 409 conflict rather than conflating it with a missing
+        // capture program (503); the agent repeats the check before issuing a
+        // capability, so this read is only a friendly early answer.
+        try {
+            $info = $this->agent->nodeStatus($agentID);
+        } catch (HttpException $exception) {
+            if ($exception->status === 404) {
+                throw new HttpException(409, 'Node is not running; start the node before capturing.');
+            }
+            throw $exception;
+        }
+        if ($this->stringValue($info, 'state') !== 'running') {
+            throw new HttpException(409, 'Node is not running; start the node before capturing.');
+        }
+
+        $interfaceName = $this->stringValue($interfaces[$interfaceIndex], 'name');
+        if ($interfaceName === '') {
+            $interfaceName = 'ethernet' . $interfaceIndex;
+        }
+        $payload = [
+            'lab_id' => (string) $lab['id'],
+            'node_id' => $agentID,
+            'interface_index' => $interfaceIndex,
+            'user_id' => $userId,
+            'delivery' => $desktop === [] ? 'raw' : 'desktop',
+            'capture_filter' => $options['capture_filter'],
+            'snaplen' => $options['snaplen'],
+            'max_packets' => $options['max_packets'],
+            'max_bytes' => $options['max_bytes'],
+            'max_seconds' => $options['max_seconds'],
+            'labels' => [
+                'lab' => $this->captureLabel($labels, 'lab', $this->stringValue($lab, 'name')),
+                'node' => $this->captureLabel(
+                    $labels,
+                    'node',
+                    $this->stringValue($node, 'name') ?: (string) $node['id'],
+                ),
+                'interface' => $this->captureLabel($labels, 'interface', $interfaceName),
+            ],
+        ];
+        if ($desktop !== []) {
+            $payload['launch_id'] = $desktop['launch_id'];
+            $payload['code_challenge'] = $desktop['code_challenge'];
+            $payload['code_challenge_method'] = 'S256';
+        }
+
+        try {
+            $result = $this->agent->openCapture($payload);
+        } catch (HttpException $exception) {
+            throw $this->captureError($exception, 'open');
+        }
+
+        return [
+            'result' => $result,
+            'meta' => [
+                'lab_id' => (string) $lab['id'],
+                'node_id' => (string) $node['id'],
+                'interface_index' => $interfaceIndex,
+                'user_id' => $userId,
+            ],
+        ];
+    }
+
+    /**
+     * Redeem a desktop launch code. There is deliberately no lab lookup here:
+     * the only authorization is the launch binding the agent validated when
+     * the authenticated browser created the launch.
+     *
+     * @return array<string, mixed>
+     */
+    public function exchangeCapture(string $launchID, string $launchCode, string $codeVerifier): array
+    {
+        return $this->agent->exchangeCapture([
+            'launch_id' => $launchID,
+            'launch_code' => $launchCode,
+            'code_verifier' => $codeVerifier,
+        ]);
+    }
+
+    /**
+     * Stop one capture by its canonical binding.
+     *
+     * @return array<string, mixed>
+     */
+    public function stopCapture(
+        string $id,
+        string $nodeID,
+        int $interfaceIndex,
+        string $captureID,
+        string $userId,
+    ): array {
+        // Stop is allowed even if the topology changed while the capture was
+        // running; the agent checks the original binding and ownership.
+        [$lab, $node, $agentID] = $this->captureTarget($id, $nodeID, $interfaceIndex, false);
+
+        try {
+            $result = $this->agent->stopCapture([
+                'id' => $captureID,
+                'node_id' => $agentID,
+                'interface_index' => $interfaceIndex,
+                'user_id' => $userId,
+            ]);
+        } catch (HttpException $exception) {
+            throw $this->captureError($exception, 'stop');
+        }
+
+        return [
+            'result' => $result,
+            'meta' => [
+                'lab_id' => (string) $lab['id'],
+                'node_id' => (string) $node['id'],
+                'interface_index' => $interfaceIndex,
+                'user_id' => $userId,
+            ],
+        ];
+    }
+
+    /**
+     * Resolve one capturable interface from the stored topology.
+     *
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>, 2: string, 3: list<mixed>}
+     */
+    private function captureTarget(
+        string $id,
+        string $nodeID,
+        int $interfaceIndex,
+        bool $requireConnected = true,
+    ): array {
+        [$lab] = $this->loadById($id);
+        $node = $this->findNode($lab, $nodeID);
+        $interfaces = is_array($node['interfaces'] ?? null) ? array_values($node['interfaces']) : [];
+        if ($requireConnected) {
+            if (!in_array((string) ($node['type'] ?? ''), self::ENGINES, true)) {
+                throw new HttpException(422, 'This node type has no capturable interface.');
+            }
+            if (!isset($interfaces[$interfaceIndex])) {
+                throw new HttpException(422, 'Interface index is out of range.');
+            }
+            if ((string) ($interfaces[$interfaceIndex]['network_id'] ?? '') === '') {
+                throw new HttpException(409, 'Connect the interface to a network before capturing.');
+            }
+        }
+
+        return [$lab, $node, $this->agentNodeID((string) $lab['id'], (string) $node['id']), $interfaces];
+    }
+
+    /**
+     * @param array<string, mixed> $labels
+     */
+    private function captureLabel(array $labels, string $key, string $fallback): string
+    {
+        $value = $labels[$key] ?? null;
+
+        return is_string($value) && $value !== '' && strlen($value) <= 128
+            && preg_match('/[\x00-\x1F\x7F]/', $value) !== 1
+            ? $value
+            : $fallback;
+    }
+
+    /**
+     * Translate internal capture failures without leaking host paths, program
+     * output or the reason a binding failed.
+     */
+    private function captureError(HttpException $exception, string $operation): HttpException
+    {
+        $message = match ($exception->status) {
+            400 => $operation === 'stop' ? 'Invalid stop request.' : 'Invalid capture options.',
+            404 => 'Capture not found.',
+            409 => 'Capture is already active on this interface.',
+            429 => 'Capture capacity is full.',
+            503 => 'Capture is unavailable on this node.',
+            500 => 'The capture request failed.',
+            default => $exception->status >= 500
+                ? 'The capture request failed.'
+                : 'The capture request was rejected.',
+        };
+        $status = match ($exception->status) {
+            400 => 422,
+            500 => 502,
+            default => $exception->status,
+        };
+
+        return new HttpException($status, $message);
+    }
+
+    /**
      * Agent state and usage for one lab-scoped node.
      *
      * @return array<string, mixed>

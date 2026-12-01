@@ -52,9 +52,10 @@ final class NodeController
             $path = $this->config->consoleTcpPath;
         }
 
-        // The token is a capability. It must never travel in a URL or query
-        // string: access logs and browser history would retain it. The client
-        // offers it as the WebSocket subprotocol instead.
+        // The token is a capability. It must never travel in a URL, a query
+        // string (including a legacy `?token=` parameter) or a custom protocol:
+        // access logs and browser history would retain it. The client offers it
+        // as the WebSocket subprotocol instead.
         $data = [
             'kind' => $kind,
             'token' => $token,

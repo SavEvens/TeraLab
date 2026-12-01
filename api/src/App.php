@@ -24,6 +24,7 @@ use TeraLab\Api\Database\Bootstrap;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Database\Migrator;
 use TeraLab\Api\Http\Controllers\AuthController;
+use TeraLab\Api\Http\Controllers\CaptureController;
 use TeraLab\Api\Http\Controllers\EngineController;
 use TeraLab\Api\Http\Controllers\ImageController;
 use TeraLab\Api\Http\Controllers\JobController;
@@ -365,6 +366,32 @@ final class App
             ->add($container->get(AuthMiddleware::class));
         $app->get('/api/v2/labs/{id}/nodes/{node}/status', fn ($request, $response, array $args) => $labs->nodeStatus($request, $response, $args))
             ->add($container->get(AuthMiddleware::class));
+
+        // Live captures use the same lab-editor + CSRF + bearer-write rule as
+        // consoles. The interface index is a position in the stored array, not
+        // a host ifname or an agent node id.
+        $captures = $container->get(CaptureController::class);
+        $app->post(
+            '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures',
+            fn ($request, $response, array $args) => $captures->create($request, $response, $args)
+        )
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->delete(
+            '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}',
+            fn ($request, $response, array $args) => $captures->delete($request, $response, $args)
+        )
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        // Narrow public code+PKCE exchange for the loopback desktop helper: no
+        // cookie, session or CSRF is sent here. The earlier authenticated
+        // launch is the authorization; the proof is checked by the agent.
+        $app->post(
+            '/api/v2/capture/desktop/exchange',
+            fn ($request, $response) => $captures->exchange($request, $response)
+        );
 
         $networks = $container->get(NetworkController::class);
         $app->post('/api/v2/labs/{id}/networks', fn ($request, $response, array $args) => $networks->ensure($request, $response, $args))

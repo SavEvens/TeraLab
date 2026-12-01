@@ -103,6 +103,42 @@ final class AgentClient
     }
 
     /**
+     * Open a capture for one canonical node interface. The payload is built by
+     * LabService from authorized lab state; this client only carries small JSON.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function openCapture(array $payload): array
+    {
+        return $this->request('POST', '/v1/capture.open', $payload);
+    }
+
+    /**
+     * Redeem a desktop launch code with its PKCE proof. The agent returns
+     * trusted audit metadata beside the one-shot capability; the controller
+     * strips it before answering the helper.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function exchangeCapture(array $payload): array
+    {
+        return $this->request('POST', '/v1/capture.exchange', $payload);
+    }
+
+    /**
+     * Stop one capture by its canonical binding.
+     *
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    public function stopCapture(array $payload): array
+    {
+        return $this->request('POST', '/v1/capture.stop', $payload);
+    }
+
+    /**
      * @param list<array{id: string, name?: string}> $networks
      * @return array<string, mixed>
      */

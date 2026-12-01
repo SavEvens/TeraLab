@@ -697,6 +697,9 @@ legacy hash.
 | POST | `/api/v2/labs/{id}/nodes/{node}/stop` | Stop one node |
 | POST | `/api/v2/labs/{id}/nodes/{node}/wipe` | Wipe one node |
 | POST | `/api/v2/labs/{id}/nodes/{node}/console` | Issue a console token |
+| POST | `/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures` | Open a live capture (raw or desktop) |
+| DELETE | `/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}` | Stop one capture |
+| POST | `/api/v2/capture/desktop/exchange` | Public code+PKCE exchange for the desktop helper |
 | GET | `/api/v2/labs/{id}/nodes/{node}/status` | Agent state and usage for one node |
 | GET | `/api/v2/labs/trash` | Trashed labs (30-day restore window) |
 | POST | `/api/v2/labs/{id}/restore` | Restore a trashed lab |
@@ -893,15 +896,156 @@ logs, browser history or proxy logs. Open the socket with
 response carries `port` and uses `/ws/tcp`. The token is a short-lived
 capability and is never logged by the API.
 
-Query-token transport is **deprecated** and will be removed after the client
-migration window. The API no longer emits `?token=…` in `ws_path`; do not
-construct one. Node start re-checks the demo caps and the memory floor; stop and
+Query-token transport is **not supported**: the API never emits `?token=…` in
+`ws_path` and the gateway rejects query tokens. Do not construct one. Node
+start re-checks the demo caps and the memory floor; stop and
 wipe require the same lab role but are never blocked by an authoring cap, so a
 guest can always tear down its own lab.
 
 The former raw `/api/v2/nodes/start|stop|wipe|status|console` routes were
 removed. Clients that built `<lab-id>-<node-id>` themselves must switch to the
 lab-scoped routes above; the server derives that id.
+
+## Live packet capture
+
+A capture covers one connected interface on one running node. The `index`
+path parameter is the zero-based position in the lab's **stored** interface
+array; it is not an IOL-encoded id, a host ifname, a tap name, a bridge or an
+agent node id. The API authorizes the canonical lab and derives the stored
+node id and agent id itself. Host ifnames, tap/bridge names, executable paths
+and extra argument fields are rejected, and the agent re-derives the capture
+point before issuing any capability.
+
+Creation requires the effective `editor` role on that lab. Cookie clients send
+`X-CSRF-Token`; bearer clients need the `write` scope. Read-only users and
+read-only tokens cannot create or stop captures. Another user's lab is refused
+before the agent is contacted.
+
+### Create and stream
+
+```sh
+curl -fNsS -b jar -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -d '{"capture_filter":"icmp","snaplen":0,"max_seconds":60}' \
+  "$TERALAB_URL/api/v2/labs/$LAB/nodes/$NODE/interfaces/0/captures"
+# or: -H "Authorization: Bearer $WRITE_TOKEN" without a cookie
+```
+
+All request fields are optional:
+
+| Field | Default | Accepted range | Notes |
+|---|---:|---:|---|
+| `capture_filter` | empty | ≤ 1024 bytes | One BPF expression, no C0/DEL controls; numeric addresses recommended |
+| `snaplen` | `0` | `0` or 64–262144 | `0` captures full packets |
+| `max_packets` | `100000` | 1–100000 | `0` selects the default |
+| `max_bytes` | `16777216` | 1–67108864 | `0` selects the default |
+| `max_seconds` | `300` | 1–3600 | `0` selects the default |
+| `labels` | empty | three strings ≤ 128 bytes | `lab`, `node`, `interface` display labels only |
+
+The `201` response carries `status: "success"` and `data` with the capture
+`id`, single-use `token`, `expires_in` (60 seconds), `format: "pcapng"`,
+`interface_index`, effective `limits`, and the stream contract:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "id": "<32 lowercase hex>",
+    "token": "<43-char base64url capability>",
+    "expires_in": 60,
+    "format": "pcapng",
+    "interface_index": 0,
+    "stream_method": "POST",
+    "stream_path": "/capture/stream",
+    "stream_header": "X-TeraLab-Capture-Token",
+    "ws_path": "/ws/capture",
+    "subprotocol": "teralab.capture.<capability>",
+    "limits": {"max_packets": 100000, "max_bytes": 16777216, "max_seconds": 300, "snaplen": 0}
+  }
+}
+```
+
+The token is a capability and is **never** placed in a URL or query string.
+For raw API consumption put it in the single stream header:
+
+```sh
+curl -fNsS -X POST \
+  -H "X-TeraLab-Capture-Token: $CAPTURE_TOKEN" \
+  "$TERALAB_URL/capture/stream" | wireshark -k -i -
+```
+
+The endpoint replies `application/x-pcapng` with `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`, and has no `Content-Length`. Exactly one
+header value is accepted; cookie-only authorization and query tokens are
+rejected, and no cross-origin CORS is enabled. Ctrl-C closes the stream and
+stops the remote capture. A token is single-use and can be redeemed by either
+the raw stream or the browser WebSocket.
+
+Browser clients open `ws_path` with `Sec-WebSocket-Protocol:
+teralab.capture.<capability>`. Binary frames are consecutive unmodified pcapng
+bytes; text frames are bounded JSON events (`ready`, `packet`, `status`,
+`end`, `error`). Concatenating the binary frames produces a valid pcapng export.
+An interrupted socket is partial: replaying its capability is refused, and a
+new capture must be created.
+
+### Desktop Wireshark launch
+
+The browser performs a fresh handshake with an optional per-user TeraLab
+Capture Helper on `http://127.0.0.1:17654`, which returns a `launch_id` and an
+S256 `code_challenge` while keeping the verifier in helper memory. The browser
+then calls the same authenticated creation route with:
+
+```json
+{
+  "delivery": "desktop",
+  "launch_id": "<helper-generated, 8-128 printable chars>",
+  "code_challenge": "<43-char base64url of 32 bytes>",
+  "code_challenge_method": "S256",
+  "capture_filter": "icmp"
+}
+```
+
+The response contains the `id`, `launch_id`, single-use `launch_code`,
+`expires_in`, `format`, `interface_index`, effective `limits` and
+`exchange_path: "/api/v2/capture/desktop/exchange"`. It deliberately contains
+**no** raw token, stream path, WebSocket path or subprotocol. The browser sends
+the response to the loopback helper, which proves possession of the verifier:
+
+```sh
+curl -fNsS -X POST -H 'Content-Type: application/json' \
+  -d '{"launch_id":"...","launch_code":"...","code_verifier":"..."}' \
+  "$TERALAB_URL/api/v2/capture/desktop/exchange"
+```
+
+`POST /api/v2/capture/desktop/exchange` has no cookie, session, CSRF or bearer
+requirement — the earlier authenticated launch is its narrowly scoped
+authorization. It requires HTTPS, except on a loopback development server, and
+is rate-limited by client address and launch id. Failures are generic
+(`400` with the same message for a bad verifier, wrong launch id, expiry or
+replay). The response returns the one-shot raw capability and stream
+parameters to the helper only. The helper never receives session cookies,
+CSRF tokens, long-lived API tokens or browser capabilities, and starts
+`wireshark -k -i TCP@127.0.0.1:<port>` with a single authenticated loopback
+relay. Wireshark itself is user-installed and is not bundled or launched by
+the server.
+
+### Stop and errors
+
+`DELETE .../interfaces/{index}/captures/{capture}` uses the same role, CSRF and
+bearer-write rule as creation. The id must be 32 lowercase hex characters. The
+agent checks the id, node, interface and owning user, so another user in the
+same lab cannot stop a guessed capture. An already ended or foreign capture
+answers `404`, which clients treat as already stopped. Closing the raw or
+WebSocket stream is the normal stop path; DELETE is for automation and for
+stopping a stream owned by another client connection.
+
+Errors follow `401` unauthenticated, `403` role/CSRF/scope, `404` unknown
+lab/node/capture, `409` stopped node, disconnected interface or active
+capture, `422` invalid route/options, `429` user/global capacity, and
+`502/503` agent or capture-program failure. No host path, program stderr, BPF
+string, packet field, capability, launch code or PKCE material appears in an
+API response or an audit record. Creation, successful and failed desktop
+exchanges, and explicit stops are audited with only server- or agent-validated
+metadata.
 
 ## Networks, engines, images
 

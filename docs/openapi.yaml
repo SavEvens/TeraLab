@@ -24,6 +24,7 @@ tags:
   - name: auth
   - name: labs
   - name: nodes
+  - name: captures
   - name: templates
   - name: images
   - name: jobs
@@ -163,12 +164,13 @@ components:
           description: "Container reference (`repository:tag`) usable as a docker node image"
     ConsoleSession:
       type: object
-      required: [kind, token, expires_in, ws_path]
+      required: [kind, token, expires_in, ws_path, subprotocol]
       properties:
         kind: { type: string, enum: [telnet, vnc] }
-        token: { type: string, description: "Short-lived console capability; plan 07 moves it out of the URL query" }
+        token: { type: string, description: "Short-lived console capability, sent only as a WebSocket subprotocol" }
         expires_in: { type: integer }
-        ws_path: { type: string, description: "WebSocket path, currently carrying the token as a query parameter" }
+        ws_path: { type: string, description: "WebSocket path with no token in the URL or query string" }
+        subprotocol: { type: string, description: "Sec-WebSocket-Protocol value carrying the capability" }
         password: { type: string, description: "Generated VNC password when kind is vnc" }
         port: { type: integer, description: "TCP proxy port when the agent returns one" }
     NodeStatus:
@@ -183,6 +185,111 @@ components:
         cpu_usage_usec: { type: integer }
         uptime_seconds: { type: integer }
         last_activity: { type: integer, nullable: true }
+    CaptureLimits:
+      type: object
+      description: Effective capture limits resolved by the agent.
+      required: [max_packets, max_bytes, max_seconds, snaplen]
+      properties:
+        max_packets: { type: integer, minimum: 1, maximum: 100000 }
+        max_bytes: { type: integer, minimum: 1, maximum: 67108864 }
+        max_seconds: { type: integer, minimum: 1, maximum: 3600 }
+        snaplen: { type: integer, description: "0 means full packets, otherwise 64-262144" }
+    CaptureRequest:
+      type: object
+      description: |
+        Optional live-capture controls. `index` in the path is a zero-based
+        position in the canonical stored interface array. Host ifnames, tap
+        names, bridges, agent node ids and command arguments are never accepted.
+      additionalProperties: false
+      properties:
+        capture_filter: { type: string, maxLength: 1024, description: "One BPF expression; no C0/DEL controls" }
+        snaplen: { type: integer, description: "0 or 64-262144; default 0" }
+        max_packets: { type: integer, description: "1-100000; 0 uses the 100000 default" }
+        max_bytes: { type: integer, description: "1-67108864; 0 uses the 16 MiB default" }
+        max_seconds: { type: integer, description: "1-3600; 0 uses the 300 second default" }
+        labels:
+          type: object
+          additionalProperties: false
+          properties:
+            lab: { type: string, maxLength: 128 }
+            node: { type: string, maxLength: 128 }
+            interface: { type: string, maxLength: 128 }
+    DesktopCaptureRequest:
+      allOf:
+        - $ref: '#/components/schemas/CaptureRequest'
+        - type: object
+          required: [delivery, launch_id, code_challenge, code_challenge_method]
+          properties:
+            delivery: { type: string, enum: [desktop] }
+            launch_id: { type: string, minLength: 8, maxLength: 128, description: "Helper-generated printable correlation id" }
+            code_challenge: { type: string, minLength: 43, maxLength: 43, description: "base64url of a 32-byte S256 challenge" }
+            code_challenge_method: { type: string, enum: [S256] }
+    CaptureSession:
+      type: object
+      description: |
+        Raw/browser capability. The token travels only in the raw stream header
+        or the WebSocket subprotocol, never in a URL. `ws_path` is the public
+        same-origin proxy path, not the agent's loopback listener path.
+      required: [id, token, expires_in, format, interface_index, stream_method, stream_path, stream_header, ws_path, subprotocol, limits]
+      properties:
+        id: { type: string, pattern: '^[a-f0-9]{32}$' }
+        token: { type: string, description: "Single-use 256-bit base64url capability" }
+        expires_in: { type: integer }
+        format: { type: string, enum: [pcapng] }
+        interface_index: { type: integer, minimum: 0 }
+        stream_method: { type: string, enum: [POST] }
+        stream_path: { type: string, enum: [/capture/stream] }
+        stream_header: { type: string, enum: [X-TeraLab-Capture-Token] }
+        ws_path: { type: string, enum: [/ws/capture] }
+        subprotocol: { type: string, description: "teralab.capture.<capability>" }
+        limits: { $ref: '#/components/schemas/CaptureLimits' }
+    DesktopCaptureLaunch:
+      type: object
+      description: |
+        Desktop delivery carries only a PKCE-bound, single-use launch code.
+        There is deliberately no raw token, stream path, WebSocket path or
+        subprotocol for the browser: the helper redeems the code over TLS.
+      required: [id, launch_id, launch_code, expires_in, format, interface_index, exchange_path, limits]
+      properties:
+        id: { type: string, pattern: '^[a-f0-9]{32}$' }
+        launch_id: { type: string }
+        launch_code: { type: string, description: "Single-use 256-bit base64url code" }
+        expires_in: { type: integer }
+        format: { type: string, enum: [pcapng] }
+        interface_index: { type: integer, minimum: 0 }
+        exchange_path: { type: string, enum: [/api/v2/capture/desktop/exchange] }
+        limits: { $ref: '#/components/schemas/CaptureLimits' }
+    DesktopExchangeRequest:
+      type: object
+      description: |
+        Narrow public proof exchange. No session cookie, CSRF token or bearer
+        token is used: the earlier authenticated launch is the authorization.
+      required: [launch_id, launch_code, code_verifier]
+      additionalProperties: false
+      properties:
+        launch_id: { type: string, minLength: 8, maxLength: 128 }
+        launch_code: { type: string, minLength: 43, maxLength: 43 }
+        code_verifier: { type: string, minLength: 43, maxLength: 128, description: "RFC 7636 unreserved characters" }
+    DesktopExchangeResult:
+      type: object
+      description: |
+        One-shot raw capability returned only to the loopback helper. The
+        agent's trusted audit metadata is stripped before this response.
+      required: [id, token, expires_in, format, stream_method, stream_path, stream_header, limits]
+      properties:
+        id: { type: string, pattern: '^[a-f0-9]{32}$' }
+        token: { type: string }
+        expires_in: { type: integer }
+        format: { type: string, enum: [pcapng] }
+        stream_method: { type: string, enum: [POST] }
+        stream_path: { type: string, enum: [/capture/stream] }
+        stream_header: { type: string, enum: [X-TeraLab-Capture-Token] }
+        limits: { $ref: '#/components/schemas/CaptureLimits' }
+    CaptureStopResult:
+      type: object
+      required: [state]
+      properties:
+        state: { type: string, enum: [stopped] }
     Lab:
       type: object
       required: [id, name, revision]
@@ -1581,6 +1688,135 @@ paths:
         '404': { description: Lab or node not found }
         '409': { description: "Declared lab node not running: Node is not running; start the lab before opening the console." }
         '502': { description: The agent did not return a console token }
+  /api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures:
+    post:
+      tags: [captures]
+      summary: Open a live capture on one connected node interface
+      description: |
+        Requires the effective `editor` role on the canonical lab. Cookie
+        clients also send `X-CSRF-Token`; bearer clients need the `write`
+        scope. `index` is the zero-based position in the stored interface
+        array, never a host ifname, tap name, bridge or agent node id. With
+        `delivery: "desktop"` the response carries only a PKCE-bound launch
+        code and no raw or WebSocket capability.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: node, in: path, required: true, schema: { type: string } }
+        - { name: index, in: path, required: true, schema: { type: integer, minimum: 0 } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - $ref: '#/components/schemas/CaptureRequest'
+                - $ref: '#/components/schemas/DesktopCaptureRequest'
+      responses:
+        '201':
+          description: Capture capability or desktop launch code
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    oneOf:
+                      - $ref: '#/components/schemas/CaptureSession'
+                      - $ref: '#/components/schemas/DesktopCaptureLaunch'
+        '401': { description: Authentication required }
+        '403': { description: "Lab editor role, CSRF token or bearer write scope required" }
+        '404': { description: Lab or node not found }
+        '409': { description: "Node not running, interface disconnected, or capture already active" }
+        '422': { description: "Invalid index, option or unknown field" }
+        '429': { description: User or global capture capacity reached }
+        '502': { description: The capture request failed }
+        '503': { description: Capture program or agent unavailable }
+  /api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}:
+    delete:
+      tags: [captures]
+      summary: Explicitly stop one capture
+      description: |
+        Same lab-editor, CSRF and bearer-write rule as creation. The agent
+        checks the capture id, node, interface and owning user; an ended or
+        foreign capture answers 404.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: node, in: path, required: true, schema: { type: string } }
+        - { name: index, in: path, required: true, schema: { type: integer, minimum: 0 } }
+        - { name: capture, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+      responses:
+        '200':
+          description: Capture stopped
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/CaptureStopResult' }
+        '401': { description: Authentication required }
+        '403': { description: "Lab editor role, CSRF token or bearer write scope required" }
+        '404': { description: "Lab, node or capture not found" }
+        '422': { description: Invalid capture id or interface index }
+  /api/v2/capture/desktop/exchange:
+    post:
+      tags: [captures]
+      summary: Redeem a desktop launch code with its PKCE proof
+      description: |
+        Narrow public route for the loopback desktop helper. It takes no
+        session cookie, CSRF token or bearer token: the earlier authenticated
+        creation is the authorization and the agent validates the single-use
+        code, launch-id binding, S256 proof and expiry. Requires HTTPS except
+        on a loopback development server. Failures are deliberately generic.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DesktopExchangeRequest' }
+      responses:
+        '200':
+          description: One-shot raw capability for the helper only
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/DesktopExchangeResult' }
+        '400': { description: "Exchange rejected (invalid proof, binding, expiry or replay)" }
+        '403': { description: Remote plain HTTP is not allowed }
+        '429': { description: Too many exchange attempts }
+        '503': { description: Desktop exchange temporarily unavailable }
+  /capture/stream:
+    post:
+      tags: [captures]
+      summary: Stream one live pcapng capture over the same-origin proxy
+      description: |
+        Raw binary endpoint served by the agent's loopback gateway, not by
+        PHP. Requires exactly one `X-TeraLab-Capture-Token` header; query
+        tokens and cookie-only authorization are rejected. Closing the
+        connection stops the capture. No CORS is enabled.
+      security: []
+      parameters:
+        - name: X-TeraLab-Capture-Token
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Live pcapng byte stream
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+            X-Content-Type-Options: { schema: { type: string, enum: [nosniff] } }
+          content:
+            application/x-pcapng:
+              schema: { type: string, format: binary }
+        '400': { description: "Missing, malformed or query-string capability" }
+        '404': { description: Unknown or expired capability }
   /api/v2/labs/{id}/nodes/{node}/status:
     get:
       tags: [nodes]
