@@ -309,7 +309,7 @@ export async function exchangeDesktopCode(client, info, { fetchImpl, statusOnly 
 
 /** POST the raw stream to a temporary pcapng file and validate its headers. */
 export async function streamPcapng(client, info, destination, {
-  fetchImpl, timeoutMs = CAPTURE_TIMEOUTS.stream
+  fetchImpl, timeoutMs = CAPTURE_TIMEOUTS.stream, onOpen
 } = {}) {
   const response = await (fetchImpl || client.fetch)(`${client.base}${info.streamPath}`, {
     method: info.streamMethod || 'POST',
@@ -328,6 +328,10 @@ export async function streamPcapng(client, info, destination, {
   if (response.headers.get('content-length') !== null) {
     throw new Error('capture stream declares a Content-Length')
   }
+  // The 200 headers mean the authorized capture has started. Generate traffic
+  // or issue a stop here, before reading to EOF; reading first would wait for
+  // a capture that has no packets in flight.
+  if (typeof onOpen === 'function') await onOpen()
   // Consume incrementally: reading the stream (rather than response.buffer())
   // proves the proxy forwards bytes before the upstream closes the body.
   const chunks = []
@@ -446,14 +450,18 @@ export async function collectBrowserCapture(client, info, {
   try {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('capture WebSocket timed out')), timeoutMs)
+      let onOpenDone = Promise.resolve()
       const finish = (error) => {
         clearTimeout(timer)
         if (error) reject(error)
-        else resolve()
+        else onOpenDone.then(resolve, reject)
       }
       socket.on('open', () => {
         if (typeof onOpen === 'function') {
-          Promise.resolve(onOpen()).catch((error) => finish(error))
+          onOpenDone = Promise.resolve(onOpen()).catch((error) => {
+            finish(error)
+            throw error
+          })
         }
       })
       socket.on('message', (data, isBinary) => {
@@ -547,8 +555,10 @@ function waitForSocket(socket, timeoutMs, label, onMessage) {
 export async function generateIcmpTraffic(client, labId, {
   WebSocketImpl = WebSocket,
   timeoutMs = CAPTURE_TIMEOUTS.traffic,
-  sendPing
+  sendPing,
+  repeat = 1
 } = {}) {
+  const pings = Math.min(5, Math.max(1, Math.trunc(Number(repeat) || 1)))
   if (typeof sendPing === 'function') {
     const result = await sendPing(client, labId)
     return { matched: result?.icmp !== false, via: result?.via || 'injected' }
@@ -592,7 +602,9 @@ export async function generateIcmpTraffic(client, labId, {
         }
         if (addressed && !pinged && hasPromptAfter(text, `ip ${source}`)) {
           pinged = true
-          socket.send(`ping ${target}\r`)
+          // One console session can carry several requests; the extra ICMP
+          // frames make a small packet limit terminate while traffic is live.
+          socket.send(Array.from({ length: pings }, () => `ping ${target}\r`).join(''))
           return false
         }
         return pinged && hasEchoReply(text, target)
@@ -600,7 +612,7 @@ export async function generateIcmpTraffic(client, labId, {
   } finally {
     try { socket.close() } catch {}
   }
-  return { matched: true, via: 'console', configuredNodes: 2, replies: 1 }
+  return { matched: true, via: 'console', configuredNodes: 2, replies: 1, pings }
 }
 
 /** Explicit DELETE stop; an already-ended capture answers 404. */
@@ -694,24 +706,40 @@ export async function runLiveCaptureChecks(client, labId, {
     cleanup: {}
   }
   try {
-    detail.traffic = await generateIcmpTraffic(client, labId, {
-      WebSocketImpl, timeoutMs: timeouts.traffic, sendPing
+    // Traffic must overlap an active capture. Every scenario opens its stream
+    // or socket first, drives ICMP from the VPCS console, then ends the capture
+    // by packet limit or an explicit DELETE so the byte stream reaches EOF.
+    const trafficDuring = (options = {}) => generateIcmpTraffic(client, labId, {
+      WebSocketImpl, timeoutMs: timeouts.traffic, sendPing, ...options
+    })
+    const trafficSummary = (result) => ({
+      matched: result?.matched === true,
+      pings: result?.pings ?? 1,
+      via: result?.via === 'console' ? 'console' : 'injected'
     })
 
-    // 1. Raw HTTP stream: exact pcapng bytes, validated by capinfos + tshark.
+    // 1. Raw HTTP stream: start the POST, generate ICMP, then stop cleanly.
     const raw = await createCapture(client, labId, '1', 0, {
       capture_filter: 'icmp',
       max_packets: 100,
       max_seconds: 60
     })
     const rawFile = path.join(directory, 'raw.pcapng')
-    const stream = await streamWithoutOrigin(client, raw, rawFile,
-      { fetchImpl, timeoutMs: timeouts.stream })
+    let rawTraffic = null
+    let rawStop = null
+    const stream = await streamWithoutOrigin(client, raw, rawFile, {
+      fetchImpl,
+      timeoutMs: timeouts.stream,
+      onOpen: async () => {
+        rawTraffic = await trafficDuring()
+        rawStop = await stopCapture(client, labId, raw.id)
+      }
+    })
     const validated = await validatePcapng(rawFile, {
       capinfos: tools.capinfos,
       tshark: tools.tshark,
       timeoutMs: timeouts.tool,
-      requireIcmp: detail.traffic.matched === true
+      requireIcmp: trafficSummary(rawTraffic).matched
     })
     detail.raw = {
       created: true,
@@ -724,17 +752,23 @@ export async function runLiveCaptureChecks(client, labId, {
       trafficMatched: validated.icmp,
       noOriginAccepted: stream.noOriginAccepted,
       noStore: stream.noStore,
-      uncompressed: stream.uncompressed
+      uncompressed: stream.uncompressed,
+      stopped: rawStop?.accepted === true
     }
-    detail.raw.stopped = (await stopCapture(client, labId, raw.id)).accepted
+    detail.traffic.raw = trafficSummary(rawTraffic)
 
-    // 2. Browser analyzer with an automatic packet limit.
+    // 2. Browser analyzer with an automatic packet limit: two pings (four ICMP
+    // frames on the tap) exceed max_packets while the socket is open.
     const limited = await createCapture(client, labId, '1', 0, {
-      max_packets: 2,
+      max_packets: 3,
       max_seconds: 30
     })
+    let limitTraffic = null
     const limitedResult = await collectBrowserCapture(client, limited, {
-      WebSocketImpl, timeoutMs: timeouts.wsEnd, expectedEnd: 'packet_limit'
+      WebSocketImpl,
+      timeoutMs: timeouts.wsEnd,
+      expectedEnd: 'packet_limit',
+      onOpen: async () => { limitTraffic = await trafficDuring({ repeat: 2 }) }
     })
     detail.browser.limit = {
       packets: limitedResult.packets,
@@ -745,38 +779,57 @@ export async function runLiveCaptureChecks(client, labId, {
       complete: limitedResult.complete,
       format: limitedResult.format
     }
+    detail.traffic.limit = trafficSummary(limitTraffic)
 
-    // 3. Browser analyzer with an explicit user stop.
+    // 3. Browser analyzer with traffic and an explicit user stop.
     const clean = await createCapture(client, labId, '1', 0, {
       max_packets: 1000,
       max_seconds: 60
     })
+    let stopTraffic = null
+    let cleanStop = null
     const cleanResult = await collectBrowserCapture(client, clean, {
       WebSocketImpl,
       timeoutMs: timeouts.wsEnd,
       expectedEnd: 'user',
-      onOpen: () => stopCapture(client, labId, clean.id)
+      onOpen: async () => {
+        stopTraffic = await trafficDuring({ repeat: 2 })
+        cleanStop = await stopCapture(client, labId, clean.id)
+      }
     })
     detail.browser.stop = {
       packets: cleanResult.packets,
       bytes: cleanResult.bytes,
       endReason: cleanResult.endReason,
       complete: cleanResult.complete,
-      format: cleanResult.format
+      format: cleanResult.format,
+      stopped: cleanStop?.accepted === true
     }
+    detail.traffic.stop = trafficSummary(stopTraffic)
 
     // 4. Desktop launch code + S256 exchange, then one-shot raw stream. The
-    // real Wireshark GUI is covered by the helper's fake-GUI suite, not here.
+    // helper drives the same traffic/stop pattern while its relay is open.
     const proof = desktopProof()
     const desktop = await createDesktopCapture(client, labId, proof, {
       capture_filter: 'icmp', max_packets: 100
     })
     const exchanged = await exchangeDesktopCode(client, desktop, { fetchImpl })
     const exchangeFile = path.join(directory, 'exchange.pcapng')
-    const exchangeStream = await streamPcapng(client, exchanged, exchangeFile,
-      { fetchImpl, timeoutMs: timeouts.stream })
+    let desktopTraffic = null
+    let desktopStop = null
+    const exchangeStream = await streamPcapng(client, exchanged, exchangeFile, {
+      fetchImpl,
+      timeoutMs: timeouts.stream,
+      onOpen: async () => {
+        desktopTraffic = await trafficDuring()
+        desktopStop = await stopCapture(client, labId, exchanged.id)
+      }
+    })
     const exchangeValidation = await validatePcapng(exchangeFile, {
-      capinfos: tools.capinfos, tshark: tools.tshark, timeoutMs: timeouts.tool
+      capinfos: tools.capinfos,
+      tshark: tools.tshark,
+      timeoutMs: timeouts.tool,
+      requireIcmp: trafficSummary(desktopTraffic).matched
     })
     const replayStatus = await exchangeDesktopCode(client, desktop, { fetchImpl, statusOnly: true })
     const badProof = desktopProof()
@@ -786,6 +839,7 @@ export async function runLiveCaptureChecks(client, labId, {
       codeVerifier: desktopProof().verifier,
       launchCode: badDesktop.launchCode
     }, { fetchImpl, statusOnly: true })
+    detail.traffic.desktop = trafficSummary(desktopTraffic)
     detail.desktop = {
       created: true,
       noBrowserCapability: true,
@@ -794,6 +848,7 @@ export async function runLiveCaptureChecks(client, labId, {
       bytes: exchangeStream.bytes,
       packets: exchangeValidation.packets,
       format: exchangeStream.format,
+      stopped: desktopStop?.accepted === true,
       replayRejected: replayStatus >= 400,
       badProofRejected: badStatus >= 400
     }

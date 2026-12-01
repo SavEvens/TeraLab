@@ -50,6 +50,7 @@ export const DEFAULT_MODES = Object.freeze({
   desktop: 'ok', // ok | 500 | no-code | bad-proof
   exchange: 'ok', // ok | 500 | bad-proof | replay
   stream: 'ok', // ok | bad-magic | 500 | no-token
+  streamHold: 'auto', // auto | until-stop (keep the body open until DELETE)
   wsCapture: 'ok', // ok | wrong-protocol | no-events | bad-event | no-token
   capturePackets: 3, // number of synthetic packet events before the end event
   captureEndReason: 'packet_limit', // end reason emitted by the mock WS
@@ -192,6 +193,12 @@ function captureLimits(body) {
   }
 }
 
+/** The mock emits at most `capturePackets` events, so a smaller limit ends it. */
+function captureEndReasonFor(limits) {
+  const max = Number(limits?.max_packets) || 100000
+  return max <= 3 ? 'packet_limit' : 'user'
+}
+
 function desktopChallenge(verifier) {
   return createHash('sha256').update(String(verifier), 'ascii').digest('base64url')
 }
@@ -228,6 +235,9 @@ export async function startMockLiveServer({
     consoleNode: '',
     captureTokens: new Set(),
     captureEndReasons: new Map(),
+    captureLimits: new Map(),
+    captureIds: new Map(),
+    activeStreams: new Map(),
     launches: new Map(),
     nextLab: 1,
     nextSession: 1,
@@ -615,8 +625,9 @@ export async function startMockLiveServer({
         const token = `mock-capture-token-${state.nextToken++}-0123456789abcdef`
         if (requestModes.capture !== 'no-token') {
           state.captureTokens.add(token)
-          state.captureEndReasons.set(token,
-            limits.max_packets <= 2 ? 'packet_limit' : 'user')
+          state.captureEndReasons.set(token, captureEndReasonFor(limits))
+          state.captureLimits.set(token, limits)
+          state.captureIds.set(token, id)
         }
         const payload = {
           id,
@@ -640,6 +651,11 @@ export async function startMockLiveServer({
         const session = requireSession(request, response, entry, requestModes)
         if (!session) return
         if (!requireCsrf(request, response, entry, requestModes, session)) return
+        const held = state.activeStreams.get(params.capture)
+        if (held) {
+          state.activeStreams.delete(params.capture)
+          if (!held.destroyed && !held.writableEnded) held.end()
+        }
         return send(response, entry, 200, { status: 'success', stopped: true })
       }
 
@@ -658,6 +674,9 @@ export async function startMockLiveServer({
         launch.used = true
         const token = `mock-exchange-token-${state.nextToken++}-0123456789abcdef`
         state.captureTokens.add(token)
+        state.captureEndReasons.set(token, 'user')
+        state.captureLimits.set(token, { max_packets: 100000 })
+        state.captureIds.set(token, launch.id)
         return send(response, entry, 200, {
           status: 'success',
           data: {
@@ -693,11 +712,19 @@ export async function startMockLiveServer({
           'X-Content-Type-Options': 'nosniff',
           'Transfer-Encoding': 'chunked'
         })
-        // Two writes prove the client consumes the body incrementally.
+        // Two writes prove the client consumes the body incrementally. A held
+        // stream stays open until the capture's DELETE arrives, mirroring a
+        // real dumpcap that is still waiting for packets.
         response.write(bytes.subarray(0, 12))
-        later(() => {
-          if (!response.destroyed && !response.writableEnded) response.end(bytes.subarray(12))
-        }, 5)
+        const heldId = state.captureIds.get(token) || ''
+        if (requestModes.streamHold === 'until-stop' && heldId) {
+          response.write(bytes.subarray(12))
+          state.activeStreams.set(heldId, response)
+        } else {
+          later(() => {
+            if (!response.destroyed && !response.writableEnded) response.end(bytes.subarray(12))
+          }, 5)
+        }
         return
       }
 
@@ -833,7 +860,10 @@ export async function startMockLiveServer({
         later(() => socket.destroy(), 5)
       } else {
         const id = syntheticCaptureId(state.nextCapture++)
-        const packetCount = Math.max(1, Number(requestModes.capturePackets) || 1)
+        const limits = state.captureLimits.get(captureToken) || {}
+        const configuredPackets = Math.max(1, Number(requestModes.capturePackets) || 1)
+        const maxPackets = Math.max(1, Number(limits.max_packets) || configuredPackets)
+        const packetCount = Math.min(maxPackets, configuredPackets)
         const events = [
           { v: 1, type: 'ready', id, seq: 0, data: { format: 'pcapng', interface_index: 0 } }
         ]
@@ -848,7 +878,8 @@ export async function startMockLiveServer({
           v: 1, type: 'end', id, seq: packetCount + 2,
           data: {
             reason: state.captureEndReasons.get(captureToken)
-              || requestModes.captureEndReason || 'packet_limit',
+              || requestModes.captureEndReason
+              || captureEndReasonFor(limits),
             complete: true
           }
         })

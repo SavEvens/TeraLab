@@ -542,6 +542,9 @@ P5-CAP-020	5	CAP	a token-only raw stream without Origin is accepted	L3	<10s	P5-C
 P5-CAP-021	5	CAP	both VPCS nodes are addressed before an echo reply is accepted	L3	<10s	P5-CAP-021	configure only node 2 before pinging node 1	tl-ui
 P5-CAP-022	5	CAP	a Request timeout line never counts as an echo reply	L3	<10s	P5-CAP-022	accept icmp_seq lines as proof of a reply	tl-ui
 P5-CAP-023	5	CAP	the deployed VPCS reply shape is accepted and timeouts are not	L3	<10s	P5-CAP-023	match only "bytes from" wording and miss real VPCS replies	tl-ui
+P5-CAP-024	5	CAP	a held raw stream ends with traffic and an explicit stop	L3	<10s	P5-CAP-024	read the stream body before generating traffic	tl-ui
+P5-CAP-025	5	CAP	a packet-limit capture generates traffic after the socket opens	L3	<10s	P5-CAP-025	generate traffic before opening the capture WebSocket	tl-ui
+P5-CAP-026	5	CAP	a user-stop capture generates traffic before the DELETE	L3	<10s	P5-CAP-026	stop the capture before triggering traffic	tl-ui
 P5-EV-001	5	EV	evidence has the expected shape and private permissions	L3	<10s	P5-EV-001	write evidence with default 0644 permissions	tl-ui
 P5-EV-002	5	EV	an evidence directory with a trailing separator resolves live-e2e.json	L3	<10s	P5-EV-002	write to the directory path instead of live-e2e.json	tl-ui
 P5-EV-003	5	EV	an echoed password is redacted from the evidence	L3	<10s	P5-EV-003	record the login error without redaction	tl-ui

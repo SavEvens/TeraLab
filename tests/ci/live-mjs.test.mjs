@@ -55,6 +55,7 @@ import {
   processSnapshot,
   runLiveCaptureChecks,
   s256Challenge,
+  stopCapture,
   streamPcapng,
   streamWithoutOrigin,
   summarizeEvents,
@@ -1193,7 +1194,7 @@ test('P5-CAP-009 the analyzer receives exact binary pcapng and normalized events
   assert.equal(result.format, 'pcapng')
   assert.equal(result.bytes > 0, true)
   assert.equal(result.binaryFrames >= 1, true)
-  assert.equal(result.packets, 3)
+  assert.equal(result.packets, 2)
   assert.equal(result.endReason, 'packet_limit')
   assert.equal(result.complete, true)
 })
@@ -1371,6 +1372,63 @@ test('P5-CAP-022 a Request timeout line never counts as an echo reply', async (t
   const { client, labId } = await captureLab(t, { modes: { pingReply: 'timeout' } })
   await assert.rejects(generateIcmpTraffic(client, labId, { timeoutMs: 350 }),
     /ICMP console \(no echo reply\) timed out/)
+})
+
+test('P5-CAP-024 held raw stream ends with traffic and an explicit stop', async (t) => {
+  const { server, client, labId } = await captureLab(t, { modes: { streamHold: 'until-stop' } })
+  const info = await createCapture(client, labId)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-held-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const file = path.join(directory, 'held.pcapng')
+  let stopped = false
+  const result = await streamWithoutOrigin(client, info, file, {
+    onOpen: async () => {
+      const traffic = await PING(client, labId)
+      assert.equal(traffic.icmp, true)
+      stopped = (await stopCapture(client, labId, info.id)).accepted
+    }
+  })
+  assert.equal(stopped, true)
+  assert.equal(result.noOriginAccepted, true)
+  assert.equal(hasPcapngMagic(await readFile(file)), true)
+  const streamIndex = server.requests.findIndex((entry) => entry.path === '/capture/stream')
+  const stopIndex = server.requests.findIndex((entry) =>
+    entry.method === 'DELETE' && entry.path.includes(`/captures/${info.id}`))
+  assert.equal(streamIndex >= 0 && stopIndex > streamIndex, true)
+})
+
+test('P5-CAP-025 packet-limit capture generates traffic after the socket opens', async (t) => {
+  const { server, client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId, '1', 0, { max_packets: 3, max_seconds: 30 })
+  const result = await collectBrowserCapture(client, info, {
+    expectedEnd: 'packet_limit',
+    onOpen: () => generateIcmpTraffic(client, labId, { timeoutMs: 1500, repeat: 2 })
+  })
+  assert.equal(result.endReason, 'packet_limit')
+  assert.equal(result.packets >= 1, true)
+  const wsIndex = server.requests.findIndex((entry) => entry.path === '/ws/capture')
+  const consoleIndex = server.requests.findIndex((entry) => /\/nodes\/\d+\/console$/.test(entry.path))
+  assert.equal(wsIndex >= 0 && consoleIndex > wsIndex, true)
+})
+
+test('P5-CAP-026 user-stop capture generates traffic before the DELETE', async (t) => {
+  const { server, client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId, '1', 0, { max_packets: 1000, max_seconds: 60 })
+  let stopResult = null
+  const result = await collectBrowserCapture(client, info, {
+    expectedEnd: 'user',
+    onOpen: async () => {
+      await generateIcmpTraffic(client, labId, { timeoutMs: 1500, repeat: 2 })
+      stopResult = await stopCapture(client, labId, info.id)
+    }
+  })
+  assert.equal(result.endReason, 'user')
+  assert.equal(stopResult?.accepted, true)
+  const wsIndex = server.requests.findIndex((entry) => entry.path === '/ws/capture')
+  const consoleIndex = server.requests.findIndex((entry) => /\/nodes\/\d+\/console$/.test(entry.path))
+  const stopIndex = server.requests.findIndex((entry) =>
+    entry.method === 'DELETE' && entry.path.includes(`/captures/${info.id}`))
+  assert.equal(wsIndex >= 0 && consoleIndex > wsIndex && stopIndex > consoleIndex, true)
 })
 
 async function createLiveClientStop(client, labId, captureId) {
