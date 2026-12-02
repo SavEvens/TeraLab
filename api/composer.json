@@ -33,6 +33,7 @@
   "config": {
     "sort-packages": true,
     "optimize-autoloader": true,
+    "process-timeout": 900,
     "platform": {
       "php": "8.4.0"
     }
