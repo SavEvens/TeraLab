@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/SavEvens/TeraLab/agent/internal/origin"
@@ -192,7 +193,8 @@ func (g *Gateway) handleRaw(writer http.ResponseWriter, request *http.Request) {
 		session.stop(EndBackpressure)
 		return
 	}
-	for session.Reason() == "" {
+	limitReached := false
+	for {
 		buffer := make([]byte, rawChunkSize)
 		n, err := stream.dumpcapOut.Read(buffer)
 		if n > 0 {
@@ -200,6 +202,7 @@ func (g *Gateway) handleRaw(writer http.ResponseWriter, request *http.Request) {
 			if int64(n) > remaining {
 				n = int(remaining)
 				session.stop(EndByteLimit)
+				limitReached = true
 			}
 			written += int64(n)
 			if !g.writeRaw(writer, buffer[:n]) {
@@ -208,6 +211,11 @@ func (g *Gateway) handleRaw(writer http.ResponseWriter, request *http.Request) {
 			}
 		}
 		if err != nil {
+			break
+		}
+		// A clean stop must still drain dumpcap's buffered bytes to EOF; an
+		// immediate abort is already unblocked by the watchdog.
+		if session.Reason() != "" && (!isGracefulStop(session.Reason()) || limitReached) {
 			break
 		}
 	}
@@ -226,7 +234,13 @@ func (g *Gateway) writeRaw(writer http.ResponseWriter, data []byte) bool {
 		_ = err
 	}
 	_, err := writer.Write(data)
-	return err == nil
+	if err != nil {
+		return false
+	}
+	// Deliver each chunk immediately: clients may read the header and stop
+	// the capture while later packets are still being flushed.
+	_ = controller.Flush()
+	return true
 }
 
 func (g *Gateway) writeStartupError(writer http.ResponseWriter) {
@@ -245,6 +259,9 @@ func (g *Gateway) reject(request *http.Request, reason string) {
 // watchdog unblocks reads when a session is stopped and enforces the hard
 // duration limit even if dumpcap's own autostop misbehaves.
 func (g *Gateway) watchdog(session *Session, stream *captureStream) func() {
+	// Snapshot the configured grace period before starting the goroutine so
+	// tests can shorten it without racing a live watchdog.
+	grace := gracefulStopTimeout
 	done := make(chan struct{})
 	var once sync.Once
 	finish := func() {
@@ -253,15 +270,25 @@ func (g *Gateway) watchdog(session *Session, stream *captureStream) func() {
 	go func() {
 		select {
 		case <-session.ctx.Done():
-			if stream.dumpcapOut != nil {
-				_ = stream.dumpcapOut.CloseWithError(context.Canceled)
+			if isGracefulStop(session.Reason()) {
+				// Ask dumpcap to finish and flush its userspace buffer. The
+				// handler keeps reading stdout until EOF, so captured packets
+				// are not lost. A hard deadline remains as a backstop.
+				if stream.dumpcap != nil {
+					stream.dumpcap.signal(syscall.SIGTERM)
+				}
+				timer := time.NewTimer(grace)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+					abortStreamPipes(stream)
+					closeStream(stream)
+				case <-done:
+				}
+				return
 			}
-			if stream.tsharkIn != nil {
-				_ = stream.tsharkIn.Close()
-			}
-			if stream.tsharkOut != nil {
-				_ = stream.tsharkOut.CloseWithError(context.Canceled)
-			}
+			// Disconnect, backpressure and errors abort promptly.
+			abortStreamPipes(stream)
 			closeStream(stream)
 		case <-done:
 		}
@@ -574,11 +601,16 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 			}
 			// At the byte limit the read can truncate to zero. Never emit a
 			// zero-length binary frame, and never keep draining afterwards.
-			if n == 0 || n != original || session.Reason() != "" {
+			if n == 0 || n != original {
 				break
 			}
 		}
 		if err != nil {
+			break
+		}
+		// Clean stops keep draining to EOF so pcapng bytes and EK events are
+		// complete; prompt aborts stop immediately.
+		if session.Reason() != "" && !isGracefulStop(session.Reason()) {
 			break
 		}
 	}

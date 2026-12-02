@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -106,6 +107,114 @@ func openRawToken(t *testing.T, manager *Manager) (OpenResult, StopRequest) {
 	}
 	stop := StopRequest{ID: opened.ID, NodeID: "node-1", InterfaceIndex: 0, UserID: "user-1"}
 	return opened, stop
+}
+
+// termStarter starts a harmless /bin/sh child that honours (or ignores) real
+// SIGTERM delivery, so graceful-stop behaviour is exercised end to end without
+// root, dumpcap or Wireshark.
+type termStarter struct {
+	dumpcap string
+	body    string
+	env     []string
+}
+
+func (s *termStarter) start(spec ProcessSpec) (*managedProcess, error) {
+	if spec.Path != s.dumpcap {
+		return &managedProcess{}, nil
+	}
+	command := exec.Command("/bin/sh", "-c", s.body)
+	command.Env = append([]string{"PATH=/usr/bin:/bin"}, s.env...)
+	command.Stdout = spec.Stdout
+	command.Stderr = spec.Stderr
+	if err := command.Start(); err != nil {
+		return nil, err
+	}
+	return &managedProcess{cmd: command}, nil
+}
+
+// Regression: a clean user stop must let dumpcap flush packets buffered in
+// userspace. The parent SIGKILLed immediately and lost them, producing a valid
+// pcapng with only its section header.
+func TestRawStreamUserStopFlushesBufferedPackets(t *testing.T) {
+	manager, _ := newTestManager(t)
+	const header, packets = "HEADER!", "PACKETS!"
+	starter := &termStarter{
+		dumpcap: manager.cfg.Dumpcap,
+		body:    `printf '%s' "$HEADER"; trap 'printf "%s" "$TAIL"; exit 0' TERM; while :; do sleep 0.05; done`,
+		env:     []string{"HEADER=" + header, "TAIL=" + packets},
+	}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, stop := openRawToken(t, manager)
+
+	request, _ := http.NewRequest(http.MethodPost, server.URL+StreamPath, nil)
+	request.Header.Set(StreamHeader, opened.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	// Let the fake capture write its first chunk before the DELETE-equivalent
+	// stop. Reading only at EOF keeps the test independent of proxy flushing.
+	time.Sleep(50 * time.Millisecond)
+	if err := manager.Stop(stop); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read stream: %v", err)
+	}
+	if string(body) != header+packets {
+		t.Fatalf("stream = %q, want flushed %q", body, header+packets)
+	}
+	waitFor(t, func() bool {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.sessions) == 0
+	})
+}
+
+// A child that ignores SIGTERM must be killed after a bounded grace period;
+// the stream must not end immediately (prompt-abort path) nor hang forever.
+func TestRawStreamIgnoresTermIsKilledAfterGrace(t *testing.T) {
+	manager, _ := newTestManager(t)
+	starter := &termStarter{
+		dumpcap: manager.cfg.Dumpcap,
+		body:    `printf '%s' "$HEADER"; trap '' TERM; while :; do sleep 0.05; done`,
+		env:     []string{"HEADER=HEADER!"},
+	}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, stop := openRawToken(t, manager)
+
+	previous := gracefulStopTimeout
+	gracefulStopTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { gracefulStopTimeout = previous })
+
+	request, _ := http.NewRequest(http.MethodPost, server.URL+StreamPath, nil)
+	request.Header.Set(StreamHeader, opened.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	time.Sleep(50 * time.Millisecond)
+	started := time.Now()
+	if err := manager.Stop(stop); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, response.Body); err != nil {
+		t.Fatalf("read after stop: %v", err)
+	}
+	elapsed := time.Since(started)
+	if elapsed < 100*time.Millisecond || elapsed > 3*time.Second {
+		t.Fatalf("graceful kill window = %s, want roughly the 200ms grace period", elapsed)
+	}
+	waitFor(t, func() bool {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.sessions) == 0
+	})
 }
 
 func TestRawStreamExactBytesAndHeaders(t *testing.T) {
@@ -664,6 +773,9 @@ func TestAnalyzerPacketAndTimeLimits(t *testing.T) {
 	})
 	t.Run("time limit", func(t *testing.T) {
 		manager, _ := newTestManager(t)
+		previous := gracefulStopTimeout
+		gracefulStopTimeout = 200 * time.Millisecond
+		t.Cleanup(func() { gracefulStopTimeout = previous })
 		starter := &scriptedStarter{
 			dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark,
 			pcapng: syntheticPCAPNG, keepOpen: true,

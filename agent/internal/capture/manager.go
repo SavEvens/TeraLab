@@ -29,6 +29,21 @@ const (
 	activityInterval = 15 * time.Second
 )
 
+// gracefulStopTimeout bounds how long a clean stop waits for a child to flush
+// its buffered pcapng before it is killed. Tests shorten it.
+var gracefulStopTimeout = 3 * time.Second
+
+// isGracefulStop reports whether a stop reason must preserve already-captured
+// bytes. Client disconnect, backpressure and errors abort immediately instead.
+func isGracefulStop(reason string) bool {
+	switch reason {
+	case EndUser, EndPacketLimit, EndByteLimit, EndTimeLimit, EndNodeStopped, EndAgentShutdown:
+		return true
+	default:
+		return false
+	}
+}
+
 var (
 	ErrInvalidRequest = errors.New("invalid capture request")
 	ErrNotFound       = errors.New("capture not found")
@@ -599,6 +614,15 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 		return nil, err
 	}
 	stream.dumpcap = process
+	// A real child holding the pipe writer is gone when Cmd.Wait returns; close
+	// the parent's copy so the reader can observe EOF and drain the remaining
+	// bytes. Fake processes in tests close their writer themselves.
+	if process.cmd != nil {
+		go func() {
+			_ = process.wait()
+			_ = write.Close()
+		}()
+	}
 	if session.Mode == ModeAnalyzer {
 		inRead, inWrite := io.Pipe()
 		ekRead, ekWrite := io.Pipe()
@@ -618,6 +642,12 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 			return nil, err
 		}
 		stream.tshark = process
+		if process.cmd != nil {
+			go func() {
+				_ = process.wait()
+				_ = ekWrite.Close()
+			}()
+		}
 	}
 	return stream, nil
 }
@@ -634,16 +664,33 @@ func prepareWorkDir(path string, target engine.CaptureTarget) error {
 	return nil
 }
 
+// abortStreamPipes unblocks readers/writers on an immediate abort. It is only
+// used for prompt stops; a graceful stop keeps dumpcapOut open until EOF.
+func abortStreamPipes(stream *captureStream) {
+	if stream == nil {
+		return
+	}
+	if stream.dumpcapOut != nil {
+		_ = stream.dumpcapOut.CloseWithError(context.Canceled)
+	}
+	if stream.tsharkIn != nil {
+		_ = stream.tsharkIn.Close()
+	}
+	if stream.tsharkOut != nil {
+		_ = stream.tsharkOut.CloseWithError(context.Canceled)
+	}
+}
+
 // closeStream stops owned processes and closes pipes. It is idempotent so a
 // concurrent disconnect and stop cannot double-close or leak a child.
 func closeStream(stream *captureStream) {
 	if stream == nil {
 		return
 	}
-	if stream.dumpcap != nil {
+	if stream.dumpcap != nil && !stream.dumpcap.alreadyWaited() {
 		stream.dumpcap.signal(syscall.SIGKILL)
 	}
-	if stream.tshark != nil {
+	if stream.tshark != nil && !stream.tshark.alreadyWaited() {
 		stream.tshark.signal(syscall.SIGKILL)
 	}
 	// Do not build an []io.Closer here: a nil *io.PipeWriter stored in an

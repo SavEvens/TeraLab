@@ -310,8 +310,19 @@ func (p *managedProcess) signal(signal syscall.Signal) {
 	_ = syscall.Kill(pid, signal)
 }
 
+// alreadyWaited reports whether the child has been reaped. A reaped process
+// must not be signalled again: its PID may already have been reused.
+func (p *managedProcess) alreadyWaited() bool {
+	if p == nil {
+		return true
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.waited
+}
+
 func (p *managedProcess) wait() error {
-	if p == nil || p.cmd == nil {
+	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
@@ -322,6 +333,9 @@ func (p *managedProcess) wait() error {
 	}
 	p.waited = true
 	p.mu.Unlock()
+	if p.cmd == nil {
+		return nil
+	}
 	err := p.cmd.Wait()
 	p.mu.Lock()
 	p.waitErr = err
