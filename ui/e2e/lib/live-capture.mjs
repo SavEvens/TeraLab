@@ -450,10 +450,12 @@ export async function collectBrowserCapture(client, info, {
   const events = []
   try {
     await new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('capture WebSocket timed out')), timeoutMs)
       // Serialise caller work (traffic generation, an event-driven stop) so
-      // the result is not returned before it has actually completed.
+      // the result is not returned before it has actually completed. The
+      // terminal end/error event settles the promise; a following socket
+      // close (1016 in the deployed agent) must not overwrite that outcome.
       let pending = Promise.resolve()
+      let settled = false
       const queue = (work) => {
         pending = pending.then(work).catch((error) => {
           finish(error)
@@ -461,10 +463,16 @@ export async function collectBrowserCapture(client, info, {
         })
       }
       const finish = (error) => {
+        if (settled) return
+        settled = true
         clearTimeout(timer)
         if (error) reject(error)
         else pending.then(resolve, reject)
       }
+      const timer = setTimeout(
+        () => finish(new Error('capture WebSocket timed out')),
+        timeoutMs
+      )
       socket.on('open', () => {
         if (typeof onOpen === 'function') queue(() => onOpen())
       })

@@ -1492,6 +1492,32 @@ test('P5-CAP-028 user stop waits for a captured event before the DELETE', async 
   assert.equal(wsIndex >= 0 && consoleIndex > wsIndex && stopIndex > consoleIndex, true)
 })
 
+test('P5-CAP-029 a close after a valid end event keeps the end reason', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { wsCaptureClose: 'after-end' } })
+  const info = await createCapture(client, labId, '1', 0, { max_packets: 3 })
+  const result = await collectBrowserCapture(client, info, { timeoutMs: 1500 })
+  assert.equal(result.endReason, 'packet_limit')
+  assert.equal(result.complete, true)
+  assert.equal(result.bytes > 0, true)
+})
+
+test('P5-CAP-030 a close before any terminal event still rejects', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { wsCaptureClose: 'before-end' } })
+  const info = await createCapture(client, labId)
+  await assert.rejects(collectBrowserCapture(client, info, { timeoutMs: 1500 }),
+    /capture WebSocket closed before the end event/)
+})
+
+test('P5-CAP-031 an error frame followed by close settles only once', async (t) => {
+  const { client, labId } = await captureLab(t, { modes: { wsCaptureClose: 'after-error' } })
+  const info = await createCapture(client, labId)
+  await assert.rejects(collectBrowserCapture(client, info, { timeoutMs: 1500 }), (error) => {
+    assert.match(String(error.message), /capture reported an error event/)
+    assert.doesNotMatch(String(error.message), /closed before the end event/)
+    return true
+  })
+})
+
 async function createLiveClientStop(client, labId, captureId) {
   const result = await client.api('DELETE',
     `/labs/${labId}/nodes/1/interfaces/0/captures/${captureId}`)

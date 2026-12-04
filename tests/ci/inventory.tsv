@@ -547,6 +547,9 @@ P5-CAP-025	5	CAP	a packet-limit capture generates traffic after the socket opens
 P5-CAP-026	5	CAP	a user-stop capture generates traffic before the DELETE	L3	<10s	P5-CAP-026	stop the capture before triggering traffic	tl-ui
 P5-CAP-027	5	CAP	raw and desktop streams end by autostop without a DELETE	L3	<10s	P5-CAP-027	stop raw streams with an immediate DELETE	tl-ui
 P5-CAP-028	5	CAP	user stop waits for a captured event before the DELETE	L3	<10s	P5-CAP-028	stop the WebSocket before any packet or status event	tl-ui
+P5-CAP-029	5	CAP	a close after a valid end event keeps the end reason	L3	<10s	P5-CAP-029	let the socket close reject after a terminal end event	tl-ui
+P5-CAP-030	5	CAP	a close before any terminal event still rejects	L3	<10s	P5-CAP-030	accept a pre-terminal socket close as success	tl-ui
+P5-CAP-031	5	CAP	an error frame followed by close settles only once	L3	<10s	P5-CAP-031	allow a later close to replace the error outcome	tl-ui
 P5-EV-001	5	EV	evidence has the expected shape and private permissions	L3	<10s	P5-EV-001	write evidence with default 0644 permissions	tl-ui
 P5-EV-002	5	EV	an evidence directory with a trailing separator resolves live-e2e.json	L3	<10s	P5-EV-002	write to the directory path instead of live-e2e.json	tl-ui
 P5-EV-003	5	EV	an echoed password is redacted from the evidence	L3	<10s	P5-EV-003	record the login error without redaction	tl-ui

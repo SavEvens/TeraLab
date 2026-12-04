@@ -52,6 +52,7 @@ export const DEFAULT_MODES = Object.freeze({
   stream: 'ok', // ok | bad-magic | 500 | no-token
   streamHold: 'auto', // auto | until-stop (keep the body open until DELETE)
   wsCapture: 'ok', // ok | wrong-protocol | no-events | bad-event | no-token
+  wsCaptureClose: 'never', // never | after-end | before-end | after-error
   capturePackets: 3, // number of synthetic packet events before the end event
   captureEndReason: 'packet_limit', // end reason emitted by the mock WS
 
@@ -884,10 +885,20 @@ export async function startMockLiveServer({
           }
         })
         if (requestModes.wsCapture === 'bad-event') events[1] = { v: 2, type: 'packet' }
+        const closeMode = requestModes.wsCaptureClose
+        const emitted = closeMode === 'after-error'
+          ? [
+              events[0],
+              events[1],
+              { v: 1, type: 'error', id, seq: 2,
+                data: { code: 'mock_error', message: 'mock dissector failure' } }
+            ]
+          : closeMode === 'before-end' ? events.slice(0, -1) : events
         later(() => {
           try {
             socket.write(wsDataFrame(syntheticPcapng(), 0x2))
-            for (const event of events) socket.write(wsFrame(JSON.stringify(event)))
+            for (const event of emitted) socket.write(wsFrame(JSON.stringify(event)))
+            if (closeMode !== 'never') later(() => socket.destroy(), 5)
           } catch {}
         }, 10)
       }
