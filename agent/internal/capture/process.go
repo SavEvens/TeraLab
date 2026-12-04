@@ -69,6 +69,17 @@ type ProcessSpec struct {
 // be exercised without launching real privileged programs.
 type processStarter func(ProcessSpec) (*managedProcess, error)
 
+const (
+	// dumpcapASLimit bounds the raw capture process, which does no dissection.
+	dumpcapASLimit uint64 = 512 << 20
+	// analyzerASLimit is the separate address-space bound for TShark. The
+	// dumpcap-sized 512 MiB limit aborts GLib ("failed to allocate 8388608
+	// bytes") before any EK record is emitted; 1, 2 and 4 GiB were verified
+	// with the agent's exact exec wrapper and privilege context against a
+	// 10-packet pcapng (full 52,560-byte EK output). 2 GiB keeps a margin.
+	analyzerASLimit uint64 = 2 << 30
+)
+
 // captureLimits returns conservative bounds for a capture of maxSeconds.
 func captureLimits(maxSeconds int) RLimitSpec {
 	seconds := uint64(maxSeconds)
@@ -77,10 +88,18 @@ func captureLimits(maxSeconds int) RLimitSpec {
 	}
 	return RLimitSpec{
 		CPU:    seconds + 10,
-		AS:     512 << 20,
+		AS:     dumpcapASLimit,
 		FSIZE:  1 << 20,
 		NOFILE: 64,
 	}
+}
+
+// analyzerLimits keeps every capture bound except the address space, which
+// TShark/GLib needs at the tested larger value.
+func analyzerLimits(maxSeconds int) RLimitSpec {
+	limits := captureLimits(maxSeconds)
+	limits.AS = analyzerASLimit
+	return limits
 }
 
 // minimalEnv is the complete environment a capture child receives. The agent
@@ -165,7 +184,7 @@ func buildTSharkSpec(binary string, target engine.CaptureTarget, options Options
 		Pdeathsig:       syscall.SIGKILL,
 		UnshareNet:      true,
 		NoNewPrivileges: true,
-		Limits:          captureLimits(options.MaxSeconds),
+		Limits:          analyzerLimits(options.MaxSeconds),
 		Stdin:           stdin,
 		Stdout:          stdout,
 		Stderr:          stderr,

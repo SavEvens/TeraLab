@@ -76,7 +76,8 @@ func TestDumpcapArgvAndEnvironment(t *testing.T) {
 	if !spec.Setpgid || spec.Pdeathsig != syscall.SIGKILL || !spec.NoNewPrivileges || spec.UnshareNet {
 		t.Fatalf("dumpcap process controls are wrong: %#v", spec)
 	}
-	if spec.Limits.CPU != 70 || spec.Limits.AS == 0 || spec.Limits.FSIZE == 0 || spec.Limits.NOFILE != 64 {
+	if spec.Limits.CPU != 70 || spec.Limits.AS != dumpcapASLimit ||
+		spec.Limits.FSIZE == 0 || spec.Limits.NOFILE != 64 {
 		t.Fatalf("dumpcap rlimits are wrong: %#v", spec.Limits)
 	}
 }
@@ -133,6 +134,41 @@ func TestTSharkPrivilegeIsolation(t *testing.T) {
 	}
 	if spec.Limits.CPU != 130 {
 		t.Fatalf("rlimits = %#v", spec.Limits)
+	}
+}
+
+// Regression: TShark/GLib aborts under the dumpcap-sized 512 MiB AS limit, so
+// the analyzer has its own tested 2 GiB limit while all other bounds stay put.
+func TestAnalyzerAddressSpaceLimit(t *testing.T) {
+	options := Options{MaxSeconds: 120}
+	dumpcap := buildDumpcapSpec("/usr/bin/dumpcap", fakeTarget(), options, "/tmp/work", io.Discard, io.Discard)
+	tshark := buildTSharkSpec("/usr/bin/tshark", fakeTarget(), options, "/tmp/work", strings.NewReader(""), io.Discard, io.Discard)
+
+	if dumpcapASLimit != 512<<20 || dumpcap.Limits.AS != dumpcapASLimit {
+		t.Fatalf("dumpcap AS = %d, want 512 MiB", dumpcap.Limits.AS)
+	}
+	if analyzerASLimit != 2<<30 || tshark.Limits.AS != analyzerASLimit {
+		t.Fatalf("TShark AS = %d, want 2 GiB", tshark.Limits.AS)
+	}
+	if tshark.Limits.AS <= dumpcap.Limits.AS {
+		t.Fatalf("analyzer AS %d must exceed dumpcap AS %d", tshark.Limits.AS, dumpcap.Limits.AS)
+	}
+	for _, field := range []struct {
+		name      string
+		got, want uint64
+	}{
+		{"CPU", tshark.Limits.CPU, dumpcap.Limits.CPU},
+		{"FSIZE", tshark.Limits.FSIZE, dumpcap.Limits.FSIZE},
+		{"NOFILE", tshark.Limits.NOFILE, dumpcap.Limits.NOFILE},
+	} {
+		if field.got != field.want {
+			t.Fatalf("TShark %s = %d, want dumpcap's %d", field.name, field.got, field.want)
+		}
+	}
+	if tshark.UID == 0 || tshark.GID == 0 || len(tshark.Groups) != 0 ||
+		!tshark.NoNewPrivileges || !tshark.UnshareNet || !tshark.Setpgid ||
+		tshark.Pdeathsig != syscall.SIGKILL {
+		t.Fatalf("privilege controls changed with the AS limit: %#v", tshark)
 	}
 }
 
