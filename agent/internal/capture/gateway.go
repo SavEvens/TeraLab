@@ -271,11 +271,13 @@ func (g *Gateway) watchdog(session *Session, stream *captureStream) func() {
 		select {
 		case <-session.ctx.Done():
 			if isGracefulStop(session.Reason()) {
-				// Ask dumpcap to finish and flush its userspace buffer. The
-				// handler keeps reading stdout until EOF, so captured packets
-				// are not lost. A hard deadline remains as a backstop.
+				// dumpcap flushes its userspace pcapng buffer on SIGINT; on
+				// SIGTERM it exits without flushing and buffered packets are
+				// lost. The handler keeps reading stdout until EOF, so a clean
+				// stop delivers every captured packet. A hard deadline remains
+				// as a backstop for a child that ignores the signal.
 				if stream.dumpcap != nil {
-					stream.dumpcap.signal(syscall.SIGTERM)
+					stream.dumpcap.signal(syscall.SIGINT)
 				}
 				timer := time.NewTimer(grace)
 				defer timer.Stop()

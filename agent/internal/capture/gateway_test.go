@@ -12,7 +12,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -110,8 +112,8 @@ func openRawToken(t *testing.T, manager *Manager) (OpenResult, StopRequest) {
 }
 
 // termStarter starts a harmless /bin/sh child that honours (or ignores) real
-// SIGTERM delivery, so graceful-stop behaviour is exercised end to end without
-// root, dumpcap or Wireshark.
+// SIGINT delivery — the signal dumpcap uses to flush its pcapng buffer — so
+// graceful-stop behaviour is exercised end to end without root or Wireshark.
 type termStarter struct {
 	dumpcap string
 	body    string
@@ -138,10 +140,16 @@ func (s *termStarter) start(spec ProcessSpec) (*managedProcess, error) {
 func TestRawStreamUserStopFlushesBufferedPackets(t *testing.T) {
 	manager, _ := newTestManager(t)
 	const header, packets = "HEADER!", "PACKETS!"
+	marker := filepath.Join(t.TempDir(), "signal")
 	starter := &termStarter{
 		dumpcap: manager.cfg.Dumpcap,
-		body:    `printf '%s' "$HEADER"; trap 'printf "%s" "$TAIL"; exit 0' TERM; while :; do sleep 0.05; done`,
-		env:     []string{"HEADER=" + header, "TAIL=" + packets},
+		// Only SIGINT flushes; SIGTERM is recorded and exits without packets.
+		// This mirrors real dumpcap, which loses buffered packets on SIGTERM.
+		body: `printf '%s' "$HEADER"; ` +
+			`trap 'printf INT > "$MARKER"; printf "%s" "$TAIL"; exit 0' INT; ` +
+			`trap 'printf TERM > "$MARKER"; exit 1' TERM; ` +
+			`while :; do sleep 0.05; done`,
+		env: []string{"HEADER=" + header, "TAIL=" + packets, "MARKER=" + marker},
 	}
 	manager.starter = starter.start
 	server := newGatewayServer(t, manager, nil)
@@ -167,6 +175,9 @@ func TestRawStreamUserStopFlushesBufferedPackets(t *testing.T) {
 	if string(body) != header+packets {
 		t.Fatalf("stream = %q, want flushed %q", body, header+packets)
 	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "INT" {
+		t.Fatalf("clean signal = %q (err %v), want INT", got, err)
+	}
 	waitFor(t, func() bool {
 		manager.mu.Lock()
 		defer manager.mu.Unlock()
@@ -174,14 +185,18 @@ func TestRawStreamUserStopFlushesBufferedPackets(t *testing.T) {
 	})
 }
 
-// A child that ignores SIGTERM must be killed after a bounded grace period;
-// the stream must not end immediately (prompt-abort path) nor hang forever.
-func TestRawStreamIgnoresTermIsKilledAfterGrace(t *testing.T) {
+// A child that ignores the clean SIGINT must be killed after a bounded grace
+// period; the stream must not end immediately (prompt-abort path) nor hang.
+func TestRawStreamIgnoresIntIsKilledAfterGrace(t *testing.T) {
 	manager, _ := newTestManager(t)
+	marker := filepath.Join(t.TempDir(), "signal")
 	starter := &termStarter{
 		dumpcap: manager.cfg.Dumpcap,
-		body:    `printf '%s' "$HEADER"; trap '' TERM; while :; do sleep 0.05; done`,
-		env:     []string{"HEADER=HEADER!"},
+		body: `printf '%s' "$HEADER"; ` +
+			`trap 'printf INT > "$MARKER"' INT; ` +
+			`trap 'printf TERM > "$MARKER"' TERM; ` +
+			`while :; do sleep 0.05; done`,
+		env: []string{"HEADER=HEADER!", "MARKER=" + marker},
 	}
 	manager.starter = starter.start
 	server := newGatewayServer(t, manager, nil)
@@ -209,6 +224,9 @@ func TestRawStreamIgnoresTermIsKilledAfterGrace(t *testing.T) {
 	elapsed := time.Since(started)
 	if elapsed < 100*time.Millisecond || elapsed > 3*time.Second {
 		t.Fatalf("graceful kill window = %s, want roughly the 200ms grace period", elapsed)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "INT" {
+		t.Fatalf("clean signal = %q (err %v), want INT", got, err)
 	}
 	waitFor(t, func() bool {
 		manager.mu.Lock()
