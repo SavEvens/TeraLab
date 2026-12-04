@@ -775,6 +775,14 @@ try {
   }
   await page.route('http://127.0.0.1:17654/**', helperRoute)
   await openCaptureDialog()
+  // The dialog probes the helper on mount; on slower CI that handshake can
+  // finish after the dialog is already visible. Wait for the enabled state
+  // with the same bound as the launch toast before sampling/clicking, so the
+  // evidence reflects the resolved availability instead of a render race.
+  await page.waitForFunction(() => {
+    const button = document.querySelector('[data-test="capture-open-desktop"]')
+    return !!button && !button.disabled
+  }, null, { timeout: 12000 })
   captureEvidence.desktopEnabledWithHelper = await page.getByTestId('capture-open-desktop').isEnabled()
   await page.getByTestId('capture-open-desktop').click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /Wireshark launched/i.test(toast.textContent || '')), null, { timeout: 12000 })
