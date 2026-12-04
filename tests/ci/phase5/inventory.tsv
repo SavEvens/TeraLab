@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Phase 5 inventory: the live smoke harness exercised against
-# tests/ci/mock-live-server.mjs without Chromium or a live host (127 cases).
+# tests/ci/mock-live-server.mjs without Chromium or a live host (129 cases).
 # Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
 # risk, mutation note (the local change that must make the case fail), owner.
 # IDs are unique across tests/ci/inventory.tsv and every phase inventory.
@@ -134,3 +134,5 @@ P5-CAP-023	5	CAP	the deployed VPCS reply shape is accepted and timeouts are not	
 P5-CAP-024	5	CAP	a held raw stream ends with traffic and an explicit stop	L3	<10s	P5-CAP-024	read the stream body before generating traffic	tl-ui
 P5-CAP-025	5	CAP	a packet-limit capture generates traffic after the socket opens	L3	<10s	P5-CAP-025	generate traffic before opening the capture WebSocket	tl-ui
 P5-CAP-026	5	CAP	a user-stop capture generates traffic before the DELETE	L3	<10s	P5-CAP-026	stop the capture before triggering traffic	tl-ui
+P5-CAP-027	5	CAP	raw and desktop streams end by autostop without a DELETE	L3	<10s	P5-CAP-027	stop raw streams with an immediate DELETE	tl-ui
+P5-CAP-028	5	CAP	user stop waits for a captured event before the DELETE	L3	<10s	P5-CAP-028	stop the WebSocket before any packet or status event	tl-ui

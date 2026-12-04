@@ -1431,6 +1431,67 @@ test('P5-CAP-026 user-stop capture generates traffic before the DELETE', async (
   assert.equal(wsIndex >= 0 && consoleIndex > wsIndex && stopIndex > consoleIndex, true)
 })
 
+test('P5-CAP-027 raw and desktop streams end by autostop without a DELETE', async (t) => {
+  const { server, client, labId } = await captureLab(t)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-autostop-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+
+  const rawInfo = await createCapture(client, labId, '1', 0, {
+    capture_filter: 'icmp', max_packets: 4, max_seconds: 15
+  })
+  const rawFile = path.join(directory, 'raw.pcapng')
+  const rawStream = await streamWithoutOrigin(client, rawInfo, rawFile, {
+    onOpen: async () => { assert.equal((await PING(client, labId)).icmp, true) }
+  })
+  assert.equal(hasPcapngMagic(await readFile(rawFile)), true)
+  assert.equal(rawStream.noOriginAccepted, true)
+
+  const desktop = await createDesktopCapture(client, labId, desktopProof(), {
+    capture_filter: 'icmp', max_packets: 4, max_seconds: 15
+  })
+  const exchanged = await exchangeDesktopCode(client, desktop)
+  const desktopFile = path.join(directory, 'desktop.pcapng')
+  const desktopStream = await streamPcapng(client, exchanged, desktopFile, {
+    onOpen: async () => { assert.equal((await PING(client, labId)).icmp, true) }
+  })
+  assert.equal(hasPcapngMagic(await readFile(desktopFile)), true)
+  assert.equal(desktopStream.bytes > 0, true)
+
+  const deletes = server.requests.filter((entry) => entry.method === 'DELETE'
+    && entry.path.includes('/captures/'))
+  assert.equal(deletes.length, 0)
+})
+
+test('P5-CAP-028 user stop waits for a captured event before the DELETE', async (t) => {
+  const { server, client, labId } = await captureLab(t)
+  const info = await createCapture(client, labId, '1', 0, { max_packets: 1000, max_seconds: 60 })
+  const seen = []
+  let capturedBeforeStop = 0
+  let stopped = null
+  const result = await collectBrowserCapture(client, info, {
+    expectedEnd: 'user',
+    onOpen: () => generateIcmpTraffic(client, labId, { timeoutMs: 1500, repeat: 3 }),
+    onEvent: async (event) => {
+      seen.push(event.type)
+      if (stopped !== null) return
+      const captured = Number(event.data?.captured ?? event.data?.count ?? 0)
+      if (event.type === 'packet' || (event.type === 'status' && captured > 0)) {
+        capturedBeforeStop = event.type === 'packet' ? 1 : captured
+        stopped = await stopCapture(client, labId, info.id)
+      }
+    }
+  })
+  assert.equal(result.endReason, 'user')
+  assert.equal(capturedBeforeStop >= 1, true)
+  assert.equal(stopped?.accepted, true)
+  assert.equal(seen.includes('packet') || seen.includes('status'), true)
+  const wsIndex = server.requests.findIndex((entry) => entry.path === '/ws/capture')
+  const consoleIndex = server.requests.findIndex((entry) => /\/nodes\/\d+\/console$/.test(entry.path))
+  const stopIndex = server.requests.findIndex((entry) => entry.method === 'DELETE'
+    && entry.path.includes(`/captures/${info.id}`))
+  assert.equal(wsIndex >= 0 && consoleIndex > wsIndex && stopIndex > consoleIndex, true)
+})
+
 async function createLiveClientStop(client, labId, captureId) {
   const result = await client.api('DELETE',
     `/labs/${labId}/nodes/1/interfaces/0/captures/${captureId}`)
