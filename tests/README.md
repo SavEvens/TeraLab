@@ -4,7 +4,7 @@
 # TeraLab test suite
 
 This directory holds the distributable test layers for the v1.6 stability
-program: 770 named cases across nine phases. Nothing in the fast, CLI, or mock
+program: 771 named cases across nine phases. Nothing in the fast, CLI, or mock
 layers needs root, Docker, the network, or a live TeraLab host; every case runs
 inside a temporary directory that is removed on exit. Only Phase 8 touches a
 host, and it does so inside a disposable Debian 13 VM created from a cloud
@@ -79,11 +79,11 @@ minimum fails the run, and a phase that executes zero cases always fails.
 | 2 | `deploy-local` preflight, provenance, refusals | 122 | 120 |
 | 3 | `deploy-local` lifecycle, failures, rollback, signals | 101 | 100 |
 | 4 | `live-check` modes, suites, verify, cleanup | 100 | 100 |
-| 5 | `live.mjs` mock integration (API, labs, capture, evidence) | 132 | 131 |
+| 5 | `live.mjs` mock integration (API, labs, capture, evidence) | 133 | 132 |
 | 6 | Diagnostics redaction, no-mutation, output sections | 83 | 80 |
 | 7 | `test-all.sh`, CI, and meta-tests | 62 | 60 |
 | 8 | Debian 13 VM integration | 30 | 30 |
-| **Core total** | | **770** | **751** |
+| **Core total** | | **771** | **752** |
 
 Phase 9 (RPM/Arch) is conditional and is not part of the v1.6 gate.
 

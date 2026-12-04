@@ -43,7 +43,8 @@ export const DEFAULT_MODES = Object.freeze({
   delete: 'ok', // ok | error
   purge: 'ok', // ok | error | noop
   trash: 'ok', // ok | not-array
-  console: 'ok', // ok | no-token | 403 | expired | 500
+  console: 'ok', // ok | no-token | 403 | expired | 500 | capacity
+  consoleCapacity: 100, // simulated agent MaxPendingPerNode (tokens are not consumed)
   ws: 'ok', // ok | fail | no-banner | chunked | wrong-protocol | close
   pingReply: 'reply', // reply | timeout (mock VPCS console ping response)
   capture: 'ok', // ok | 500 | 403 | bad-shape | no-token
@@ -234,6 +235,7 @@ export async function startMockLiveServer({
     sessions: new Map(),
     consoleTokens: new Set(),
     consoleNode: '',
+    consoleTokensByNode: new Map(),
     captureTokens: new Set(),
     captureEndReasons: new Map(),
     captureLimits: new Map(),
@@ -576,8 +578,16 @@ export async function startMockLiveServer({
         const mode = requestModes.console
         if (mode === '500') return send(response, entry, 500, { error: 'Console open failed.' })
         if (mode === '403') return send(response, entry, 403, { error: 'Console access denied.' })
+        const issued = state.consoleTokensByNode.get(params.node) || 0
+        if (issued >= Number(requestModes.consoleCapacity || 100)) {
+          return send(response, entry, 429,
+            { code: 429, message: 'too many pending console tokens for this node' })
+        }
         const token = `mock-console-token-${state.nextToken++}`
-        if (mode !== 'no-token' && mode !== 'expired') state.consoleTokens.add(token)
+        if (mode !== 'no-token' && mode !== 'expired') {
+          state.consoleTokens.add(token)
+          state.consoleTokensByNode.set(params.node, issued + 1)
+        }
         const payload = { kind: 'telnet', expires_in: 60, ws_path: '/ws/console' }
         if (mode !== 'no-token') payload.token = token
         return send(response, entry, 200, { data: payload })

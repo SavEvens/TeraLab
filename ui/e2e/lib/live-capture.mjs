@@ -580,53 +580,62 @@ export async function generateIcmpTraffic(client, labId, {
 
   const target = ICMP_ADDRESSES.target
   const source = ICMP_ADDRESSES.source
-  for (const [node, address] of [['1', target], ['2', source]]) {
-    const socket = await openVpcsConsole(client, labId, node, WebSocketImpl, timeoutMs)
-    try {
-      let text = ''
-      let sent = false
-      await waitForSocket(socket, timeoutMs, `VPCS console for node ${node} configuration`,
-        (chunk) => {
-          text += chunk
-          if (!sent && /VPCS/i.test(text) && />/.test(text)) {
-            sent = true
-            socket.send(`ip ${address}\r`)
-          } else if (sent && hasPromptAfter(text, `ip ${address}`)) {
-            return true
-          }
-          return false
-        })
-    } finally {
-      try { socket.close() } catch {}
-    }
+
+  // One session per node. Console capabilities are not consumed on use and
+  // live for 60s, so opening a third session per burst can trip the agent's
+  // per-node pending cap. Node 2 addresses itself AND pings in this session.
+  const targetConsole = await openVpcsConsole(client, labId, '1', WebSocketImpl, timeoutMs)
+  try {
+    let text = ''
+    let sent = false
+    await waitForSocket(targetConsole, timeoutMs, 'VPCS console for node 1 configuration',
+      (chunk) => {
+        text += chunk
+        if (!sent && /VPCS/i.test(text) && />/.test(text)) {
+          sent = true
+          targetConsole.send(`ip ${target}\r`)
+        } else if (sent && hasPromptAfter(text, `ip ${target}`)) {
+          return true
+        }
+        return false
+      })
+  } finally {
+    try { targetConsole.close() } catch {}
   }
 
-  const socket = await openVpcsConsole(client, labId, '2', WebSocketImpl, timeoutMs)
+  const sourceConsole = await openVpcsConsole(client, labId, '2', WebSocketImpl, timeoutMs)
   try {
     let text = ''
     let addressed = false
     let pinged = false
-    await waitForSocket(socket, timeoutMs, 'ICMP console (no echo reply)',
+    await waitForSocket(sourceConsole, timeoutMs, 'ICMP console (no echo reply)',
       (chunk) => {
         text += chunk
         if (!addressed && /VPCS/i.test(text) && />/.test(text)) {
           addressed = true
-          socket.send(`ip ${source}\r`)
+          sourceConsole.send(`ip ${source}\r`)
           return false
         }
         if (addressed && !pinged && hasPromptAfter(text, `ip ${source}`)) {
           pinged = true
-          // One console session can carry several requests; the extra ICMP
+          // One console session carries several requests; the extra ICMP
           // frames make a small packet limit terminate while traffic is live.
-          socket.send(Array.from({ length: pings }, () => `ping ${target}\r`).join(''))
+          sourceConsole.send(Array.from({ length: pings }, () => `ping ${target}\r`).join(''))
           return false
         }
         return pinged && hasEchoReply(text, target)
       })
   } finally {
-    try { socket.close() } catch {}
+    try { sourceConsole.close() } catch {}
   }
-  return { matched: true, via: 'console', configuredNodes: 2, replies: 1, pings }
+  return {
+    matched: true,
+    via: 'console',
+    configuredNodes: 2,
+    consoleSessions: 2,
+    replies: 1,
+    pings
+  }
 }
 
 /** Explicit DELETE stop; an already-ended capture answers 404. */
@@ -731,6 +740,7 @@ export async function runLiveCaptureChecks(client, labId, {
     const trafficSummary = (result) => ({
       matched: result?.matched === true,
       pings: result?.pings ?? 1,
+      consoleSessions: result?.consoleSessions ?? 0,
       via: result?.via === 'console' ? 'console' : 'injected'
     })
 

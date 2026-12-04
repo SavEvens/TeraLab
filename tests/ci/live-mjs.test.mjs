@@ -1332,16 +1332,16 @@ test('P5-CAP-021 both VPCS nodes are addressed before an echo reply is accepted'
   const result = await generateIcmpTraffic(client, labId, { timeoutMs: 1500 })
   assert.equal(result.matched, true)
   assert.equal(result.configuredNodes, 2)
+  assert.equal(result.consoleSessions, 2)
   assert.equal(result.replies, 1)
   assert.equal(result.via, 'console')
 
   const consoleCalls = server.requests.filter((entry) => /\/nodes\/\d+\/console$/.test(entry.path))
-  assert.deepEqual(consoleCalls.map((entry) => entry.node), ['1', '2', '2'])
+  assert.deepEqual(consoleCalls.map((entry) => entry.node), ['1', '2'])
   const upgrades = server.requests.filter((entry) => entry.path === '/ws/console')
-  assert.equal(upgrades.length, 3)
+  assert.equal(upgrades.length, 2)
   assert.deepEqual(upgrades[0].commands, [`ip ${ICMP_ADDRESSES.target}`])
-  assert.deepEqual(upgrades[1].commands, [`ip ${ICMP_ADDRESSES.source}`])
-  assert.deepEqual(upgrades[2].commands,
+  assert.deepEqual(upgrades[1].commands,
     [`ip ${ICMP_ADDRESSES.source}`, `ping ${ICMP_ADDRESSES.target}`])
 
   // No console text, capability, filter or packet field enters the evidence.
@@ -1516,6 +1516,34 @@ test('P5-CAP-031 an error frame followed by close settles only once', async (t) 
     assert.doesNotMatch(String(error.message), /closed before the end event/)
     return true
   })
+})
+
+test('P5-CAP-032 four capture bursts stay within the per-node console cap', async (t) => {
+  const server = await mock(t, { modes: { consoleCapacity: 4 } })
+  const client = clientFor(server)
+  await checkLogin(client)
+  await checkAuthMe(client)
+  const lab = (await client.call('POST', '/labs', captureLabBody(`console-cap-${server.port}`))).data
+  const labId = String(lab.id)
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'teralab-cap-consolecap-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+
+  // No sendPing injection: exercise the real two-session console path four
+  // times, with a mock capacity equal to the agent's 60s-window budget of 4.
+  const { detail } = await runLiveCaptureChecks(client, labId, {
+    tempRoot: directory,
+    tools: CAPTURE_TOOLS,
+    exec: NO_PROCESSES
+  })
+  const counts = {}
+  for (const entry of server.requests.filter((e) => /\/nodes\/\d+\/console$/.test(e.path))) {
+    counts[entry.node] = (counts[entry.node] || 0) + 1
+  }
+  assert.deepEqual(counts, { 1: 4, 2: 4 })
+  assert.equal(server.requests.some((entry) => entry.status === 429), false)
+  assert.equal(detail.traffic.raw.consoleSessions, 2)
+  assert.equal(detail.traffic.desktop.consoleSessions, 2)
+  assert.equal(detail.raw.trafficMatched, true)
 })
 
 async function createLiveClientStop(client, labId, captureId) {
