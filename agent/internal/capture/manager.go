@@ -653,11 +653,23 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 }
 
 func prepareWorkDir(path string, target engine.CaptureTarget) error {
+	// Root-owned and traversable (0711): the unprivileged lab uid must be able
+	// to walk through it to reach its own private per-capture directory, with
+	// no teralab/api supplementary group.
+	if err := os.MkdirAll(captureTempRoot(), 0o711); err != nil {
+		return fmt.Errorf("create capture temp root: %w", err)
+	}
+	if err := os.Chmod(captureTempRoot(), 0o711); err != nil {
+		return fmt.Errorf("set capture temp root mode: %w", err)
+	}
 	if err := os.MkdirAll(path, captureWorkMode); err != nil {
 		return fmt.Errorf("create capture work directory: %w", err)
 	}
+	if err := os.Chmod(path, captureWorkMode); err != nil {
+		return fmt.Errorf("set capture work directory mode: %w", err)
+	}
 	// Ownership is best effort in tests; production runs as root and the lab
-	// identity must be able to use its own empty HOME/TMPDIR.
+	// identity must own its empty HOME/TMPDIR.
 	if target.LabUID > 0 {
 		_ = os.Chown(path, int(target.LabUID), int(target.LabGID))
 	}
@@ -723,13 +735,16 @@ func closeStream(stream *captureStream) {
 	}()
 }
 
-// cleanupWorkDir removes the empty capture context. It never removes the lab's
-// private tmp root.
+// cleanupWorkDir removes one per-capture context. It never removes the agent's
+// temp root or any other capture's directory; no capture files are written
+// there in the first place.
 func cleanupWorkDir(path string) {
 	if path == "" {
 		return
 	}
 	_ = os.RemoveAll(path)
+	// Optional tidy-up: only succeeds when no other session is using the base.
+	_ = os.Remove(captureTempRoot())
 }
 
 func normalizeOptions(request OpenRequest) (Options, error) {

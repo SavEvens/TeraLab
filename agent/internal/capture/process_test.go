@@ -288,10 +288,62 @@ func TestWrapperCommandStartsWithNilStdin(t *testing.T) {
 	}
 }
 
-func TestWorkDirIsDerivedFromTarget(t *testing.T) {
-	target := engine.CaptureTarget{PrivateDir: "/var/lib/teralab/run/lab/tmp"}
-	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
-	if path != "/var/lib/teralab/run/lab/tmp/capture-0123456789abcdef0123456789abcdef" {
-		t.Fatalf("work dir = %q", path)
+// Regression: a lab uid with no supplementary groups cannot traverse
+// /var/lib/teralab (0750 teralab-api:teralab), so TShark's chdir failed and the
+// analyzer WS reported startup_failed. The work dir must live under the
+// agent-private, traversable temp root instead.
+func TestWorkDirUsesTraversableTempRoot(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	target := engine.CaptureTarget{
+		PrivateDir: "/var/lib/teralab/run/lab/tmp",
+		LabUID:     200001,
+		LabGID:     200001,
+	}
+	path := workDirFor(target, id)
+	root := captureTempRoot()
+	if !strings.HasPrefix(path, root+string(os.PathSeparator)) {
+		t.Fatalf("work dir %q is not under %q", path, root)
+	}
+	if strings.HasPrefix(path, "/var/lib/teralab") {
+		t.Fatalf("work dir must not depend on the inaccessible lab PrivateDir: %q", path)
+	}
+	if err := prepareWorkDir(path, target); err != nil {
+		t.Fatalf("prepareWorkDir: %v", err)
+	}
+	t.Cleanup(func() { cleanupWorkDir(path) })
+
+	baseInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseInfo.Mode().Perm() != 0o711 {
+		t.Fatalf("temp root mode = %o, want 711", baseInfo.Mode().Perm())
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o700 {
+		t.Fatalf("per-capture mode = %o, want 700", info.Mode().Perm())
+	}
+	if os.Geteuid() == 0 {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || stat.Uid != target.LabUID || stat.Gid != target.LabGID {
+			t.Fatalf("per-capture ownership is not the lab identity: %#v", info.Sys())
+		}
+	}
+	entries, err := os.ReadDir(path)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("per-capture context must stay empty: %v, %v", entries, err)
+	}
+	for _, variable := range []string{"HOME=" + path, "TMPDIR=" + path, "XDG_CONFIG_HOME=" + path} {
+		if !slices.Contains(minimalEnv(path, "XDG_CONFIG_HOME="+path), variable) {
+			t.Fatalf("child environment is missing %q", variable)
+		}
+	}
+
+	cleanupWorkDir(path)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("cleanup did not remove %q: %v", path, err)
 	}
 }

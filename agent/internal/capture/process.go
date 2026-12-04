@@ -114,14 +114,20 @@ func minimalEnv(workDir string, extra ...string) []string {
 	return append(env, extra...)
 }
 
-// workDirFor derives the per-capture root-owned empty context from the lab's
-// private tmp. It is never supplied by a caller and holds no capture files.
-func workDirFor(target engine.CaptureTarget, id string) string {
-	base := target.PrivateDir
-	if base == "" {
-		base = filepath.Join(os.TempDir(), "teralab-capture")
-	}
-	return filepath.Join(base, "capture-"+id)
+// captureTempRoot is the agent's private temp root. The systemd unit sets
+// PrivateTmp=yes, so it is agent-private and inherited by its children.
+func captureTempRoot() string {
+	return filepath.Join(os.TempDir(), "teralab-capture")
+}
+
+// workDirFor derives the per-capture empty context. The lab's PrivateDir is
+// deliberately NOT used: /var/lib/teralab is 0750 teralab-api:teralab, which a
+// bare lab uid with no supplementary groups cannot traverse, so exec.Cmd would
+// fail its chdir before TShark starts. The private temp root is root-owned and
+// traversable while each per-capture directory is lab-owned and private.
+// It is never supplied by a caller and holds no capture files.
+func workDirFor(_ engine.CaptureTarget, id string) string {
+	return filepath.Join(captureTempRoot(), "capture-"+id)
 }
 
 // buildDumpcapSpec prepares the only privileged capture program. The tapped
