@@ -52,6 +52,7 @@ import {
   hasPcapngMagic,
   parseCaptureInfo,
   parseDesktopInfo,
+  parseExchangedInfo,
   processSnapshot,
   runLiveCaptureChecks,
   s256Challenge,
@@ -1227,6 +1228,7 @@ test('P5-CAP-013 the desktop exchange returns a one-shot raw capability', async 
   const desktop = await createDesktopCapture(client, labId, desktopProof())
   const info = await exchangeDesktopCode(client, desktop)
   assert.equal(info.format, 'pcapng')
+  assert.equal(info.interfaceIndex, 0)
   assert.equal(info.token.length >= 32, true)
   assert.equal(json(client.secrets()).includes(info.token), true)
 })
@@ -1544,6 +1546,35 @@ test('P5-CAP-032 four capture bursts stay within the per-node console cap', asyn
   assert.equal(detail.traffic.raw.consoleSessions, 2)
   assert.equal(detail.traffic.desktop.consoleSessions, 2)
   assert.equal(detail.raw.trafficMatched, true)
+})
+
+test('P5-CAP-033 exchange results omit interface_index but reject a wrong one', async (t) => {
+  const body = {
+    id: 'a'.repeat(32),
+    token: 't'.repeat(40),
+    expires_in: 60,
+    format: 'pcapng',
+    stream_method: 'POST',
+    stream_path: '/capture/stream',
+    stream_header: 'X-TeraLab-Capture-Token',
+    limits: { max_packets: 4, max_bytes: 16777216, max_seconds: 15, snaplen: 0 }
+  }
+  assert.equal(Object.hasOwn(body, 'interface_index'), false)
+  const parsed = parseExchangedInfo(body, 0)
+  assert.equal(parsed.interfaceIndex, 0)
+  assert.equal(parsed.streamPath, '/capture/stream')
+  assert.throws(() => parseExchangedInfo({ ...body, interface_index: 1 }, 0),
+    /interface index 1 != 0/)
+
+  // End-to-end: the mock exchange now mirrors the real omitted field, and a
+  // deliberately present mismatched index is still refused.
+  const { client, labId } = await captureLab(t)
+  const desktop = await createDesktopCapture(client, labId, desktopProof())
+  assert.equal((await exchangeDesktopCode(client, desktop)).interfaceIndex, 0)
+  const wrong = await captureLab(t, { modes: { exchangeIndex: 'wrong' } })
+  const wrongDesktop = await createDesktopCapture(wrong.client, wrong.labId, desktopProof())
+  await assert.rejects(exchangeDesktopCode(wrong.client, wrongDesktop),
+    /interface index 1 != 0/)
 })
 
 async function createLiveClientStop(client, labId, captureId) {

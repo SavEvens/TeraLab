@@ -50,6 +50,7 @@ export const DEFAULT_MODES = Object.freeze({
   capture: 'ok', // ok | 500 | 403 | bad-shape | no-token
   desktop: 'ok', // ok | 500 | no-code | bad-proof
   exchange: 'ok', // ok | 500 | bad-proof | replay
+  exchangeIndex: 'omit', // omit | match | wrong (the real exchange omits it)
   stream: 'ok', // ok | bad-magic | 500 | no-token
   streamHold: 'auto', // auto | until-stop (keep the body open until DELETE)
   wsCapture: 'ok', // ok | wrong-protocol | no-events | bad-event | no-token
@@ -695,7 +696,8 @@ export async function startMockLiveServer({
             token,
             expires_in: 60,
             format: 'pcapng',
-            interface_index: launch.index,
+            ...(requestModes.exchangeIndex === 'match' ? { interface_index: launch.index } : {}),
+            ...(requestModes.exchangeIndex === 'wrong' ? { interface_index: launch.index + 1 } : {}),
             stream_method: 'POST',
             stream_path: '/capture/stream',
             stream_header: 'X-TeraLab-Capture-Token',

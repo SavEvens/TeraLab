@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Phase 5 inventory: the live smoke harness exercised against
-# tests/ci/mock-live-server.mjs without Chromium or a live host (133 cases).
+# tests/ci/mock-live-server.mjs without Chromium or a live host (134 cases).
 # Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
 # risk, mutation note (the local change that must make the case fail), owner.
 # IDs are unique across tests/ci/inventory.tsv and every phase inventory.
@@ -140,3 +140,4 @@ P5-CAP-029	5	CAP	a close after a valid end event keeps the end reason	L3	<10s	P5
 P5-CAP-030	5	CAP	a close before any terminal event still rejects	L3	<10s	P5-CAP-030	accept a pre-terminal socket close as success	tl-ui
 P5-CAP-031	5	CAP	an error frame followed by close settles only once	L3	<10s	P5-CAP-031	allow a later close to replace the error outcome	tl-ui
 P5-CAP-032	5	CAP	four capture bursts stay within the per-node console cap	L3	<10s	P5-CAP-032	reopen a third console per traffic burst	tl-ui
+P5-CAP-033	5	CAP	exchange results omit interface_index but reject a wrong one	L3	<10s	P5-CAP-033	require interface_index in the exchange response	tl-ui

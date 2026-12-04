@@ -142,12 +142,15 @@ export function parseCaptureInfo(info, index = 0) {
 
 /**
  * Validate the helper-facing exchange result. It carries the one-shot raw
- * capability and stream parameters, but the browser-facing ws fields are not
- * required here (the helper never opens a browser analyzer socket).
+ * capability and stream parameters, but intentionally omits the browser-facing
+ * ws fields and the interface index (the launch already pinned the interface).
+ * A missing index therefore defaults to the expected one; a present but
+ * different number is still rejected by parseCaptureInfo.
  */
 export function parseExchangedInfo(info, index = 0) {
   const parsed = parseCaptureInfo({
     ...info,
+    interface_index: typeof info?.interface_index === 'number' ? info.interface_index : index,
     ws_path: typeof info?.ws_path === 'string' ? info.ws_path : '/ws/capture',
     subprotocol: typeof info?.subprotocol === 'string'
       ? info.subprotocol : `teralab.capture.${info?.token}`
