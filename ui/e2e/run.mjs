@@ -681,6 +681,17 @@ try {
     await child.click()
     await page.waitForSelector('.capture-start')
   }
+  // The dialog probes the helper on mount. Sample availability only after that
+  // asynchronous probe has settled; otherwise a slower CI host can observe the
+  // initial button state instead of the resolved helper/Wireshark status.
+  const waitForDesktopState = async ({ enabled, guidance = '' }) => page.waitForFunction((expected) => {
+    const button = document.querySelector('[data-test="capture-open-desktop"]')
+    const hint = document.querySelector('[data-test="desktop-guidance"]')
+    if (!button) return false
+    const guidanceOk = !expected.guidance
+      || (!!hint && new RegExp(expected.guidance, 'i').test(hint.textContent || ''))
+    return expected.enabled ? !button.disabled : (button.disabled && guidanceOk)
+  }, { enabled, guidance }, { timeout: 12000 })
   const closeCaptureTabs = async () => {
     let count = await page.locator('.console-dock button[aria-label="Close capture"]:visible').count()
     while (count > 0) {
@@ -696,6 +707,7 @@ try {
   // The helper is not installed in this environment: the desktop action must
   // be disabled while View in browser stays available.
   await openCaptureDialog()
+  await waitForDesktopState({ enabled: false, guidance: 'Capture Helper|install' })
   captureEvidence.helperAbsentDisabled = await page.getByTestId('capture-open-desktop').isDisabled()
   captureEvidence.helperAbsentGuidance = /Capture Helper|install/i.test(await page.getByTestId('desktop-guidance').innerText())
   captureEvidence.browserStillEnabled = await page.getByTestId('capture-view-browser').isEnabled()
@@ -775,14 +787,9 @@ try {
   }
   await page.route('http://127.0.0.1:17654/**', helperRoute)
   await openCaptureDialog()
-  // The dialog probes the helper on mount; on slower CI that handshake can
-  // finish after the dialog is already visible. Wait for the enabled state
-  // with the same bound as the launch toast before sampling/clicking, so the
-  // evidence reflects the resolved availability instead of a render race.
-  await page.waitForFunction(() => {
-    const button = document.querySelector('[data-test="capture-open-desktop"]')
-    return !!button && !button.disabled
-  }, null, { timeout: 12000 })
+  // Helper present: wait for the resolved enabled state before sampling and
+  // clicking (this keeps the earlier race fix at the same 12s bound).
+  await waitForDesktopState({ enabled: true })
   captureEvidence.desktopEnabledWithHelper = await page.getByTestId('capture-open-desktop').isEnabled()
   await page.getByTestId('capture-open-desktop').click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /Wireshark launched/i.test(toast.textContent || '')), null, { timeout: 12000 })
@@ -812,6 +819,7 @@ try {
     })
   }))
   await openCaptureDialog()
+  await waitForDesktopState({ enabled: false, guidance: 'Wireshark|wireshark\\.org' })
   captureEvidence.wiresharkMissingDisabled = await page.getByTestId('capture-open-desktop').isDisabled()
   captureEvidence.wiresharkGuidance = /Wireshark|wireshark\.org/i.test(await page.getByTestId('desktop-guidance').innerText())
   await page.getByRole('button', { name: 'Cancel' }).click()
