@@ -821,8 +821,17 @@ describe('EditorView YAML entry point', () => {
     await wrapper.find('.device-table tbody tr').trigger('click')
     await flushPromises()
 
-    await wrapper.find('.floating-inspector:not(.network-inspector) .row .danger').trigger('click')
-    await flushPromises()
+    // Node deletion now confirms through window.confirm; accept it, then put
+    // the original implementation back (it may be undefined in jsdom).
+    const originalConfirm = window.confirm
+    window.confirm = () => true
+    try {
+      await wrapper.find('.floating-inspector:not(.network-inspector) .row .danger').trigger('click')
+      await flushPromises()
+    } finally {
+      if (originalConfirm === undefined) delete window.confirm
+      else window.confirm = originalConfirm
+    }
     expect(wrapper.find('.ed-status').text()).toContain('1 networks')
 
     await saveEditor()

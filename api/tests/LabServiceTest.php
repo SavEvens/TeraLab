@@ -48,6 +48,12 @@ final class LabServiceTest extends TestCase
     /** @var list<string> Node names whose /v1/node.stop must fail. */
     private array $failingStops = [];
 
+    /** @var list<string> Agent id suffixes whose /v1/node.stop answers 404. */
+    private array $missingStops = [];
+
+    /** @var list<string> Agent id suffixes whose /v1/node.wipe answers 404. */
+    private array $missingWipes = [];
+
     /**
      * Node names whose /v1/node.start reports the agent's "already running"
      * error after the node has genuinely become running (status/start race).
@@ -1363,6 +1369,471 @@ final class LabServiceTest extends TestCase
         self::assertArrayNotHasKey('disks', $payload, 'only qemu specs carry the disk layout');
     }
 
+    public function testSavingARemovedRunningNodeCleansOnlyThatRuntimeAndKeepsNetworks(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Removed Runtime',
+            'networks' => [['id' => '1', 'name' => 'Net-1']],
+            'nodes' => [
+                $this->node('1', 'R1', 'vpcs', '', [1]),
+                $this->node('2', 'R2', 'vpcs', '', [1]),
+            ],
+        ]);
+        $service->start((string) $lab['id']);
+        $removed = $this->agentID($lab, '2');
+        $survivor = $this->agentID($lab, '1');
+        $this->calls = [];
+
+        $saved = $service->save((string) $lab['id'], [
+            'nodes' => [$this->node('1', 'R1', 'vpcs', '', [1])],
+        ], null);
+        self::assertSame(2, $saved['revision']);
+        self::assertSame([$removed, $removed], $this->stopWipeIDs());
+        self::assertArrayNotHasKey($removed, $this->running, 'the removed process stopped');
+        self::assertArrayHasKey($survivor, $this->running, 'the surviving node was not touched');
+
+        // Declared networks survive; only the removed node's attachment is gone.
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertCount(1, $parsed['network_list']);
+        self::assertSame('1', $parsed['network_list'][0]['id']);
+        self::assertSame('1', $parsed['node_list'][0]['interfaces'][0]['network_id']);
+    }
+
+    public function testRemovedNodeAgent404IsToleratedAndWipeIsStillAttempted(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Missing Runtime',
+            'nodes' => [
+                $this->node('1', 'R1', 'vpcs', '', []),
+                $this->node('2', 'R2', 'vpcs', '', []),
+            ],
+        ]);
+        $removed = $this->agentID($lab, '2');
+        $this->missingStops[] = '2';
+        $this->missingWipes[] = '2';
+
+        $saved = $service->save((string) $lab['id'], [
+            'nodes' => [$this->node('1', 'R1', 'vpcs', '', [])],
+        ], null);
+        self::assertSame(2, $saved['revision']);
+        self::assertSame([$removed, $removed], $this->stopWipeIDs());
+    }
+
+    public function testSaveNeverTouchesSurvivingRunningOrRenamedNodes(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Survivors',
+            'nodes' => [
+                $this->node('1', 'R1', 'vpcs', '', []),
+                $this->node('2', 'R2', 'vpcs', '', []),
+            ],
+        ]);
+        $service->start((string) $lab['id']);
+        $this->calls = [];
+
+        $service->save((string) $lab['id'], [
+            'nodes' => [
+                $this->node('1', 'R1 renamed', 'vpcs', '', []),
+                $this->node('2', 'R2', 'vpcs', '', []),
+            ],
+        ], null);
+
+        self::assertSame([], $this->stopWipeIDs());
+        self::assertArrayHasKey($this->agentID($lab, '1'), $this->running);
+        self::assertArrayHasKey($this->agentID($lab, '2'), $this->running);
+    }
+
+    public function testEngineToTextConversionCleansTheRemovedRuntime(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Engine To Text',
+            'nodes' => [$this->node('2', 'R2', 'vpcs', '', [])],
+        ]);
+        $service->start((string) $lab['id']);
+        $removed = $this->agentID($lab, '2');
+        $this->calls = [];
+
+        $text = [
+            'id' => '2',
+            'name' => 'Notes',
+            'type' => 'text',
+            'image' => '',
+            'console' => 'telnet',
+            'cpu' => 1,
+            'ram' => 64,
+            'interfaces' => [],
+        ];
+        $service->save((string) $lab['id'], ['nodes' => [$text]], null);
+
+        self::assertSame([$removed, $removed], $this->stopWipeIDs());
+        self::assertArrayNotHasKey($removed, $this->running);
+    }
+
+    public function testMetadataOnlySaveCleansNoRuntime(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Metadata Only',
+            'nodes' => [$this->node('1', 'R1', 'vpcs', '', [])],
+        ]);
+        $service->start((string) $lab['id']);
+        $this->calls = [];
+
+        $saved = $service->save((string) $lab['id'], ['name' => 'Metadata Only 2'], null);
+        self::assertSame(2, $saved['revision']);
+        self::assertSame([], $this->stopWipeIDs());
+        self::assertArrayHasKey($this->agentID($lab, '1'), $this->running);
+    }
+
+    public function testCleanupFailureReportsTheSavedRevisionHonestly(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Partial Cleanup',
+            'nodes' => [$this->node('1', 'R1', 'vpcs', '', [])],
+        ]);
+        $service->start((string) $lab['id']);
+        $this->failingStops[] = 'R1';
+
+        try {
+            $service->save((string) $lab['id'], ['nodes' => []], null);
+            self::fail('a failed cleanup must not be reported as a successful save');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+            self::assertStringContainsString('R1', $exception->getMessage());
+            self::assertStringContainsString('was saved', $exception->getMessage());
+            self::assertStringContainsString('runtime cleanup failed', $exception->getMessage());
+            self::assertTrue($exception->details['saved']);
+            self::assertSame(2, $exception->details['revision']);
+            self::assertSame('1', $exception->details['node']);
+            self::assertSame('R1', $exception->details['node_name']);
+        }
+
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertSame(2, $parsed['revision'], 'the durable write was not rolled back');
+        self::assertSame([], $parsed['node_list']);
+    }
+
+    public function testFailedDurableWriteDoesNotCleanUpRuntime(): void
+    {
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Write Guard',
+            'nodes' => [
+                $this->node('1', 'R1', 'vpcs', '', []),
+                $this->node('2', 'R2', 'vpcs', '', []),
+            ],
+        ]);
+        $service->start((string) $lab['id']);
+        $path = $this->config->labsDir . '/' . (string) $lab['path'];
+        $before = (string) file_get_contents($path);
+
+        // A compiled lab over the 1 MiB demo budget makes write() fail before
+        // any temporary file is created, while the submitted topology still
+        // drops a running engine node (cleanup would run on a successful write).
+        $guest = $this->insertUser('guest-write', 'editor', 1, time() + 600);
+        (new SettingsService($this->pdo))->update(['demo_max_lab_bytes_per_guest' => 1048576]);
+        $this->template('vpcs', "schema: 1\nid: vpcs\nname: Vpcs\nkind: vpcs\n");
+        $guarded = $this->service($this->demoGuard());
+        $survivor = $this->node('1', 'R1', 'vpcs', '', []);
+        $survivor['template'] = 'vpcs';
+        $survivor['extra_xml'] = array_fill(0, 18, '<x>' . str_repeat('f', 65520) . '</x>');
+        self::assertSame([], $this->calls);
+
+        try {
+            $guarded->save((string) $lab['id'], ['nodes' => [$survivor]], null, $guest, false);
+            self::fail('the guarded write must fail before any cleanup');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('bytes of lab data', $exception->getMessage());
+        }
+
+        self::assertSame([], $this->stopWipeIDs(), 'no agent stop/wipe after a failed write');
+        self::assertSame($before, (string) file_get_contents($path));
+        $parsed = $this->parser->parse($path);
+        self::assertSame(1, $parsed['revision']);
+        self::assertCount(2, $parsed['node_list'], 'the stored lab still references the running nodes');
+    }
+
+    public function testDirectNodeRamUsesSharedBoundsDefaultAndIntegerStrings(): void
+    {
+        $service = $this->service();
+        $omitted = $this->node('1', 'R1', 'vpcs', '', []);
+        unset($omitted['ram']);
+        $lab = $service->create(['name' => 'Default RAM', 'nodes' => [$omitted]]);
+        self::assertSame(512, $lab['node_list'][0]['ram']);
+
+        foreach ([64 => 64, 131072 => 131072, '512' => 512, ' 64 ' => 64] as $value => $expected) {
+            $node = $this->node('1', 'R1', 'vpcs', '', []);
+            $node['ram'] = $value;
+            $accepted = $service->create(['name' => 'RAM ' . md5((string) $value), 'nodes' => [$node]]);
+            self::assertSame($expected, $accepted['node_list'][0]['ram']);
+        }
+
+        foreach ([0, '0', 63, -1, 1.5, '512.5', 'abc', true, false, 131073, 1048576] as $value) {
+            $node = $this->node('1', 'R1', 'vpcs', '', []);
+            $node['ram'] = $value;
+            try {
+                $service->create(['name' => 'Bad RAM ' . md5(var_export($value, true)), 'nodes' => [$node]]);
+                self::fail('expected a 422 for RAM ' . var_export($value, true));
+            } catch (HttpException $exception) {
+                self::assertSame(422, $exception->status);
+                self::assertSame('ram', $exception->details['field']);
+                self::assertSame('1', $exception->details['node']);
+            }
+        }
+
+        $stored = $service->create([
+            'name' => 'Stored RAM',
+            'nodes' => [$this->node('1', 'R1', 'vpcs', '', [])],
+        ]);
+        $bad = $this->node('1', 'R1', 'vpcs', '', []);
+        $bad['ram'] = 0;
+        try {
+            $service->save((string) $stored['id'], ['nodes' => [$bad]], null);
+            self::fail('invalid RAM must not be saved');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+        }
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $stored['path']);
+        self::assertSame(512, $parsed['node_list'][0]['ram'], 'the previous valid value survives');
+    }
+
+    public function testDynamipsRamMaximumIs8192WhileGenericMaximumIs131072(): void
+    {
+        $service = $this->service();
+        $valid = $this->node('1', 'D1', 'dynamips', '', []);
+        $valid['ram'] = 8192;
+        $created = $service->create(['name' => 'Dynamips RAM', 'nodes' => [$valid]]);
+        self::assertSame(8192, $created['node_list'][0]['ram']);
+
+        $invalid = $this->node('1', 'D1', 'dynamips', '', []);
+        $invalid['ram'] = 8193;
+        try {
+            $service->create(['name' => 'Dynamips over', 'nodes' => [$invalid]]);
+            self::fail('Dynamips 8193 MiB must be rejected');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertSame(8192, $exception->details['max']);
+        }
+
+        $generic = $this->node('1', 'Q1', 'qemu', '', []);
+        $generic['ram'] = 8193;
+        $accepted = $service->create(['name' => 'Qemu 8193', 'nodes' => [$generic]]);
+        self::assertSame(8193, $accepted['node_list'][0]['ram']);
+    }
+
+    public function testUnlImportValidatesRamBeforeWritingAndKeepsValidLegacyValues(): void
+    {
+        $service = $this->service();
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Huge RAM" id="huge-ram" version="1"><topology><nodes>'
+            . '<node id="1" name="R1" type="vpcs" ram="1048576" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+        try {
+            $service->import($this->upload($xml, 'huge.unl'), 'tester');
+            self::fail('an oversized imported RAM must be rejected before a file is created');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('Node "1" ram', $exception->getMessage());
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+
+        $legacy = $service->import(
+            $this->upload((string) file_get_contents(__DIR__ . '/fixtures/eve-ng-lab.unl'), 'legacy.unl'),
+            'tester',
+        );
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $legacy['path']);
+        self::assertSame(1024, $parsed['node_list'][0]['ram'], 'a valid legacy value is retained');
+    }
+
+    public function testExportRejectsMalformedStoredRamAndCanonicalizesIntegerForms(): void
+    {
+        $service = $this->service();
+        foreach (['64.5', 'abc', '0', '-1', '1048576'] as $raw) {
+            $id = 'export-bad-' . md5($raw);
+            $this->writeRawLab($id, 'Bad Export RAM', $raw);
+            try {
+                $service->export($id);
+                self::fail('export must not truncate malformed RAM ' . $raw);
+            } catch (HttpException $exception) {
+                self::assertSame(422, $exception->status);
+                self::assertStringContainsString('Node "1" ram', $exception->getMessage());
+            }
+        }
+
+        $this->writeRawLab('export-good', 'Good Export RAM', ' 64 ');
+        $export = $service->export('export-good');
+        self::assertStringContainsString('ram="64"', $export['xml']);
+        self::assertStringNotContainsString('ram=" 64 "', $export['xml']);
+        $parsed = $this->parser->parseXml($export['xml']);
+        self::assertSame(64, $parsed['node_list'][0]['ram']);
+    }
+
+    public function testMetadataOnlySaveRejectsMalformedStoredRamWithoutReplacingTheFile(): void
+    {
+        $service = $this->service();
+        foreach (['64.5', '1048576'] as $raw) {
+            $id = 'bad-' . md5($raw);
+            $path = $this->writeRawLab($id, 'Bad Stored RAM', $raw);
+            $before = (string) file_get_contents($path);
+
+            try {
+                $service->save($id, ['name' => 'Renamed'], null);
+                self::fail('metadata-only save must not canonicalize malformed RAM ' . $raw);
+            } catch (HttpException $exception) {
+                self::assertSame(422, $exception->status);
+                self::assertStringContainsString('Node "1" ram', $exception->getMessage());
+            }
+            self::assertSame($before, (string) file_get_contents($path));
+            $parsed = $this->parser->parse($path);
+            self::assertSame(1, $parsed['revision']);
+            self::assertSame('Bad Stored RAM', $parsed['name']);
+        }
+        self::assertSame([], $this->calls);
+    }
+
+    public function testStoredIntegerFormRamIsCanonicalizedOnWriteAndStart(): void
+    {
+        $service = $this->service();
+        $path = $this->writeRawLab('string-ram', 'String RAM', ' 64 ');
+
+        $saved = $service->save('string-ram', ['name' => 'String RAM 2'], null);
+        self::assertSame(2, $saved['revision']);
+        $written = (string) file_get_contents($path);
+        self::assertStringContainsString('ram="64"', $written);
+        $parsed = $this->parser->parse($path);
+        self::assertSame(64, $parsed['node_list'][0]['ram']);
+
+        $started = $service->start('string-ram');
+        self::assertCount(1, $started['nodes']);
+        $starts = $this->nodeCalls('/v1/node.start');
+        self::assertCount(1, $starts);
+        self::assertSame(64, $starts[0]['payload']['ram']);
+    }
+
+    public function testStartRejectsMalformedStoredRamBeforeAnyAgentCall(): void
+    {
+        $service = $this->service();
+        $this->writeRawLab('bad-start', 'Bad Start RAM', '64.5');
+
+        try {
+            $service->start('bad-start');
+            self::fail('start must reject malformed stored RAM');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('Node "1" ram', $exception->getMessage());
+        }
+        self::assertSame([], $this->calls, 'no locks, bridges or agent calls before validation');
+
+        try {
+            $service->startNode('bad-start', '1');
+            self::fail('single-node start must reject malformed stored RAM');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('Node "1" ram', $exception->getMessage());
+        }
+        self::assertSame([], $this->calls);
+    }
+
+    public function testDuplicateRejectsMalformedStoredRamWithoutWriting(): void
+    {
+        $service = $this->service();
+        $this->writeRawLab('bad-copy', 'Bad Copy RAM', '64.5');
+
+        try {
+            $service->duplicate('bad-copy');
+            self::fail('duplicate must not bypass the central RAM validation');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('Node "1" ram', $exception->getMessage());
+        }
+        self::assertCount(1, glob($this->config->labsDir . '/*.unl') ?: []);
+    }
+
+    public function testUnlImportRejectsFractionalAndNonNumericRamBeforeWriting(): void
+    {
+        $service = $this->service();
+        foreach (['64.5', '64abc'] as $raw) {
+            $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+                . '<lab name="Bad RAM" id="bad-ram-' . md5($raw) . '" version="1"><topology><nodes>'
+                . '<node id="1" name="R1" type="vpcs" ram="' . $raw . '" ethernet="0"/>'
+                . '</nodes><networks/></topology></lab>';
+            try {
+                $service->import($this->upload($xml, 'bad.unl'), 'tester');
+                self::fail('expected a 422 for .unl RAM "' . $raw . '"');
+            } catch (HttpException $exception) {
+                self::assertSame(422, $exception->status);
+                self::assertStringContainsString('Node "1" ram', $exception->getMessage());
+            }
+            self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: [], 'no file for RAM ' . $raw);
+        }
+
+        // Integer-form strings remain valid and are stored canonically.
+        $valid = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="String RAM" id="string-ram" version="1"><topology><nodes>'
+            . '<node id="1" name="R1" type="vpcs" ram="64" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+        $lab = $service->import($this->upload($valid, 'string.unl'), 'tester');
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertSame(64, $parsed['node_list'][0]['ram']);
+    }
+
+    public function testRepeatedImportSuffixesTheDisplayNameAlongsideThePath(): void
+    {
+        $service = $this->service();
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Collision" id="collision-source" version="1">'
+            . '<topology><nodes/><networks/></topology></lab>';
+
+        $first = $service->import($this->upload($xml, 'collision.unl'), 'tester');
+        $second = $service->import($this->upload($xml, 'collision.unl'), 'tester');
+
+        self::assertSame('Collision', $first['name']);
+        self::assertSame('Collision.unl', $first['path']);
+        self::assertSame('Collision-2', $second['name']);
+        self::assertSame('Collision-2.unl', $second['path']);
+        self::assertNotSame($first['id'], $second['id']);
+        self::assertSame(1, $first['revision']);
+        self::assertSame(1, $second['revision']);
+    }
+
+    public function testImportSuffixKeepsLongUtf8NamesByteBounded(): void
+    {
+        $service = $this->service();
+        $name = str_repeat("\xC3\xA9", 64); // 128 bytes, all valid UTF-8
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="' . $name . '" id="utf8-source" version="1">'
+            . '<topology><nodes/><networks/></topology></lab>';
+
+        $first = $service->import($this->upload($xml, 'utf8.unl'), 'tester');
+        $second = $service->import($this->upload($xml, 'utf8.unl'), 'tester');
+
+        self::assertSame($name, $first['name'], 'the unsuffixed import is unchanged');
+        self::assertLessThanOrEqual(128, strlen($second['name']));
+        self::assertSame(1, preg_match('//u', $second['name']));
+        self::assertStringEndsWith('-2', $second['name']);
+        $parsed = $this->parser->parse($this->config->labsDir . '/' . $second['path']);
+        self::assertSame($second['name'], $parsed['name']);
+    }
+
+    public function testCreateMayStillReuseADisplayName(): void
+    {
+        $service = $this->service();
+        $first = $service->create(['name' => 'Twin']);
+        $second = $service->create(['name' => 'Twin']);
+
+        self::assertSame('Twin', $first['name']);
+        self::assertSame('Twin', $second['name']);
+        self::assertNotSame($first['id'], $second['id']);
+        self::assertSame('Twin.unl', $first['path']);
+        self::assertSame('Twin-2.unl', $second['path']);
+    }
+
     public function testDeletingANodeKeepsTheNetworkAndThePeerAttachment(): void
     {
         $service = $this->service();
@@ -2072,6 +2543,24 @@ final class LabServiceTest extends TestCase
     }
 
     /**
+     * Write a lab directly so the stored RAM attribute can be malformed or an
+     * integer-form string that the normal writer would not emit.
+     */
+    private function writeRawLab(string $id, string $name, string $ram): string
+    {
+        $path = $this->config->labsDir . '/' . $id . '.unl';
+        file_put_contents(
+            $path,
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="' . $name . '" id="' . $id . '" version="1" revision="1">'
+            . '<topology><nodes><node id="1" name="R1" type="vpcs" template="vpcs"'
+            . ' ram="' . $ram . '" ethernet="0"/></nodes><networks/></topology></lab>',
+        );
+
+        return $path;
+    }
+
+    /**
      * @param list<int> $networks
      * @return array<string, mixed>
      */
@@ -2144,6 +2633,11 @@ final class LabServiceTest extends TestCase
             }
             if ($path === '/v1/node.stop') {
                 $id = (string) ($payload['id'] ?? '');
+                foreach ($this->missingStops as $suffix) {
+                    if (str_ends_with($id, '-' . $suffix)) {
+                        return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
+                    }
+                }
                 if (in_array($this->running[$id] ?? '', $this->failingStops, true)) {
                     return [500, '{"ok":false,"error":{"code":"stop_failed","message":"the node cannot be stopped"}}'];
                 }
@@ -2192,6 +2686,12 @@ final class LabServiceTest extends TestCase
                 return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
             }
             if ($path === '/v1/node.wipe') {
+                foreach ($this->missingWipes as $suffix) {
+                    if (str_ends_with((string) ($payload['id'] ?? ''), '-' . $suffix)) {
+                        return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
+                    }
+                }
+
                 return [200, '{"ok":true,"result":{"state":"ok"}}'];
             }
             if ($path === '/v1/cleanup.stale') {
@@ -2223,6 +2723,23 @@ final class LabServiceTest extends TestCase
             $this->calls,
             static fn (array $call): bool => $call['path'] === $path,
         ));
+    }
+
+    /**
+     * Agent ids passed to node.stop / node.wipe in call order.
+     *
+     * @return list<string>
+     */
+    private function stopWipeIDs(): array
+    {
+        $ids = [];
+        foreach ($this->calls as $call) {
+            if ($call['path'] === '/v1/node.stop' || $call['path'] === '/v1/node.wipe') {
+                $ids[] = (string) ($call['payload']['id'] ?? '');
+            }
+        }
+
+        return $ids;
     }
 
     /**

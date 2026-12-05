@@ -16,6 +16,9 @@ final class AccessService
 {
     private const RANK = ['user' => 1, 'editor' => 2, 'admin' => 3];
 
+    /** Keeps the IN() placeholder count bounded for large lab lists. */
+    private const USERNAME_CHUNK = 400;
+
     public function __construct(
         private readonly PDO $pdo,
         private readonly LabRepository $labs,
@@ -249,6 +252,44 @@ final class AccessService
 
         /** @var list<array<string, mixed>> $rows */
         return $rows;
+    }
+
+    /**
+     * Resolve a batch of user ids to their current usernames.
+     *
+     * Deleted or unknown ids are simply absent from the result. Empty input
+     * needs no query, and large id lists are chunked so the SQL placeholder
+     * count stays bounded. Usernames are display data only: authorization must
+     * keep using the owner id, since imports may carry self-asserted authors.
+     *
+     * @param list<mixed> $ids
+     * @return array<string, string> user id => username
+     */
+    public function usernames(array $ids): array
+    {
+        $unique = [];
+        foreach ($ids as $id) {
+            if (is_string($id) && $id !== '') {
+                $unique[$id] = true;
+            }
+        }
+        if ($unique === []) {
+            return [];
+        }
+
+        $names = [];
+        foreach (array_chunk(array_keys($unique), self::USERNAME_CHUNK) as $chunk) {
+            $placeholders = implode(', ', array_fill(0, count($chunk), '?'));
+            $statement = $this->pdo->prepare(
+                'SELECT id, username FROM users WHERE id IN (' . $placeholders . ')'
+            );
+            $statement->execute($chunk);
+            foreach ($statement->fetchAll(\PDO::FETCH_ASSOC) as $row) {
+                $names[(string) $row['id']] = (string) $row['username'];
+            }
+        }
+
+        return $names;
     }
 
     /**

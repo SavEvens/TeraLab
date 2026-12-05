@@ -33,7 +33,20 @@
           </select>
         </label>
         <label>CPU <input type="number" min="1" :value="node.data.cpu" @input="update('cpu', Number($event.target.value))" /></label>
-        <label>RAM (MiB) <input type="number" min="64" :value="node.data.ram" @input="update('ram', Number($event.target.value))" /></label>
+        <label>
+          RAM (MiB)
+          <input
+            type="number"
+            :min="isEngineNode ? 64 : undefined"
+            :max="isEngineNode ? ramMax : undefined"
+            :aria-invalid="Boolean(ramErrorText)"
+            :value="ramDraft"
+            @input="onRamInput"
+            @change="commitRam"
+            @blur="commitRam"
+          />
+          <span v-if="ramErrorText" class="error field-error" role="alert">{{ ramErrorText }}</span>
+        </label>
         <label v-if="!isDocker">NIC driver
           <select :value="canonicalNic(node.data.nic)" @change="update('nic', $event.target.value)">
             <option value="virtio">virtio</option>
@@ -99,16 +112,22 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 const props = defineProps({
   node: { type: Object, default: null },
   templates: { type: Array, default: () => [] },
   images: { type: Array, default: () => [] },
   dockerImages: { type: Array, default: () => [] },
-  dockerImageSuggestions: { type: Boolean, default: true }
+  dockerImageSuggestions: { type: Boolean, default: true },
+  // Server-side rejection is passed back for inline display; local validation
+  // errors never rewrite the visible draft.
+  ramError: { type: String, default: '' }
 })
-const emit = defineEmits(['update', 'delete', 'console', 'config', 'ports', 'template'])
+const emit = defineEmits([
+  'update', 'delete', 'console', 'config', 'ports', 'template',
+  'ram-valid', 'ram-invalid'
+])
 
 // Docker nodes start a container reference, not an image-store file, so the
 // image row becomes a free-text field with the locally pulled images offered
@@ -155,6 +174,66 @@ function hasNodeImage(node) {
   return imagesForNode(node).some((image) => image.reference === node.data.image)
 }
 
+// RAM mirrors the agent's authoring bounds. Text and picture objects are not
+// engine nodes, so their RAM field is left outside this enforcement.
+const isEngineNode = computed(() => !['text', 'picture'].includes(props.node?.type))
+const ramMax = computed(() => (props.node?.data?.kind === 'dynamips' ? 8192 : 131072))
+const ramDraft = ref(String(props.node?.data?.ram ?? ''))
+const localRamError = ref('')
+const ramErrorText = computed(() => props.ramError || localRamError.value)
+let lastCommittedRam = String(props.node?.data?.ram ?? '')
+
+watch(
+  () => [props.node?.id, props.node?.data?.ram, props.node?.data?.kind],
+  () => {
+    ramDraft.value = String(props.node?.data?.ram ?? '')
+    lastCommittedRam = ramDraft.value
+    localRamError.value = ''
+  }
+)
+
+function onRamInput(event) {
+  ramDraft.value = event.target.value
+  localRamError.value = ''
+}
+
+function ramProblem(raw) {
+  if (!isEngineNode.value) return ''
+  const text = String(raw ?? '').trim()
+  if (text === '') return 'Enter a RAM size in MiB.'
+  if (!/^\d+$/.test(text)) return 'RAM must be a whole number of MiB.'
+  const value = Number(text)
+  if (!Number.isSafeInteger(value) || value < 64 || value > ramMax.value) {
+    return `RAM must be between 64 and ${ramMax.value} MiB.`
+  }
+
+  return ''
+}
+
+// Validate on change/blur (not on every keystroke) so an intermediate value
+// never autosaves. Invalid drafts stay visible and are reported to the editor,
+// which keeps the save dirty without touching the previously stored value.
+function commitRam() {
+  const text = String(ramDraft.value)
+  if (text === lastCommittedRam && !localRamError.value && !props.ramError) return
+  const problem = ramProblem(text)
+  if (problem) {
+    localRamError.value = problem
+    emit('ram-invalid', problem)
+    return
+  }
+  const value = Number(text)
+  if (!Number.isFinite(value)) {
+    localRamError.value = 'Enter a numeric RAM size.'
+    emit('ram-invalid', localRamError.value)
+    return
+  }
+  localRamError.value = ''
+  lastCommittedRam = text
+  emit('update', { key: 'ram', value })
+  emit('ram-valid')
+}
+
 function update(key, value) {
   emit('update', { key, value })
 }
@@ -163,3 +242,8 @@ function updatePorts(count) {
   emit('ports', Math.max(0, Math.min(16, count)))
 }
 </script>
+
+<style scoped>
+.field-error { display: block; margin-top: 3px; font-size: 10px; line-height: 1.35; }
+input[aria-invalid="true"] { border-color: var(--red); }
+</style>

@@ -282,6 +282,53 @@ describe('LabsView create-project dialog', () => {
     expect(admin.wrapper.findAll('button').filter((button) => button.text() === 'Delete')).toHaveLength(2)
     admin.wrapper.unmount()
   })
+
+  it('shows the resolved owner username, searches it, and never prints the raw id as owner', async () => {
+    api.labs.mockResolvedValue({ data: [
+      {
+        id: 'own', name: 'Own lab', owner: 'user2', owner_username: 'editor',
+        path: 'own.unl', revision: 1, nodes: 0, running: false, lock: null, format: 'legacy'
+      },
+      {
+        id: 'other', name: 'Other lab', owner: 'user1', owner_username: 'admin',
+        path: 'other.unl', revision: 1, nodes: 0, running: false, lock: null, format: 'legacy'
+      }
+    ] })
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const { wrapper } = await mountLabs()
+    const rowFor = (name) => wrapper.findAll('.lab-table tbody tr').find((row) => row.text().includes(name))
+    const ownerCell = (name) => rowFor(name).findAll('td')[1].text()
+
+    expect(ownerCell('Own lab')).toBe('editor')
+    expect(ownerCell('Other lab')).toBe('admin')
+    expect(ownerCell('Own lab')).not.toContain('user2')
+    expect(ownerCell('Other lab')).not.toContain('user1')
+
+    // Delete permission still follows the raw owner id, not the label.
+    const hasDelete = (name) => rowFor(name).findAll('button').some((button) => button.text() === 'Delete')
+    expect(hasDelete('Own lab')).toBe(true)
+    expect(hasDelete('Other lab')).toBe(false)
+
+    await wrapper.find('input[aria-label="Search labs"]').setValue('editor')
+    expect(wrapper.findAll('.lab-table tbody tr').map((row) => row.text())).toEqual([expect.stringContaining('Own lab')])
+    await wrapper.find('input[aria-label="Search labs"]').setValue('admin')
+    expect(wrapper.findAll('.lab-table tbody tr').map((row) => row.text())).toEqual([expect.stringContaining('Other lab')])
+    wrapper.unmount()
+  })
+
+  it('shows a dash for an unknown or deleted owner without hiding the lab', async () => {
+    api.labs.mockResolvedValue({ data: [
+      { id: 'orphan', name: 'Orphan lab', owner: 'missing', owner_username: null, path: 'orphan.unl', revision: 1, nodes: 0, running: false, lock: null, format: 'legacy' }
+    ] })
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const { wrapper } = await mountLabs()
+
+    const row = wrapper.find('.lab-table tbody tr')
+    expect(row.findAll('td')[1].text()).toBe('—')
+    expect(row.text()).toContain('Orphan lab')
+    expect(row.findAll('button').some((button) => button.text() === 'Delete')).toBe(false)
+    wrapper.unmount()
+  })
 })
 
 describe('SystemView About tab', () => {

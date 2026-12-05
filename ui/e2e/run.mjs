@@ -48,7 +48,7 @@ const vite = spawn(`${uiDir}/node_modules/.bin/vite`, ['--host', '127.0.0.1', '-
 const watchdog = setTimeout(() => {
   console.error('E2E_TIMEOUT')
   process.exit(1)
-}, 180000)
+}, 300000)
 watchdog.unref()
 
 async function waitFor(url, timeout = 30000) {
@@ -120,6 +120,18 @@ try {
       await page.waitForURL('**/ui/labs')
     } finally {
       page.off('dialog', accept)
+    }
+  }
+
+  // Node deletion now confirms through window.confirm. Wrap the click so the
+  // expected answer is explicit and no dialog is left unhandled.
+  const withDialog = async (decision, action) => {
+    const handler = (dialog) => (decision === 'accept' ? dialog.accept() : dialog.dismiss())
+    page.on('dialog', handler)
+    try {
+      await action()
+    } finally {
+      page.off('dialog', handler)
     }
   }
 
@@ -264,6 +276,11 @@ try {
   const labsStatusBefore = await page.locator('[data-lab-status="lab1"]').innerText()
   const stopButtonsBefore = await page.getByRole('button', { name: '■ Stop' }).count()
   const formatBadge = await page.locator('.lab-table .badge.format').first().innerText()
+  // Owner is shown as the current username, never the raw user id, and the
+  // owner's own actions stay available.
+  const ownedLabRow = page.locator('.lab-table tbody tr').filter({ hasText: 'Editor Lab' })
+  const ownerCellText = (await ownedLabRow.locator('td').nth(1).innerText()).trim()
+  const ownerActions = await ownedLabRow.locator('button').allTextContents()
   await page.locator('.toolbar input[type=file]').setInputFiles({
     name: 'eve-lab.unl',
     mimeType: 'application/xml',
@@ -272,6 +289,21 @@ try {
   await page.waitForSelector('.import-report')
   const importReport = await page.locator('.import-report').innerText()
   await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+
+  // Importing the same file twice produces distinct visible names and ids.
+  await page.locator('.toolbar input[type=file]').setInputFiles({
+    name: 'eve-lab.unl',
+    mimeType: 'application/xml',
+    buffer: Buffer.from('<?xml version="1.0"?><lab name="EVE Lab"><topology/></lab>')
+  })
+  await page.waitForSelector('.import-report')
+  const secondImportReport = await page.locator('.import-report').innerText()
+  await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.lab-table tbody tr')]
+    .some((row) => row.textContent.includes('eve-lab-2')), null, { timeout: 10000 })
+  const importRows = await page.locator('.lab-table tbody tr').filter({ hasText: 'eve-lab' }).allTextContents()
+  const importIds = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json())
+    .createdLabs.filter((created) => /^eve-lab/.test(created.name)).map((created) => created.id)
 
   // The same import control accepts YAML; detection is server-side.
   await page.locator('.toolbar input[type=file]').setInputFiles({
@@ -283,6 +315,21 @@ try {
   const yamlImportReport = (await page.locator('.import-report').innerText()).replace(/\s+/g, ' ').trim()
   await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
   await page.waitForFunction(() => [...document.querySelectorAll('.lab-table tbody tr')].some((row) => row.textContent.includes('YAML File Lab')), null, { timeout: 10000 })
+
+  // YAML imports (like Create) keep their original display name on collision;
+  // only the .unl target-path pipeline suffixes it.
+  await page.locator('.toolbar input[type=file]').setInputFiles({
+    name: 'generic-lab.yaml',
+    mimeType: 'application/yaml',
+    buffer: Buffer.from(YAML_FILE_DOCUMENT)
+  })
+  await page.waitForSelector('.import-report')
+  await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.lab-table tbody tr')]
+    .filter((row) => row.textContent.includes('YAML File Lab')).length >= 2, null, { timeout: 10000 })
+  const yamlCollision = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json())
+    .createdLabs.filter((created) => /^YAML File Lab/.test(created.name))
+    .map((created) => ({ id: created.id, name: created.name }))
 
   // Paste-YAML is the second mode of the Create project dialog: validate in
   // place, then create through the virtual-file import path and move it.
@@ -893,7 +940,10 @@ try {
   await page.getByRole('button', { name: 'Start lab' }).click()
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /start/i.test(toast.textContent || '')), null, { timeout: 12000 })
   const startToast = await page.locator('.toasts').innerText()
-  await page.waitForTimeout(800)
+  await page.waitForFunction(() => document.querySelector('.device-table [data-node-state]')?.textContent.includes('running'), null, { timeout: 12000 })
+  const tableStateCells = (await page.locator('.device-table [data-node-state]').allTextContents()).map((text) => text.trim())
+  const tableHeaders = (await page.locator('.device-table thead th').allTextContents()).map((text) => text.trim())
+  const tableCellCounts = await page.locator('.device-table tbody tr').evaluateAll((rows) => rows.map((row) => row.querySelectorAll('td').length))
 
   await page.getByRole('button', { name: 'Canvas', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length > 0, null, { timeout: 10000 })
@@ -938,7 +988,7 @@ try {
   const linkedBefore = await page.locator('.ed-status span strong').allTextContents()
   await page.locator('.lab-node').nth(1).click({ button: 'right' })
   await page.waitForSelector('.context-menu')
-  await page.locator('.context-menu').getByText('Delete', { exact: true }).click()
+  await withDialog('accept', () => page.locator('.context-menu').getByText('Delete', { exact: true }).click())
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 10000 })
   // The peer stays attached, so the network is now visible with one spoke.
   await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 10000 })
@@ -1022,7 +1072,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
   await page.locator('.lab-node').first().click({ button: 'right' })
   await page.waitForSelector('.context-menu')
-  await page.locator('.context-menu').getByText('Delete', { exact: true }).click()
+  await withDialog('accept', () => page.locator('.context-menu').getByText('Delete', { exact: true }).click())
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 10000 })
   await page.waitForFunction(() => document.querySelectorAll('.network-node').length === 1, null, { timeout: 10000 })
   await page.keyboard.press('Control+s')
@@ -1044,6 +1094,90 @@ try {
   const networkDeletedState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
   const savedNetworkListAfterNetworkDelete = networkDeletedState.network_list.length
   const detachedAfterNetworkDelete = networkDeletedState.node_list.find((node) => node.id === '1')?.interfaces?.[0]?.network_id
+
+  // Three separate top-bar adds must not reuse an occupied slot.
+  await fetch(`http://127.0.0.1:${mockPort}/__network-lab`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
+  await waitForEditorIdle(page)
+  const initialFlowCount = await page.locator('.vue-flow__node').count()
+  for (let index = 0; index < 3; index += 1) {
+    await page.locator('.ed-actions .add-node').click()
+    await page.waitForSelector('.template-picker')
+    await page.locator('.template-picker [data-group="ready"] li')
+      .filter({ hasText: 'Linux' }).getByRole('button', { name: 'Add', exact: true }).click()
+    await page.waitForFunction((count) => document.querySelectorAll('.lab-node').length === count, 3 + index)
+  }
+  // Read the rendered flow positions directly: an incidental autosave must
+  // not decide whether the placement evidence exists.
+  const flowPositions = await page.locator('.vue-flow__node').evaluateAll((elements) => elements.map((element) => {
+    const match = /translate\(\s*([-\d.]+)px,\s*([-\d.]+)px\)/.exec(element.style.transform || '')
+    return { x: Number(match?.[1] ?? 0), y: Number(match?.[2] ?? 0) }
+  }))
+  const placementPositions = flowPositions.slice(initialFlowCount)
+  const occupiedPositions = flowPositions.slice(0, initialFlowCount)
+  const footprintsOverlap = (a, b) => a.x < b.x + 96 + 16 && a.x + 96 + 16 > b.x
+    && a.y < b.y + 86 + 16 && a.y + 86 + 16 > b.y
+
+  // Inspector deletion: Cancel leaves the graph and its attachment untouched;
+  // Accept removes the node once, detaches its interface and keeps the network.
+  await fetch(`http://127.0.0.1:${mockPort}/__network-lab`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
+  await page.locator('.lab-node').first().click()
+  let deleteConfirmMessage = ''
+  const captureDeleteDialog = (dialog) => { deleteConfirmMessage = dialog.message(); dialog.dismiss() }
+  page.on('dialog', captureDeleteDialog)
+  try {
+    await page.locator('.inspector .row button.danger').click()
+    await page.waitForTimeout(300)
+  } finally {
+    page.off('dialog', captureDeleteDialog)
+  }
+  const cancelledDeleteCount = await page.locator('.lab-node').count()
+  const cancelledDeleteState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const cancelledAttachment = cancelledDeleteState.node_list.find((node) => node.id === '1')?.interfaces?.[0]?.network_id
+  await withDialog('accept', () => page.locator('.inspector .row button.danger').click())
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 10000 })
+  await page.keyboard.press('Control+s')
+  await waitForEditorIdle(page)
+  const acceptedDeleteState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const acceptedNodeCount = acceptedDeleteState.node_list.length
+  const acceptedNetworkCount = acceptedDeleteState.network_list.length
+  const acceptedAttachments = acceptedDeleteState.node_list.flatMap((node) => node.interfaces.map((iface) => iface.network_id))
+
+  // RAM: zero and 1 TiB are rejected visibly and never reach the server;
+  // boundary values save.
+  await page.locator('.lab-node').first().click()
+  const ramField = page.locator('.inspector label').filter({ hasText: 'RAM (MiB)' }).locator('input')
+  await ramField.fill('0')
+  await ramField.press('Tab')
+  const ramZeroError = await page.locator('.inspector .field-error').innerText()
+  const ramZeroDirty = await page.locator('.save-state').innerText()
+  await ramField.fill('1048576')
+  await ramField.press('Tab')
+  const ramTeraError = await page.locator('.inspector .field-error').innerText()
+  const ramStateBeforeBoundaries = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  await ramField.fill('64')
+  await ramField.press('Tab')
+  await waitForEditorIdle(page)
+  const ram64State = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  await ramField.fill('131072')
+  await ramField.press('Tab')
+  await waitForEditorIdle(page)
+  const ramMaxState = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const ramBeforeBoundaries = ramStateBeforeBoundaries.node_list[0]?.ram
+  const ramAt64 = ram64State.node_list[0]?.ram
+  const ramAtMax = ramMaxState.node_list[0]?.ram
+
+  // A failed status request leaves every Table state as unknown.
+  await fetch(`http://127.0.0.1:${mockPort}/__status-unavailable`, { method: 'POST' })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForSelector('.lab-node')
+  await page.getByRole('button', { name: 'Table' }).click()
+  await page.waitForSelector('.device-table [data-node-state]')
+  const unknownStateCells = (await page.locator('.device-table [data-node-state]').allTextContents()).map((text) => text.trim())
+  await fetch(`http://127.0.0.1:${mockPort}/__status-ok`, { method: 'POST' })
 
   // Collapse and expand: one attachment shows the network node; a second
   // endpoint makes it a direct link; a third brings the node and three spokes
@@ -1575,6 +1709,11 @@ try {
     labsStatusBefore: labsStatusBefore.replace(/\s+/g, ' ').trim(),
     formatBadge: formatBadge.trim(),
     importReport: importReport.replace(/\s+/g, ' ').trim(),
+    secondImportReport: secondImportReport.replace(/\s+/g, ' ').trim(),
+    importRows,
+    importIds,
+    ownerCellText,
+    ownerActions,
     labsStatusRunning: labsStatusRunning.replace(/\s+/g, ' ').trim(),
     labsStatusAfterStop: labsStatusAfterStop.replace(/\s+/g, ' ').trim(),
     stopButtonsBefore,
@@ -1601,6 +1740,7 @@ try {
     createdEditorURL,
     createDialogClosed,
     yamlImportReport,
+    yamlCollision,
     yamlNameFieldHidden,
     pasteValidationText,
     pasteWarningCount,
@@ -1672,6 +1812,9 @@ try {
     renamePrefill,
     dockPersists,
     tableRows,
+    tableHeaders,
+    tableCellCounts,
+    tableStateCells,
     xtermCount,
     startToast: startToast.replace(/\s+/g, ' ').trim(),
     fiftyMs,
@@ -1693,6 +1836,21 @@ try {
     savedNetworkListAfterDeviceDelete,
     savedNetworkListAfterNetworkDelete,
     detachedAfterNetworkDelete,
+    placementPositions,
+    occupiedPositions,
+    deleteConfirmMessage: deleteConfirmMessage.replace(/\s+/g, ' ').trim(),
+    cancelledDeleteCount,
+    cancelledAttachment,
+    acceptedNodeCount,
+    acceptedNetworkCount,
+    acceptedAttachments,
+    ramZeroError: ramZeroError.replace(/\s+/g, ' ').trim(),
+    ramZeroDirty: ramZeroDirty.replace(/\s+/g, ' ').trim(),
+    ramTeraError: ramTeraError.replace(/\s+/g, ' ').trim(),
+    ramBeforeBoundaries,
+    ramAt64,
+    ramAtMax,
+    unknownStateCells,
     yamlNetworkCount,
     yamlSavedNetworkName,
     yamlSavedNetworkInterface,
@@ -1997,7 +2155,9 @@ try {
   if (xtermCount < 1) throw new Error('xterm not mounted')
   if (tableRows < 5) throw new Error('table fallback missing nodes')
   if (dockPersists !== 1) throw new Error('console dock did not persist across routes')
-  if (fiftyMs > 5000) throw new Error(`50-node editor open took ${fiftyMs}ms`)
+  // Owner-approved loaded-host allowance: measured open times range 2.9-7.4 s
+  // on this host. Still a coarse guard that catches pathological regressions.
+  if (fiftyMs > 10000) throw new Error(`50-node editor open took ${fiftyMs}ms`)
   // Coarse regression guard, not an SLA. A loaded CI/dev host (for example an
   // unrelated VM competing for CPU) can push a 100-node open past 10s without
   // any editor regression; keep the measurement and all graph correctness
@@ -2050,6 +2210,58 @@ try {
   }
   if (savedNetworkListAfterNetworkDelete !== 0 || detachedAfterNetworkDelete !== '') {
     throw new Error(`network deletion did not detach its interfaces: ${savedNetworkListAfterNetworkDelete}/${detachedAfterNetworkDelete}`)
+  }
+  // Owner label/search, import collision naming and Table alignment.
+  if (ownerCellText !== 'admin' || /user1/.test(ownerCellText)) {
+    throw new Error(`owner label is not the current username: ${ownerCellText}`)
+  }
+  if (!ownerActions.includes('Delete')) throw new Error(`owner actions lost Delete: ${ownerActions}`)
+  if (importIds.length !== 2 || new Set(importIds).size !== 2) throw new Error(`import ids collided: ${JSON.stringify(importIds)}`)
+  if (!importRows.some((row) => /\beve-lab\b/.test(row)) || !importRows.some((row) => /eve-lab-2/.test(row))) {
+    throw new Error(`repeated imports did not get distinct names: ${JSON.stringify(importRows)}`)
+  }
+  if (yamlCollision.length !== 2 || yamlCollision.some((lab) => lab.name !== 'YAML File Lab')
+    || new Set(yamlCollision.map((lab) => lab.id)).size !== 2) {
+    throw new Error(`YAML imports should keep their unsuffixed name and distinct ids: ${JSON.stringify(yamlCollision)}`)
+  }
+  if (tableHeaders.join(',') !== 'Name,Type,Image,Ports,State'
+    || tableCellCounts.some((count) => count !== tableHeaders.length)) {
+    throw new Error(`Table headers/cells are misaligned: ${JSON.stringify({ tableHeaders, tableCellCounts })}`)
+  }
+  if (!tableStateCells.some((state) => /running/i.test(state))) throw new Error(`Table did not show running state: ${tableStateCells}`)
+  if (unknownStateCells.length < 1 || unknownStateCells.some((state) => !/^unknown$/i.test(state))) {
+    throw new Error(`failed status request did not show unknown: ${unknownStateCells}`)
+  }
+  // Deterministic placement: three separate adds, no overlap with the graph.
+  if (placementPositions.length !== 3 || new Set(placementPositions.map((position) => `${position.x}:${position.y}`)).size !== 3) {
+    throw new Error(`top-bar adds reused a position: ${JSON.stringify(placementPositions)}`)
+  }
+  for (const position of placementPositions) {
+    for (const occupied of occupiedPositions) {
+      if (footprintsOverlap(position, occupied)) throw new Error(`new node overlaps existing object: ${JSON.stringify({ position, occupied })}`)
+    }
+  }
+  placementPositions.forEach((position, index) => placementPositions.slice(index + 1).forEach((later) => {
+    if (footprintsOverlap(position, later)) throw new Error(`new nodes overlap: ${JSON.stringify(placementPositions)}`)
+  }))
+  // Confirmation: cancel is a no-op, accept deletes once and detaches the port.
+  if (!/PC1/.test(deleteConfirmMessage) || !/interfaces.*detached/i.test(deleteConfirmMessage)
+    || !/networks.*remain/i.test(deleteConfirmMessage) || !/stopped and wiped.*saved/i.test(deleteConfirmMessage)) {
+    throw new Error(`delete confirmation message incomplete: ${deleteConfirmMessage}`)
+  }
+  if (cancelledDeleteCount !== 2 || cancelledAttachment !== '1') {
+    throw new Error(`cancelled deletion changed the lab: ${cancelledDeleteCount}/${cancelledAttachment}`)
+  }
+  if (acceptedNodeCount !== 1 || acceptedNetworkCount !== 1 || acceptedAttachments.includes('1')) {
+    throw new Error(`accepted deletion changed the wrong objects: ${JSON.stringify({ acceptedNodeCount, acceptedNetworkCount, acceptedAttachments })}`)
+  }
+  // RAM: client validation and the mock server both reject zero and 1 TiB.
+  if (!/64 and 131072/i.test(ramZeroError) || !/64 and 131072/i.test(ramTeraError)) {
+    throw new Error(`RAM errors missing: ${JSON.stringify({ ramZeroError, ramTeraError })}`)
+  }
+  if (!/unsaved/i.test(ramZeroDirty)) throw new Error(`invalid RAM claimed a save: ${ramZeroDirty}`)
+  if (ramBeforeBoundaries !== 128 || ramAt64 !== 64 || ramAtMax !== 131072) {
+    throw new Error(`RAM boundaries were not saved correctly: ${JSON.stringify({ ramBeforeBoundaries, ramAt64, ramAtMax })}`)
   }
   if (collapseStartBadge !== '1' || collapseStartEdges !== 1) {
     throw new Error(`one-attachment network did not render visibly: ${collapseStartBadge}/${collapseStartEdges}`)

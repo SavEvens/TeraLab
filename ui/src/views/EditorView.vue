@@ -37,11 +37,16 @@
 
       <div v-if="showTable" class="node-table">
         <table class="device-table">
-          <thead><tr><th>Name</th><th>Type</th><th>Image</th><th>Ports</th></tr></thead>
+          <thead><tr><th>Name</th><th>Type</th><th>Image</th><th>Ports</th><th>State</th></tr></thead>
           <tbody>
             <tr v-for="node in deviceNodes" :key="node.id" @click="selected = node">
               <td>{{ node.data.name }}</td><td>{{ node.data.kind }}</td>
               <td>{{ node.data.image || '—' }}</td><td>{{ (node.data.interfaces || []).length }}</td>
+              <td>
+                <span :class="['state-pill', deviceState(node)]" :data-node-state="String(node.data.id)">
+                  <span class="state-dot" aria-hidden="true"></span>{{ deviceState(node) }}
+                </span>
+              </td>
             </tr>
           </tbody>
         </table>
@@ -101,8 +106,11 @@
           :images="images"
           :docker-images="dockerImages"
           :docker-image-suggestions="canListDockerImages"
+          :ram-error="ramError"
           @update="updateNode"
-          @delete="deleteNode"
+          @delete="confirmDeleteNode"
+          @ram-invalid="onRamInvalid"
+          @ram-valid="onRamValid"
           @console="openNodeConsole"
           @config="downloadConfig"
           @ports="updatePorts"
@@ -284,6 +292,7 @@ import {
   defaultPortName,
   isAttachedNetworkId,
   networkNodeFromLab,
+  nextFreePositions,
   nextNetworkId as nextTopologyNetworkId,
   nodeControls,
   nodeFromLab,
@@ -314,6 +323,10 @@ const dirty = ref(false)
 const saving = ref(false)
 const savedAt = ref(null)
 const error = ref('')
+// A rejected RAM draft is tied to the node that owns it. Selecting away,
+// deleting that node or replacing the graph discards the draft and its block.
+const ramError = ref('')
+const ramInvalidNodeId = ref('')
 const conflict = ref(null)
 const autosavePaused = ref(false)
 const presentation = ref(false)
@@ -349,14 +362,22 @@ const canListDockerImages = computed(() => session.user?.role === 'admin')
 const selectionCount = computed(() => getSelectedNodes.value.length || (selected.value ? 1 : 0))
 const canUndo = computed(() => history.value.length > 0)
 const canRedo = computed(() => future.value.length > 0)
+// The block is live only while the node holding the invalid draft is selected.
+const ramInvalid = computed(() => ramInvalidNodeId.value !== ''
+  && String(selected.value?.id ?? '') === String(ramInvalidNodeId.value))
 const saveLabel = computed(() => {
   if (saving.value) return 'Saving…'
-  if (dirty.value) return 'Unsaved changes'
+  if (dirty.value || ramInvalid.value) return 'Unsaved changes'
   return savedAt.value ? `Saved ${savedAt.value.toLocaleTimeString()}` : 'Saved'
 })
 const linkNodes = computed(() => nodes.value.filter((node) => node.type === 'lab'))
 const networkNodes = computed(() => nodes.value.filter((node) => node.type === 'network'))
 const deviceNodes = computed(() => nodes.value.filter((node) => node.type !== 'network'))
+// Only the API's runtime state is shown in Table. A running but not-yet-ready
+// node is still `running`; a missing/failed status request is `unknown`.
+function deviceState(node) {
+  return nodeStates.value[String(node.data.id)] || 'unknown'
+}
 const networkObjects = computed(() => networkNodes.value.map((node) => ({
   id: node.data.id,
   name: node.data.name,
@@ -370,6 +391,10 @@ const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.va
 const yamlSource = computed(() => labExtensions.value?.source || null)
 let autosaveTimer = null
 let suppressWatch = true
+// Baseline for the in-flight invalid RAM draft: when it is discarded, only a
+// real change since that point should keep the editor dirty and autosave it.
+let ramDraftBaseline = null
+let dirtyBeforeRamInvalid = false
 
 function snapshot() {
   return JSON.parse(JSON.stringify({ nodes: nodes.value, name: labName.value }))
@@ -381,7 +406,60 @@ function record() {
   future.value = []
 }
 
+// Discard a rejected RAM draft together with its save block. The Inspector
+// resets its visible value from the node whenever the selection or node data
+// changes, so clearing the error here cannot leave a stale field behind.
+function scheduleAutosave() {
+  if (suppressWatch || conflict.value || autosavePaused.value || saving.value) return
+  window.clearTimeout(autosaveTimer)
+  autosaveTimer = window.setTimeout(() => {
+    if (dirty.value && !conflict.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
+  }, 1000)
+}
+
+function clearRamDraft({ reschedule = true } = {}) {
+  const hadDraft = ramInvalidNodeId.value !== ''
+  if (ramError.value && error.value === ramError.value) error.value = ''
+  ramInvalidNodeId.value = ''
+  ramError.value = ''
+  if (hadDraft) {
+    // An invalid draft alone is not a real edit. Restore the previous dirty
+    // state unless something else changed while it was held.
+    const changedSince = ramDraftBaseline === null || JSON.stringify(snapshot()) !== ramDraftBaseline
+    dirty.value = dirtyBeforeRamInvalid || changedSince
+    ramDraftBaseline = null
+  }
+  if (!conflict.value) {
+    autosavePaused.value = false
+    if (reschedule && dirty.value) scheduleAutosave()
+  }
+}
+
+// Inspect the draft owner explicitly for data mutations that make the
+// Inspector reset its visible RAM value (kind/template defaults).
+function clearInvalidDraftFor(node) {
+  if (node && ramInvalidNodeId.value !== '' && String(node.id) === ramInvalidNodeId.value) clearRamDraft()
+}
+
+function markRamInvalid(message) {
+  // Repeated commits for the same node (same or different invalid text) keep
+  // the original baseline; only the visible message changes.
+  const owner = String(selected.value?.id ?? '')
+  if (owner !== '' && ramInvalidNodeId.value === owner) {
+    ramError.value = message
+    return
+  }
+  dirtyBeforeRamInvalid = dirty.value
+  ramDraftBaseline = JSON.stringify(snapshot())
+  ramInvalidNodeId.value = owner
+  ramError.value = message
+  dirty.value = true
+  autosavePaused.value = true
+  window.clearTimeout(autosaveTimer)
+}
+
 function restore(state) {
+  clearRamDraft({ reschedule: false })
   nodes.value = JSON.parse(JSON.stringify(state.nodes))
   labName.value = state.name
   sanitizeLinks()
@@ -487,6 +565,7 @@ async function loadTemplateAllowlist() {
 }
 
 async function load() {
+  clearRamDraft({ reschedule: false })
   loading.value = true
   suppressWatch = true
   try {
@@ -602,19 +681,37 @@ function viewportCenter() {
 }
 
 function addFromPicker({ template, count, image } = {}) {
-  const base = pickerPosition.value || viewportCenter()
+  // A canvas context menu supplies an explicit click position: keep its
+  // original cascade. The top bar has no base, so allocate free grid slots
+  // against the current graph (including earlier nodes in this batch).
+  const explicitPosition = pickerPosition.value
+  const base = explicitPosition || viewportCenter()
   const total = Math.max(1, Math.min(20, Math.trunc(Number(count) || 1)))
   const special = template.kind === 'text' || template.kind === 'picture'
   // The picker resolves the template's mapped image; text and picture nodes
   // have no image at all.
   const assignedImage = special ? '' : (image || '')
-  record()
-  for (let index = 0; index < total; index += 1) {
-    appendTemplate(template, {
+  let positions
+  if (explicitPosition) {
+    positions = Array.from({ length: total }, (_, index) => ({
       x: base.x + (index % 5) * 210,
       y: base.y + Math.floor(index / 5) * 130
-    }, assignedImage)
+    }))
+  } else {
+    try {
+      positions = nextFreePositions(base, nodes.value, total, {
+        width: special ? 200 : 96,
+        height: special ? 72 : 86
+      })
+    } catch (exception) {
+      notify('error', exception.message)
+      templatePickerOpen.value = false
+      pickerPosition.value = null
+      return
+    }
   }
+  record()
+  positions.forEach((position, index) => appendTemplate(template, position, assignedImage))
   templatePickerOpen.value = false
   pickerPosition.value = null
 }
@@ -894,6 +991,8 @@ function updateNode({ key, value }) {
   const previousKind = selected.value.data.kind
   selected.value.data[key] = value
   if (key === 'kind' && value !== previousKind) {
+    // The Inspector resets its RAM draft when kind changes (new bounds apply).
+    clearInvalidDraftFor(selected.value)
     if (value === 'docker') {
       // A container reference is not a store image, and docker is telnet only.
       selected.value.data.image = ''
@@ -914,7 +1013,9 @@ function applyTemplate(templateId) {
   if (!template) return
   record()
   const defaults = template.defaults || {}
-  const previousKind = selected.value.data.kind
+  const invalidNode = selected.value
+  const previousKind = invalidNode.data.kind
+  const previousRam = invalidNode.data.ram
   selected.value.data.template = template.id
   selected.value.data.icon = template.icon || selected.value.data.icon
   if (template.kind) selected.value.data.kind = template.kind
@@ -931,6 +1032,11 @@ function applyTemplate(templateId) {
     selected.value.data.serial = 0
   } else if (previousKind === 'docker') {
     selected.value.data.image = ''
+  }
+  // A template that changes RAM or kind resets the Inspector draft, so the
+  // node-scoped error must go with it. Other templates leave the draft live.
+  if (String(selected.value.data.ram) !== String(previousRam) || selected.value.data.kind !== previousKind) {
+    clearInvalidDraftFor(invalidNode)
   }
   // A template change can drop ports; never leave a dangling reference behind.
   sanitizeLinks()
@@ -998,11 +1104,27 @@ function deleteNode(node) {
     deleteNetwork(node)
     return
   }
+  clearInvalidDraftFor(node)
   record()
   nodes.value = nodes.value.filter((item) => item.id !== node.id)
   if (selected.value?.id === node.id) selected.value = null
   sanitizeLinks()
   dirty.value = true
+}
+
+// Inspector and context-menu deletions are mouse-driven and were previously
+// immediate. Confirm them in one place; keyboard/multi-delete keeps its
+// existing undo-based workflow. Cancelling is a true no-op: nothing is
+// recorded, selected, marked dirty or scheduled for save.
+function confirmDeleteNode(node) {
+  if (!node || node.type === 'network') {
+    deleteNode(node)
+    return
+  }
+  const name = node.data?.name || node.id
+  const message = `Delete “${name}”? Its interfaces will be detached, declared networks will remain, and any runtime state for this node will be stopped and wiped when the deletion is saved.`
+  if (!window.confirm(message)) return
+  deleteNode(node)
 }
 
 function downloadConfig(node) {
@@ -1042,7 +1164,7 @@ async function createSnapshot() {
 async function restoreSnapshot(snapshot) {
   if (!window.confirm(`Restore snapshot “${snapshot.name}”?`)) return
   try {
-    await save({ silent: true })
+    if (!(await save({ silent: true }))) return
     await api.restoreSnapshot(props.id, snapshot.id)
     showSnapshots.value = false
     await load()
@@ -1196,7 +1318,7 @@ function openNodeMenu(payload) {
   }
   items.push({ label: 'Configure', action: () => { selected.value = node } })
   items.push({ label: 'Duplicate', action: () => duplicateNode(node) })
-  items.push({ label: 'Delete', danger: true, action: () => deleteNode(node) })
+  items.push({ label: 'Delete', danger: true, action: () => confirmDeleteNode(node) })
   contextMenu.value = { ...menuPosition(event), items }
 }
 
@@ -1263,8 +1385,29 @@ function payload() {
   return toPayload(labName.value, revision.value, nodes.value)
 }
 
+// An invalid RAM draft is never sent. Keep it dirty and quiet rather than
+// autosaving a value the user did not accept.
+function onRamInvalid(message) {
+  error.value = message
+  markRamInvalid(message)
+}
+
+function onRamValid() {
+  clearRamDraft()
+}
+
 async function save({ silent = false } = {}) {
-  if (saving.value) return
+  // Fail closed while a committed RAM draft is invalid: the previous valid
+  // value must never be persisted behind the user's back by Ctrl+S, Start or
+  // another explicit save. No request is sent and nothing is reported as saved.
+  if (ramInvalid.value) {
+    error.value = ramError.value || 'Fix the invalid RAM value before saving.'
+    notify('error', error.value)
+    dirty.value = true
+    window.clearTimeout(autosaveTimer)
+    return false
+  }
+  if (saving.value) return false
   saving.value = true
   error.value = ''
   try {
@@ -1272,15 +1415,26 @@ async function save({ silent = false } = {}) {
     revision.value = data.revision
     savedAt.value = new Date()
     dirty.value = false
+    clearRamDraft({ reschedule: false })
     autosavePaused.value = false
     if (!silent) notify('success', 'Lab saved')
+    return true
   } catch (exception) {
     if (exception.status === 409) {
       autosavePaused.value = true
       conflict.value = { revision: exception.details?.revision ?? '?' }
+      return false
     } else {
       error.value = exception.message
       notify('error', exception.message)
+      // A server rejection of RAM keeps the invalid draft visible and prevents
+      // another autosave retry from claiming the old value was saved. The API
+      // envelope puts the field in top-level `details`, so prefer that over
+      // matching the translated message alone.
+      if (exception.status === 422
+        && (exception.details?.field === 'ram' || /ram/i.test(exception.message))) {
+        markRamInvalid(exception.message)
+      }
       throw exception
     }
   } finally {
@@ -1315,7 +1469,7 @@ async function overwrite() {
   try {
     const remote = (await api.lab(props.id)).data
     revision.value = remote.revision
-    await save()
+    if (!(await save())) return
   } catch (exception) {
     error.value = exception.message
   }
@@ -1323,7 +1477,7 @@ async function overwrite() {
 
 async function run(action) {
   try {
-    await save({ silent: true })
+    if (!(await save({ silent: true }))) return
     const result = await api[`${action}Lab`](props.id)
     if (result.job_id) {
       const id = notify('info', `${action} started`, 0)
@@ -1456,15 +1610,37 @@ function keydown(event) {
   }
 }
 
+// Any selection change discards the previous node's RAM draft (including the
+// pane-click path that sets selected to null directly in the template).
+watch(
+  () => selected.value?.id,
+  (id, previous) => {
+    if (previous !== undefined && String(id ?? '') !== String(previous ?? '') && ramInvalidNodeId.value !== '') {
+      clearRamDraft()
+    }
+  }
+)
+
+// Safety net for every other path that replaces the draft owner's RAM/kind
+// (template defaults, graph restore, reload, YAML apply). Image-only and port
+// edits do not reset the Inspector draft, so they keep the block live.
+watch(
+  () => {
+    if (ramInvalidNodeId.value === '') return null
+    const node = nodes.value.find((item) => String(item.id) === ramInvalidNodeId.value)
+    return node ? `${String(node.data?.ram)}|${String(node.data?.kind)}` : 'missing'
+  },
+  (current, previous) => {
+    if (previous !== null && current !== previous) clearRamDraft()
+  }
+)
+
 watch(
   [nodes, labName],
   () => {
     if (suppressWatch) return
     dirty.value = true
-    window.clearTimeout(autosaveTimer)
-    autosaveTimer = window.setTimeout(() => {
-      if (dirty.value && !conflict.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
-    }, 1000)
+    scheduleAutosave()
   },
   { deep: true }
 )

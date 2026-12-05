@@ -73,7 +73,18 @@ components:
         iso: { type: string, description: "Portable image reference (never a path)" }
         console: { type: string, enum: [telnet, vnc] }
         cpu: { type: integer, minimum: 1 }
-        ram: { type: integer, minimum: 64 }
+        ram:
+          type: integer
+          minimum: 64
+          maximum: 131072
+          default: 512
+          description: |
+            MiB of RAM. Omit or send null for the 512 MiB default; integers and
+            integer-form strings are accepted in requests. Explicit zero,
+            negatives, fractions, non-numeric values and values above 131072
+            MiB answer 422. Dynamips nodes are limited to 8192 MiB. Text and
+            picture objects have no engine RAM. Values are never silently
+            clamped.
         serial: { type: integer, minimum: 0, maximum: 8 }
         nvram: { type: integer, minimum: 0, maximum: 4096 }
         delay: { type: integer, minimum: 0 }
@@ -297,7 +308,14 @@ components:
         id: { type: string }
         name: { type: string }
         revision: { type: integer }
-        owner: { type: string }
+        owner: { type: string, description: "User id used for ownership and authorization; unchanged by imports" }
+        owner_username:
+          type: [string, 'null']
+          description: |
+            The current username for `owner`, or null when no user record
+            exists. List rows only; resolved from the users table, never from
+            an imported `author` string. Display data only — use `owner` for
+            every ownership decision.
         path: { type: string }
         description: { type: string }
         body: { type: string }
@@ -1002,7 +1020,9 @@ paths:
         Runs a due demo sweep first, at most once per `demo_sweep_interval`
         seconds, so expired guests and idle guest labs are reclaimed without a
         cron job or timer. Admin and non-guest editor labs are never swept. A
-        sweep failure is logged and does not fail this request. See
+        sweep failure is logged and does not fail this request. Each row
+        carries `owner` (the user id used for authorization) and the additive
+        nullable `owner_username` resolved from the current user record. See
         docs/API.md.
       responses:
         '200':
@@ -1053,6 +1073,13 @@ paths:
         configs, topology XML, and the embedded source all count) is rejected
         with 422 before a lab is created.
 
+        `.unl` imports are validated before a file is created, including the
+        shared engine RAM bounds (64–131072 MiB, 8192 MiB for Dynamips). A
+        filename collision gets `-2`, `-3`, … in the path; a `.unl` import
+        mirrors the selected suffix in its display name as best-effort clarity,
+        not a global uniqueness guarantee. First imports and Create's duplicate
+        display names are unchanged.
+
         A demo guest is capped per lab: at most `demo_max_nodes_per_lab` nodes,
         engine nodes may only use templates from `demo_allowed_templates` that
         are installed, and at most `demo_max_ram_per_node` MB per node. A `.unl`
@@ -1092,7 +1119,7 @@ paths:
                         items: { $ref: '#/components/schemas/LabYamlWarning' }
         '403': { description: Editor role or CSRF required }
         '413': { description: Request body too large }
-        '422': { description: "Empty/oversized file, YAML compile error, compiled .unl over 10 MB, or a guest demo violation (lab count, lab bytes, node count, or template); ambiguous XML+YAML failures include both messages" }
+        '422': { description: "Empty/oversized file, invalid engine RAM, YAML compile error, compiled .unl over 10 MB, or a guest demo violation (lab count, lab bytes, node count, or template); ambiguous XML+YAML failures include both messages" }
   /api/v2/labs/validate:
     post:
       tags: [labs]
@@ -1144,6 +1171,17 @@ paths:
     put:
       tags: [labs]
       summary: Save a lab with revision conflict detection
+      description: |
+        Writes and XML-validates the new revision first, then stops and wipes
+        only engine nodes that disappeared from the topology (changing an
+        engine node to a text/picture object counts as removal). Surviving
+        nodes, including renamed ones, are never stopped, wiped or started.
+        Declared networks and their remaining attachments are kept. If agent
+        cleanup fails after the write, the response is a 500 whose message
+        states that the new revision WAS saved and identifies the node;
+        `details` carries `saved`, `revision`, `node`, `node_name` and
+        `runtime_cleanup_failed`. It is not a rollback: stop/wipe the node or
+        reconcile run state from maintenance.
       requestBody:
         required: true
         content:
@@ -1159,8 +1197,9 @@ paths:
                       items: { $ref: '#/components/schemas/Network' }
                       description: "Replaces network_list when present; standalone networks are kept"
       responses:
-        '200': { description: Saved }
+        '200': { description: Saved and reconciled (or nothing to clean up) }
         '409': { description: Revision conflict or running-lab lock }
+        '500': { description: "New revision was saved but runtime cleanup failed; details identify the node and revision" }
         '422': { description: "Validation error or a guest demo limit (lab bytes, node count, template, or RAM) when nodes are sent" }
     delete:
       tags: [labs]

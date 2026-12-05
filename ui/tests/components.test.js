@@ -742,6 +742,79 @@ describe('Inspector', () => {
     await deleteButton.trigger('click')
     expect(wrapper.emitted('delete')).toBeTruthy()
   })
+
+  const ramNode = (kind = 'qemu', type = 'lab') => ({
+    id: '1', type, position: { x: 0, y: 0 },
+    data: { id: '1', name: 'R1', template: 'linux', kind, image: '', console: 'telnet', cpu: 1, ram: 512, serial: 0, interfaces: [{ id: 0 }] }
+  })
+  const ramInput = (wrapper) => wrapper.findAll('label').find((label) => label.text().includes('RAM (MiB)')).find('input')
+
+  it('exposes the agent RAM bounds and validates only on committed changes', async () => {
+    const wrapper = mount(Inspector, { props: { node: ramNode() } })
+    let input = ramInput(wrapper)
+    expect(input.attributes('min')).toBe('64')
+    expect(input.attributes('max')).toBe('131072')
+    expect(input.attributes('aria-invalid')).toBe('false')
+
+    // An intermediate keystroke is a draft, never an autosaved update.
+    // (setValue triggers change in VTU, so drive the input event directly.)
+    input.element.value = '1024'
+    await input.trigger('input')
+    expect(wrapper.emitted('update')).toBeUndefined()
+    await input.trigger('change')
+    expect(wrapper.emitted('update')).toContainEqual([{ key: 'ram', value: 1024 }])
+    expect(wrapper.emitted('ram-valid')).toBeTruthy()
+    expect(input.attributes('aria-invalid')).toBe('false')
+    wrapper.unmount()
+
+    const dynamips = mount(Inspector, { props: { node: ramNode('dynamips') } })
+    expect(ramInput(dynamips).attributes('max')).toBe('8192')
+    dynamips.unmount()
+  })
+
+  it('rejects zero, negative, fractional, too small and too large RAM without rewriting the draft', async () => {
+    const wrapper = mount(Inspector, { props: { node: ramNode() } })
+    const input = ramInput(wrapper)
+    for (const [value, expected] of [
+      ['0', /between 64 and 131072/],
+      ['-5', /whole number/],
+      ['1.5', /whole number/],
+      ['63', /between 64 and 131072/],
+      ['131073', /between 64 and 131072/]
+    ]) {
+      await input.setValue(value)
+      await input.trigger('change')
+      expect(wrapper.emitted('update')).toBeUndefined()
+      expect(input.element.value).toBe(value)
+      expect(input.attributes('aria-invalid')).toBe('true')
+      expect(wrapper.find('.field-error').text()).toMatch(expected)
+      expect(wrapper.emitted('ram-invalid')).toBeTruthy()
+    }
+    wrapper.unmount()
+
+    const dynamips = mount(Inspector, { props: { node: ramNode('dynamips') } })
+    await ramInput(dynamips).setValue('8193')
+    await ramInput(dynamips).trigger('change')
+    expect(dynamips.find('.field-error').text()).toMatch(/between 64 and 8192/)
+    expect(dynamips.emitted('update')).toBeUndefined()
+    dynamips.unmount()
+  })
+
+  it('shows a server-side RAM error inline and leaves text/picture objects alone', async () => {
+    const wrapper = mount(Inspector, { props: { node: ramNode(), ramError: 'ram must be between 64 and 131072 MiB.' } })
+    expect(ramInput(wrapper).attributes('aria-invalid')).toBe('true')
+    expect(wrapper.find('.field-error').text()).toContain('ram must be between 64 and 131072')
+    wrapper.unmount()
+
+    const text = mount(Inspector, { props: { node: ramNode('qemu', 'text') } })
+    expect(ramInput(text).attributes('min')).toBeUndefined()
+    expect(ramInput(text).attributes('max')).toBeUndefined()
+    await ramInput(text).setValue('0')
+    await ramInput(text).trigger('change')
+    expect(text.find('.field-error').exists()).toBe(false)
+    expect(text.emitted('ram-invalid')).toBeUndefined()
+    text.unmount()
+  })
 })
 
 describe('ToastHost', () => {

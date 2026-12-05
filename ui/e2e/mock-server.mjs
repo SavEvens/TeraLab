@@ -82,6 +82,45 @@ function yamlWarnings(text) {
   return [{ type: 'image_unmapped', node: 'R1', message: 'image "base.qcow2" is not mapped to a stored image.' }]
 }
 
+// Mirrors NodeResourcePolicy: omitted/null RAM defaults to 512; integer values
+// and trimmed integer-form strings (optional +/- sign, e.g. " 64 ", "+64") are
+// accepted. Booleans, fractions, empty/non-integer text, explicit zero,
+// negatives and over-max values are rejected with the full 422 envelope.
+function ramViolation(nodes) {
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    const type = String(node.type ?? '').trim().toLowerCase()
+    if (['text', 'picture'].includes(type)) continue
+    if (node.ram === undefined || node.ram === null) continue
+    const id = String(node.id ?? '')
+    const max = type === 'dynamips' ? 8192 : 131072
+    const details = { field: 'ram', node: id, min: 64, max, default: 512 }
+    const nonInteger = {
+      message: `Node "${id}" ram must be an integer number of MiB.`,
+      details
+    }
+    let value
+    if (typeof node.ram === 'string') {
+      const text = node.ram.trim()
+      if (text === '' || !/^[+-]?[0-9]+$/.test(text)) return nonInteger
+      value = Number(text)
+    } else if (typeof node.ram === 'number') {
+      if (!Number.isInteger(node.ram)) return nonInteger
+      value = node.ram
+    } else {
+      // PHP booleans and other non-int/non-string input fail the same check.
+      return nonInteger
+    }
+    if (!Number.isSafeInteger(value) || value < 64 || value > max) {
+      return {
+        message: `Node "${id}" ram must be between 64 and ${max} MiB; ${value} is not a valid RAM value (omit ram for the 512 MiB default).`,
+        details
+      }
+    }
+  }
+
+  return null
+}
+
 export function startMockServer(port = 8099) {
   let conflict = false
   let trash = []
@@ -95,6 +134,9 @@ export function startMockServer(port = 8099) {
   let createdLabs = []
   let lastMove = null
   let yamlImportCount = 0
+  // Mirrors the API's targetPath() collision counter for .unl imports so a
+  // repeated file gets the same numeric suffix in its display name and id.
+  const unlImportCounts = new Map()
   let guestCount = 0
   let lastValidate = null
   let lastYamlApply = null
@@ -142,6 +184,9 @@ export function startMockServer(port = 8099) {
     if (!match) return null
     return users.find((user) => user.username === decodeURIComponent(match[1])) || null
   }
+  // The API adds a resolved current-owner username next to the raw owner id.
+  // Unknown/deleted users stay null; their id is still returned unchanged.
+  const ownerUsername = (owner) => users.find((user) => user.id === String(owner))?.username ?? null
   const requireAdmin = (request, response) => {
     const actor = sessionUser(request)
     if (!actor) {
@@ -157,6 +202,8 @@ export function startMockServer(port = 8099) {
   // Per-node runtime state exposed by GET /labs/{id}/nodes. lab1 has one node
   // already running (Start is hidden) and one stopped (Start and Wipe shown).
   const nodeStates = { lab1: { 1: 'running', 2: 'stopped' } }
+  // E2E switch for the "status request failed" case: Table must show unknown.
+  let statusUnavailable = false
   // Mirrors SystemController::ADMIN_ONLY_SETTINGS: the real GET omits these
   // operational limits for every non-admin role.
   const ADMIN_ONLY_SETTINGS = [
@@ -260,6 +307,14 @@ export function startMockServer(port = 8099) {
       }]
       return send(response, 200, { ok: true })
     }
+    if (request.method === 'POST' && path === '/__status-unavailable') {
+      statusUnavailable = true
+      return send(response, 200, { ok: true })
+    }
+    if (request.method === 'POST' && path === '/__status-ok') {
+      statusUnavailable = false
+      return send(response, 200, { ok: true })
+    }
     if (request.method === 'GET' && path === '/__state') {
       return send(response, 200, {
         lab: {
@@ -273,7 +328,8 @@ export function startMockServer(port = 8099) {
         lastMove,
         lastValidate,
         lastYamlApply,
-        lastDemoSweep
+        lastDemoSweep,
+        nodeStates: { ...nodeStates.lab1 }
       })
     }
     if (request.method === 'POST' && (path === '/__yaml' || path === '/__yaml-stopped')) {
@@ -752,8 +808,16 @@ export function startMockServer(port = 8099) {
       if (sessionUser(request)?.guest) return send(response, 200, { data: [] })
       return send(response, 200, {
         data: [
-          { ...lab, node_list: undefined, network_list: undefined, extensions: undefined },
-          ...createdLabs.map((created) => ({ ...created, node_list: undefined, network_list: undefined }))
+          {
+            ...lab,
+            owner_username: ownerUsername(lab.owner),
+            node_list: undefined, network_list: undefined, extensions: undefined
+          },
+          ...createdLabs.map((created) => ({
+            ...created,
+            owner_username: ownerUsername(created.owner),
+            node_list: undefined, network_list: undefined
+          }))
         ]
       })
     }
@@ -814,9 +878,31 @@ export function startMockServer(port = 8099) {
           meta: { warnings: yamlWarnings(raw) }
         })
       }
+      const filenameMatch = /filename="([^"]+\.unl)"/i.exec(raw)
+      const filename = filenameMatch ? filenameMatch[1].replace(/^.*[\\/]/, '') : 'Imported-Lab.unl'
+      const importCount = (unlImportCounts.get(filename) || 0) + 1
+      unlImportCounts.set(filename, importCount)
+      const baseName = filename.replace(/\.unl$/i, '') || 'Imported Lab'
+      // targetPath() would select filename-2.unl on collision; the real import
+      // also suffixes the display name for clarity. Ids remain distinct.
+      const displayName = importCount === 1 ? baseName : `${baseName}-${importCount}`
+      const imported = {
+        ...lab,
+        id: `importlab${importCount}`,
+        name: displayName,
+        owner: lab.owner,
+        owner_username: ownerUsername(lab.owner),
+        path: `${displayName}.unl`,
+        format: 'eve-ng',
+        nodes: 0,
+        networks: 0,
+        node_list: [],
+        network_list: []
+      }
+      createdLabs.push(imported)
       return send(response, 201, {
         status: 'success',
-        data: { ...lab, id: 'importlab', name: 'Imported Lab', path: 'Imported-Lab.unl', format: 'eve-ng', nodes: 0, networks: 0, node_list: [], network_list: [] },
+        data: imported,
         meta: { warnings: [
           { type: 'image_unmapped', node: 'R1', message: 'image "veos" is not mapped to a stored image.' },
           { type: 'network_unsupported', network: '2', message: 'Network "Cloud" uses type "pnet0".' }
@@ -932,6 +1018,7 @@ export function startMockServer(port = 8099) {
     }
     const nodesMatch = /^\/api\/v2\/labs\/([^/]+)\/nodes$/.exec(path)
     if (request.method === 'GET' && nodesMatch) {
+      if (statusUnavailable) return send(response, 503, { message: 'Node status is temporarily unavailable.' })
       const labId = decodeURIComponent(nodesMatch[1])
       const states = nodeStates[labId] || {}
       const nodeList = labId === 'lab1' ? lab.node_list : []
@@ -958,6 +1045,14 @@ export function startMockServer(port = 8099) {
       if (input.revision !== lab.revision) {
         return send(response, 409, { message: 'The lab was modified by another session.', details: { revision: lab.revision } })
       }
+      const violation = ramViolation(input.nodes)
+      if (violation) return send(response, 422, {
+        code: 422,
+        status: 'error',
+        message: violation.message,
+        details: violation.details,
+        request_id: 'req-mock-ram'
+      })
       lab = {
         ...lab,
         name: input.name || lab.name,

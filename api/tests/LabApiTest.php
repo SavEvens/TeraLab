@@ -281,6 +281,154 @@ final class LabApiTest extends TestCase
         self::assertSame('stopped', $node['state']);
     }
 
+    public function testLabListResolvesTheCurrentOwnerUsernameWithoutChangingOwnerIds(): void
+    {
+        $adminID = (string) $this->pdo->query("SELECT id FROM users WHERE username = 'admin'")->fetchColumn();
+        $lab = $this->createLab('Owner Lab');
+        $row = $this->labRow($this->json($this->request('GET', '/api/v2/labs'))['data'], (string) $lab['id']);
+        self::assertSame($adminID, $row['owner']);
+        self::assertSame('admin', $row['owner_username']);
+        self::assertArrayNotHasKey('attributes', $row);
+
+        // A duplicate and an import keep the uploader as owner even when the
+        // imported document asserts different authorship.
+        $duplicate = $this->request('POST', '/api/v2/labs/' . $lab['id'] . '/duplicate', []);
+        self::assertSame(201, $duplicate->getStatusCode());
+        $duplicateID = (string) $this->json($duplicate)['data']['id'];
+        $row = $this->labRow($this->json($this->request('GET', '/api/v2/labs'))['data'], $duplicateID);
+        self::assertSame($adminID, $row['owner']);
+        self::assertSame('admin', $row['owner_username']);
+
+        $this->writeBuiltinTemplate('vpcs');
+        $yaml = "schema: 1\nname: Imported Author\nauthor: YAML Author\ndefaults: {template: vpcs}\nnodes: {PC1: {}}\n";
+        $import = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($yaml, 'author.yaml'));
+        self::assertSame(201, $import->getStatusCode(), (string) $import->getBody());
+        $imported = $this->json($import)['data'];
+        self::assertSame('YAML Author', $imported['author']);
+        $row = $this->labRow($this->json($this->request('GET', '/api/v2/labs'))['data'], (string) $imported['id']);
+        self::assertSame($adminID, $row['owner']);
+        self::assertSame('admin', $row['owner_username']);
+        self::assertNotSame('YAML Author', $row['owner_username']);
+
+        // Another user's lab resolves to that user, then to null when the
+        // account is deleted; the listing itself keeps working.
+        $otherID = $this->createUser('owner-b', 'Teralab-User-B-2026!', 'editor');
+        [$otherCookie, $otherCsrf] = $this->login('owner-b', 'Teralab-User-B-2026!');
+        $otherCreate = $this->request('POST', '/api/v2/labs', ['name' => 'Other Owner Lab'], [], $otherCookie, null, $otherCsrf);
+        self::assertSame(201, $otherCreate->getStatusCode(), (string) $otherCreate->getBody());
+        $otherLab = $this->json($otherCreate)['data'];
+        $row = $this->labRow($this->json($this->request('GET', '/api/v2/labs'))['data'], (string) $otherLab['id']);
+        self::assertSame($otherID, $row['owner']);
+        self::assertSame('owner-b', $row['owner_username']);
+
+        $this->pdo->exec('DELETE FROM users WHERE id = ' . $this->pdo->quote($otherID));
+        $list = $this->json($this->request('GET', '/api/v2/labs'))['data'];
+        self::assertNotSame([], $list);
+        $row = $this->labRow($list, (string) $otherLab['id']);
+        self::assertSame($otherID, $row['owner']);
+        self::assertNull($row['owner_username']);
+    }
+
+    public function testRamValidationIsConsistentAcrossCreateSaveImportAndRoutes(): void
+    {
+        foreach ([0, '0', 63, -1, 1.5, '512.5', 'abc', true, 131073, 1048576] as $value) {
+            $response = $this->request('POST', '/api/v2/labs', [
+                'name' => 'Bad RAM ' . md5(var_export($value, true)),
+                'nodes' => [[
+                    'id' => '1',
+                    'name' => 'R1',
+                    'type' => 'vpcs',
+                    'ram' => $value,
+                    'interfaces' => [],
+                ]],
+            ]);
+            self::assertSame(422, $response->getStatusCode(), var_export($value, true) . ': ' . (string) $response->getBody());
+            $body = $this->json($response);
+            self::assertSame('ram', $body['details']['field']);
+            self::assertSame('1', $body['details']['node']);
+            self::assertStringContainsString('Node "1" ram', (string) $body['message']);
+        }
+
+        foreach ([64, 131072] as $valid) {
+            $response = $this->request('POST', '/api/v2/labs', [
+                'name' => 'RAM ' . $valid,
+                'nodes' => [[
+                    'id' => '1',
+                    'name' => 'R1',
+                    'type' => 'vpcs',
+                    'ram' => $valid,
+                    'interfaces' => [],
+                ]],
+            ]);
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getBody());
+            self::assertSame($valid, $this->json($response)['data']['node_list'][0]['ram']);
+        }
+
+        $default = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Default RAM',
+            'nodes' => [['id' => '1', 'name' => 'R1', 'type' => 'vpcs', 'interfaces' => []]],
+        ]);
+        self::assertSame(201, $default->getStatusCode());
+        self::assertSame(512, $this->json($default)['data']['node_list'][0]['ram']);
+
+        $dynamips = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Dynamips RAM',
+            'nodes' => [['id' => '1', 'name' => 'D1', 'type' => 'dynamips', 'ram' => 8192, 'interfaces' => []]],
+        ]);
+        self::assertSame(201, $dynamips->getStatusCode(), (string) $dynamips->getBody());
+        $over = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Dynamips over',
+            'nodes' => [['id' => '1', 'name' => 'D1', 'type' => 'dynamips', 'ram' => 8193, 'interfaces' => []]],
+        ]);
+        self::assertSame(422, $over->getStatusCode());
+        self::assertSame(8192, $this->json($over)['details']['max']);
+
+        $stored = $this->json($this->request('POST', '/api/v2/labs', [
+            'name' => 'Stored RAM',
+            'nodes' => [['id' => '1', 'name' => 'R1', 'type' => 'vpcs', 'ram' => 768, 'interfaces' => []]],
+        ]))['data'];
+        $rejected = $this->request('PUT', '/api/v2/labs/' . $stored['id'], [
+            'revision' => 1,
+            'nodes' => [['id' => '1', 'name' => 'R1', 'type' => 'vpcs', 'ram' => 0, 'interfaces' => []]],
+        ]);
+        self::assertSame(422, $rejected->getStatusCode());
+        $show = $this->json($this->request('GET', '/api/v2/labs/' . $stored['id']))['data'];
+        self::assertSame(768, $show['node_list'][0]['ram'], 'the previous valid value survives');
+
+        $this->writeBuiltinTemplate('vpcs');
+        $before = count(glob($this->root . '/labs/*.unl') ?: []);
+        $yaml = "schema: 1\nname: Bad YAML RAM\ndefaults: {template: vpcs}\nnodes:\n  PC1:\n    ram: 0\n";
+        $import = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($yaml, 'bad-ram.yaml'));
+        self::assertSame(422, $import->getStatusCode(), (string) $import->getBody());
+        self::assertStringContainsString('Node "PC1" ram', (string) $this->json($import)['message']);
+        self::assertSame($before, count(glob($this->root . '/labs/*.unl') ?: []));
+    }
+
+    public function testRepeatedApiImportSuffixesTheDisplayNameAndKeepsOwnerResolution(): void
+    {
+        // A `.unl` upload goes through the import pipeline that mirrors the
+        // filename collision suffix in the display name.
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Imported Twice" id="twice-source" version="1">'
+            . '<topology><nodes/><networks/></topology></lab>';
+        $first = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($xml, 'twice.unl'));
+        $second = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($xml, 'twice.unl'));
+        self::assertSame(201, $first->getStatusCode(), (string) $first->getBody());
+        self::assertSame(201, $second->getStatusCode(), (string) $second->getBody());
+
+        $firstLab = $this->json($first)['data'];
+        $secondLab = $this->json($second)['data'];
+        self::assertSame('Imported Twice', $firstLab['name']);
+        self::assertSame('Imported Twice-2', $secondLab['name']);
+        self::assertSame('Imported-Twice.unl', $firstLab['path']);
+        self::assertSame('Imported-Twice-2.unl', $secondLab['path']);
+        self::assertNotSame($firstLab['id'], $secondLab['id']);
+
+        $rows = $this->json($this->request('GET', '/api/v2/labs'))['data'];
+        $row = $this->labRow($rows, (string) $secondLab['id']);
+        self::assertSame('admin', $row['owner_username']);
+    }
+
     public function testLabListReportsRunningState(): void
     {
         $create = $this->request('POST', '/api/v2/labs', ['name' => 'State Lab']);

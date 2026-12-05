@@ -556,11 +556,11 @@ final class LabYamlCompiler
             ['defaults', $defaults, 'cpu'],
             [$templateContext, $templateDefaults, 'cpu'],
         ], 1);
-        $ram = $this->intChain('ram', [
+        $ram = $this->ramChain([
             [$context, $body, 'ram'],
             ['defaults', $defaults, 'ram'],
             [$templateContext, $templateDefaults, 'ram'],
-        ], 512);
+        ], $kind, $key);
         $serial = $this->intChain('serial', [
             [$context, $body, 'serial'],
             ['defaults', $defaults, 'serial'],
@@ -653,7 +653,7 @@ final class LabYamlCompiler
             'image' => $image,
             'console' => $console,
             'cpu' => max(1, $cpu),
-            'ram' => max(64, $ram),
+            'ram' => $ram,
             'serial' => max(0, min(8, $serial)),
             'nvram' => max(0, min(4096, $nvram)),
             'delay' => max(0, min(3600, $delay)),
@@ -919,6 +919,26 @@ final class LabYamlCompiler
         }
 
         return $default;
+    }
+
+    /**
+     * Resolve `ram` through node, YAML defaults and template defaults, then
+     * apply the shared authoring policy. Unlike intChain this accepts
+     * integer-form strings and rejects out-of-range values instead of clamping.
+     *
+     * @param list<array{0: string, 1: array<string, mixed>, 2: string}> $sources
+     */
+    private function ramChain(array $sources, string $kind, string $nodeKey): int
+    {
+        foreach ($sources as [, $map, $key]) {
+            if (!array_key_exists($key, $map) || $map[$key] === null) {
+                continue;
+            }
+
+            return NodeResourcePolicy::ram($map[$key], $nodeKey, $kind);
+        }
+
+        return NodeResourcePolicy::ram(null, $nodeKey, $kind);
     }
 
     /**

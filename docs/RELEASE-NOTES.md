@@ -33,6 +33,33 @@ start again under the hardened agent unit: the unit now grants `CAP_FOWNER` so
 `/tmp/netl1<uid>` directories after their chown. There is no database migration
 and no `.unl` format change.
 
+## Editor data, validation and removed-node cleanup
+
+- Lab lists now show the current owner's username in an additive nullable
+  `owner_username` field alongside the unchanged `owner` user id. The username
+  is resolved in batches from the users table; a missing or deleted account
+  shows no username. Imported `author` text is never used for ownership or its
+  display label, and owner actions still follow the id.
+- Saving a lab after deleting an engine node now stops and wipes only that
+  node's runtime state after the new revision is written and XML-validated.
+  Surviving nodes (including renamed ones) are left running, and declared
+  networks and their remaining attachments are kept. Agent 404s are tolerated.
+  If cleanup fails after the write, the API returns an explicit 500 saying the
+  new revision was saved and naming the node; it is not a rollback. Operators
+  can stop/wipe that node or reconcile run state from maintenance.
+- RAM is now validated by one shared policy for direct API nodes, `.unl`
+  imports and YAML: 64–131072 MiB, 8192 MiB for Dynamips, with omission/null
+  defaulting to 512 MiB. Integers and integer-form strings are accepted;
+  booleans, fractions, non-numeric values, explicit zero, negatives and
+  over-max values return a field/node-specific 422. Silent clamping is gone:
+  direct API and import clients that relied on it now receive 422 instead of a
+  different stored value. The Go agent's checks and the separate demo RAM cap
+  are unchanged.
+- Re-importing the same `.unl` file now adds the selected numeric filename
+  suffix to the display name as best-effort collision clarity (for example
+  `smoke-iol-qemu-2`). First imports, lab ids and Create's intentional
+  duplicate names are unchanged; this is not a global uniqueness guarantee.
+
 ## Live packet capture
 
 - A write-authorized API client or a browser editor can capture one connected

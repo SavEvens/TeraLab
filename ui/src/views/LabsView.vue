@@ -37,7 +37,7 @@
             <span class="badge format" :title="`Lab file format: ${lab.format || 'unknown'}`">{{ formatLabel(lab.format) }}</span>
             <small>{{ lab.path }}</small>
           </td>
-          <td>{{ lab.owner || '—' }}</td>
+          <td>{{ lab.owner_username || '—' }}</td>
           <td>{{ lab.revision }}</td>
           <td>{{ lab.nodes }}</td>
           <td>
@@ -272,7 +272,9 @@ const yamlCountsLabel = computed(() => {
 const filteredLabs = computed(() => {
   const needle = search.value.trim().toLowerCase()
   if (!needle) return labs.value
-  return labs.value.filter((lab) => `${lab.name} ${lab.path} ${lab.owner || ''}`.toLowerCase().includes(needle))
+  // The identifier remains authoritative for ownership; the resolved username
+  // is an additive display/search field supplied by the API.
+  return labs.value.filter((lab) => `${lab.name} ${lab.path} ${lab.owner_username || ''} ${lab.owner || ''}`.toLowerCase().includes(needle))
 })
 
 // The list does not expose the caller's effective per-lab role, so only offer

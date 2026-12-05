@@ -25,6 +25,20 @@ final class LabLimits
     /** Lab, node and network labels. */
     public const MAX_NAME_BYTES = 128;
 
+    /**
+     * Authoring RAM bounds in MiB, shared by JSON, YAML and `.unl` imports.
+     *
+     * The agent enforces the same generic and Dynamips maxima at start time;
+     * validating here makes invalid values fail before they are written.
+     */
+    public const DEFAULT_RAM_MB = 512;
+
+    public const MIN_RAM_MB = 64;
+
+    public const MAX_RAM_MB = 131072;
+
+    public const MAX_DYNAMIPS_RAM_MB = 8192;
+
     public const MAX_DESCRIPTION_BYTES = 65536;
 
     public const MAX_BODY_BYTES = 65536;

@@ -139,7 +139,7 @@ final class LabYamlCompilerTest extends TestCase
         self::assertSame(1, count($this->interfaces($node)));
     }
 
-    public function testDefaultsMergeAndClamps(): void
+    public function testDefaultsMergeStillClampsNonRamFields(): void
     {
         $this->template('heavy', <<<'YAML'
         schema: 1
@@ -165,7 +165,6 @@ final class LabYamlCompilerTest extends TestCase
           A: {}
           B:
             cpu: 0
-            ram: 1
             serial: 99
             nvram: 99999
             delay: -5
@@ -179,10 +178,52 @@ final class LabYamlCompilerTest extends TestCase
         self::assertSame('Server.png', $nodes[0]['icon']);
 
         self::assertSame(1, $nodes[1]['cpu']);
-        self::assertSame(64, $nodes[1]['ram']);
+        self::assertSame(768, $nodes[1]['ram']);
         self::assertSame(8, $nodes[1]['serial']);
         self::assertSame(4096, $nodes[1]['nvram']);
         self::assertSame(0, $nodes[1]['delay']);
+    }
+
+    public function testYamlRamUsesTheSharedBoundsInsteadOfClamping(): void
+    {
+        // The untouched fixture values are still accepted verbatim.
+        $fixture = $this->nodes($this->compiler->compile($this->fixture('ospf-triangle.yaml'))['payload']);
+        self::assertSame(768, $fixture[0]['ram']);
+        self::assertSame(512, $fixture[1]['ram']);
+
+        foreach ([0, 63, -1, 131073, 1048576, 1.5, 'abc'] as $invalid) {
+            $yaml = "schema: 1\nname: Bad RAM\ndefaults: {template: vpcs}\nnodes:\n  A:\n    ram: "
+                . Yaml::dump($invalid) . "\n";
+            self::assertStringContainsString('Node "A" ram', $this->compileError($yaml));
+        }
+
+        foreach ([64, 131072, '512'] as $valid) {
+            $yaml = "schema: 1\nname: Bounds\ndefaults: {template: vpcs}\nnodes:\n  A:\n    ram: "
+                . Yaml::dump($valid) . "\n";
+            $nodes = $this->nodes($this->compiler->compile($yaml)['payload']);
+            self::assertSame((int) $valid, $nodes[0]['ram']);
+        }
+
+        $defaulted = "schema: 1\nname: Default\ndefaults: {template: vpcs}\nnodes: {A: {}}\n";
+        self::assertSame(
+            512,
+            $this->nodes($this->compiler->compile($defaulted)['payload'])[0]['ram'],
+        );
+
+        $this->template('dyn', <<<'YAML'
+        schema: 1
+        id: dyn
+        name: Dyn
+        kind: dynamips
+        defaults: {ram: 256}
+        options: {}
+        YAML);
+        $accepted = "schema: 1\nname: Dyn RAM\ndefaults: {template: dyn}\nnodes:\n  A:\n    ram: 8192\n";
+        self::assertSame(8192, $this->nodes($this->compiler->compile($accepted)['payload'])[0]['ram']);
+        $rejected = "schema: 1\nname: Dyn RAM\ndefaults: {template: dyn}\nnodes:\n  A:\n    ram: 8193\n";
+        $error = $this->compileError($rejected);
+        self::assertStringContainsString('8192', $error);
+        self::assertStringContainsString('Node "A" ram', $error);
     }
 
     public function testIconsMustBeStaticBasenames(): void

@@ -306,6 +306,12 @@ final class UnlParser
         }
 
         $declared = (int) ($node->getAttribute('ethernet') !== '' ? $node->getAttribute('ethernet') : 0);
+        $rawRam = $node->getAttribute('ram');
+        // Keep integer attributes as integers for existing consumers, but do
+        // not truncate fractions/non-numeric text: the import policy must see
+        // the original value and reject it before any file is written.
+        $ram = $rawRam === '' ? 512
+            : (preg_match('/^[+-]?[0-9]+$/D', $rawRam) === 1 ? (int) $rawRam : $rawRam);
         $interfaces = $this->normaliseInterfaces($type, $rawInterfaces, $declared, $format, $networkIds, $warnings, (string) $node->getAttribute('name'));
 
         return [
@@ -321,7 +327,7 @@ final class UnlParser
             'append' => $node->getAttribute('append'),
             'console' => $node->getAttribute('console') !== '' ? $node->getAttribute('console') : 'telnet',
             'cpu' => (int) ($node->getAttribute('cpu') !== '' ? $node->getAttribute('cpu') : 1),
-            'ram' => (int) ($node->getAttribute('ram') !== '' ? $node->getAttribute('ram') : 512),
+            'ram' => $ram,
             'ethernet' => count($interfaces),
             'serial' => (int) ($node->getAttribute('serial') !== '' ? $node->getAttribute('serial') : 0),
             'uuid' => $node->getAttribute('uuid'),

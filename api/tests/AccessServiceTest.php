@@ -107,6 +107,39 @@ final class AccessServiceTest extends TestCase
         $this->assertDenied($user, 'lab-public', 'editor');
     }
 
+    public function testUsernameLookupBatchesIdsAndOmitsDeletedUsers(): void
+    {
+        self::assertSame([], $this->access->usernames([]));
+
+        // More than one 400-id chunk; numeric-looking and duplicate ids are
+        // handled as strings without losing entries at chunk boundaries.
+        $ids = [];
+        for ($index = 0; $index < 850; $index++) {
+            $id = 'bulk-' . str_pad((string) $index, 4, '0', STR_PAD_LEFT);
+            $ids[] = $id;
+            $statement = $this->pdo->prepare(
+                'INSERT INTO users (id, username, role) VALUES (:id, :username, :role)'
+            );
+            $statement->execute([':id' => $id, ':username' => 'user-' . $index, ':role' => 'user']);
+        }
+        $this->pdo->exec("DELETE FROM users WHERE id = 'bulk-0007'");
+        $this->pdo->exec("DELETE FROM users WHERE id = 'bulk-0810'");
+        $ids[] = 'bulk-0007';
+        $ids[] = 'not-a-user';
+        $ids[] = 'owner-id';
+
+        $names = $this->access->usernames($ids);
+        self::assertCount(849, $names);
+        self::assertSame('user-0', $names['bulk-0000']);
+        self::assertSame('user-399', $names['bulk-0399']);
+        self::assertSame('user-400', $names['bulk-0400']);
+        self::assertSame('user-849', $names['bulk-0849']);
+        self::assertArrayNotHasKey('bulk-0007', $names);
+        self::assertArrayNotHasKey('bulk-0810', $names);
+        self::assertArrayNotHasKey('not-a-user', $names);
+        self::assertSame('owner-id', $names['owner-id']);
+    }
+
     public function testInvalidStoredRoleIsReadAsUser(): void
     {
         $statement = $this->pdo->prepare(

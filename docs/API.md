@@ -716,6 +716,11 @@ also deletes its snapshots; a restore from trash brings the lab file back but no
 its snapshots. The per-lab count and total XML byte caps are enforced when a
 snapshot is created (see [Per-lab demo limits](#per-lab-demo-limits)).
 
+`GET /api/v2/labs` rows carry both `owner` (the user id used for authorization)
+and the additive nullable `owner_username`, resolved in one batch from the
+current user record. An unknown or deleted user yields `null`; an imported
+`author` string never affects either field.
+
 `GET /api/v2/labs/{id}` includes `lock` when the lab is running. While a lab is
 locked, saves from another user return 409 with the owner and expiry.
 
@@ -724,6 +729,24 @@ many attached interfaces until it is explicitly deleted; deleting a node
 detaches only that node's own interfaces and leaves the network in
 `network_list`. Only `network_id` references to networks the lab does not
 declare are cleared. The `.unl` format is unchanged.
+
+An ordinary save also reconciles runtime state for engine nodes that disappeared
+from the submitted topology: after the new revision is written and XML-validated,
+only those removed nodes are stopped and wiped (agent 404s are tolerated).
+Changing a node from an engine type to `text`/`picture` counts as a removal;
+metadata-only saves and renames of surviving nodes cause no lifecycle calls.
+If cleanup fails after the durable write, the response is `500` and says that
+the new revision was saved, naming the node; `details` includes `saved: true`,
+`revision`, `node`, `node_name` and `runtime_cleanup_failed`. Nothing is rolled
+back: stop/wipe the node or reconcile run state during maintenance. This is
+separate from YAML apply, which requires a stopped lab and uses its more
+conservative id/name remapping rule.
+
+Re-importing the same file deduplicates the `.unl` filename with `-2`, `-3`, …
+and, for `.unl` imports, applies the selected numeric suffix to the display name
+as best-effort collision clarity. It is not a global name-uniqueness rule:
+lab ids remain the identity, the first import keeps its original name, and
+Create may still reuse display names intentionally.
 
 A demo guest additionally passes the per-lab caps described in
 [Per-lab demo limits](#per-lab-demo-limits); a violation answers `422`.
@@ -739,6 +762,7 @@ input is echoed. The same caps apply to JSON create/save, YAML import/apply and
 | Nodes per lab | 64 |
 | Networks per lab | 64 |
 | Interfaces per node | 16 |
+| Node RAM | 64–131072 MiB (Dynamips 64–8192 MiB); omitted/null defaults to 512 MiB |
 | Lab, node and network label | 128 bytes |
 | Description / body | 64 KiB each |
 | Node startup `config` | 64 KiB |
@@ -746,6 +770,18 @@ input is echoed. The same caps apply to JSON create/save, YAML import/apply and
 | Lab, node, template and image ids | `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` |
 | Node route reference | 128 bytes, no control characters |
 | Snapshot and API-token ids | 32 lowercase hex characters |
+
+RAM is a MiB integer in JSON create/save, `.unl` import and YAML compilation.
+Integers and integer-form strings (HTML number inputs) are accepted. Omitting
+the field or sending `null` means **512 MiB**; an explicit `0`, a negative
+value, a fraction, non-numeric text or a value above the applicable maximum is
+rejected with `422` instead of being clamped. The error is field/node-specific:
+`details.field = "ram"`, `details.node` holds the node id, and `details.min`,
+`details.max` and `details.default` carry the applicable bounds. Text and
+picture annotations have no engine RAM and are outside this check. The Go agent
+keeps the same 64–131072 / 64–8192 bounds as defense in depth; the demo cap in
+[Per-lab demo limits](#per-lab-demo-limits) is a separate quota and still
+clamps guest imports before authoring validation.
 
 Labels, names, descriptions, bodies and configs reject C0 control characters
 (descriptions/bodies/configs allow tab, newline and carriage return) and DEL.

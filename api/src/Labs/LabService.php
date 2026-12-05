@@ -37,6 +37,11 @@ final class LabService
     public const MAX_BODY_BYTES = LabLimits::MAX_BODY_BYTES;
     public const MAX_CONFIG_BYTES = LabLimits::MAX_CONFIG_BYTES;
 
+    public const DEFAULT_RAM_MB = LabLimits::DEFAULT_RAM_MB;
+    public const MIN_RAM_MB = LabLimits::MIN_RAM_MB;
+    public const MAX_RAM_MB = LabLimits::MAX_RAM_MB;
+    public const MAX_DYNAMIPS_RAM_MB = LabLimits::MAX_DYNAMIPS_RAM_MB;
+
     /** Default snapshot cap when the settings service is not injected (tests/CLI). */
     private const DEFAULT_SNAPSHOT_COUNT_CAP = 3;
 
@@ -153,6 +158,15 @@ final class LabService
             ]);
         }
 
+        // Engine ids present only in the stored topology must have their run
+        // state cleaned up after the new revision is written. Compute the set
+        // up front; a metadata-only save or a rename leaves it empty. Renames
+        // are deliberately not treated as removals here (unlike a YAML apply).
+        $oldEngines = [];
+        foreach ($this->engineNodes($lab) as $node) {
+            $oldEngines[(string) $node['id']] = (string) ($node['name'] ?? $node['id']);
+        }
+
         $lab['name'] = self::labName($input['name'] ?? $lab['name']);
         $lab['description'] = $this->text($input['description'] ?? $lab['description'], 'description', LabLimits::MAX_DESCRIPTION_BYTES);
         $lab['body'] = $this->text($input['body'] ?? $lab['body'], 'body', LabLimits::MAX_BODY_BYTES);
@@ -166,6 +180,12 @@ final class LabService
             ? $this->normalizeNetworks($input['networks'])
             : $this->labNetworks($lab);
         [$prunedNodes, $prunedNetworks] = $this->pruneLinks($nodes, $networks);
+        foreach ($prunedNodes as $node) {
+            if (in_array((string) ($node['type'] ?? 'qemu'), self::ENGINES, true)) {
+                unset($oldEngines[(string) $node['id']]);
+            }
+        }
+        $removedEngines = $oldEngines;
         if (array_key_exists('nodes', $input) || $prunedNodes !== $nodes) {
             $lab['node_list'] = $prunedNodes;
         }
@@ -182,7 +202,29 @@ final class LabService
                 $lab['attributes']['tags'] = $tags;
             }
         }
+        // Write and XML-validate the new lab before stopping anything, so a
+        // failed write cannot wipe a runtime node the stored lab still names.
         $lab = $this->write($path, $lab, $userId, (string) $lab['id']);
+        foreach ($removedEngines as $nodeID => $nodeName) {
+            try {
+                $this->stopAndWipeRunState((string) $lab['id'], (string) $nodeID);
+            } catch (\Throwable $exception) {
+                throw new HttpException(
+                    500,
+                    'New revision ' . $lab['revision'] . ' was saved, but runtime cleanup failed for node "'
+                        . (string) $nodeName . '" (id ' . (string) $nodeID . '): '
+                        . $exception->getMessage()
+                        . ' The lab file was not rolled back; stop/wipe the node or reconcile run state.',
+                    [
+                        'saved' => true,
+                        'revision' => $lab['revision'],
+                        'node' => (string) $nodeID,
+                        'node_name' => (string) $nodeName,
+                        'runtime_cleanup_failed' => true,
+                    ],
+                );
+            }
+        }
 
         return $this->metadata($lab, $path);
     }
@@ -212,6 +254,10 @@ final class LabService
                 $lab['warnings'] = array_merge($existing, $prepared['warnings']);
             }
         }
+        // Validate the effective imported topology before any file is created,
+        // so a 1 TiB .unl does not become a deferred start-time failure. Demo
+        // clamping above runs first and keeps its existing precedence.
+        $this->validateEngineRam($lab);
         [$lab['node_list'], $lab['network_list']] = $this->pruneLinks(
             $this->labNodes($lab),
             $this->labNetworks($lab),
@@ -226,7 +272,14 @@ final class LabService
         $lab['attributes']['created_at'] = gmdate('c');
         $lab['attributes']['updated_at'] = gmdate('c');
 
-        $path = $this->targetPath(self::labName($lab['name']), null);
+        $name = self::labName($lab['name']);
+        // The filename already gets a numeric suffix on collision. Mirror it
+        // in the display name so repeated exports are distinguishable; this is
+        // collision clarity, not a global uniqueness guarantee.
+        [$path, $suffix] = $this->targetAndSuffix($name, null);
+        if ($suffix > 1) {
+            $lab['name'] = self::labName($this->suffixedName($name, $suffix));
+        }
         $lab = $this->write($path, $lab, $ownerId);
 
         return $this->metadata($lab, $path);
@@ -395,6 +448,9 @@ final class LabService
     public function export(string $id): array
     {
         [$lab] = $this->loadById($id);
+        // Exported XML is user-facing: never truncate a malformed stored RAM
+        // value through the writer's int cast. Accepted values are canonical.
+        $this->validateEngineRam($lab);
 
         return [
             'filename' => $this->slug((string) $lab['name']) . '.unl',
@@ -427,6 +483,8 @@ final class LabService
         ) {
             throw new HttpException(422, 'Snapshot name is required.');
         }
+        // Snapshot XML is persisted too; it must not bake in a truncated RAM.
+        $this->validateEngineRam($lab);
 
         $repository = $this->snapshotRepository();
         $labID = (string) $lab['id'];
@@ -794,6 +852,9 @@ final class LabService
     public function start(string $id, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        // Validate stored RAM before locks, bridges or any agent call so a
+        // malformed file cannot reach the agent as a truncated value.
+        $this->validateEngineRam($lab);
         $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($lab));
         $this->demoGuard?->assertMemoryFloor($userId);
         $nodes = $this->engineNodes($lab);
@@ -1018,6 +1079,7 @@ final class LabService
     public function startNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        $this->validateEngineRam($lab);
         $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($lab));
         $this->demoGuard?->assertMemoryFloor($userId);
         $node = $this->findNode($lab, $nodeID);
@@ -1537,6 +1599,41 @@ final class LabService
     }
 
     /**
+     * Enforce the authoring RAM policy on every engine node of a lab before it
+     * is written or started. This is the central gate for all persistence paths
+     * (save/create/import/apply/duplicate/move/restore-snapshot) and the start
+     * preflight. Text/picture annotations have no engine RAM and are skipped.
+     * Accepted integer-form strings are canonicalized to int for the writer.
+     *
+     * @param array<string, mixed> $lab
+     */
+    private function validateEngineRam(array &$lab): void
+    {
+        $nodes = $lab['node_list'] ?? [];
+        if (!is_array($nodes)) {
+            return;
+        }
+        foreach ($nodes as $index => $node) {
+            if (!is_array($node)) {
+                continue;
+            }
+            $type = (string) ($node['type'] ?? 'qemu');
+            if (!NodeResourcePolicy::isEngineType($type)) {
+                continue;
+            }
+            $id = (string) ($node['id'] ?? '');
+            // The reader preserves malformed attributes for this policy to
+            // reject; accepted integer-form strings become ints before write.
+            $nodes[$index]['ram'] = NodeResourcePolicy::ram(
+                $node['ram'] ?? null,
+                $id !== '' ? $id : null,
+                $type,
+            );
+        }
+        $lab['node_list'] = $nodes;
+    }
+
+    /**
      * Keep every declared network, including networks with no attached
      * interface or a single one, and only detach references to networks the
      * lab does not declare.
@@ -1804,6 +1901,12 @@ final class LabService
         if (!in_array($type, self::ENGINES, true)) {
             throw new HttpException(422, 'Unsupported node type: ' . $type);
         }
+        $nodeID = (string) ($node['id'] ?? '');
+        $ram = NodeResourcePolicy::ram(
+            $node['ram'] ?? null,
+            $nodeID !== '' ? $nodeID : null,
+            $type,
+        );
         $interfaces = is_array($node['interfaces'] ?? null) ? $node['interfaces'] : [];
         $networks = [];
         foreach ($interfaces as $interface) {
@@ -1820,7 +1923,7 @@ final class LabService
             'name' => (string) ($node['name'] ?? $node['id']),
             'engine' => $type,
             'cpu' => (int) ($node['cpu'] ?? 1),
-            'ram' => (int) ($node['ram'] ?? 512),
+            'ram' => $ram,
             'ethernet' => count($networks),
             'networks' => $networks,
             'console' => (string) ($node['console'] ?? 'telnet'),
@@ -2066,24 +2169,34 @@ final class LabService
         }
 
         foreach ($wipe as $nodeID) {
-            $agentID = $this->agentNodeID($labID, $nodeID);
-            try {
-                $this->agent->stop($agentID);
-            } catch (HttpException $exception) {
-                if ($exception->status !== 404) {
-                    throw $exception;
-                }
-            }
-            try {
-                $this->agent->wipe($agentID);
-            } catch (HttpException $exception) {
-                if ($exception->status !== 404) {
-                    throw $exception;
-                }
-            }
+            $this->stopAndWipeRunState($labID, (string) $nodeID);
         }
 
         return $mappingPreserved;
+    }
+
+    /**
+     * Low-level stop/wipe for explicit runtime node ids. A missing agent node
+     * is already clean, so agent 404s are tolerated on both calls; every other
+     * failure propagates to the caller for an honest error response.
+     */
+    private function stopAndWipeRunState(string $labID, string $nodeID): void
+    {
+        $agentID = $this->agentNodeID($labID, $nodeID);
+        try {
+            $this->agent->stop($agentID);
+        } catch (HttpException $exception) {
+            if ($exception->status !== 404) {
+                throw $exception;
+            }
+        }
+        try {
+            $this->agent->wipe($agentID);
+        } catch (HttpException $exception) {
+            if ($exception->status !== 404) {
+                throw $exception;
+            }
+        }
     }
 
     /**
@@ -2218,6 +2331,10 @@ final class LabService
         ?string $quotaOwner = null,
         ?string $quotaExcludeLabId = null,
     ): array {
+        // Every persisted revision passes the same RAM gate before the writer
+        // can cast an attribute to int. This also covers metadata-only saves,
+        // duplicate/move and snapshot restores, which never normalize nodes.
+        $this->validateEngineRam($lab);
         $lab = $this->normaliseReferences($lab);
         $lab['format'] = 'teralab-2';
         $xml = $this->writer->write($lab);
@@ -2299,6 +2416,18 @@ final class LabService
 
     private function targetPath(string $name, ?string $directory): string
     {
+        return $this->targetAndSuffix($name, $directory)[0];
+    }
+
+    /**
+     * The available path plus the numeric suffix selected while avoiding
+     * filename collisions. Other callers keep using targetPath()'s path-only
+     * behaviour; import additionally mirrors the suffix in its display name.
+     *
+     * @return array{0: string, 1: int}
+     */
+    private function targetAndSuffix(string $name, ?string $directory): array
+    {
         $slug = $this->slug($name);
         $base = $this->config->labsDir . ($directory !== null ? '/' . trim($directory, '/') : '');
         $path = $base . '/' . $slug . '.unl';
@@ -2308,7 +2437,19 @@ final class LabService
             $path = $base . '/' . $slug . '-' . $suffix . '.unl';
         }
 
-        return $path;
+        return [$path, $suffix];
+    }
+
+    /**
+     * Append `-N` to a display name without exceeding the byte cap or cutting
+     * a UTF-8 character. The result is still passed through labName().
+     */
+    private function suffixedName(string $name, int $suffix): string
+    {
+        $tail = '-' . $suffix;
+        $base = mb_strcut($name, 0, LabLimits::MAX_NAME_BYTES - strlen($tail), 'UTF-8');
+
+        return $base . $tail;
     }
 
     public static function labName(mixed $value): string
@@ -2517,7 +2658,7 @@ final class LabService
                 'append' => $this->field($raw['append'] ?? '', $context . ' append', LabLimits::MAX_APPEND_BYTES),
                 'console' => $this->field($raw['console'] ?? 'telnet', $context . ' console', LabLimits::MAX_TYPE_BYTES),
                 'cpu' => max(1, (int) ($raw['cpu'] ?? 1)),
-                'ram' => max(64, (int) ($raw['ram'] ?? 512)),
+                'ram' => NodeResourcePolicy::ram($raw['ram'] ?? null, $id, $type),
                 'ethernet' => count($interfaces),
                 'serial' => max(0, min(8, (int) ($raw['serial'] ?? 0))),
                 'uuid' => $this->field($raw['uuid'] ?? '', $context . ' uuid', 64),

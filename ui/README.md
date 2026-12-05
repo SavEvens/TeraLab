@@ -21,7 +21,10 @@ console dock. No external UI kit or web fonts are used.
   child per canonical interface; disconnected interfaces are disabled, and the
   submenu opens left near the viewport edge with keyboard/focus support.
 - “+ Add node” opens a template menu grouped into templates that have an image
-  mapped and templates that still need one.
+  mapped and templates that still need one. Repeated top-bar adds allocate the
+  next free grid position (five columns, then new rows; 210/130 spacing), so a
+  new node never lands on top of an existing device, network, text or picture.
+  Canvas context-menu adds keep the clicked position as their explicit base.
 - “Add link” selects the node and interface (`e0/0`, `e0/1`, `eth1`, …) on
   each end. Hover a device icon to reveal a link badge; drag it onto another
   device to open the device-to-device link dialog with both ends selected, or
@@ -37,9 +40,11 @@ console dock. No external UI kit or web fonts are used.
 - Session expiry (`401`) redirects to login with the current route in `next`.
   A dirty editor warns before the redirect discards its in-memory draft, and
   Cancel keeps the draft in the tab.
-- Lab list with running status, format badge, conditional stop, create,
-  drag-and-drop/import (legacy, UNetLab, EVE-NG and TeraLab v2), export,
-  duplicate, move, delete, and a 30-day trash with restore.
+- Lab list with the current owner's username (searched as well as displayed;
+  unknown owners show `—`), running status, format badge, conditional stop,
+  create, drag-and-drop/import (legacy, UNetLab, EVE-NG and TeraLab v2), export,
+  duplicate, move, delete, and a 30-day trash with restore. Owner actions still
+  use the raw owner id, never the display name.
 - Portable lab files: EVE-NG-compatible saves with named image references,
   decoded base64 configs and an import report (see `docs/LAB-FORMAT.md`).
 - Template library: YAML import/export, duplicate, custom editing.
@@ -47,6 +52,22 @@ console dock. No external UI kit or web fonts are used.
   driver, port/serial counts, console), drag-to-link, links, undo/redo,
   copy/paste, duplicate, align, snap-to-grid, grid toggle, fit, minimap, table
   fallback. The floating inspector is always present for the current selection.
+- RAM is validated when the field changes/blurs rather than on every keystroke:
+  64–131072 MiB for engine nodes, 64–8192 MiB for Dynamips. The editor requires
+  an explicit valid value: an empty field, zero or an out-of-range value is
+  rejected inline and cannot be saved or started. API clients that omit `ram`
+  still get the 512 MiB default; an explicit zero sent through the API is
+  rejected rather than silently saved as 512. Invalid drafts stay visible, keep
+  the editor dirty and show an inline/server error; text and picture objects are
+  outside engine RAM enforcement.
+- Inspector and context-menu node deletion asks for confirmation first: the
+  message names the node, states that its interfaces are detached, declared
+  networks remain, and runtime state is stopped/wiped when the save lands.
+  Cancelling is a no-op; keyboard/multi-delete keeps its undo-based workflow.
+- Table view has a State column using the API's node states (`running`,
+  `stopped`, or `unknown` when state is unavailable). It never infers `running`
+  from an icon or readiness. Each device row has one State cell under one State
+  header, with Ports kept under Ports.
 - Autosave with revision conflict detection and reload/overwrite.
 - Validation surface for duplicate names, missing images, and port limits.
 - xterm.js telnet and noVNC VNC console tabs that survive route changes.

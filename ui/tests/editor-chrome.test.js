@@ -32,6 +32,7 @@ vi.mock('../src/api', () => ({
     lab: vi.fn(),
     labNodes: vi.fn(),
     saveLab: vi.fn(),
+    startLab: vi.fn(),
     snapshots: vi.fn(),
     createSnapshot: vi.fn(),
     restoreSnapshot: vi.fn(),
@@ -51,7 +52,7 @@ vi.mock('../src/api', () => ({
   }
 }))
 
-import { api } from '../src/api'
+import { api, ApiError } from '../src/api'
 import EditorView from '../src/views/EditorView.vue'
 import NetworkInspector from '../src/components/NetworkInspector.vue'
 import { session } from '../src/stores/session'
@@ -478,5 +479,536 @@ describe('Editor stale revision conflict', () => {
     expect(api.saveLab).toHaveBeenCalledTimes(1)
     expect(wrapper.find('.lab-name').element.value).toBe('Stale Draft')
     wrapper.unmount()
+  })
+})
+
+const ADD_TEMPLATE = { id: 'linux', name: 'Linux', kind: 'qemu', defaults: { ram: 512, ethernet: 2 } }
+
+async function addFromTopBar(wrapper, count = 1) {
+  await wrapper.find('.ed-actions .add-node').trigger('click')
+  await flushPromises()
+  wrapper.findComponent({ name: 'TemplatePicker' }).vm.$emit('add', {
+    template: ADD_TEMPLATE, count, image: ''
+  })
+  await flushPromises()
+}
+
+const intersects = (a, b, margin = 16) => a.x < b.x + 96 + margin
+  && a.x + 96 + margin > b.x
+  && a.y < b.y + 86 + margin
+  && a.y + 86 + margin > b.y
+
+describe('Editor node placement', () => {
+  it('gives three separate top-bar adds distinct, non-overlapping positions', async () => {
+    const wrapper = await mountEditor()
+    const before = flowOf(wrapper).props('nodes').map((node) => ({ ...node.position }))
+
+    await addFromTopBar(wrapper)
+    await addFromTopBar(wrapper)
+    await addFromTopBar(wrapper)
+
+    const after = flowOf(wrapper).props('nodes')
+    const added = after.slice(before.length)
+    expect(added).toHaveLength(3)
+    const positions = added.map((node) => node.position)
+    expect(new Set(positions.map((position) => `${position.x}:${position.y}`)).size).toBe(3)
+    for (const position of positions) {
+      for (const existing of before) expect(intersects(position, existing)).toBe(false)
+    }
+    positions.forEach((position, index) => {
+      positions.slice(index + 1).forEach((later) => expect(intersects(position, later)).toBe(false))
+    })
+    wrapper.unmount()
+  })
+
+  it('skips occupied slots for a whole batch and wraps after five columns', async () => {
+    const wrapper = await mountEditor()
+    await addFromTopBar(wrapper, 7)
+    const nodes = flowOf(wrapper).props('nodes')
+    const added = nodes.slice(LAB.node_list.length + LAB.network_list.length)
+    expect(added).toHaveLength(7)
+    expect(added.slice(0, 5).map((node) => node.position.y)).toEqual(Array(5).fill(added[0].position.y))
+    expect(added.slice(5).map((node) => node.position.y)).toEqual(Array(2).fill(added[5].position.y))
+    const unique = new Set(added.map((node) => `${node.position.x}:${node.position.y}`))
+    expect(unique.size).toBe(7)
+    wrapper.unmount()
+  })
+
+  it('keeps the explicit context-menu base cascade', async () => {
+    const wrapper = await mountEditor()
+    flowOf(wrapper).vm.$emit('pane-context-menu', { event: { clientX: 700, clientY: 800, preventDefault() {} } })
+    await flushPromises()
+    await wrapper.findAll('.context-menu .context-item').find((item) => item.text() === 'Add node').trigger('click')
+    await flushPromises()
+    wrapper.findComponent({ name: 'TemplatePicker' }).vm.$emit('add', {
+      template: ADD_TEMPLATE, count: 3, image: ''
+    })
+    await flushPromises()
+
+    const added = flowOf(wrapper).props('nodes').slice(LAB.node_list.length + LAB.network_list.length)
+    expect(added.map((node) => node.position)).toEqual([
+      { x: 700, y: 800 }, { x: 910, y: 800 }, { x: 1120, y: 800 }
+    ])
+    wrapper.unmount()
+  })
+})
+
+async function selectFirstNode(wrapper) {
+  const node = flowOf(wrapper).props('nodes').find((candidate) => candidate.type === 'lab')
+  flowOf(wrapper).vm.$emit('node-click', { node })
+  await flushPromises()
+  return node
+}
+
+function inspectorDelete(wrapper) {
+  return wrapper.find('.floating-inspector:not(.network-inspector) .row button.danger').trigger('click')
+}
+
+describe('Editor node deletion confirmation', () => {
+  it('confirms Inspector deletion, names the node, and makes Cancel a true no-op', async () => {
+    const wrapper = await mountEditor()
+    const node = await selectFirstNode(wrapper)
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+
+    await inspectorDelete(wrapper)
+    await flushPromises()
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.mock.calls[0][0]).toContain('R1')
+    expect(confirm.mock.calls[0][0]).toMatch(/interfaces.*detached/i)
+    expect(confirm.mock.calls[0][0]).toMatch(/networks.*remain/i)
+    expect(confirm.mock.calls[0][0]).toMatch(/stopped and wiped.*saved/i)
+    expect(flowOf(wrapper).props('nodes').some((candidate) => candidate.id === node.id)).toBe(true)
+    expect(wrapper.find('.ed-status').text()).toContain('saved')
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('selected R1')
+    wrapper.unmount()
+  })
+
+  it('accepts Inspector deletion once and keeps the declared network', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+
+    await inspectorDelete(wrapper)
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+
+    expect(flowOf(wrapper).props('nodes').some((candidate) => candidate.id === '1')).toBe(false)
+    expect(flowOf(wrapper).props('nodes').some((candidate) => candidate.type === 'network')).toBe(true)
+    expect(api.saveLab).toHaveBeenCalled()
+    for (const call of api.saveLab.mock.calls) {
+      expect(call[1].nodes.map((item) => item.id)).not.toContain('1')
+      expect(call[1].networks).toHaveLength(1)
+    }
+    wrapper.unmount()
+  })
+
+  it('confirms the context-menu Delete action but not keyboard/multi-delete', async () => {
+    const wrapper = await mountEditor()
+    const node = await selectFirstNode(wrapper)
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+
+    flowOf(wrapper).vm.$emit('node-context-menu', {
+      node, event: { clientX: 100, clientY: 100, preventDefault() {} }
+    })
+    await flushPromises()
+    await wrapper.findAll('.context-menu .context-item').find((item) => item.text() === 'Delete').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(flowOf(wrapper).props('nodes').some((candidate) => candidate.id === node.id)).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(flowOf(wrapper).props('nodes').some((candidate) => candidate.id === node.id)).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('Editor Table state', () => {
+  async function openTable(wrapper) {
+    await wrapper.findAll('.ed-bottom button').find((button) => button.text() === 'Table').trigger('click')
+    await flushPromises()
+  }
+
+  it('renders running, stopped and unknown under a State column aligned with Ports', async () => {
+    api.labNodes.mockResolvedValue({ data: { nodes: [
+      { node_id: '1', state: 'running' },
+      { node_id: '2', state: 'stopped' }
+    ] } })
+    const wrapper = await mountEditor()
+    await openTable(wrapper)
+
+    const table = wrapper.find('.device-table')
+    const headers = table.findAll('thead th').map((cell) => cell.text())
+    expect(headers).toEqual(['Name', 'Type', 'Image', 'Ports', 'State'])
+    const rows = table.findAll('tbody tr')
+    for (const row of rows) expect(row.findAll('td')).toHaveLength(headers.length)
+    expect(rows[0].findAll('td')[3].text()).toBe('2')
+    expect(rows[0].findAll('td')[4].text()).toContain('running')
+    expect(rows[1].findAll('td')[4].text()).toContain('stopped')
+    expect(rows[0].find('[data-node-state]').attributes('data-node-state')).toBe('1')
+
+    // A node with no state entry stays unknown, never inferred as stopped from
+    // its canvas icon or readiness.
+    await addFromTopBar(wrapper)
+    await flushPromises()
+    const updated = wrapper.find('.device-table').findAll('tbody tr')
+    expect(updated).toHaveLength(3)
+    expect(updated[2].findAll('td')).toHaveLength(headers.length)
+    expect(updated[2].findAll('td')[4].text()).toContain('unknown')
+    wrapper.unmount()
+  })
+
+  it('shows unknown for every node when the state request fails and keeps the table usable', async () => {
+    api.labNodes.mockRejectedValue(new Error('status unavailable'))
+    const wrapper = await mountEditor()
+    await openTable(wrapper)
+
+    const table = wrapper.find('.device-table')
+    expect(table.findAll('thead th')).toHaveLength(5)
+    for (const row of table.findAll('tbody tr')) {
+      expect(row.findAll('td')).toHaveLength(5)
+      expect(row.findAll('td')[4].text()).toContain('unknown')
+    }
+    wrapper.unmount()
+  })
+})
+
+describe('Editor RAM validation', () => {
+  const ramInput = (wrapper) => wrapper.findAll('.floating-inspector label')
+    .find((label) => label.text().includes('RAM (MiB)')).find('input')
+
+  it('shows an inline error, keeps the draft dirty and never saves an explicit zero', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+
+    for (const value of ['0', '1048576']) {
+      await ramInput(wrapper).setValue(value)
+      await ramInput(wrapper).trigger('change')
+      await flushPromises()
+      expect(wrapper.find('.field-error').text()).toMatch(/64 and 131072/)
+      expect(ramInput(wrapper).attributes('aria-invalid')).toBe('true')
+      expect(ramInput(wrapper).element.value).toBe(value)
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+      expect(api.saveLab).not.toHaveBeenCalled()
+    }
+
+    await ramInput(wrapper).setValue('64')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(api.saveLab.mock.calls[0][1].nodes.find((node) => node.id === '1').ram).toBe(64)
+    wrapper.unmount()
+  })
+
+  it('consumes the API 422 envelope (top-level details) into the banner and inline field', async () => {
+    const requestId = 'req-a1b2c3d4'
+    const rawMessage = 'Node "1" ram must be between 64 and 131072 MiB; 0 is not a valid RAM value (omit ram for the 512 MiB default).'
+    const rejected = new ApiError(
+      422,
+      `${rawMessage} (request ${requestId.slice(0, 8)})`,
+      { field: 'ram', node: '1', min: 64, max: 131072, default: 512 },
+      requestId,
+      rawMessage
+    )
+    api.saveLab.mockRejectedValue(rejected)
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+
+    await ramInput(wrapper).setValue('1024')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+
+    expect(wrapper.find('.error.banner').text()).toMatch(/ram must be between/i)
+    expect(wrapper.find('.field-error').text()).toMatch(/ram must be between/i)
+    expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+    expect(wrapper.find('.ed-status').text()).toContain('unsaved')
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(api.saveLab.mock.calls[0][1].nodes.find((node) => node.id === '1').ram).toBe(1024)
+    wrapper.unmount()
+  })
+
+  it('never autosaves an invalid RAM draft as a hidden default when another field changes', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      await selectFirstNode(wrapper)
+
+      await ramInput(wrapper).setValue('0')
+      await ramInput(wrapper).trigger('change')
+      await flushPromises()
+      await wrapper.find('.lab-name').setValue('Renamed While Invalid')
+      await flushPromises()
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+
+      expect(api.saveLab).not.toHaveBeenCalled()
+      expect(ramInput(wrapper).element.value).toBe('0')
+      expect(wrapper.find('.field-error').text()).toMatch(/64 and 131072/)
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails closed on manual Ctrl+S while the committed RAM draft is invalid', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+
+    await ramInput(wrapper).setValue('0')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(wrapper.find('.error.banner').text()).toMatch(/64 and 131072/)
+    expect(ramInput(wrapper).element.value).toBe('0')
+    expect(wrapper.find('.field-error').text()).toMatch(/64 and 131072/)
+    expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+    expect(wrapper.find('.ed-status').text()).toContain('unsaved')
+    wrapper.unmount()
+  })
+
+  it('does not start the lab while the committed RAM draft is invalid', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+
+    await ramInput(wrapper).setValue('0')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    await wrapper.findAll('.ed-actions button').find((button) => button.text() === '▶ Start lab').trigger('click')
+    await flushPromises()
+
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(api.startLab).not.toHaveBeenCalled()
+    expect(wrapper.find('.error.banner').text()).toMatch(/64 and 131072/)
+    expect(wrapper.find('.field-error').text()).toMatch(/64 and 131072/)
+    expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+    expect(ramInput(wrapper).element.value).toBe('0')
+    wrapper.unmount()
+  })
+
+  it('clears the invalid draft when its node is deleted, then saves the deletion', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+    await ramInput(wrapper).setValue('0')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    expect(wrapper.find('.error.banner').text()).toMatch(/64 and 131072/)
+
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+    await inspectorDelete(wrapper)
+    await flushPromises()
+    expect(flowOf(wrapper).props('nodes').some((node) => node.id === '1')).toBe(false)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(api.saveLab.mock.calls[0][1].nodes.map((node) => node.id)).not.toContain('1')
+    expect(wrapper.find('.error.banner').exists()).toBe(false)
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+    expect(wrapper.find('.ed-status').text()).toContain('saved')
+    wrapper.unmount()
+  })
+
+  it('clears a stale node error on selection change and saves an unrelated node', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+    await ramInput(wrapper).setValue('0')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    expect(wrapper.find('.error.banner').text()).toMatch(/64 and 131072/)
+
+    const other = flowOf(wrapper).props('nodes').find((node) => node.id === '2')
+    flowOf(wrapper).vm.$emit('node-click', { node: other })
+    await flushPromises()
+    expect(wrapper.find('.error.banner').exists()).toBe(false)
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+    expect(ramInput(wrapper).element.value).toBe('512')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(api.saveLab.mock.calls[0][1].nodes.find((node) => node.id === '1').ram).toBe(512)
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+    wrapper.unmount()
+  })
+
+  it('clears the invalid draft after a Type change and allows saving', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+    await ramInput(wrapper).setValue('0')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    expect(wrapper.find('.error.banner').text()).toMatch(/64 and 131072/)
+
+    const typeSelect = wrapper.findAll('.floating-inspector label')
+      .find((label) => /^Type/.test(label.text())).find('select')
+    await typeSelect.setValue('dynamips')
+    await flushPromises()
+    expect(wrapper.find('.error.banner').exists()).toBe(false)
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+    expect(ramInput(wrapper).attributes('max')).toBe('8192')
+    expect(ramInput(wrapper).element.value).toBe('512')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+    wrapper.unmount()
+  })
+
+  it('clears the invalid draft after a template change with default RAM and allows saving', async () => {
+    api.templates.mockResolvedValue({ data: [{
+      id: 't1', name: 'Template One', kind: 'iol',
+      defaults: { ram: 256, cpu: 1, ethernet: 2, console: 'telnet' }
+    }] })
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+    await ramInput(wrapper).setValue('0')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    expect(wrapper.find('.error.banner').text()).toMatch(/64 and 131072/)
+
+    const templateSelect = wrapper.findAll('.floating-inspector label')
+      .find((label) => label.text().includes('Apply template')).find('select')
+    await templateSelect.setValue('t1')
+    await flushPromises()
+    expect(wrapper.find('.error.banner').exists()).toBe(false)
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+    expect(ramInput(wrapper).element.value).toBe('256')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(api.saveLab.mock.calls[0][1].nodes.find((node) => node.id === '1').ram).toBe(256)
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+    wrapper.unmount()
+  })
+
+  it('clears a stale node error on undo and allows saving again', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    await addFromTopBar(wrapper)
+    await selectFirstNode(wrapper)
+    await ramInput(wrapper).setValue('0')
+    await ramInput(wrapper).trigger('change')
+    await flushPromises()
+    expect(wrapper.find('.error.banner').text()).toMatch(/64 and 131072/)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true }))
+    await flushPromises()
+    expect(wrapper.find('.error.banner').exists()).toBe(false)
+    expect(wrapper.find('.field-error').exists()).toBe(false)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+    wrapper.unmount()
+  })
+
+  it('does not leave a false dirty state when the invalid draft was the only change', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      await selectFirstNode(wrapper)
+      await ramInput(wrapper).setValue('0')
+      await ramInput(wrapper).trigger('change')
+      await flushPromises()
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+
+      const other = flowOf(wrapper).props('nodes').find((node) => node.id === '2')
+      flowOf(wrapper).vm.$emit('node-click', { node: other })
+      await flushPromises()
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+      expect(wrapper.find('.ed-status').text()).toContain('saved')
+
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+      expect(api.saveLab).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the clean baseline when an invalid RAM draft changes message before selection', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      await selectFirstNode(wrapper)
+      await ramInput(wrapper).setValue('0')
+      await ramInput(wrapper).trigger('change')
+      await flushPromises()
+      expect(wrapper.find('.field-error').text()).toMatch(/64 and 131072/)
+
+      await ramInput(wrapper).setValue('1.5')
+      await ramInput(wrapper).trigger('change')
+      await flushPromises()
+      expect(wrapper.find('.field-error').text()).toMatch(/whole number/)
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+
+      const other = flowOf(wrapper).props('nodes').find((node) => node.id === '2')
+      flowOf(wrapper).vm.$emit('node-click', { node: other })
+      await flushPromises()
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+      expect(wrapper.find('.ed-status').text()).toContain('saved')
+
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+      expect(api.saveLab).not.toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reschedules autosave after clearing a stale draft when other edits remain', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      await wrapper.find('.lab-name').setValue('Pending Name')
+      await selectFirstNode(wrapper)
+      await ramInput(wrapper).setValue('0')
+      await ramInput(wrapper).trigger('change')
+      await flushPromises()
+
+      const other = flowOf(wrapper).props('nodes').find((node) => node.id === '2')
+      flowOf(wrapper).vm.$emit('node-click', { node: other })
+      await flushPromises()
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+      expect(api.saveLab.mock.calls[0][1].name).toBe('Pending Name')
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

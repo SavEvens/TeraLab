@@ -48,13 +48,27 @@ final class LabController
         $this->sweeper->sweepIfDue();
         $labs = $this->access->filterLabs($user, $this->labs->all());
         $running = $this->service->runningLabs();
+        $ownerIDs = [];
+        foreach ($labs as $lab) {
+            $owner = $lab['attributes']['owner'] ?? null;
+            if (is_string($owner) && $owner !== '') {
+                $ownerIDs[] = $owner;
+            }
+        }
+        $usernames = $this->access->usernames($ownerIDs);
         foreach ($labs as &$lab) {
             $labID = (string) ($lab['id'] ?? '');
             $lab['running_nodes'] = $running[$labID] ?? 0;
             $lab['running'] = $lab['running_nodes'] > 0;
             // List rows carry the owner id (the same value as
             // LabService::metadata()) so the UI can offer owner actions.
-            $lab['owner'] = $lab['attributes']['owner'] ?? null;
+            // owner_username is additive display data resolved from the current
+            // user record, never from the imported author text.
+            $owner = $lab['attributes']['owner'] ?? null;
+            $lab['owner'] = $owner;
+            $lab['owner_username'] = is_string($owner) && isset($usernames[$owner])
+                ? $usernames[$owner]
+                : null;
             unset($lab['attributes'], $lab['extra_xml'], $lab['objects_extra'], $lab['extensions']);
         }
         unset($lab);

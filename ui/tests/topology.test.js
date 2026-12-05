@@ -11,6 +11,7 @@ import {
   isAttachedNetworkId,
   networkAttachmentState,
   networkNodeFromLab,
+  nextFreePositions,
   nextNetworkId,
   nodeControls,
   nodeFromLab,
@@ -462,5 +463,94 @@ describe('sanitizeLinks', () => {
     expect(result.nodes[0]).not.toBe(nodes[0])
     expect(result.nodes[0].data.interfaces.map((iface) => iface.network_id)).toEqual(['', '0', null, '2'])
     expect(result.nodes.filter((node) => node.type === 'network').map((node) => node.data.id)).toEqual(['2'])
+  })
+})
+
+describe('nextFreePositions', () => {
+  const rectOf = (position, node = {}) => ({
+    x: position.x,
+    y: position.y,
+    width: node.type === 'text' || node.type === 'picture' ? 200 : 96,
+    height: node.type === 'text' || node.type === 'picture' ? 72 : 86
+  })
+  const intersects = (a, b, margin = 16) => a.x < b.x + b.width + margin
+    && a.x + a.width + margin > b.x
+    && a.y < b.y + b.height + margin
+    && a.y + a.height + margin > b.y
+
+  it('cascades five columns from the base then wraps into the next row', () => {
+    expect(nextFreePositions({ x: 100, y: 100 }, [], 7)).toEqual([
+      { x: 100, y: 100 }, { x: 310, y: 100 }, { x: 520, y: 100 },
+      { x: 730, y: 100 }, { x: 940, y: 100 },
+      { x: 100, y: 230 }, { x: 310, y: 230 }
+    ])
+    expect(nextFreePositions({ x: 20, y: 40 }, [], 0)).toEqual([])
+  })
+
+  it('skips occupied slots at arbitrary coordinates, including every object type', () => {
+    const base = { x: 100, y: 100 }
+    const occupied = [
+      { ...labNode(1, '', { x: 105, y: 105 }) },
+      { ...netNode(0, { x: 310, y: 108 }) },
+      { ...labNode(2, '', { x: 100, y: 228 }), type: 'text' },
+      { ...labNode(3, '', { x: 525, y: 95 }), type: 'picture' }
+    ]
+    const positions = nextFreePositions(base, occupied, 4)
+
+    expect(positions).toHaveLength(4)
+    expect(new Set(positions.map((position) => `${position.x}:${position.y}`)).size).toBe(4)
+    for (const position of positions) {
+      const rect = rectOf(position)
+      for (const node of occupied) {
+        expect(intersects(rect, rectOf(node.position, node))).toBe(false)
+      }
+    }
+  })
+
+  it('never chooses a slot planned earlier in the same batch', () => {
+    const positions = nextFreePositions({ x: 0, y: 0 }, [], 12)
+    const unique = new Set(positions.map((position) => `${position.x}:${position.y}`))
+    expect(unique.size).toBe(12)
+    positions.forEach((position, index) => {
+      positions.slice(index + 1).forEach((later) => {
+        expect(intersects(rectOf(position), rectOf(later))).toBe(false)
+      })
+    })
+  })
+
+  it('terminates on a large valid canvas and reports a bounded failure instead of looping', () => {
+    const start = performance.now()
+    const farAway = Array.from({ length: 60 }, (_, index) => labNode(index + 1, '', {
+      x: 100000 + index * 300, y: 100000
+    }))
+    expect(nextFreePositions({ x: 100, y: 100 }, farAway, 4)).toHaveLength(4)
+    expect(performance.now() - start).toBeLessThan(250)
+
+    // A bounded scan that runs out of candidate slots reports a controlled
+    // error rather than looping indefinitely.
+    const occupied = [labNode(1, '', { x: 0, y: 0 })]
+    expect(() => nextFreePositions({ x: 0, y: 0 }, occupied, 2, { limit: 2 }))
+      .toThrow(/1 of 2 free canvas positions/i)
+  })
+
+  it('enlarges the step only when an object cannot fit the default slot', () => {
+    const wide = { ...labNode(1, '', { x: 100, y: 100 }), type: 'picture' }
+    const positions = nextFreePositions({ x: 100, y: 100 }, [wide], 3)
+    expect(positions[0].x).toBe(100 + 200 + 16)
+    expect(positions[1].x).toBe(positions[0].x + 216)
+  })
+})
+
+describe('RAM serialization', () => {
+  it('preserves an explicit zero and defaults only a missing value', () => {
+    const node = labNode(1, '')
+    node.data.ram = 0
+    expect(toPayload('Lab', 1, [node]).nodes[0].ram).toBe(0)
+
+    delete node.data.ram
+    expect(toPayload('Lab', 1, [node]).nodes[0].ram).toBe(512)
+
+    const imported = nodeFromLab({ id: '7', name: 'R1', type: 'qemu', ram: 0 }, 0)
+    expect(imported.data.ram).toBe(0)
   })
 })

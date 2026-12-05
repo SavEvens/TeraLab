@@ -24,7 +24,10 @@ export function nodeFromLab(raw, index) {
       iso: raw.iso || '',
       console: raw.console || 'telnet',
       cpu: raw.cpu || 1,
-      ram: raw.ram || 512,
+      // A lab may legitimately store an explicit 0 while it is being edited;
+      // keep it visible so validation can reject it instead of silently
+      // rewriting it to the default.
+      ram: raw.ram ?? 512,
       uuid: raw.uuid || '',
       platform: raw.platform || '',
       nic: raw.nic || '',
@@ -313,7 +316,9 @@ export function toPayload(name, revision, nodes) {
       iso: node.data.iso || '',
       console: node.data.console || 'telnet',
       cpu: node.data.cpu || 1,
-      ram: node.data.ram || 512,
+      // Only a missing/null RAM takes the default. An explicit zero must reach
+      // the API so it can be rejected instead of being saved as 512 MiB.
+      ram: node.data.ram ?? 512,
       uuid: node.data.uuid || '',
       platform: node.data.platform || '',
       nic: node.data.nic || '',
@@ -429,6 +434,93 @@ export function sanitizeLinks(nodes) {
   }
 
   return { nodes: sanitized }
+}
+
+// Deterministic grid used by the top-bar Add node flow. Five columns wrap to
+// successive rows; the existing 210/130 spacing is kept unless a measured node
+// is too large for a slot. Every candidate is checked as a full footprint so
+// imported objects at arbitrary coordinates cannot be covered by a new node.
+export const PLACEMENT_COLUMNS = 5
+export const PLACEMENT_STEP_X = 210
+export const PLACEMENT_STEP_Y = 130
+export const PLACEMENT_MARGIN = 16
+export const PLACEMENT_MAX_SLOTS = 64
+
+const DEVICE_FOOTPRINT = { width: 96, height: 86 }
+const SPECIAL_FOOTPRINT = { width: 200, height: 72 }
+
+function positiveNumber(value, fallback) {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? number : fallback
+}
+
+function nodeFootprint(node) {
+  const special = node?.type === 'text' || node?.type === 'picture'
+  const fallback = special ? SPECIAL_FOOTPRINT : DEVICE_FOOTPRINT
+  const width = positiveNumber(node?.dimensions?.width ?? node?.width, fallback.width)
+  const height = positiveNumber(node?.dimensions?.height ?? node?.height, fallback.height)
+
+  return { width, height }
+}
+
+function footprintsIntersect(a, b, margin) {
+  return a.x < b.x + b.width + margin
+    && a.x + a.width + margin > b.x
+    && a.y < b.y + b.height + margin
+    && a.y + a.height + margin > b.y
+}
+
+// Return `count` free grid positions starting at `base`, or throw a controlled
+// error when the bounded scan cannot satisfy the request. `graphNodes` may
+// contain devices, networks, text and pictures; all of them occupy space.
+export function nextFreePositions(base, graphNodes, count, options = {}) {
+  const total = Number(count)
+  if (!Number.isFinite(total) || total <= 0) return []
+  const wanted = Math.trunc(total)
+  const columns = Math.max(1, Math.trunc(positiveNumber(options.columns, PLACEMENT_COLUMNS)))
+  const margin = Math.max(0, Number(options.margin ?? PLACEMENT_MARGIN))
+  const planned = {
+    width: positiveNumber(options.width, DEVICE_FOOTPRINT.width),
+    height: positiveNumber(options.height, DEVICE_FOOTPRINT.height)
+  }
+  const originX = Number(base?.x)
+  const originY = Number(base?.y)
+  const x = Number.isFinite(originX) ? originX : 0
+  const y = Number.isFinite(originY) ? originY : 0
+  const occupied = (Array.isArray(graphNodes) ? graphNodes : []).map((node) => {
+    const size = nodeFootprint(node)
+    return {
+      x: Number(node?.position?.x) || 0,
+      y: Number(node?.position?.y) || 0,
+      width: size.width,
+      height: size.height
+    }
+  })
+  // Only enlarge a step when an object cannot fit the default slot. This keeps
+  // the familiar cascade for ordinary devices while accommodating wide media.
+  const stepX = Math.max(PLACEMENT_STEP_X, planned.width + margin,
+    ...occupied.map((node) => node.width + margin))
+  const stepY = Math.max(PLACEMENT_STEP_Y, planned.height + margin,
+    ...occupied.map((node) => node.height + margin))
+  // The lab format caps a lab at 64 objects. Bound the scan by that cap and
+  // the requested batch so a dense or arbitrarily positioned canvas terminates.
+  const limit = Math.trunc(positiveNumber(options.limit, Math.max(PLACEMENT_MAX_SLOTS, occupied.length + wanted)))
+  const positions = []
+  for (let index = 0; index < limit && positions.length < wanted; index += 1) {
+    const candidate = {
+      x: x + (index % columns) * stepX,
+      y: y + Math.floor(index / columns) * stepY
+    }
+    const rect = { ...candidate, ...planned }
+    if (occupied.some((node) => footprintsIntersect(rect, node, margin))) continue
+    positions.push(candidate)
+    occupied.push(rect)
+  }
+  if (positions.length < wanted) {
+    throw new Error(`Only ${positions.length} of ${wanted} free canvas positions are available.`)
+  }
+
+  return positions
 }
 
 // Runtime controls that make sense for a node in the given state. An
