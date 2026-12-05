@@ -32,7 +32,7 @@
               @click="tab.selected = packet.number"
             >
               <td>{{ packet.number }}</td>
-              <td>{{ packet.timestamp }}</td>
+              <td>{{ formatPacketTime(packet.timestamp) }}</td>
               <td>{{ packet.summary.source }}</td>
               <td>{{ packet.summary.destination }}</td>
               <td>{{ packet.summary.protocol }}</td>
@@ -58,6 +58,7 @@ import { computed, nextTick, ref, watch } from 'vue'
 import PacketTree from './PacketTree.vue'
 import PacketHex from './PacketHex.vue'
 import { clearCapture, exportCapture, stopCapture } from '../stores/captures'
+import { formatPacketTime } from './time'
 import { notify } from '../stores/toasts'
 
 const props = defineProps({ tab: { type: Object, required: true } })

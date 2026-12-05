@@ -305,6 +305,7 @@ describe('Capture analyzer view', () => {
 
     expect(wrapper.get('[data-test="capture-retained"]').text()).toBe('showing last 1 of 3')
     expect(wrapper.findAll('.capture-row')).toHaveLength(1)
+    expect(wrapper.findAll('.capture-row td')[1].text()).toBe('12:00:00')
     expect(wrapper.find('.capture-details').exists()).toBe(true)
     expect(wrapper.get('[data-test="capture-rows"]').text()).toContain('<img src=x onerror=alert(1)>')
     expect(wrapper.find('.capture-list img').exists()).toBe(false)
@@ -312,6 +313,17 @@ describe('Capture analyzer view', () => {
     expect(wrapper.find('.packet-tree').text()).toContain('<script>alert(1)</script>')
     expect(wrapper.find('.hex-bytes').text()).toBe('45 00 00 3C')
     expect(wrapper.find('.hex-offset').text()).toBe('00000000')
+  })
+
+  it('renders an epoch-millisecond packet time as local date/time text', async () => {
+    // Local components keep the expected string valid in UTC and elsewhere.
+    const epoch = new Date(2026, 11, 4, 21, 41, 41, 54).getTime()
+    const record = tab({ packets: [{ ...tab().packets[0], timestamp: String(epoch) }] })
+    const wrapper = mount(CaptureView, { props: { tab: record } })
+    await flushPromises()
+
+    expect(wrapper.findAll('.capture-row td')[1].text()).toBe('2026-12-04 21:41:41.054')
+    expect(wrapper.find('.capture-list script').exists()).toBe(false)
   })
 
   it('labels an abnormal end and shows the counters', async () => {

@@ -715,6 +715,9 @@ try {
   await page.waitForSelector('.capture-view')
   await page.waitForFunction(() => document.querySelectorAll('[data-test="capture-rows"] tr').length >= 3, null, { timeout: 12000 })
   captureEvidence.liveRows = await page.locator('[data-test="capture-rows"] tr').count()
+  const timeCells = (await page.locator('[data-test="capture-rows"] tr td:nth-child(2)').allTextContents()).map((text) => text.trim())
+  captureEvidence.timeCellsFormatted = timeCells.length >= 3
+    && timeCells.every((text) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}$/.test(text))
   const rowText = await page.locator('[data-test="capture-rows"]').innerText()
   captureEvidence.hasSummary = /ICMP/.test(rowText)
   captureEvidence.markupRenderedAsText = rowText.includes('<img src=x onerror="alert(1)">')
@@ -1894,6 +1897,7 @@ try {
   if (cap.liveRows < 3 || !cap.hasSummary || !cap.hasDetails || !cap.hasHex || !cap.hasCounters) {
     throw new Error(`live analyzer did not render rows/details/hex: ${JSON.stringify(cap)}`)
   }
+  if (!cap.timeCellsFormatted) throw new Error(`Time cells did not show formatted local date/time: ${JSON.stringify(timeCells)}`)
   if (!cap.markupRenderedAsText || cap.markupElements !== 0) throw new Error('markup-like packet field was rendered as HTML')
   if (!cap.exportFilenameValid || cap.exportMagic !== '0a0d0d0a') throw new Error('pcapng export is missing or malformed')
   if (!/stopped/i.test(cap.stoppedStatus) || cap.sessionRetained !== 1) throw new Error('stop did not retain a completed session')

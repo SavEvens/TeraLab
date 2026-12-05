@@ -31,6 +31,10 @@ const FRAMES = [
   Buffer.from('4500003c000300004001f3e2c0000201c000020208008e3d00030003000000000000', 'hex')
 ]
 
+// Epoch-millisecond TShark EK timestamps (2026-12-04 21:41:41.000 UTC plus
+// 54 ms per frame), so the analyzer exercises formatted local date/time output.
+const CAPTURE_BASE_MS = 1796420501000
+
 export function capturePcapng() {
   const shbBody = Buffer.concat([
     u32(0x1a2b3c4d),
@@ -63,7 +67,7 @@ export function captureEvents() {
     v: 1, type: 'packet', id: '0123456789abcdef', seq: index + 1,
     data: {
       number: index + 1,
-      timestamp: `12:00:0${index}`,
+      timestamp: String(CAPTURE_BASE_MS + index * 54),
       length: frame.length,
       summary: {
         source: '192.0.2.1',
