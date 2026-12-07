@@ -168,6 +168,9 @@ export function startMockServer(port = 8099) {
   // When enabled, mutations require the per-session CSRF token just like the
   // real API, and GET /auth/me rotates it. Off by default so the older flows
   // keep their constant-token fixtures.
+  // First-run setup flag: configured instances hide the link. E2E toggles it
+  // without ever handling a real setup token or user credential.
+  let setupRequired = false
   let csrfRotation = false
   let csrfCounter = 0
   const sessionTokens = new Map()
@@ -314,6 +317,16 @@ export function startMockServer(port = 8099) {
     if (request.method === 'POST' && path === '/__status-ok') {
       statusUnavailable = false
       return send(response, 200, { ok: true })
+    }
+    if (request.method === 'POST' && path === '/__setup-required') {
+      const input = await body(request)
+      setupRequired = input.required === true
+      return send(response, 200, { ok: true, setup: { required: setupRequired } })
+    }
+    if (request.method === 'POST' && path === '/__timezone') {
+      const input = await body(request)
+      settings.timezone = typeof input.timezone === 'string' ? input.timezone : 'UTC'
+      return send(response, 200, { ok: true, timezone: settings.timezone })
     }
     if (request.method === 'GET' && path === '/__state') {
       return send(response, 200, {
@@ -609,6 +622,7 @@ export function startMockServer(port = 8099) {
       return send(response, 200, {
         status: 'ok',
         version: '1.6-dev',
+        setup: { required: setupRequired },
         demo: {
           enabled: !!settings.demo_enabled,
           landing: settings.demo_landing,

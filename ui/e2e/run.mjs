@@ -75,6 +75,7 @@ try {
   })
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
   const errors = []
+  let firstRunSetupLink = 0
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('console', (message) => {
     if (message.type() === 'error' && !message.text().includes('Failed to load resource')) {
@@ -158,6 +159,26 @@ try {
   const loginStart = Date.now()
   await page.goto(`http://127.0.0.1:${uiPort}/ui/login`)
   await page.getByLabel('Username').waitFor({ timeout: 30000 })
+  // A configured instance must not advertise first-run setup. The favicon is a
+  // deterministic fetch of the declared icon, plus the built artifact itself.
+  const configuredSetupLinkCount = await page.locator('a[href="/ui/setup"]').count()
+  const faviconProbe = await page.evaluate(async () => {
+    const link = document.querySelector('link[rel="icon"][href$="/ui/favicon.ico"]')
+    if (!link) return { declared: false, href: '', status: 0, bytes: 0 }
+    // Vite's dev server prepends its /ui/ base to root-relative HTML hrefs;
+    // the production build (and installed /ui/) keeps /ui/favicon.ico.
+    const href = link.getAttribute('href')
+    const installed = href.startsWith('/ui/ui/') ? href.slice('/ui'.length) : href
+    const response = await fetch(new URL(installed, location.origin))
+    const bytes = (await response.arrayBuffer()).byteLength
+    return { declared: true, href: installed, status: response.status, bytes }
+  })
+  const sourceFaviconDeclared = readFileSync(path.join(uiDir, 'index.html'), 'utf8')
+    .includes('href="/ui/favicon.ico"')
+  const builtFavicon = path.join(uiDir, 'dist', 'favicon.ico')
+  const builtFaviconExists = existsSync(builtFavicon)
+  const builtFaviconMatchesSource = builtFaviconExists
+    && readFileSync(builtFavicon).equals(readFileSync(path.join(uiDir, '..', 'html', 'favicon.ico')))
   if (!(await page.getByLabel('Username').count())) {
     console.error('URL', page.url())
     console.error('TITLE', await page.title())
@@ -186,6 +207,19 @@ try {
   const narrowFooterText = (await page.locator('.rail-footer').innerText()).replace(/\s+/g, ' ').trim()
   await page.setViewportSize({ width: 1440, height: 1000 })
 
+  // Unknown URLs and missing labs get useful recovery UI instead of a blank
+  // shell or an editor that looks editable.
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/nope-route`)
+  await page.getByText('This page does not exist').waitFor()
+  const notFoundText = (await page.locator('.not-found').innerText()).replace(/\s+/g, ' ').trim()
+  const notFoundLabsLinks = await page.locator('.not-found a[href="/ui/labs"]').count()
+
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/missing-lab`)
+  await page.waitForURL('**/ui/labs')
+  await page.waitForSelector('.lab-table tbody tr')
+  const missingLabText = (await page.locator('.app-main').innerText()).replace(/\s+/g, ' ').trim()
+  const missingLabControls = await page.locator('.ed-topbar, .add-node, .floating-inspector, .context-menu').count()
+
   // Legacy deep links land on the new destinations with the right tab.
   await page.goto(`http://127.0.0.1:${uiPort}/ui/templates`)
   await page.waitForURL(/\/ui\/appliances\?tab=templates$/)
@@ -210,6 +244,22 @@ try {
   const systemVersionBadges = await page.locator('.system-view .page-head .badge').count()
   const systemPayloadCards = await page.locator('.system-grid').first().locator('pre.log-view').count()
   await page.getByRole('tab', { name: 'Settings' }).click()
+  // A stored Etc/UTC is not enumerated by Chromium but must stay selected.
+  await fetch(`http://127.0.0.1:${mockPort}/__timezone`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timezone: 'Etc/UTC' })
+  })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+  await page.locator('.settings-panel .field-grid select').first().waitFor()
+  const timezoneSelection = await page.locator('.settings-panel .field-grid select').first().inputValue()
+  const timezoneUtcOptions = await page.locator('.settings-panel .field-grid select').first()
+    .locator('option[value="UTC"], option[value="Etc/UTC"]').count()
+  await fetch(`http://127.0.0.1:${mockPort}/__timezone`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timezone: 'UTC' })
+  })
   const adminDemoTabCount = await page.getByRole('tab', { name: 'Demo', exact: true }).count()
   await page.getByRole('tab', { name: 'Demo', exact: true }).click()
   await page.locator('.demo-panel select[aria-label="Demo mode"]').waitFor({ state: 'visible' })
@@ -527,6 +577,13 @@ try {
   const pickerReady = await page.locator('[data-group="ready"]').innerText()
   const pickerNeedsImage = await page.locator('[data-group="needs-image"]').innerText()
   await page.screenshot({ path: `${outDir}/add-node.png` })
+  // Escape from the focused filter must dismiss the picker without adding.
+  await page.locator('.template-picker input[aria-label="Filter templates"]').focus()
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.template-picker', { state: 'detached' })
+  const escapeClosedPicker = await page.locator('.template-picker').count()
+  await page.locator('.add-node').click()
+  await page.waitForSelector('.template-picker')
   await page.locator('[data-group="needs-image"] li').filter({ hasText: 'Cisco IOL' }).getByRole('button', { name: 'Add' }).click()
   await page.waitForFunction((count) => document.querySelectorAll('.lab-node').length > count, initialNodes)
   const addedNodes = await page.locator('.lab-node').count()
@@ -1669,8 +1726,43 @@ try {
     throw new Error(`session recovery page errors: ${recoveryErrors.join('; ')}`)
   }
 
+  // A first-run health state shows the setup link in a signed-out browser;
+  // a configured state (checked at initial login) hides it.
+  await fetch(`http://127.0.0.1:${mockPort}/__setup-required`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ required: true })
+  })
+  const firstRunContext = await browser.newContext()
+  try {
+    const firstRunPage = await firstRunContext.newPage()
+    await firstRunPage.goto(`http://127.0.0.1:${uiPort}/ui/login`)
+    await firstRunPage.getByLabel('Username').waitFor({ timeout: 30000 })
+    firstRunSetupLink = await firstRunPage.locator('a[href="/ui/setup"]').count()
+  } finally {
+    await firstRunContext.close()
+    await fetch(`http://127.0.0.1:${mockPort}/__setup-required`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ required: false })
+    })
+  }
+
   const result = {
     loginMs,
+    configuredSetupLinkCount,
+    firstRunSetupLink,
+    faviconProbe,
+    sourceFaviconDeclared,
+    builtFaviconExists,
+    builtFaviconMatchesSource,
+    notFoundText,
+    notFoundLabsLinks,
+    missingLabText,
+    missingLabControls,
+    timezoneSelection,
+    timezoneUtcOptions,
+    escapeClosedPicker,
     editorMs,
     consoleMs,
     consoleUrlCount: mock.wsUrls.length,
@@ -1914,6 +2006,24 @@ try {
     expiredSessionNext,
     pageErrors: errors
   }
+  if (configuredSetupLinkCount !== 0 || firstRunSetupLink !== 1) {
+    throw new Error(`setup link did not follow health state: ${configuredSetupLinkCount}/${firstRunSetupLink}`)
+  }
+  if (!sourceFaviconDeclared) throw new Error('index.html no longer declares /ui/favicon.ico')
+  if (!faviconProbe.declared || faviconProbe.status !== 200 || faviconProbe.bytes < 1) {
+    throw new Error(`declared favicon did not fetch: ${JSON.stringify(faviconProbe)}`)
+  }
+  if (!builtFaviconExists || !builtFaviconMatchesSource) throw new Error('production build did not emit the UI favicon')
+  if (!/does not exist/i.test(notFoundText) || notFoundLabsLinks !== 1) {
+    throw new Error(`unknown route did not render the 404 recovery view: ${notFoundText}/${notFoundLabsLinks}`)
+  }
+  if (missingLabControls !== 0 || !/labs/i.test(missingLabText)) {
+    throw new Error(`missing lab left a phantom editor: ${missingLabControls}/${missingLabText.slice(0, 120)}`)
+  }
+  if (timezoneSelection !== 'Etc/UTC' || timezoneUtcOptions < 2) {
+    throw new Error(`stored timezone was lost: ${timezoneSelection}/${timezoneUtcOptions}`)
+  }
+  if (escapeClosedPicker !== 0) throw new Error('Escape did not remove the Add node picker')
   if (/teralab\.console\.|teralab\.capture\.|mockcap|mocklaunch/.test(JSON.stringify(result))) {
     throw new Error('a capability leaked into E2E evidence')
   }

@@ -36,6 +36,26 @@ start again under the hardened agent unit: the unit now grants `CAP_FOWNER` so
 `/tmp/netl1<uid>` directories after their chown. There is no database migration
 and no `.unl` format change.
 
+## Navigation, first-run setup and assets
+
+- Opening a lab that no longer exists returns to Labs instead of showing an
+  enabled editor with revision 1. A transient load failure shows Retry and Back
+  to Labs; authoring controls, dialogs and editing shortcuts are active only
+  after the complete lab load succeeds.
+- Unknown application URLs now render a 404 page with a link back to Labs
+  inside the normal authenticated shell; known routes and login redirects are
+  unchanged.
+- The Add node dialog closes with Escape from its focused search field as well
+  as its close button and backdrop.
+- Administrator timezone options always include UTC and any stored value the
+  browser does not enumerate (for example `Etc/UTC`), so saving settings no
+  longer blanks a valid stored timezone.
+- Public health now reports `setup.required`. The sign-in page shows the
+  first-run administrator link only while that flag is true; no setup token or
+  user information is exposed.
+- The Vue application declares and serves its own `favicon.ico` at
+  `/ui/favicon.ico`, copied unchanged from the existing project asset.
+
 ## Editor data, validation and removed-node cleanup
 
 - Lab lists now show the current owner's username in an additive nullable
