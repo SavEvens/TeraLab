@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
-  <div class="modal-backdrop" @click.self="$emit('close')">
+  <div
+    class="modal-backdrop"
+    @click.self="$emit('close')"
+    @keydown.esc.stop.prevent="$emit('close')"
+  >
     <div class="modal template-picker" role="dialog" aria-modal="true" aria-label="Add node">
       <div class="picker-head">
         <h2>Add node</h2>

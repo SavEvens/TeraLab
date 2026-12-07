@@ -2,7 +2,7 @@
 // Copyright (C) 2026 TeraLab contributors
 
 import { describe, expect, it } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import TemplatePicker from '../src/components/TemplatePicker.vue'
 
 const templates = [
@@ -135,5 +135,30 @@ describe('TemplatePicker demo allowlist', () => {
     expect(wrapper.emitted('add')).toHaveLength(2)
     expect(wrapper.emitted('add')[0][0].template).toMatchObject({ id: '__text', kind: 'text' })
     expect(wrapper.emitted('add')[1][0].template).toMatchObject({ id: '__picture', kind: 'picture' })
+  })
+})
+
+describe('TemplatePicker dismissal', () => {
+  it('emits close once when Escape is pressed on the focused search input', async () => {
+    const wrapper = mount(TemplatePicker, { props: { templates, images }, attachTo: document.body })
+    await flushPromises()
+    const search = wrapper.find('input[aria-label="Filter templates"]')
+    expect(search.element).toBe(document.activeElement)
+
+    await search.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(wrapper.emitted('add')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('keeps backdrop click and the close button working alongside Escape', async () => {
+    const wrapper = mount(TemplatePicker, { props: { templates, images } })
+
+    await wrapper.find('.modal-backdrop').trigger('click')
+    await wrapper.find('.modal-backdrop').trigger('keydown', { key: 'Escape' })
+    await wrapper.find('button[aria-label="Close"]').trigger('click')
+
+    expect(wrapper.emitted('close')).toHaveLength(3)
+    wrapper.unmount()
   })
 })
