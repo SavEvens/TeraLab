@@ -116,6 +116,44 @@ function healthWith({ demoEnabled = false, landing = 'login', siteKey = ALWAYS_P
   })
 }
 
+describe('first-run setup link', () => {
+  it('shows the setup link when health reports setup.required true', async () => {
+    api.health.mockResolvedValue({
+      demo: { enabled: false, landing: 'login' },
+      setup: { required: true },
+      turnstile: { enabled: false, site_key: '' }
+    })
+    const { wrapper } = await mountLogin()
+
+    const link = wrapper.find('a[href="/setup"]')
+    expect(link.exists()).toBe(true)
+    expect(link.text()).toContain('Create the administrator')
+    wrapper.unmount()
+  })
+
+  it('hides the setup link when setup is closed, absent, or health fails', async () => {
+    for (const health of [
+      { setup: { required: false } },
+      { setup: { required: 'true' } },
+      {}
+    ]) {
+      api.health.mockResolvedValue({
+        demo: { enabled: false, landing: 'login' },
+        ...health,
+        turnstile: { enabled: false, site_key: '' }
+      })
+      const { wrapper } = await mountLogin()
+      expect(wrapper.find('a[href="/setup"]').exists()).toBe(false)
+      wrapper.unmount()
+    }
+
+    api.health.mockRejectedValue(new Error('health unavailable'))
+    const failed = await mountLogin()
+    expect(failed.wrapper.find('a[href="/setup"]').exists()).toBe(false)
+    failed.wrapper.unmount()
+  })
+})
+
 describe('LoginView', () => {
   it('hides the demo surface when demo mode is disabled', async () => {
     const { wrapper } = await mountLogin()

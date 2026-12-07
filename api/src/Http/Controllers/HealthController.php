@@ -45,6 +45,12 @@ final class HealthController
             'time' => time(),
             // Public feature flags for the login page. The Turnstile secret is
             // deliberately absent: only the site key may leave the server.
+            'setup' => [
+                // Mirrors AuthService::setup(): an empty users table and no
+                // completion marker. No token, username or password state is
+                // ever part of a health response.
+                'required' => $this->setupRequired(),
+            ],
             'demo' => [
                 'enabled' => $this->settings->int('demo_enabled', 0) === 1,
                 'landing' => $this->settings->string('demo_landing', 'login'),
@@ -65,5 +71,37 @@ final class HealthController
                 ),
             ],
         ]);
+    }
+
+    private function setupRequired(): bool
+    {
+        try {
+            // A cheap existence probe: no user rows and no completion marker
+            // are the same conditions AuthService checks under BEGIN IMMEDIATE.
+            $statement = $this->pdo->query('SELECT 1 FROM users LIMIT 1');
+            if ($statement === false) {
+                return false;
+            }
+            $hasUser = $statement->fetchColumn() !== false;
+            $statement->closeCursor();
+            if ($hasUser) {
+                return false;
+            }
+
+            // Read the marker directly, exactly like AuthService::setupComplete(),
+            // instead of relying on SettingsService's per-instance cache.
+            $marker = $this->pdo->query("SELECT value FROM settings WHERE key = 'setup_complete'");
+            if ($marker === false) {
+                return false;
+            }
+            $value = $marker->fetchColumn();
+            $marker->closeCursor();
+
+            return $value !== '1' && $value !== 1;
+        } catch (PDOException) {
+            // Health must stay available, but an unverifiable state must not
+            // advertise a setup the API could refuse.
+            return false;
+        }
     }
 }

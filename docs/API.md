@@ -12,7 +12,7 @@ session cookie and `X-CSRF-Token` (returned by setup, login, guest entry, and
 ## Health
 
 `GET /api/v2/health` is public. It answers 200 with `status`, `version`,
-`php`, `time`, and two feature-flag blocks that the sign-in page reads:
+`php`, `time`, and three flag blocks that the sign-in page reads:
 
 ```json
 {
@@ -20,11 +20,17 @@ session cookie and `X-CSRF-Token` (returned by setup, login, guest entry, and
   "version": "1.6-dev",
   "php": "8.4.x",
   "time": 1795000000,
+  "setup": { "required": false },
   "demo": { "enabled": true, "landing": "demo", "templates": ["vpcs"] },
   "turnstile": { "enabled": true, "site_key": "3x00000000000000000000FF", "test_keys": false }
 }
 ```
 
+- `setup.required` is `true` only while no users exist and the internal
+  `setup_complete` marker is unset — the same conditions that admit
+  `POST /api/v2/setup`. The sign-in page shows **Create the administrator**
+  only when this flag is exactly `true`; a configured or unavailable API hides
+  the link. The setup token, user list and password state are never exposed.
 - `demo.enabled` mirrors `demo_enabled`; `demo.landing` mirrors `demo_landing`
   (`login` or `demo`) and only matters while the demo is enabled.
 - `demo.templates` is the guest template allowlist, in the configured

@@ -115,6 +115,27 @@ final class SetupTest extends TestCase
         self::assertSame(1, $this->adminCount());
     }
 
+    public function testHealthSetupFlagMatchesSetupAdmission(): void
+    {
+        $clean = $this->json($this->getHealth());
+        self::assertSame(true, $clean['setup']['required']);
+        self::assertStringNotContainsString($this->setupToken(), json_encode($clean, JSON_THROW_ON_ERROR));
+
+        // The marker blocks takeover even with zero users, so the public flag
+        // must not advertise a setup the backend would refuse.
+        $marker = $this->pdo->prepare(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('setup_complete', '1', :updated_at)"
+        );
+        $marker->execute([':updated_at' => time()]);
+        self::assertSame(false, $this->json($this->getHealth())['setup']['required']);
+        self::assertSame(0, $this->userCount());
+
+        $this->pdo->exec("DELETE FROM settings WHERE key = 'setup_complete'");
+        $setup = $this->postSetup(['username' => 'admin', 'password' => self::PASSWORD]);
+        self::assertSame(201, $setup->getStatusCode(), (string) $setup->getBody());
+        self::assertSame(false, $this->json($this->getHealth())['setup']['required']);
+    }
+
     public function testSetupIsRateLimitedPerAddress(): void
     {
         for ($attempt = 1; $attempt <= RateLimiter::SETUP_MAX_PER_IP; $attempt++) {
@@ -270,6 +291,17 @@ final class SetupTest extends TestCase
                     json_encode($body, JSON_THROW_ON_ERROR)
                 ));
         }
+
+        return $this->app->handle($request);
+    }
+
+    private function getHealth(): ResponseInterface
+    {
+        $request = (new ServerRequestFactory())->createServerRequest(
+            'GET',
+            '/api/v2/health',
+            ['REMOTE_ADDR' => self::REMOTE_IP],
+        );
 
         return $this->app->handle($request);
     }

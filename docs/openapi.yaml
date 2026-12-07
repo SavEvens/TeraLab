@@ -607,8 +607,9 @@ paths:
       tags: [system]
       summary: Liveness, product version, and public feature flags
       description: |
-        Public. `demo` and `turnstile` drive the sign-in page. The Turnstile
-        secret is never included; only the public site key is returned.
+        Public. `setup` controls the first-run link, and `demo` and `turnstile`
+        drive the rest of the sign-in page. The setup token, user list and
+        Turnstile secret are never included; only the public site key is returned.
       security: []
       responses:
         '200':
@@ -617,12 +618,23 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, version, php, time, demo, turnstile]
+                required: [status, version, php, time, setup, demo, turnstile]
                 properties:
                   status: { type: string, enum: [ok] }
                   version: { type: string }
                   php: { type: string }
                   time: { type: integer }
+                  setup:
+                    type: object
+                    required: [required]
+                    properties:
+                      required:
+                        type: boolean
+                        description: |
+                          True only while no users exist and the internal
+                          `setup_complete` marker is unset, matching setup
+                          admission. No setup token, username or password
+                          state is exposed.
                   demo:
                     type: object
                     required: [enabled, landing, templates]

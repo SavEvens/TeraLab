@@ -32,6 +32,17 @@ console dock. No external UI kit or web fonts are used.
   selected.
 - Icon-first topology nodes with names underneath; link ends show interface
   tags and stop at the node body.
+- A lab is editable only after its complete load succeeds. A missing lab returns
+  to Labs; a transient failure offers Retry and Back to Labs. While a lab is not
+  ready, authoring controls, dialogs, context menus and editing shortcuts are
+  hidden and their handlers are inert. An unknown URL shows a 404 page with a
+  link to Labs.
+- The Add node dialog closes with Escape from its focused search field, its
+  close button, or a backdrop click.
+- The administrator timezone list always includes UTC and any stored value the
+  browser does not enumerate, so a saved `Etc/UTC` survives a settings reload.
+- First-run setup link appears only when public health reports
+  `setup.required: true`. A stale or failed health probe hides it.
 - First-run setup, login, session/CSRF handling. A stale CSRF token (for
   example after another tab reloads) is refreshed from `GET /auth/me` and the
   rejected mutation is replayed once; only the exact `403 Invalid CSRF token.`

@@ -69,7 +69,9 @@
         <button type="submit" :disabled="busy || loginCaptchaBlocked">{{ busyAction === 'login' ? 'Signing in…' : 'Sign in' }}</button>
       </form>
 
-      <p class="hint">First run? <router-link to="/setup">Create the administrator</router-link>.</p>
+      <p v-if="setupRequired" class="hint" data-test="setup-link">
+        First run? <router-link to="/setup">Create the administrator</router-link>.
+      </p>
     </section>
   </div>
 </template>
@@ -91,6 +93,8 @@ const error = ref('')
 const demo = ref({ enabled: false, landing: 'login' })
 const turnstile = ref({ enabled: false, site_key: '' })
 const turnstileTestKeys = ref(false)
+// Hidden by default: only an explicit true from public health advertises setup.
+const setupRequired = ref(false)
 const router = useRouter()
 const route = useRoute()
 
@@ -167,6 +171,7 @@ async function loadHealth() {
   }
   const demoFlag = flags?.demo || {}
   const turnstileFlag = flags?.turnstile || {}
+  setupRequired.value = flags?.setup?.required === true
   demo.value = {
     enabled: demoFlag.enabled === true,
     landing: demoFlag.landing === 'demo' ? 'demo' : 'login'
