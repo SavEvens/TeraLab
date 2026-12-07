@@ -1,9 +1,12 @@
+// @vitest-environment node
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 TeraLab contributors
 
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { build } from 'vite'
 
 // vitest runs with ui/ as its working directory (see package.json test script).
 const REPO_ROOT = path.resolve(process.cwd(), '..')
@@ -12,6 +15,8 @@ const IMAGES = path.join(HTML_ROOT, 'themes', 'default', 'images')
 
 const THEME_INDEX = path.join(HTML_ROOT, 'themes', 'default', 'index.html')
 const UI_INDEX = path.join(REPO_ROOT, 'ui', 'index.html')
+const UI_PUBLIC = path.join(REPO_ROOT, 'ui', 'public')
+const UI_ROOT = path.join(REPO_ROOT, 'ui')
 const ABOUT_PAGE = path.join(HTML_ROOT, 'about.php')
 
 // The exact icon contract: plan Step 4. Keep in sync with the templates.
@@ -72,8 +77,16 @@ const APP_ICON_LINKS = [
     rel: 'apple-touch-icon',
     type: null,
     sizes: '180x180'
-  }
+  },
 ]
+
+// The UI owns its own favicon so the SPA is not coupled to the legacy theme.
+const UI_ICON_LINKS = [...APP_ICON_LINKS, {
+  href: '/ui/favicon.ico',
+  rel: 'icon',
+  type: 'image/x-icon',
+  sizes: null
+}]
 
 function headOf(file) {
   const source = readFileSync(file, 'utf8')
@@ -109,7 +122,14 @@ function iconLinksOf(file) {
   return links
 }
 
-function assertIconLinks(file, expected) {
+function resolvesUnder(href, roots) {
+  const clean = href.replace(/[?#].*$/, '')
+  return Object.entries(roots).some(([prefix, root]) => (
+    clean.startsWith(prefix) && existsSync(path.join(root, clean.slice(prefix.length)))
+  ))
+}
+
+function assertIconLinks(file, expected, roots = { '/': HTML_ROOT }) {
   const links = iconLinksOf(file)
   const actualHrefs = links.map((link) => link.href)
   const missing = expected.map((link) => link.href).filter((href) => !actualHrefs.includes(href))
@@ -118,20 +138,14 @@ function assertIconLinks(file, expected) {
   expect(links, `${path.basename(file)} icon links`).toEqual(expected)
 
   for (const link of links) {
-    const relative = link.href.replace(/[?#].*$/, '')
-    expect(existsSync(path.join(HTML_ROOT, relative)), `${path.basename(file)} -> ${link.href}`).toBe(
-      true
-    )
+    expect(resolvesUnder(link.href, roots), `${path.basename(file)} -> ${link.href}`).toBe(true)
   }
 }
 
-function assertRootRelativeHrefsResolve(file) {
+function assertRootRelativeHrefsResolve(file, roots = { '/': HTML_ROOT }) {
   const hrefs = rootRelativeHrefs(headOf(file))
   expect(hrefs.length).toBeGreaterThan(0)
-  const missing = hrefs.filter((href) => {
-    const relative = href.replace(/[?#].*$/, '')
-    return !existsSync(path.join(HTML_ROOT, relative))
-  })
+  const missing = hrefs.filter((href) => !resolvesUnder(href, roots))
   expect(missing, `missing assets in ${path.basename(file)}: ${missing.join(', ')}`).toEqual([])
 }
 
@@ -196,8 +210,9 @@ describe('favicon links', () => {
     assertIconLinks(THEME_INDEX, THEME_ICON_LINKS)
   })
 
-  it('ui head declares and resolves the three expected icon links', () => {
-    assertIconLinks(UI_INDEX, APP_ICON_LINKS)
+  it('ui head declares and resolves the UI-owned icon links', () => {
+    const roots = { '/': HTML_ROOT, '/ui/': UI_PUBLIC }
+    assertIconLinks(UI_INDEX, UI_ICON_LINKS, roots)
   })
 
   it('about page declares and resolves the three expected icon links', () => {
@@ -208,8 +223,8 @@ describe('favicon links', () => {
     assertRootRelativeHrefsResolve(THEME_INDEX)
   })
 
-  it('ui head root-relative asset hrefs all resolve under html/', () => {
-    assertRootRelativeHrefsResolve(UI_INDEX)
+  it('ui head root-relative asset hrefs resolve under html/ or ui/public', () => {
+    assertRootRelativeHrefsResolve(UI_INDEX, { '/': HTML_ROOT, '/ui/': UI_PUBLIC })
   })
 })
 
@@ -250,5 +265,38 @@ describe('favicon binary assets', () => {
     expect(svg).toMatch(/<svg\b[^>]*viewBox="0 0 32 32"/)
     expect(svg).toContain('<title>TeraLab</title>')
     expect(svg.trimEnd().endsWith('</svg>')).toBe(true)
+  })
+})
+
+describe('UI-owned favicon asset', () => {
+  let buildDir
+
+  beforeAll(async () => {
+    buildDir = mkdtempSync(path.join(os.tmpdir(), 'teralab-ui-favicon-'))
+    await build({
+      root: UI_ROOT,
+      configFile: path.join(UI_ROOT, 'vite.config.js'),
+      logLevel: 'error',
+      build: { outDir: buildDir, emptyOutDir: true }
+    })
+  }, 120000)
+
+  afterAll(() => {
+    rmSync(buildDir, { recursive: true, force: true })
+  })
+
+  it('copies html/favicon.ico byte-identically into ui/public', () => {
+    const source = path.join(HTML_ROOT, 'favicon.ico')
+    const owned = path.join(UI_PUBLIC, 'favicon.ico')
+
+    expect(existsSync(owned), `missing ${owned}`).toBe(true)
+    expect(readFileSync(owned).equals(readFileSync(source))).toBe(true)
+  })
+
+  it('emits the favicon and its /ui link in the production build', () => {
+    const emitted = path.join(buildDir, 'favicon.ico')
+    expect(existsSync(emitted), `build did not emit ${emitted}`).toBe(true)
+    expect(readFileSync(emitted).equals(readFileSync(path.join(HTML_ROOT, 'favicon.ico')))).toBe(true)
+    expect(readFileSync(path.join(buildDir, 'index.html'), 'utf8')).toContain('href="/ui/favicon.ico"')
   })
 })
