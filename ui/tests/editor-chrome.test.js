@@ -152,6 +152,7 @@ async function mountEditorWithRouter() {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
+      { path: '/labs', name: 'labs', component: { template: '<div class="labs-stub">Labs</div>' } },
       { path: '/labs/:id', name: 'lab', component: EditorView, props: true },
       { path: '/login', name: 'login', component: { template: '<div class="login-stub">Sign in</div>' } }
     ]
@@ -1010,5 +1011,82 @@ describe('Editor RAM validation', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('Editor load states', () => {
+  it('routes a missing lab to Labs without leaving an editable shell behind', async () => {
+    api.lab.mockRejectedValue(new ApiError(404, 'Lab not found.'))
+    const { wrapper, router } = await mountEditorWithRouter()
+
+    expect(router.currentRoute.value.name).toBe('labs')
+    expect(wrapper.find('.editor').exists()).toBe(false)
+    expect(wrapper.find('.ed-topbar').exists()).toBe(false)
+    expect(wrapper.find('.floating-inspector').exists()).toBe(false)
+    expect(api.templates).not.toHaveBeenCalled()
+    expect(api.images).not.toHaveBeenCalled()
+    expect(api.saveLab).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('blocks editing and retries the whole load after a transient failure', async () => {
+    api.lab.mockRejectedValueOnce(new ApiError(500, 'Server error'))
+    const { wrapper } = await mountEditorWithRouter()
+
+    expect(wrapper.find('.editor-failed').exists()).toBe(true)
+    expect(wrapper.find('.editor-failed').text()).toContain('Could not load this lab')
+    expect(wrapper.find('.ed-topbar').exists()).toBe(false)
+    expect(wrapper.find('.add-node').exists()).toBe(false)
+    expect(wrapper.find('.floating-inspector').exists()).toBe(false)
+    expect(wrapper.find('.context-menu').exists()).toBe(false)
+    expect(wrapper.find('.editor-failed a[href="/labs"]').text()).toContain('Back to Labs')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    await flushPromises()
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(api.templates).not.toHaveBeenCalled()
+
+    api.lab.mockResolvedValueOnce({ data: LAB })
+    api.templates.mockResolvedValue({ data: [{ id: 'linux', name: 'Linux', kind: 'qemu' }] })
+    await wrapper.find('.editor-retry').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.editor-failed').exists()).toBe(false)
+    expect(wrapper.find('.ed-topbar').exists()).toBe(true)
+    expect(wrapper.find('.lab-name').element.value).toBe('Chrome Lab')
+    expect(api.lab).toHaveBeenCalledTimes(2)
+    expect(api.templates).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('loads templates and opens a populated Add node picker on a real lab', async () => {
+    api.templates.mockResolvedValue({ data: [{ id: 'linux', name: 'Linux', kind: 'qemu' }] })
+    api.images.mockResolvedValue({ data: [{ id: 'img1', name: 'Base', reference: 'base.qcow2', template: 'linux' }] })
+    const wrapper = await mountEditor()
+
+    expect(api.templates).toHaveBeenCalledTimes(1)
+    expect(api.images).toHaveBeenCalledTimes(1)
+    await wrapper.find('.add-node').trigger('click')
+    await flushPromises()
+
+    const picker = wrapper.find('.template-picker')
+    expect(picker.exists()).toBe(true)
+    expect(picker.find('[data-group="ready"]').text()).toContain('Linux')
+    wrapper.unmount()
+  })
+
+  it('closes the Add node picker exactly once from its focused search input', async () => {
+    const wrapper = await mountEditor()
+    await wrapper.find('.add-node').trigger('click')
+    await flushPromises()
+    const search = wrapper.find('.template-picker input[aria-label="Filter templates"]')
+    expect(search.exists()).toBe(true)
+
+    await search.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('.template-picker').exists()).toBe(false)
+    expect(wrapper.find('.ed-topbar').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

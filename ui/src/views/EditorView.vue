@@ -1,7 +1,18 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
-  <section class="editor" :class="{ presentation, 'has-console': consoleOpen }">
-    <div class="canvas">
+  <section class="editor" :class="{ presentation, 'has-console': consoleOpen }" :data-load-state="loadState">
+    <div v-if="loadState === 'loading'" class="editor-loading" role="status" aria-live="polite">Loading lab…</div>
+
+    <div v-else-if="loadState === 'failed'" class="editor-failed" role="alert" data-test="editor-failed">
+      <p>Could not load this lab.</p>
+      <p v-if="error" class="error">{{ error }}</p>
+      <div class="editor-failed-actions">
+        <button class="editor-retry" data-test="editor-retry" @click="retryLoad">Retry</button>
+        <router-link to="/labs" class="ed-back">← Back to Labs</router-link>
+      </div>
+    </div>
+
+    <div v-if="loadState === 'ready'" class="canvas">
       <VueFlow
         v-show="!showTable"
         v-model:nodes="nodes"
@@ -151,7 +162,7 @@
       <button v-else class="presentation-exit" @click="presentation = false">Exit presentation</button>
     </div>
 
-    <div v-if="showSnapshots" class="modal-backdrop" @click.self="showSnapshots = false">
+    <div v-if="editorReady && showSnapshots" class="modal-backdrop" @click.self="showSnapshots = false">
       <div class="modal snapshot-modal" role="dialog" aria-modal="true" aria-label="Lab snapshots">
         <h2>Lab snapshots</h2>
         <p class="hint">Topology and configuration checkpoints. Runtime state is not included.</p>
@@ -181,7 +192,7 @@
     </div>
 
     <TemplatePicker
-      v-if="templatePickerOpen"
+      v-if="editorReady && templatePickerOpen"
       :templates="templates"
       :images="images"
       :allowed-templates="allowedTemplates"
@@ -190,7 +201,7 @@
     />
 
     <AddLinkDialog
-      v-if="linkDialog"
+      v-if="editorReady && linkDialog"
       :nodes="linkNodes"
       :networks="networkObjects"
       :initial-source="linkDialog.source"
@@ -200,14 +211,14 @@
     />
 
     <NetworkPicker
-      v-if="networkPickerOpen"
+      v-if="editorReady && networkPickerOpen"
       :existing="networkNodes.length"
       @add="addNetworks"
       @close="closeNetworkPicker"
     />
 
     <AttachNetworkDialog
-      v-if="attachDialog"
+      v-if="editorReady && attachDialog"
       :networks="networkObjects"
       :nodes="linkNodes"
       :initial-network="attachDialog.networkId"
@@ -217,7 +228,7 @@
     />
 
     <ContextMenu
-      v-if="contextMenu"
+      v-if="editorReady && contextMenu"
       :x="contextMenu.x"
       :y="contextMenu.y"
       :items="contextMenu.items"
@@ -225,7 +236,7 @@
     />
 
     <CaptureStartDialog
-      v-if="captureDialog"
+      v-if="editorReady && captureDialog"
       :lab-id="props.id"
       :node="captureDialog.node"
       :index="captureDialog.index"
@@ -235,6 +246,7 @@
     />
 
     <YamlSourcePanel
+      v-if="editorReady"
       :open="yamlPanelOpen"
       :lab-id="id"
       :source="yamlSource?.text || ''"
@@ -247,7 +259,7 @@
       @close="yamlPanelOpen = false"
     />
 
-    <div v-if="conflict" class="modal-backdrop">
+    <div v-if="editorReady && conflict" class="modal-backdrop">
       <div class="modal" role="dialog" aria-modal="true">
         <h2>Save conflict</h2>
         <p>The lab was changed elsewhere (remote revision {{ conflict.revision }}).</p>
@@ -336,7 +348,9 @@ const networkPickerOpen = ref(false)
 const networkPickerPosition = ref(null)
 const attachDialog = ref(null)
 const linkDialog = ref(null)
-const loading = ref(true)
+// A lab is only editable after its complete load path has succeeded. The
+// initial revision/default graph is never proof that a lab exists.
+const loadState = ref('loading') // 'loading' -> 'ready' | 'failed'
 const history = ref([])
 const future = ref([])
 const edgeMetadata = new Map()
@@ -355,6 +369,7 @@ const captureDialog = ref(null)
 const zoom = computed(() => Math.round(((viewport.value?.zoom ?? 1)) * 100))
 // Capture tabs share the console dock and its canvas offset.
 const consoleOpen = computed(() => consoleState.tabs.length > 0 || captureState.tabs.length > 0)
+const editorReady = computed(() => loadState.value === 'ready')
 const isGuest = computed(() => session.user?.guest === true)
 // GET /docker/images is administrator-only. Editors still edit the container
 // reference, but the picker must not request an endpoint that would 403.
@@ -410,7 +425,7 @@ function record() {
 // resets its visible value from the node whenever the selection or node data
 // changes, so clearing the error here cannot leave a stale field behind.
 function scheduleAutosave() {
-  if (suppressWatch || conflict.value || autosavePaused.value || saving.value) return
+  if (!editorReady.value || suppressWatch || conflict.value || autosavePaused.value || saving.value) return
   window.clearTimeout(autosaveTimer)
   autosaveTimer = window.setTimeout(() => {
     if (dirty.value && !conflict.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
@@ -467,13 +482,13 @@ function restore(state) {
 }
 
 function undo() {
-  if (!history.value.length) return
+  if (!editorReady.value || !history.value.length) return
   future.value.push(snapshot())
   restore(history.value.pop())
 }
 
 function redo() {
-  if (!future.value.length) return
+  if (!editorReady.value || !future.value.length) return
   history.value.push(snapshot())
   restore(future.value.pop())
 }
@@ -564,11 +579,45 @@ async function loadTemplateAllowlist() {
   }
 }
 
-async function load() {
+// Reset every piece of lab-owned state before an (re)load so a retry cannot
+// inherit a graph, draft or revision from a failed attempt.
+function resetLoad() {
   clearRamDraft({ reschedule: false })
-  loading.value = true
+  window.clearTimeout(autosaveTimer)
+  loadState.value = 'loading'
   suppressWatch = true
+  nodes.value = []
+  edges.value = []
+  selected.value = null
+  revision.value = 1
+  labName.value = ''
+  labExtensions.value = {}
+  templates.value = []
+  images.value = []
+  dockerImages.value = []
+  error.value = ''
+  dirty.value = false
+  conflict.value = null
+  autosavePaused.value = false
+  saving.value = false
+  savedAt.value = null
+  templatePickerOpen.value = false
+  pickerPosition.value = null
+  linkDialog.value = null
+  networkPickerOpen.value = false
+  networkPickerPosition.value = null
+  attachDialog.value = null
+  captureDialog.value = null
+  contextMenu.value = null
+  yamlPanelOpen.value = false
+  showSnapshots.value = false
+}
+
+async function load() {
+  resetLoad()
   try {
+    // The lab must resolve first: no template/image request and no editable
+    // controls for an id the API does not recognise.
     const data = (await api.lab(props.id)).data
     labName.value = data.name
     revision.value = data.revision || 1
@@ -590,14 +639,24 @@ async function load() {
     await loadNodeStates()
     savedAt.value = new Date()
     dirty.value = false
+    loadState.value = 'ready'
   } catch (exception) {
-    error.value = exception.message
+    error.value = exception.status === 404 ? 'This lab does not exist.' : exception.message
+    loadState.value = 'failed'
+    if (exception.status === 404) {
+      notify('error', error.value)
+      void router.replace({ name: 'labs' })
+    }
   } finally {
-    loading.value = false
     await nextTick()
     restoreViewport()
     suppressWatch = false
   }
+}
+
+function retryLoad() {
+  if (loadState.value !== 'failed') return
+  load()
 }
 
 function appendTemplate(template, position = null, image = '') {
@@ -667,11 +726,13 @@ function appendTemplate(template, position = null, image = '') {
 }
 
 function addTemplate(template, position = null) {
+  if (!editorReady.value) return
   record()
   appendTemplate(template, position)
 }
 
 function openTemplatePicker(position = null) {
+  if (!editorReady.value) return
   pickerPosition.value = position
   templatePickerOpen.value = true
 }
@@ -681,6 +742,7 @@ function viewportCenter() {
 }
 
 function addFromPicker({ template, count, image } = {}) {
+  if (!editorReady.value) return
   // A canvas context menu supplies an explicit click position: keep its
   // original cascade. The top bar has no base, so allocate free grid slots
   // against the current graph (including earlier nodes in this batch).
@@ -717,10 +779,12 @@ function addFromPicker({ template, count, image } = {}) {
 }
 
 function openLinkDialog(source = '', target = '') {
+  if (!editorReady.value) return
   linkDialog.value = { source, target }
 }
 
 function openNetworkPicker(position = null) {
+  if (!editorReady.value) return
   networkPickerPosition.value = position
   networkPickerOpen.value = true
 }
@@ -733,6 +797,7 @@ function closeNetworkPicker() {
 // Add one or more network objects at the click point or viewport centre. The
 // picker caps the count at what the 64-network format limit still allows.
 function addNetworks({ name = '', count = 1, type = 'bridge' } = {}) {
+  if (!editorReady.value) return
   const remaining = Math.max(0, 64 - networkNodes.value.length)
   if (remaining === 0) {
     notify('info', 'This lab already has 64 networks')
@@ -772,6 +837,7 @@ function openAttachDialog({ networkId = '', nodeId = '' } = {}) {
 // already belongs to another network overwrites its network_id, so the spoke
 // and the previous network's badge are rebuilt from the new state.
 function attachInterface({ networkId = '', nodeId = '', portIndex = 0 } = {}) {
+  if (!editorReady.value) return
   const network = networkNodes.value.find((node) => String(node.data.id) === String(networkId))
   const device = linkNodes.value.find((node) => String(node.data.id) === String(nodeId))
   const iface = device?.data.interfaces?.[Number(portIndex)]
@@ -790,6 +856,7 @@ function attachInterface({ networkId = '', nodeId = '', portIndex = 0 } = {}) {
 // already attached to different links the target network is merged into the
 // source network so no interface is silently dropped.
 function createLink({ sourceId, sourceIndex, targetId, targetIndex }) {
+  if (!editorReady.value) return
   const source = nodes.value.find((node) => node.id === sourceId)
   const target = nodes.value.find((node) => node.id === targetId)
   const sourcePort = source?.data.interfaces[sourceIndex]
@@ -872,6 +939,7 @@ function isValidLinkConnection(connection) {
 }
 
 function connect(params) {
+  if (!editorReady.value) return
   const source = nodes.value.find((node) => node.id === params.source)
   const target = nodes.value.find((node) => node.id === params.target)
   if (!source || !target || source.id === target.id) return
@@ -947,6 +1015,7 @@ function detachEdge(edge) {
 }
 
 function removeEdge(edge) {
+  if (!editorReady.value) return
   if (!edge) return
   record()
   if (detachEdge(edge)) {
@@ -956,6 +1025,7 @@ function removeEdge(edge) {
 }
 
 function edgesChanged(changes) {
+  if (!editorReady.value) return
   const removed = changes.filter((change) => change.type === 'remove' && edgeMetadata.has(change.id))
   if (!removed.length) return
   record()
@@ -983,10 +1053,12 @@ function sanitizeLinks() {
 }
 
 function selectNode(event) {
+  if (!editorReady.value) return
   selected.value = event.node
 }
 
 function updateNode({ key, value }) {
+  if (!editorReady.value) return
   if (!selected.value) return
   const previousKind = selected.value.data.kind
   selected.value.data[key] = value
@@ -1008,6 +1080,7 @@ function updateNode({ key, value }) {
 }
 
 function applyTemplate(templateId) {
+  if (!editorReady.value) return
   if (!selected.value) return
   const template = templates.value.find((item) => item.id === templateId)
   if (!template) return
@@ -1044,6 +1117,7 @@ function applyTemplate(templateId) {
 }
 
 function updatePorts(count) {
+  if (!editorReady.value) return
   if (!selected.value || selected.value.type === 'network') return
   record()
   const interfaces = selected.value.data.interfaces
@@ -1057,6 +1131,7 @@ function updatePorts(count) {
 }
 
 function updateNetwork({ key, value }) {
+  if (!editorReady.value) return
   const network = selectedNetwork.value
   if (!network) return
   if (key === 'name') {
@@ -1084,6 +1159,7 @@ function updateNetwork({ key, value }) {
 // Removing a network detaches every interface that used it. The interfaces
 // stay on their devices and become unconnected; the network node disappears.
 function deleteNetwork(node) {
+  if (!editorReady.value) return
   if (!node || node.type !== 'network') return
   record()
   const networkId = String(node.data.id)
@@ -1100,6 +1176,7 @@ function deleteNetwork(node) {
 }
 
 function deleteNode(node) {
+  if (!editorReady.value) return
   if (node?.type === 'network') {
     deleteNetwork(node)
     return
@@ -1117,6 +1194,7 @@ function deleteNode(node) {
 // existing undo-based workflow. Cancelling is a true no-op: nothing is
 // recorded, selected, marked dirty or scheduled for save.
 function confirmDeleteNode(node) {
+  if (!editorReady.value) return
   if (!node || node.type === 'network') {
     deleteNode(node)
     return
@@ -1138,6 +1216,7 @@ function downloadConfig(node) {
 }
 
 async function openSnapshots() {
+  if (!editorReady.value) return
   showSnapshots.value = true
   await loadSnapshots()
 }
@@ -1151,6 +1230,7 @@ async function loadSnapshots() {
 }
 
 async function createSnapshot() {
+  if (!editorReady.value) return
   try {
     await api.createSnapshot(props.id, snapshotName.value)
     snapshotName.value = ''
@@ -1162,6 +1242,7 @@ async function createSnapshot() {
 }
 
 async function restoreSnapshot(snapshot) {
+  if (!editorReady.value) return
   if (!window.confirm(`Restore snapshot “${snapshot.name}”?`)) return
   try {
     if (!(await save({ silent: true }))) return
@@ -1175,6 +1256,7 @@ async function restoreSnapshot(snapshot) {
 }
 
 async function deleteSnapshot(snapshot) {
+  if (!editorReady.value) return
   try {
     await api.deleteSnapshot(props.id, snapshot.id)
     await loadSnapshots()
@@ -1184,6 +1266,7 @@ async function deleteSnapshot(snapshot) {
 }
 
 async function runBulk() {
+  if (!editorReady.value) return
   const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
     .filter((node) => node.type === 'lab')
   if (!candidates.length) return
@@ -1219,6 +1302,7 @@ function menuPosition(event) {
 }
 
 function openPaneMenu(payload) {
+  if (!editorReady.value) return
   const event = payload?.event || payload
   event?.preventDefault?.()
   const flowPosition = screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
@@ -1237,6 +1321,7 @@ function openPaneMenu(payload) {
 }
 
 async function nodeControl(action, node) {
+  if (!editorReady.value) return
   try {
     if (action === 'start') await api.labNodeStart(props.id, node.data.id)
     if (action === 'stop') await api.labNodeStop(props.id, node.data.id)
@@ -1254,6 +1339,7 @@ async function nodeControl(action, node) {
 }
 
 function duplicateNode(node) {
+  if (!editorReady.value) return
   if (node?.type === 'network') return
   record()
   const next = nodes.value.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1
@@ -1268,6 +1354,7 @@ function duplicateNode(node) {
 }
 
 function openNodeMenu(payload) {
+  if (!editorReady.value) return
   const event = payload?.event || payload
   const node = payload?.node || selected.value
   if (!event || !node) return
@@ -1323,6 +1410,7 @@ function openNodeMenu(payload) {
 }
 
 function openEdgeMenu(payload) {
+  if (!editorReady.value) return
   const event = payload?.event || payload
   const edge = payload?.edge
   if (!event || !edge) return
@@ -1348,6 +1436,7 @@ function closeContextMenu() {
 }
 
 async function openNodeConsole(node) {
+  if (!editorReady.value) return
   try {
     await openConsole(props.id, { id: node.data.id, name: node.data.name })
   } catch (exception) {
@@ -1356,12 +1445,14 @@ async function openNodeConsole(node) {
 }
 
 function openCaptureDialog(node, index) {
+  if (!editorReady.value) return
   // The canonical stored interface position and its display label travel
   // together; the API never receives an ifname, tap or encoded IOL id.
   captureDialog.value = { node, index, label: portLabel(node, index) }
 }
 
 async function startCaptureFromDialog(options) {
+  if (!editorReady.value) return
   const dialog = captureDialog.value
   if (!dialog) return
   const { node, index, label } = dialog
@@ -1388,15 +1479,18 @@ function payload() {
 // An invalid RAM draft is never sent. Keep it dirty and quiet rather than
 // autosaving a value the user did not accept.
 function onRamInvalid(message) {
+  if (!editorReady.value) return
   error.value = message
   markRamInvalid(message)
 }
 
 function onRamValid() {
+  if (!editorReady.value) return
   clearRamDraft()
 }
 
 async function save({ silent = false } = {}) {
+  if (!editorReady.value) return false
   // Fail closed while a committed RAM draft is invalid: the previous valid
   // value must never be persisted behind the user's back by Ctrl+S, Start or
   // another explicit save. No request is sent and nothing is reported as saved.
@@ -1443,6 +1537,7 @@ async function save({ silent = false } = {}) {
 }
 
 async function reload() {
+  if (!editorReady.value) return
   conflict.value = null
   autosavePaused.value = false
   await load()
@@ -1451,6 +1546,7 @@ async function reload() {
 // Apply bumps the revision on the server. Reuse the reload path instead of
 // saving over the rebuild, and clear any conflict so the editor cannot loop.
 async function onYamlApplied() {
+  if (!editorReady.value) return
   yamlPanelOpen.value = false
   conflict.value = null
   autosavePaused.value = false
@@ -1465,6 +1561,7 @@ function cancelConflict() {
 }
 
 async function overwrite() {
+  if (!editorReady.value) return
   conflict.value = null
   try {
     const remote = (await api.lab(props.id)).data
@@ -1476,6 +1573,7 @@ async function overwrite() {
 }
 
 async function run(action) {
+  if (!editorReady.value) return
   try {
     if (!(await save({ silent: true }))) return
     const result = await api[`${action}Lab`](props.id)
@@ -1530,6 +1628,7 @@ function duplicateSelected() {
 }
 
 function copySelection() {
+  if (!editorReady.value) return
   const selectedNodes = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
     .filter((node) => node.type !== 'network')
   if (!selectedNodes.length) return
@@ -1538,6 +1637,7 @@ function copySelection() {
 }
 
 function pasteSelection() {
+  if (!editorReady.value) return
   const pasted = (clipboard.value || []).filter((node) => node.type !== 'network')
   if (!pasted.length) return
   record()
@@ -1569,6 +1669,7 @@ function restoreViewport() {
 }
 
 function keydown(event) {
+  if (!editorReady.value) return
   const target = event.target
   if (target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   if (event.key === 'Escape' && contextMenu.value) {
@@ -1669,3 +1770,26 @@ onBeforeUnmount(() => {
   window.clearTimeout(autosaveTimer)
 })
 </script>
+
+<style scoped>
+.editor-loading,
+.editor-failed {
+  display: grid;
+  place-content: center;
+  gap: 12px;
+  min-height: 60vh;
+  padding: 24px;
+  text-align: center;
+}
+
+.editor-failed-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 16px;
+}
+
+.editor-failed .error {
+  color: var(--err, #ff5d7a);
+}
+</style>
