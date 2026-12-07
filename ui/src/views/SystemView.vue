@@ -812,7 +812,23 @@ const guestLabBytesLabel = computed(() => {
   return bytes(value)
 })
 const editingSelf = computed(() => !!editUser.value.user && isSelf(editUser.value.user))
-const timezones = Intl.supportedValuesOf ? Intl.supportedValuesOf('timeZone') : ['UTC']
+// The browser list omits aliases such as UTC/Etc/UTC even though the API
+// accepts them and uses UTC as its default. Merge the loaded value before any
+// save so a valid stored zone never disappears from the select.
+const timezones = computed(() => {
+  let supported = []
+  if (typeof Intl.supportedValuesOf === 'function') {
+    try {
+      supported = Intl.supportedValuesOf('timeZone') || []
+    } catch {
+      supported = []
+    }
+  }
+  const values = [...supported, 'UTC', settingsForm.value?.timezone]
+    .filter((value) => typeof value === 'string' && value.trim() !== '')
+  const sorted = [...new Set(values)].sort((left, right) => left.localeCompare(right))
+  return [...sorted.filter((zone) => zone === 'UTC'), ...sorted.filter((zone) => zone !== 'UTC')]
+})
 
 function splitTemplateCsv(value) {
   const raw = Array.isArray(value) ? value.join(',') : String(value ?? '')
