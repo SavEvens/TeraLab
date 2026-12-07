@@ -697,7 +697,7 @@ P7-CI-011	7	CI	the workflow runs the secret scan	L0	0.1	REL-CI-11	drop the secre
 P7-CI-012	7	CI	the workflow-tools job runs the workflow tool tests	L0	0.1	REL-CI-12	rename the workflow-tools job	harness
 P7-CI-013	7	CI	the workflow checks ui/e2e/live.mjs syntax with node	L0	0.1	REL-CI-13	drop the node --check step	harness
 P7-CI-014	7	CI	the workflow runs the evidence module and Phase 0 harness	L0	0.1	REL-CI-14	drop the Phase 0 step	harness
-P7-CI-015	7	CI	the workflow YAML parses and declares the expected jobs	L0	0.2	REL-CI-15	break the YAML or rename a job	harness
+P7-CI-015	7	CI	the workflow parses, declares the expected jobs, and wires the package artifact	L0	0.2	REL-CI-15	break the YAML or rename a job	harness
 P7-CI-016	7	CI	every CI gate command is advertised or run by the local gate	L0	0.3	REL-CI-16	drop the stability fast or mock step from the workflow	ci
 P7-CI-017	7	CI	the phase 7 inventory has 62 rows across PRE, MODE, and CI	L0	0.2	REL-CI-17	add a case without an inventory row	ci
 P7-CI-018	7	CI	inventory rows have nine columns and unique well-formed ids	L0	0.2	REL-CI-18	duplicate a case id	harness

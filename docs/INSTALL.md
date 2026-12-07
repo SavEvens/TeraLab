@@ -52,6 +52,12 @@ documentation. PHP-FPM is the packaged SAPI; the package disables mod_php if
 the host had it enabled and reports it. Composer, Go and Node are not
 needed on the target host.
 
+> CI builds this package on every push and pull request and publishes
+> `teralab_<version>_amd64.deb` plus its `.sha256` file as the
+> `teralab-deb-<commit>` workflow artifact under Actions → CI (retained for 14
+> days). An annotated `v<version>` tag that matches `TERALAB_VERSION` attaches
+> the same files to a draft GitHub Release for the owner to review and publish.
+
 The package owns `/opt/teralab`; do not place files there. Every update,
 including a reinstall, is the same command with the new artifact:
 

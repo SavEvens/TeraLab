@@ -19,6 +19,9 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 - The package is built with nfpm, MIT-licensed build tooling. nfpm is pinned
   and checksum-verified at build time; it is not distributed and adds no
   runtime dependency.
+- GitHub Actions builds the package on every change and publishes it as a
+  workflow artifact; an annotated `v<version>` tag attaches the same package to
+  a draft GitHub Release for owner review.
 - Source installs are unchanged: `packaging/teralab/install.sh` still produces
   the same layout and remains the upgrade path for existing checkouts.
 

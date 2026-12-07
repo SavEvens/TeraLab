@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 TeraLab contributors
 #
-# Build the TeraLab Debian package on a Debian 13 build host.
+# Build the TeraLab Debian package for Debian 13. The build host needs PHP 8.4,
+# Composer, Go, Node/npm, rsync and dpkg-deb; CI uses ubuntu-24.04 with the
+# pinned setup actions.
 #
 # The script stages a copy of the repository, installs the production PHP
 # dependencies, builds the Vue UI and the Go agent, lays out the package

@@ -83,6 +83,10 @@ build-host tools as well.
 | Component | Licence | Use |
 |---|---|---|
 | nfpm (build host only) | MIT | Generates the `.deb`; not distributed |
+| actions/upload-artifact, actions/download-artifact (CI only) | MIT | Publish and hand off the built .deb on GitHub Actions; not distributed |
+
+Both artifact actions are pinned to full commit SHAs and add no runtime
+dependency.
 
 Dependency audits run in CI as build tooling, not runtime components:
 `composer audit --locked` for the PHP graph, `npm audit --omit=dev` plus a full

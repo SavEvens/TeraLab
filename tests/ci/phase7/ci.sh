@@ -183,19 +183,28 @@ else
 	p7_fail "P7-CI-014 the workflow runs the evidence module and Phase 0 harness"
 fi
 
-# --- P7-CI-015: the workflow parses and declares its jobs --------------
+# --- P7-CI-015: the workflow parses, declares the expected jobs, and wires
+# the package artifact --------------------------------------------------
 jobs_out="$CI_WORK/jobs.out"
 python3 "$PARSE" jobs "$WORKFLOW" >"$jobs_out" 2>"$CI_WORK/jobs.err"
 jobs_rc=$?
 missing_jobs=""
-for job in artifact-policy licence php-lint api agent shellcheck workflow-tools ui \
-	dependency-audit release-gate python-syntax secrets; do
+for job in artifact-policy licence php-lint api agent capture-helper \
+	dynamips-package deb-package shellcheck workflow-tools ui \
+	dependency-audit release-gate python-syntax secrets release-assets; do
 	grep -qxF "$job" "$jobs_out" || missing_jobs="$missing_jobs $job"
 done
-if [ "$jobs_rc" -eq 0 ] && [ -z "$missing_jobs" ]; then
-	p7_ok "P7-CI-015 the workflow YAML parses and declares the expected jobs"
+missing_content=""
+for needle in './packaging/teralab/build-deb.sh --output dist' \
+	'uses: actions/upload-artifact@' 'uses: actions/download-artifact@' \
+	'gh release create' 'gh release upload' '- "v*"' 'contents: write'; do
+	grep -Fq -- "$needle" "$WORKFLOW" || missing_content="$missing_content $needle"
+done
+if [ "$jobs_rc" -eq 0 ] && [ -z "$missing_jobs" ] && [ -z "$missing_content" ] &&
+	! grep -Eq 'uses: actions/(upload|download)-artifact@(v|main|master)' "$WORKFLOW"; then
+	p7_ok "P7-CI-015 the workflow parses, declares the expected jobs, and wires the package artifact"
 else
-	p7_fail "P7-CI-015 the workflow YAML parses and declares the expected jobs (rc=$jobs_rc missing:$missing_jobs)"
+	p7_fail "P7-CI-015 the workflow parses, declares the expected jobs, and wires the package artifact (rc=$jobs_rc missing:$missing_jobs$missing_content mutable-actions)"
 fi
 
 # --- P7-CI-016: every CI gate command is listed or gate-backed --------
