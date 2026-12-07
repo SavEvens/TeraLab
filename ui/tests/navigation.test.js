@@ -48,6 +48,7 @@ import { session } from '../src/stores/session'
 import AboutView from '../src/views/AboutView.vue'
 import AppliancesView from '../src/views/AppliancesView.vue'
 import LabsView from '../src/views/LabsView.vue'
+import NotFoundView from '../src/views/NotFoundView.vue'
 import SystemView from '../src/views/SystemView.vue'
 
 beforeEach(() => {
@@ -441,5 +442,37 @@ describe('AppliancesView tabs', () => {
     expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Templates')
     expect(wrapper.find('.templates').exists()).toBe(true)
     wrapper.unmount()
+  })
+})
+
+describe('unknown application routes', () => {
+  it('resolves an unknown URL to a visible not-found view with a Labs link', async () => {
+    await router.push('/nope-route')
+    expect(router.currentRoute.value.name).toBe('not-found')
+    expect(router.currentRoute.value.path).toBe('/nope-route')
+
+    const wrapper = mount(NotFoundView, {
+      global: {
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } }
+      }
+    })
+    expect(wrapper.find('.not-found').exists()).toBe(true)
+    expect(wrapper.text()).toMatch(/does not exist/i)
+    expect(wrapper.find('a[href="/labs"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps known routes and unauthenticated redirects unchanged', async () => {
+    await router.push('/labs')
+    expect(router.currentRoute.value.name).toBe('labs')
+    await router.push('/labs/lab1')
+    expect(router.currentRoute.value.name).toBe('editor')
+    await router.push('/system')
+    expect(router.currentRoute.value.name).toBe('system')
+
+    session.user = null
+    await router.push('/nope-route')
+    expect(router.currentRoute.value.name).toBe('login')
+    expect(router.currentRoute.value.query.next).toBe('/nope-route')
   })
 })

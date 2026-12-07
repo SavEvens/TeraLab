@@ -27,7 +27,10 @@ const routes = [
     name: 'about',
     redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'About' } })
   },
-  { path: '/labs/:id', name: 'editor', component: () => import('./views/EditorView.vue'), props: true }
+  { path: '/labs/:id', name: 'editor', component: () => import('./views/EditorView.vue'), props: true },
+  // Last: an unknown URL gets a visible 404 inside the authenticated shell
+  // instead of an empty router-view. Public/auth routes above still win.
+  { path: '/:pathMatch(.*)*', name: 'not-found', component: () => import('./views/NotFoundView.vue') }
 ]
 
 const router = createRouter({
