@@ -159,8 +159,9 @@ try {
   const loginStart = Date.now()
   await page.goto(`http://127.0.0.1:${uiPort}/ui/login`)
   await page.getByLabel('Username').waitFor({ timeout: 30000 })
-  // A configured instance must not advertise first-run setup. The favicon is a
-  // deterministic fetch of the declared icon, plus the built artifact itself.
+  // A configured instance must not advertise first-run setup. The favicon
+  // probe fetches the declared icon from the running app; the production
+  // build-emission check lives in the deterministic unit asset test.
   const configuredSetupLinkCount = await page.locator('a[href="/ui/setup"]').count()
   const faviconProbe = await page.evaluate(async () => {
     const link = document.querySelector('link[rel="icon"][href$="/ui/favicon.ico"]')
@@ -175,10 +176,6 @@ try {
   })
   const sourceFaviconDeclared = readFileSync(path.join(uiDir, 'index.html'), 'utf8')
     .includes('href="/ui/favicon.ico"')
-  const builtFavicon = path.join(uiDir, 'dist', 'favicon.ico')
-  const builtFaviconExists = existsSync(builtFavicon)
-  const builtFaviconMatchesSource = builtFaviconExists
-    && readFileSync(builtFavicon).equals(readFileSync(path.join(uiDir, '..', 'html', 'favicon.ico')))
   if (!(await page.getByLabel('Username').count())) {
     console.error('URL', page.url())
     console.error('TITLE', await page.title())
@@ -1754,8 +1751,6 @@ try {
     firstRunSetupLink,
     faviconProbe,
     sourceFaviconDeclared,
-    builtFaviconExists,
-    builtFaviconMatchesSource,
     notFoundText,
     notFoundLabsLinks,
     missingLabText,
@@ -2013,7 +2008,6 @@ try {
   if (!faviconProbe.declared || faviconProbe.status !== 200 || faviconProbe.bytes < 1) {
     throw new Error(`declared favicon did not fetch: ${JSON.stringify(faviconProbe)}`)
   }
-  if (!builtFaviconExists || !builtFaviconMatchesSource) throw new Error('production build did not emit the UI favicon')
   if (!/does not exist/i.test(notFoundText) || notFoundLabsLinks !== 1) {
     throw new Error(`unknown route did not render the 404 recovery view: ${notFoundText}/${notFoundLabsLinks}`)
   }
