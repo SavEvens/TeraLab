@@ -842,6 +842,37 @@ and every visitor shares one rate-limit bucket.
   `/usr/bin/docker`); containers are unprivileged and connect only through lab
   bridges. See [Docker nodes](#docker-nodes).
 
+QEMU starts from a fresh qcow2 overlay on the registered image on every start;
+TeraLab does not clone or license vendor images. A vendor image with clone
+detection, such as ASAv, may reboot once on first boot; an image that keeps
+rebooting needs vendor identity/licence re-provisioning outside TeraLab (or a
+freshly licensed image). Record the image reference and hash in the operator's
+work notes, not in the repository, and keep a known-good QEMU image such as
+C8000V as the acceptance baseline — do not use a cloned ASAv as the only QEMU
+validation target. This is an image-provisioning concern: TeraLab adds no
+ASAv-specific code or template option.
+
+### Startup configs in the Inspector
+
+For every non-Docker node the Inspector's config field edits text stored in the
+lab; its label tells you whether the engine applies it:
+
+- IOL reads **Startup config (IOL, applied on first boot)**. The agent writes the
+  config on the node's first boot; afterwards the configuration saved on the
+  device wins. Wipe the node to re-apply an edit.
+- QEMU, Dynamips and VPCS read **Stored config (not applied by this engine)**.
+  The text stays in the lab, remains editable, and can be downloaded with the
+  **Download config** action, but the engine does not inject it — configure the
+  guest from its console. VPCS also hints that it does not consume a startup
+  config.
+- Docker nodes hide this field. Docker applies a startup config only when the
+  template sets `config_path`, copying it into the container before each start
+  (see [Docker nodes](#docker-nodes)).
+
+Changing a node's type or template never deletes or rewrites stored config
+text; a non-IOL config is not lost, it is simply not applied. See
+[`LAB-YAML.md`](LAB-YAML.md#configs) for the full engine matrix.
+
 ### EtherChannel, VLANs and guest NICs
 
 - **LACP works on the default Linux bridge backend.** TeraLab enables the

@@ -681,6 +681,83 @@ describe('Inspector', () => {
     expect(labels.some((text) => text.includes('Startup config'))).toBe(false)
   })
 
+  const configNode = (kind) => ({
+    id: '1',
+    type: 'lab',
+    position: { x: 0, y: 0 },
+    data: {
+      id: '1', name: 'R1', template: kind, kind, image: '', console: 'telnet',
+      cpu: 1, ram: 512, serial: 0,
+      config: 'hostname R1\ninterface Ethernet0/0',
+      interfaces: [{ id: 0 }]
+    }
+  })
+  const configField = (wrapper) => wrapper.findAll('label').find((label) => label.find('textarea').exists())
+
+  it('labels an IOL config as applied on first boot and keeps its IOL placeholder', () => {
+    const node = configNode('iol')
+    const wrapper = mount(Inspector, { props: { node, templates: [], images: [] } })
+    const field = configField(wrapper)
+
+    expect(field.text()).toContain('(IOL')
+    expect(field.text()).toContain('applied on first boot')
+    expect(field.find('textarea').attributes('placeholder')).toBe('hostname R1\ninterface Ethernet0/0')
+    // The label is copy only: the stored text must survive unchanged.
+    expect(field.find('textarea').element.value).toBe('hostname R1\ninterface Ethernet0/0')
+    expect(node.data.config).toBe('hostname R1\ninterface Ethernet0/0')
+    wrapper.unmount()
+  })
+
+  it('labels a QEMU config as stored but not applied by the engine', () => {
+    const node = configNode('qemu')
+    const wrapper = mount(Inspector, { props: { node, templates: [], images: [] } })
+    const field = configField(wrapper)
+
+    expect(field.text()).toContain('not applied')
+    expect(field.text()).not.toContain('IOL')
+    expect(field.find('textarea').attributes('placeholder')).toContain('Stored with the lab')
+    // Non-IOL stored configs stay editable and exportable, never rewritten.
+    expect(field.find('textarea').element.value).toBe('hostname R1\ninterface Ethernet0/0')
+    expect(node.data.config).toBe('hostname R1\ninterface Ethernet0/0')
+    wrapper.unmount()
+  })
+
+  it('hides the config field entirely for a Docker node', () => {
+    const wrapper = mount(Inspector, { props: { node: configNode('docker'), templates: [], images: [] } })
+
+    expect(configField(wrapper)).toBeUndefined()
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Startup config')
+    expect(wrapper.text()).not.toContain('Stored config')
+    expect(wrapper.text()).not.toContain('VPCS does not consume')
+    wrapper.unmount()
+  })
+
+  it('names and titles the Config action as a download of stored text', async () => {
+    const node = configNode('qemu')
+    const wrapper = mount(Inspector, { props: { node, templates: [], images: [] } })
+    const button = wrapper.find('button[aria-label="Download config"]')
+
+    expect(button.exists()).toBe(true)
+    expect(button.text()).toBe('Download config')
+    expect(button.attributes('title')).toContain('Download')
+    expect(wrapper.findAll('button').some((item) => item.text() === 'Config')).toBe(false)
+
+    await button.trigger('click')
+    expect(wrapper.emitted('config')).toEqual([[node]])
+    wrapper.unmount()
+  })
+
+  it('hints that VPCS does not consume a startup config while keeping the field editable', () => {
+    const wrapper = mount(Inspector, { props: { node: configNode('vpcs'), templates: [], images: [] } })
+
+    expect(wrapper.text()).toContain('VPCS does not consume a startup config.')
+    const field = configField(wrapper)
+    expect(field.text()).toContain('not applied')
+    expect(field.find('textarea').element.value).toBe('hostname R1\ninterface Ethernet0/0')
+    wrapper.unmount()
+  })
+
   it('hides pulled-image suggestions when the caller may not list them', () => {
     const templates = [{ id: 'frr', name: 'FRR Router', kind: 'docker', options: { docker: { image: 'frrouting/frr:v8.4.1' } } }]
     const node = {

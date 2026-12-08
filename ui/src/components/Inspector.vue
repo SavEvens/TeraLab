@@ -98,12 +98,19 @@
           </option>
         </select>
       </label>
-      <label v-if="!isDocker">Startup config (IOL)
-        <textarea :value="node.data.config || ''" rows="6" placeholder="hostname R1&#10;interface Ethernet0/0" @input="update('config', $event.target.value)" />
+      <label v-if="!isDocker">{{ configLabel }}
+        <textarea :value="node.data.config || ''" rows="6" :placeholder="configPlaceholder" @input="update('config', $event.target.value)" />
       </label>
+      <p v-if="isVpcs" class="hint">VPCS does not consume a startup config.</p>
       <div class="row">
         <button @click="$emit('console', node)">Console</button>
-        <button class="ghost" :disabled="!node.data.config" @click="$emit('config', node)">Config</button>
+        <button
+          class="ghost"
+          :disabled="!node.data.config"
+          aria-label="Download config"
+          title="Download the stored config as a .cfg file"
+          @click="$emit('config', node)"
+        >Download config</button>
         <button class="danger" @click="$emit('delete', node)">Delete</button>
       </div>
     </template>
@@ -133,6 +140,19 @@ const emit = defineEmits([
 // image row becomes a free-text field with the locally pulled images offered
 // as suggestions and the template default used when the field is empty.
 const isDocker = computed(() => props.node?.data?.kind === 'docker')
+const isIol = computed(() => props.node?.data?.kind === 'iol')
+const isVpcs = computed(() => props.node?.data?.kind === 'vpcs')
+
+// Only IOL applies the stored config at boot. Other engines keep the text so
+// existing labs stay editable and exportable, but the label must not promise
+// that the engine consumes it. Never rewrite the stored config here.
+const configLabel = computed(() => isIol.value
+  ? 'Startup config (IOL, applied on first boot)'
+  : 'Stored config (not applied by this engine)')
+const configPlaceholder = computed(() => isIol.value
+  ? 'hostname R1\ninterface Ethernet0/0'
+  : 'Stored with the lab; apply it manually in the guest console')
+
 const dockerTemplateImage = computed(() => {
   const template = props.templates.find((item) => item.id === props.node?.data?.template)
 

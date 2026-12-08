@@ -568,6 +568,16 @@ lab from starting.
   LACP, and the QEMU parameter keys, the C8000V `vmxnet3` requirement and the
   `e1000` fallback.
 - `docs/API.md` documents `cpu_usage_percent`, `ready` and the link invariant.
+- The Inspector's config field is now engine-aware: IOL reads "applied on first
+  boot", other non-Docker engines read "not applied by this engine", and the
+  action is named **Download config**. Stored text and engine behaviour are
+  unchanged. `docs/LAB-YAML.md`, `docs/API.md` and `docs/openapi.yaml` add the
+  per-engine startup-config matrix and spell out that QEMU `ready` means console
+  output, not a usable prompt (IOL/VPCS use the prompt probe; Docker uses its
+  declared probe or the running container).
+- `docs/INSTALL.md` notes that ASAv images may reboot once on clone detection
+  and that a persistently rebooting image needs vendor identity/licence
+  re-provisioning outside TeraLab; no vendor-specific code was added.
 
 ## Compatibility notes
 

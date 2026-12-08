@@ -1106,11 +1106,22 @@ metadata.
 - `GET /api/v2/system/host` is **admin-only** and reports load, CPU usage
   (`cpu_usage_percent`), disk, nodes, engines, and host interfaces.
 - `GET /api/v2/labs/{id}/nodes` reports per-node `state` and `ready`; `ready`
-  turns true when the guest answers on its console, not when the process
-  starts. For a Docker node, `ready` means the template-declared
-  `options.docker.ready_command` probe passed (and its interfaces attached),
-  or — when no probe is declared — that the container is running. A probe that
-  times out fails the start with the last probe output.
+  turns true after a node boots, not when the process starts, and turns false
+  again when the node stops. `state` (`running`/`stopped`) is only the engine
+  process state and is unchanged by these semantics. `ready` is best-effort and
+  means different things per engine:
+  - **QEMU:** QEMU has produced console output (firmware, bootloader or kernel
+    messages). It does **not** mean a usable login prompt or a configured guest;
+    a booting guest can be ready while its console cannot yet be driven.
+  - **IOL and VPCS:** the console prompt probe succeeded (the agent observed a
+    device prompt on the node console).
+  - **Docker:** the template-declared `options.docker.ready_command` probe
+    passed (and its interfaces attached), or — when no probe is declared — the
+    container is running. A probe that times out fails the start with the last
+    probe output.
+
+  No separate console-ready field or UI badge is added; clients that need a
+  usable prompt for QEMU must check the console themselves.
 - `GET /api/v2/system/logs?source=api|agent` tails logs (admin).
 - `GET|PUT /api/v2/system/settings` reads/updates runtime settings; see
   [System settings](#system-settings).
