@@ -254,6 +254,19 @@ editor renders the same assets from `/images/icons/<name>`.
   `max_upload_bytes`, `retention_*`, `maintenance_interval_seconds`,
   `backup_max_*`). Writes remain admin-only.
 
+## Documentation
+
+- The Inspector's config field is now engine-aware: IOL reads "applied on first
+  boot", other non-Docker engines read "not applied by this engine", and the
+  action is named **Download config**. Stored text and engine behaviour are
+  unchanged. `docs/LAB-YAML.md`, `docs/API.md` and `docs/openapi.yaml` add the
+  per-engine startup-config matrix and spell out that QEMU `ready` means console
+  output, not a usable prompt (IOL/VPCS use the prompt probe; Docker uses its
+  declared probe or the running container).
+- `docs/INSTALL.md` notes that ASAv images may reboot once on clone detection
+  and that a persistently rebooting image needs vendor identity/licence
+  re-provisioning outside TeraLab; no vendor-specific code was added.
+
 # TeraLab v1.5.8 release notes
 
 - Release date: 2026-11-21

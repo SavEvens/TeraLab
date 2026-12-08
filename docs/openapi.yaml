@@ -1358,10 +1358,15 @@ paths:
                             ready:
                               type: boolean
                               description: >-
-                                Console/agent readiness. For docker nodes it is true only
-                                after a template-declared ready_command probe passed (and
+                                Best-effort readiness with an engine-specific meaning. For
+                                qemu it is true once QEMU has produced console output
+                                (firmware or kernel messages), not a usable console prompt.
+                                For iol and vpcs it is true once the console prompt probe
+                                succeeded. For docker nodes it is true only after a
+                                template-declared ready_command probe passed (and
                                 interfaces attached), or, when no probe is declared, once
-                                the container is running.
+                                the container is running. It is false again when the node
+                                stops. No separate console-ready field is exposed.
                             last_activity:
                               type: integer
                               nullable: true

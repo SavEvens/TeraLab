@@ -259,10 +259,28 @@ The text must be UTF-8, may be empty, and may not exceed 64 KiB. Configs are
 compiled into the lab's normal base64 config storage; the `.unl` format is not
 changed.
 
+The text is stored with the lab for every engine, but engines consume it
+differently:
+
+| Engine | Startup config behaviour |
+|---|---|
+| IOL | Applied on first boot; wipe the node to re-apply after an edit |
+| QEMU | Stored only; configure the guest from its console |
+| Dynamips | Stored only; configure the guest from its console |
+| VPCS | Not consumed by the engine |
+| Docker | Applied only when the template sets `config_path` |
+
 IOL applies an embedded startup config on the node's first boot; after that the
 configuration saved on the device wins. Edit the YAML config and **wipe** the
 node before starting it again to re-apply the embedded config. See
-[`LAB-FORMAT.md`](LAB-FORMAT.md#what-the-engines-apply-at-boot).
+[`LAB-FORMAT.md`](LAB-FORMAT.md#what-the-engines-apply-at-boot). QEMU, Dynamips
+and VPCS do not apply a stored config. A non-IOL stored config is not lost: it
+stays in the lab file, remains editable and can be downloaded from the Inspector;
+it is simply not applied by the engine. The Inspector's config label reflects
+this distinction — IOL reads "applied on first boot", other non-Docker engines
+read "not applied by this engine". Docker follows its own path: a template that
+sets `config_path` copies the stored config into the container before each
+start, as described in [`INSTALL.md`](INSTALL.md#docker-nodes).
 
 ## Interface addressing
 
