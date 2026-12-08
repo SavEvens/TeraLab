@@ -483,6 +483,139 @@ describe('Editor stale revision conflict', () => {
   })
 })
 
+describe('Editor canonical dirty baseline', () => {
+  it('ignores Vue Flow-only node bookkeeping after load', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      const node = flowOf(wrapper).props('nodes')[0]
+
+      // Fields Vue Flow adds during/after render are not in toPayload(), so
+      // they must not mark the lab dirty or start the autosave debounce.
+      node.dimensions = { width: 160, height: 80 }
+      node.handleBounds = { source: [], target: [] }
+      node.selected = true
+      await flushPromises()
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+
+      expect(api.saveLab).not.toHaveBeenCalled()
+      expect(wrapper.find('.save-state').text()).not.toBe('Unsaved changes')
+      expect(wrapper.find('.ed-status').text()).toContain('saved')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('autosaves a persisted node edit after the debounce', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      flowOf(wrapper).props('nodes')[0].data.name = 'Renamed R1'
+      await flushPromises()
+
+      vi.advanceTimersByTime(1100)
+      await flushPromises()
+
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+      expect(api.saveLab.mock.calls[0][1].nodes.find((node) => node.id === '1').name).toBe('Renamed R1')
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stays clean through Vue Flow-only fields after a successful save', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      flowOf(wrapper).props('nodes')[0].data.name = 'Renamed R1'
+      await flushPromises()
+      vi.advanceTimersByTime(1100)
+      await flushPromises()
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+
+      flowOf(wrapper).props('nodes')[0].dimensions = { width: 200, height: 90 }
+      await flushPromises()
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('autosaves an edit made while a save request is in flight', async () => {
+    vi.useFakeTimers()
+    try {
+      let resolveFirst
+      api.saveLab.mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+      api.saveLab.mockResolvedValueOnce({ data: { revision: 3 } })
+      const wrapper = await mountEditor()
+      await wrapper.find('.lab-name').setValue('First Name')
+      await flushPromises()
+      vi.advanceTimersByTime(1100)
+      await flushPromises()
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+
+      flowOf(wrapper).props('nodes')[0].data.name = 'Changed During Save'
+      await flushPromises()
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('.save-state').text()).toBe('Saving…')
+
+      resolveFirst({ data: { revision: 2 } })
+      await flushPromises()
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+      vi.advanceTimersByTime(1100)
+      await flushPromises()
+
+      expect(api.saveLab).toHaveBeenCalledTimes(2)
+      expect(api.saveLab.mock.calls[1][1].name).toBe('First Name')
+      expect(api.saveLab.mock.calls[1][1].nodes.find((node) => node.id === '1').name).toBe('Changed During Save')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps an invalid RAM draft dirty when Vue Flow-only fields change', async () => {
+    vi.useFakeTimers()
+    try {
+      api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+      const wrapper = await mountEditor()
+      const other = flowOf(wrapper).props('nodes').find((node) => node.id === '2')
+      flowOf(wrapper).vm.$emit('node-click', { node: other })
+      await flushPromises()
+      const ramInput = wrapper.findAll('.floating-inspector label')
+        .find((label) => label.text().includes('RAM (MiB)')).find('input')
+      await ramInput.setValue('0')
+      await ramInput.trigger('change')
+      await flushPromises()
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+
+      flowOf(wrapper).props('nodes')[1].dimensions = { width: 160, height: 80 }
+      await flushPromises()
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+
+      expect(api.saveLab).not.toHaveBeenCalled()
+      expect(wrapper.find('.field-error').text()).toMatch(/64 and 131072/)
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 const ADD_TEMPLATE = { id: 'linux', name: 'Linux', kind: 'qemu', defaults: { ram: 512, ethernet: 2 } }
 
 async function addFromTopBar(wrapper, count = 1) {
