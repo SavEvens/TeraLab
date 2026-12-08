@@ -26,47 +26,49 @@
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
-    <table v-if="labsLoaded" class="lab-table">
-      <thead>
-        <tr><th>Name</th><th>Owner</th><th>Revision</th><th>Nodes</th><th>Status</th><th>Lock</th><th>Actions</th></tr>
-      </thead>
-      <tbody>
-        <tr v-for="lab in filteredLabs" :key="lab.id">
-          <td>
-            <router-link :to="`/labs/${lab.id}`">{{ lab.name }}</router-link>
-            <span class="badge format" :title="`Lab file format: ${lab.format || 'unknown'}`">{{ formatLabel(lab.format) }}</span>
-            <small>{{ lab.path }}</small>
-          </td>
-          <td>{{ lab.owner_username || '—' }}</td>
-          <td>{{ lab.revision }}</td>
-          <td>{{ lab.nodes }}</td>
-          <td>
-            <span :class="['state-pill', lab.running ? 'running' : 'stopped']" :data-lab-status="lab.id">
-              <span class="state-dot" aria-hidden="true"></span>
-              {{ lab.running ? `Running${lab.running_nodes ? ` (${lab.running_nodes})` : ''}` : 'Stopped' }}
-            </span>
-          </td>
-          <td>
-            <span v-if="lab.lock" class="lock">locked by {{ lab.lock.username }}</span>
-            <span v-else>—</span>
-          </td>
-          <td>
-            <div class="row-actions">
-              <button
-                v-if="lab.running"
-                class="ghost stop-lab"
-                :disabled="stopping.has(lab.id)"
-                @click="stop(lab)"
-              >{{ stopping.has(lab.id) ? 'Stopping…' : '■ Stop' }}</button>
-              <button class="ghost" @click="duplicate(lab)">Duplicate</button>
-              <button class="ghost" @click="move(lab)">Move</button>
-              <button class="ghost" @click="exportLab(lab)">Export</button>
-              <button v-if="canDeleteLab(lab)" class="danger" @click="remove(lab)">Delete</button>
-            </div>
-          </td>
-        </tr>
-      </tbody>
-    </table>
+    <div v-if="labsLoaded" class="table-scroll">
+      <table class="lab-table">
+        <thead>
+          <tr><th>Name</th><th>Owner</th><th>Revision</th><th>Nodes</th><th>Status</th><th>Lock</th><th>Actions</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="lab in filteredLabs" :key="lab.id">
+            <td>
+              <router-link :to="`/labs/${lab.id}`">{{ lab.name }}</router-link>
+              <span class="badge format" :title="`Lab file format: ${lab.format || 'unknown'}`">{{ formatLabel(lab.format) }}</span>
+              <small>{{ lab.path }}</small>
+            </td>
+            <td>{{ lab.owner_username || '—' }}</td>
+            <td>{{ lab.revision }}</td>
+            <td>{{ lab.nodes }}</td>
+            <td>
+              <span :class="['state-pill', lab.running ? 'running' : 'stopped']" :data-lab-status="lab.id">
+                <span class="state-dot" aria-hidden="true"></span>
+                {{ lab.running ? `Running${lab.running_nodes ? ` (${lab.running_nodes})` : ''}` : 'Stopped' }}
+              </span>
+            </td>
+            <td>
+              <span v-if="lab.lock" class="lock">locked by {{ lab.lock.username }}</span>
+              <span v-else>—</span>
+            </td>
+            <td>
+              <div class="row-actions">
+                <button
+                  v-if="lab.running"
+                  class="ghost stop-lab"
+                  :disabled="stopping.has(lab.id)"
+                  @click="stop(lab)"
+                >{{ stopping.has(lab.id) ? 'Stopping…' : '■ Stop' }}</button>
+                <button class="ghost" @click="duplicate(lab)">Duplicate</button>
+                <button class="ghost" @click="move(lab)">Move</button>
+                <button class="ghost" @click="exportLab(lab)">Export</button>
+                <button v-if="canDeleteLab(lab)" class="danger" @click="remove(lab)">Delete</button>
+              </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <p v-else class="empty" role="status">Loading labs…</p>
     <p v-if="labsLoaded && !labs.length" class="empty">No labs yet. Create a project, drop a `.unl` file, or import one. You can also create a project from pasted YAML.</p>
     <p v-else-if="labsLoaded && !filteredLabs.length" class="empty">No labs match “{{ search }}”.</p>
@@ -212,23 +214,25 @@
     <section v-if="showTrash" class="trash">
       <h2>Trash</h2>
       <p class="hint">Deleted labs are kept for 30 days and can be restored.</p>
-      <table v-if="trashLoaded" class="lab-table">
-        <thead><tr><th>Name</th><th>Original path</th><th>Deleted</th><th>Expires</th><th>Actions</th></tr></thead>
-        <tbody>
-          <tr v-for="entry in trash" :key="entry.trash_token">
-            <td>{{ entry.name }}</td>
-            <td>{{ entry.original_path || '—' }}</td>
-            <td>{{ new Date(entry.deleted_at * 1000).toLocaleString() }}</td>
-            <td>{{ new Date(entry.expires_at * 1000).toLocaleDateString() }}</td>
-            <td>
-              <div class="row-actions">
-                <button class="ghost" @click="restore(entry)">Restore</button>
-                <button class="danger" @click="purge(entry)">Delete forever</button>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-if="trashLoaded" class="table-scroll">
+        <table class="lab-table">
+          <thead><tr><th>Name</th><th>Original path</th><th>Deleted</th><th>Expires</th><th>Actions</th></tr></thead>
+          <tbody>
+            <tr v-for="entry in trash" :key="entry.trash_token">
+              <td>{{ entry.name }}</td>
+              <td>{{ entry.original_path || '—' }}</td>
+              <td>{{ new Date(entry.deleted_at * 1000).toLocaleString() }}</td>
+              <td>{{ new Date(entry.expires_at * 1000).toLocaleDateString() }}</td>
+              <td>
+                <div class="row-actions">
+                  <button class="ghost" @click="restore(entry)">Restore</button>
+                  <button class="danger" @click="purge(entry)">Delete forever</button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <p v-else class="empty" role="status">Loading trash…</p>
       <p v-if="trashLoaded && !trash.length" class="empty">Trash is empty.</p>
     </section>

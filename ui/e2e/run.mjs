@@ -204,6 +204,105 @@ try {
   const narrowFooterText = (await page.locator('.rail-footer').innerText()).replace(/\s+/g, ' ').trim()
   await page.setViewportSize({ width: 1440, height: 1000 })
 
+  // D-02/D-07 responsive and accessibility checks. Each check reports its own
+  // failure so a regression names the contract it broke, and the viewport is
+  // restored before the rest of the suite resumes.
+  const responsiveEvidence = {}
+  const responsiveFailures = []
+  const recordResponsive = async (name, check) => {
+    try {
+      responsiveEvidence[name] = await check()
+    } catch (error) {
+      responsiveFailures.push(`${name}: ${String(error.message).split('\n')[0]}`)
+    }
+  }
+
+  await page.setViewportSize({ width: 768, height: 900 })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+  await page.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+  await recordResponsive('tabletNavigation', async () => {
+    const toggle = page.locator('.nav-toggle')
+    const name = await toggle.getAttribute('aria-label', { timeout: 3000 })
+    if (!name) throw new Error('navigation toggle has no accessible name')
+    const namedToggle = await page.getByRole('button', { name }).count()
+    const expandedBefore = await toggle.getAttribute('aria-expanded')
+    await toggle.click({ timeout: 3000 })
+    const opened = await page.locator('#primary-nav.rail-open').count()
+    const labsLink = page.locator('#primary-nav').getByRole('link', { name: 'Labs', exact: true })
+    await labsLink.waitFor({ state: 'visible', timeout: 3000 })
+    const labsLinkVisible = await labsLink.isVisible()
+    const expandedAfter = await toggle.getAttribute('aria-expanded')
+    await page.locator('#primary-nav').getByRole('link', { name: 'Appliances', exact: true })
+      .click({ timeout: 3000 })
+    await page.waitForURL('**/ui/appliances', { timeout: 5000 })
+    const closedOnRoute = await page.locator('#primary-nav.rail-open').count()
+    const evidence = { name, namedToggle, expandedBefore, opened, labsLinkVisible, expandedAfter, closedOnRoute }
+    if (namedToggle !== 1 || expandedBefore !== 'false' || opened !== 1 || !labsLinkVisible
+      || expandedAfter !== 'true' || closedOnRoute !== 0) {
+      throw new Error(`tablet navigation drawer is not accessible: ${JSON.stringify(evidence)}`)
+    }
+    return evidence
+  })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+  await page.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+  await recordResponsive('phoneLabActions', async () => {
+    const scrollWrappers = await page.locator('.table-scroll .lab-table').count()
+    const deleteButton = page.locator('.lab-table tbody tr button.danger').filter({ hasText: 'Delete' }).first()
+    await deleteButton.scrollIntoViewIfNeeded({ timeout: 3000 })
+    let clicked = false
+    await withDialog('dismiss', async () => {
+      await deleteButton.click({ timeout: 3000 })
+      clicked = true
+    })
+    const evidence = { scrollWrappers, deleteReachable: clicked }
+    if (!scrollWrappers || !clicked) {
+      throw new Error(`phone lab actions are unreachable: ${JSON.stringify(evidence)}`)
+    }
+    return evidence
+  })
+
+  await recordResponsive('phoneEditor', async () => {
+    await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await page.waitForSelector('.vue-flow__controls-button', { timeout: 15000 })
+    const layout = await page.evaluate(() => {
+      const box = (selector) => {
+        const element = document.querySelector(selector)
+        if (!element) return null
+        const rect = element.getBoundingClientRect()
+        if (!rect.width || !rect.height) return null
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+      }
+      const topbar = box('.ed-topbar')
+      const inspector = box('.floating-inspector:not(.network-inspector)')
+      const overlap = !!(topbar && inspector
+        && topbar.left < inspector.right && topbar.right > inspector.left
+        && topbar.top < inspector.bottom && topbar.bottom > inspector.top)
+      return { topbar, inspector, overlap }
+    })
+    const controlNames = await page.locator('.vue-flow__controls-button').evaluateAll((buttons) => buttons.map((button) => ({
+      ariaLabel: button.getAttribute('aria-label') || '',
+      title: button.getAttribute('title') || '',
+      text: (button.textContent || '').trim()
+    })))
+    const evidence = { layout, controlNames }
+    const issues = []
+    if (!layout.topbar || !layout.inspector || layout.overlap) {
+      issues.push(`chrome overlap: ${JSON.stringify(layout)}`)
+    }
+    if (controlNames.length < 4 || controlNames.some((name) => !name.ariaLabel && !name.title && !name.text)) {
+      issues.push(`unnamed canvas controls: ${JSON.stringify(controlNames)}`)
+    }
+    if (issues.length) throw new Error(`phone editor checks failed: ${issues.join('; ')}`)
+    return evidence
+  })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  if (responsiveFailures.length) {
+    throw new Error(`responsive/a11y checks failed: ${responsiveFailures.join('; ')}`)
+  }
+
   // Unknown URLs and missing labs get useful recovery UI instead of a blank
   // shell or an editor that looks editable.
   await page.goto(`http://127.0.0.1:${uiPort}/ui/nope-route`)
@@ -1833,6 +1932,7 @@ try {
     narrowRailVisible,
     narrowFooterVisible,
     narrowFooterText,
+    responsiveEvidence,
     templatesTabSelected,
     templatesOwnHead,
     imagesOwnHeading,

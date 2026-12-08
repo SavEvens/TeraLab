@@ -14,11 +14,17 @@ vi.mock('@vue-flow/core', async () => {
       props: [
         'nodes', 'edges', 'connectionMode', 'connectionRadius', 'connectOnClick', 'isValidConnection'
       ],
-      template: '<div class="vflow" />'
+      template: '<div class="vflow"><slot /></div>'
     },
     useVueFlow: () => ({
       screenToFlowCoordinate: ({ x, y }) => ({ x, y }),
       fitView: () => {},
+      zoomIn: () => {},
+      zoomOut: () => {},
+      setInteractive: () => {},
+      nodesDraggable: ref(true),
+      nodesConnectable: ref(true),
+      elementsSelectable: ref(true),
       getSelectedNodes: ref([]),
       getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
       setViewport: () => {},
@@ -26,6 +32,23 @@ vi.mock('@vue-flow/core', async () => {
     })
   }
 })
+
+// The real ControlButton renders a bare button with no accessible name. Render
+// the control slots here so the editor's labels can be asserted as markup.
+vi.mock('@vue-flow/controls', () => ({
+  Controls: {
+    name: 'Controls',
+    template: '<div class="vue-flow__controls">'
+      + '<slot name="control-zoom-in" /><slot name="control-zoom-out" />'
+      + '<slot name="control-fit-view" /><slot name="control-interactive" />'
+      + '</div>'
+  },
+  ControlButton: {
+    name: 'ControlButton',
+    inheritAttrs: false,
+    template: '<button class="vue-flow__controls-button" v-bind="$attrs"><slot /></button>'
+  }
+}))
 
 vi.mock('../src/api', () => ({
   api: {
@@ -165,7 +188,6 @@ async function mountEditorWithRouter() {
       stubs: {
         RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
         Background: true,
-        Controls: true,
         MiniMap: true
       }
     }
@@ -215,6 +237,32 @@ describe('Editor top bar and inspector', () => {
     expect(device.text()).toContain('Select a node to edit it')
     expect(wrapper.find('.network-inspector').isVisible()).toBe(false)
     wrapper.unmount()
+  })
+})
+
+describe('Editor canvas controls', () => {
+  it('gives every control button a non-empty accessible name and title', async () => {
+    const wrapper = await mountEditor()
+    // Collect before asserting: a failing assertion must not leave a mounted
+    // editor with its keyboard/save listeners attached to later tests.
+    const controls = wrapper.findAll('.vue-flow__controls-button').map((button) => ({
+      ariaLabel: button.attributes('aria-label') || '',
+      title: button.attributes('title') || '',
+      disabled: button.attributes('disabled'),
+      hasIcon: button.find('svg').exists()
+    }))
+    wrapper.unmount()
+
+    expect(controls).toHaveLength(4)
+    expect(controls.map((control) => control.ariaLabel)).toEqual([
+      'Zoom in', 'Zoom out', 'Fit view', 'Disable canvas interaction'
+    ])
+    for (const control of controls) {
+      expect(control.ariaLabel.trim()).toBeTruthy()
+      expect(control.title.trim()).toBeTruthy()
+      expect(control.disabled).toBeUndefined()
+      expect(control.hasIcon).toBe(true)
+    }
   })
 })
 

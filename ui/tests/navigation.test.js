@@ -35,14 +35,18 @@ vi.mock('../src/api', () => ({
     templates: vi.fn(),
     template: vi.fn(),
     version: vi.fn(),
+    health: vi.fn(),
     me: vi.fn(),
     logout: vi.fn()
   },
   setCsrf: vi.fn(),
+  setCsrfRefreshHandler: vi.fn(),
+  setUnauthorizedHandler: vi.fn(),
   ApiError: class ApiError extends Error {}
 }))
 
 import { api } from '../src/api'
+import App from '../src/App.vue'
 import router from '../src/router'
 import { session } from '../src/stores/session'
 import AboutView from '../src/views/AboutView.vue'
@@ -73,6 +77,7 @@ beforeEach(() => {
     source: 'https://example.test/source',
     components: []
   })
+  api.health.mockResolvedValue({ version: '1.6-dev' })
 })
 
 function testRouter() {
@@ -102,6 +107,87 @@ const clickButton = async (wrapper, label) => {
   await button.trigger('click')
   await flushPromises()
 }
+
+describe('App mobile navigation drawer', () => {
+  const mountShell = async () => {
+    const localRouter = testRouter()
+    await localRouter.push('/labs')
+    await localRouter.isReady()
+    const wrapper = mount(App, {
+      attachTo: document.body,
+      global: {
+        plugins: [localRouter],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } }
+      }
+    })
+    await flushPromises()
+    return { wrapper, router: localRouter }
+  }
+
+  const openDrawer = async (wrapper) => {
+    await wrapper.find('.nav-toggle').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('nav#primary-nav.rail-open').exists()).toBe(true)
+  }
+
+  it('labels the toggle and opens the drawer with the first link focused', async () => {
+    const { wrapper } = await mountShell()
+    const toggle = wrapper.find('.nav-toggle')
+
+    expect(toggle.exists()).toBe(true)
+    expect(toggle.attributes('type')).toBe('button')
+    expect(toggle.attributes('aria-controls')).toBe('primary-nav')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-label')).toBe('Open navigation')
+
+    await openDrawer(wrapper)
+    expect(wrapper.find('.nav-toggle').attributes('aria-expanded')).toBe('true')
+    expect(wrapper.find('.nav-toggle').attributes('aria-label')).toBe('Close navigation')
+    expect(wrapper.find('.nav-scrim').exists()).toBe(true)
+    expect(document.activeElement).toBe(wrapper.find('#primary-nav .rail-link').element)
+    wrapper.unmount()
+  })
+
+  it('closes the drawer when the route changes', async () => {
+    const { wrapper, router: localRouter } = await mountShell()
+    await openDrawer(wrapper)
+
+    await localRouter.push('/appliances')
+    await flushPromises()
+
+    expect(wrapper.find('nav#primary-nav.rail-open').exists()).toBe(false)
+    expect(wrapper.find('.nav-scrim').exists()).toBe(false)
+    expect(wrapper.find('.nav-toggle').attributes('aria-expanded')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('closes the drawer on Escape and returns focus to the toggle', async () => {
+    const { wrapper } = await mountShell()
+    await openDrawer(wrapper)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flushPromises()
+
+    expect(wrapper.find('nav#primary-nav.rail-open').exists()).toBe(false)
+    expect(wrapper.find('.nav-scrim').exists()).toBe(false)
+    expect(wrapper.find('.nav-toggle').attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(wrapper.find('.nav-toggle').element)
+    wrapper.unmount()
+  })
+
+  it('closes the drawer when the scrim is clicked', async () => {
+    const { wrapper } = await mountShell()
+    await openDrawer(wrapper)
+
+    await wrapper.find('.nav-scrim').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('nav#primary-nav.rail-open').exists()).toBe(false)
+    expect(wrapper.find('.nav-scrim').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.find('.nav-toggle').element)
+    wrapper.unmount()
+  })
+})
 
 describe('router redirects', () => {
   it('redirects legacy deep links to the new destinations', async () => {

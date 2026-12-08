@@ -14,6 +14,7 @@ import NetworkPicker from '../src/components/NetworkPicker.vue'
 import PictureNode from '../src/components/PictureNode.vue'
 import TemplatePicker from '../src/components/TemplatePicker.vue'
 import ToastHost from '../src/components/ToastHost.vue'
+import LabsView from '../src/views/LabsView.vue'
 import ImagesView from '../src/views/ImagesView.vue'
 import SystemView from '../src/views/SystemView.vue'
 import TemplatesView from '../src/views/TemplatesView.vue'
@@ -24,6 +25,8 @@ import { notify, toasts, dismiss } from '../src/stores/toasts'
 
 vi.mock('../src/api', () => ({
   api: {
+    labs: vi.fn(),
+    trash: vi.fn(),
     images: vi.fn(),
     templates: vi.fn(),
     template: vi.fn(),
@@ -64,6 +67,8 @@ vi.mock('../src/api', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks()
+  api.labs.mockResolvedValue({ data: [] })
+  api.trash.mockResolvedValue({ data: [] })
   api.images.mockResolvedValue({ data: [] })
   api.templates.mockResolvedValue({ data: [{ id: 'csr1000v', name: 'CSR1000V', kind: 'qemu' }] })
   session.user = null
@@ -829,6 +834,81 @@ describe('Inspector', () => {
     expect(text.find('.field-error').exists()).toBe(false)
     expect(text.emitted('ram-invalid')).toBeUndefined()
     text.unmount()
+  })
+})
+
+describe('LabsView responsive table wrappers', () => {
+  const mountLabsView = async () => {
+    const localRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/labs', name: 'labs', component: { template: '<div />' } },
+        { path: '/labs/:id', name: 'editor', component: { template: '<div />' } }
+      ]
+    })
+    await localRouter.push('/labs')
+    await localRouter.isReady()
+    const wrapper = mount(LabsView, {
+      global: {
+        plugins: [localRouter],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } }
+      }
+    })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('puts both the lab table and the trash table in horizontal scroll wrappers', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    api.labs.mockResolvedValue({ data: [
+      { id: '1', name: 'Lab A', owner: 'user1', path: 'a.unl', revision: 1, nodes: 1, running: false }
+    ] })
+    api.trash.mockResolvedValue({ data: [
+      { id: 't1', trash_token: 't1', name: 'Trashed A', deleted_at: 1, expires_at: 2 }
+    ] })
+    const wrapper = await mountLabsView()
+
+    expect(wrapper.findAll('.table-scroll')).toHaveLength(1)
+    expect(wrapper.find('.table-scroll > table.lab-table tbody tr').text()).toContain('Lab A')
+    expect(wrapper.find('p.empty[role="status"]').exists()).toBe(false)
+
+    const trashButton = wrapper.findAll('button').find((button) => button.text().startsWith('Trash ('))
+    await trashButton.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('.table-scroll')).toHaveLength(2)
+    expect(wrapper.find('.trash > .table-scroll > table.lab-table').exists()).toBe(true)
+    expect(wrapper.find('.trash > .table-scroll tbody').text()).toContain('Trashed A')
+    expect(wrapper.find('.trash p.empty[role="status"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps the loading paragraphs outside the wrappers until both tables resolve', async () => {
+    let resolveLabs
+    let resolveTrash
+    api.labs.mockReturnValue(new Promise((resolve) => { resolveLabs = resolve }))
+    api.trash.mockReturnValue(new Promise((resolve) => { resolveTrash = resolve }))
+    const wrapper = await mountLabsView()
+
+    expect(wrapper.find('p.empty[role="status"]').text()).toContain('Loading labs…')
+    expect(wrapper.find('.table-scroll').exists()).toBe(false)
+
+    resolveLabs({ data: [] })
+    await flushPromises()
+    expect(wrapper.findAll('.table-scroll')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('Loading labs…')
+
+    const trashButton = wrapper.findAll('button').find((button) => button.text().startsWith('Trash ('))
+    await trashButton.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.trash p.empty[role="status"]').text()).toContain('Loading trash…')
+    expect(wrapper.find('.trash .table-scroll').exists()).toBe(false)
+
+    resolveTrash({ data: [] })
+    await flushPromises()
+    expect(wrapper.find('.trash .table-scroll > table.lab-table').exists()).toBe(true)
+    expect(wrapper.text()).not.toContain('Loading trash…')
+    wrapper.unmount()
   })
 })
 
