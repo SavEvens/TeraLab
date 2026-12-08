@@ -2,6 +2,17 @@
 <template>
   <div :class="['app-shell', { bare }]">
     <header v-if="!bare" class="topbar">
+      <button
+        ref="navToggle"
+        class="nav-toggle"
+        type="button"
+        :aria-expanded="navOpen"
+        aria-controls="primary-nav"
+        :aria-label="navOpen ? 'Close navigation' : 'Open navigation'"
+        @click="toggleNav"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+      </button>
       <router-link to="/labs" class="brand">TeraLab</router-link>
       <div class="spacer"></div>
       <span v-if="session.user" class="user">{{ session.user.username }} · {{ session.user.role }}</span>
@@ -9,7 +20,7 @@
     </header>
 
     <div v-if="!bare" class="shell-body">
-      <nav class="rail" aria-label="Primary">
+      <nav id="primary-nav" ref="primaryNav" class="rail" :class="{ 'rail-open': navOpen }" aria-label="Primary">
         <router-link to="/labs" class="rail-link">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h7"/><circle cx="18" cy="12" r="2"/><circle cx="14" cy="17" r="2"/></svg>
           <span>Labs</span>
@@ -29,6 +40,7 @@
           <span class="rail-footer-version"><span class="rail-footer-product">TeraLab </span>v{{ version }}</span>
         </div>
       </nav>
+      <div v-if="navOpen" class="nav-scrim" aria-hidden="true" @click="closeNav({ restoreFocus: true })"></div>
       <main class="app-main">
         <router-view />
       </main>
@@ -44,7 +56,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { session, logout, clearSession, refreshCsrfToken } from './stores/session'
 import { api, setCsrfRefreshHandler, setUnauthorizedHandler } from './api'
@@ -57,6 +69,40 @@ const router = useRouter()
 const route = useRoute()
 const version = ref('1.6-dev')
 const bare = computed(() => ['login', 'setup', 'editor'].includes(String(route.name)))
+// The rail becomes a drawer below 820px. Only one drawer state exists in the
+// shell; every close path goes through closeNav so ARIA state and focus stay
+// in sync with what is on screen.
+const navOpen = ref(false)
+const navToggle = ref(null)
+const primaryNav = ref(null)
+
+function openNav() {
+  if (navOpen.value) return
+  navOpen.value = true
+  nextTick(() => primaryNav.value?.querySelector('.rail-link')?.focus())
+}
+
+function closeNav({ restoreFocus = false } = {}) {
+  if (!navOpen.value) return
+  navOpen.value = false
+  if (restoreFocus) nextTick(() => navToggle.value?.focus())
+}
+
+function toggleNav() {
+  if (navOpen.value) closeNav({ restoreFocus: true })
+  else openNav()
+}
+
+// A route change closes the drawer; move focus back to the toggle so it never
+// stays on a link that has just become invisible.
+watch(() => route.fullPath, () => closeNav({ restoreFocus: true }))
+
+function onGlobalKeydown(event) {
+  if (event.key === 'Escape' && navOpen.value) {
+    event.preventDefault()
+    closeNav({ restoreFocus: true })
+  }
+}
 
 async function doLogout() {
   try {
@@ -91,12 +137,14 @@ function handleUnauthorized() {
 onMounted(async () => {
   setCsrfRefreshHandler(refreshCsrfToken)
   setUnauthorizedHandler(handleUnauthorized)
+  window.addEventListener('keydown', onGlobalKeydown)
   try {
     version.value = (await api.health()).version || version.value
   } catch {}
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKeydown)
   setCsrfRefreshHandler(null)
   setUnauthorizedHandler(null)
 })

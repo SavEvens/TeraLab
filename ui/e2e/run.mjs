@@ -204,6 +204,198 @@ try {
   const narrowFooterText = (await page.locator('.rail-footer').innerText()).replace(/\s+/g, ' ').trim()
   await page.setViewportSize({ width: 1440, height: 1000 })
 
+  // D-02/D-07 responsive and accessibility checks. Each check reports its own
+  // failure so a regression names the contract it broke, and the viewport is
+  // restored before the rest of the suite resumes.
+  const responsiveEvidence = {}
+  const responsiveFailures = []
+  const recordResponsive = async (name, check) => {
+    try {
+      responsiveEvidence[name] = await check()
+    } catch (error) {
+      responsiveFailures.push(`${name}: ${String(error.message).split('\n')[0]}`)
+    }
+  }
+
+  await page.setViewportSize({ width: 768, height: 900 })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+  await page.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+  await recordResponsive('tabletNavigation', async () => {
+    const toggle = page.locator('.nav-toggle')
+    const name = await toggle.getAttribute('aria-label', { timeout: 3000 })
+    if (!name) throw new Error('navigation toggle has no accessible name')
+    const namedToggle = await page.getByRole('button', { name }).count()
+    const expandedBefore = await toggle.getAttribute('aria-expanded')
+    await toggle.click({ timeout: 3000 })
+    const opened = await page.locator('#primary-nav.rail-open').count()
+    const labsLink = page.locator('#primary-nav').getByRole('link', { name: 'Labs', exact: true })
+    await labsLink.waitFor({ state: 'visible', timeout: 3000 })
+    const labsLinkVisible = await labsLink.isVisible()
+    const expandedAfter = await toggle.getAttribute('aria-expanded')
+    await page.locator('#primary-nav').getByRole('link', { name: 'Appliances', exact: true })
+      .click({ timeout: 3000 })
+    await page.waitForURL('**/ui/appliances', { timeout: 5000 })
+    const closedOnRoute = await page.locator('#primary-nav.rail-open').count()
+    await page.waitForFunction(
+      () => document.activeElement?.classList?.contains('nav-toggle') === true,
+      null,
+      { timeout: 3000 }
+    )
+    const focusAfterRoute = await page.evaluate(() => ({
+      onToggle: document.activeElement?.classList?.contains('nav-toggle') === true,
+      insideNav: !!document.activeElement?.closest('#primary-nav')
+    }))
+    // A visibility-hidden drawer must be skipped by Chromium's sequential
+    // focus navigation even though it is still mounted in the DOM.
+    const tabTargets = []
+    for (let index = 0; index < 5; index += 1) {
+      await page.keyboard.press('Tab')
+      tabTargets.push(await page.evaluate(() => ({
+        insideNav: !!document.activeElement?.closest('#primary-nav'),
+        label: document.activeElement?.getAttribute('aria-label')
+          || (document.activeElement?.textContent || '').trim().slice(0, 24)
+      })))
+    }
+    const evidence = {
+      name, namedToggle, expandedBefore, opened, labsLinkVisible,
+      expandedAfter, closedOnRoute, focusAfterRoute, tabTargets
+    }
+    if (namedToggle !== 1 || expandedBefore !== 'false' || opened !== 1 || !labsLinkVisible
+      || expandedAfter !== 'true' || closedOnRoute !== 0
+      || !focusAfterRoute.onToggle || focusAfterRoute.insideNav
+      || tabTargets.some((target) => target.insideNav)) {
+      throw new Error(`tablet navigation drawer is not accessible: ${JSON.stringify(evidence)}`)
+    }
+    return evidence
+  })
+
+  await recordResponsive('tabletEditorLayout', async () => {
+    // The top bar wraps differently across 641-820px: its mock height is ~124px
+    // at 700px but only ~83px at 768px. Check both so a panel top that only
+    // clears the wider breakpoint cannot pass the suite.
+    const byWidth = {}
+    for (const width of [768, 700]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+      await page.waitForSelector('.ed-topbar', { timeout: 15000 })
+      const layout = await page.evaluate(() => {
+        const box = (selector) => {
+          const element = document.querySelector(selector)
+          if (!element) return null
+          const rect = element.getBoundingClientRect()
+          if (!rect.width || !rect.height) return null
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+        }
+        const topbar = box('.ed-topbar')
+        const inspector = box('.floating-inspector:not(.network-inspector)')
+        const palette = box('.floating-palette')
+        const overlaps = (panel) => !!(topbar && panel
+          && topbar.left < panel.right && topbar.right > panel.left
+          && topbar.top < panel.bottom && topbar.bottom > panel.top)
+        return {
+          topbar, inspector, palette,
+          inspectorOverlap: overlaps(inspector), paletteOverlap: overlaps(palette)
+        }
+      })
+      byWidth[width] = layout
+      // The editor only renders the Inspector; the palette panel is optional.
+      if (!layout.topbar || !layout.inspector || layout.inspectorOverlap
+        || (layout.palette && layout.paletteOverlap)) {
+        throw new Error(`tablet editor chrome overlaps at ${width}px: ${JSON.stringify(byWidth)}`)
+      }
+    }
+    return byWidth
+  })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+  await page.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+  await recordResponsive('phoneLabActions', async () => {
+    const scrollWrappers = await page.locator('.table-scroll .lab-table').count()
+    const deleteButton = page.locator('.lab-table tbody tr button.danger').filter({ hasText: 'Delete' }).first()
+    await deleteButton.scrollIntoViewIfNeeded({ timeout: 3000 })
+    let clicked = false
+    await withDialog('dismiss', async () => {
+      await deleteButton.click({ timeout: 3000 })
+      clicked = true
+    })
+    const evidence = { scrollWrappers, deleteReachable: clicked }
+    if (!scrollWrappers || !clicked) {
+      throw new Error(`phone lab actions are unreachable: ${JSON.stringify(evidence)}`)
+    }
+    return evidence
+  })
+
+  await recordResponsive('phoneEditor', async () => {
+    await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await page.waitForSelector('.vue-flow__controls-button', { timeout: 15000 })
+    const layout = await page.evaluate(() => {
+      const box = (selector) => {
+        const element = document.querySelector(selector)
+        if (!element) return null
+        const rect = element.getBoundingClientRect()
+        if (!rect.width || !rect.height) return null
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+      }
+      const topbar = box('.ed-topbar')
+      const inspector = box('.floating-inspector:not(.network-inspector)')
+      const overlap = !!(topbar && inspector
+        && topbar.left < inspector.right && topbar.right > inspector.left
+        && topbar.top < inspector.bottom && topbar.bottom > inspector.top)
+      return { topbar, inspector, overlap }
+    })
+    const controlNames = await page.locator('.vue-flow__controls-button').evaluateAll((buttons) => buttons.map((button) => ({
+      ariaLabel: button.getAttribute('aria-label') || '',
+      title: button.getAttribute('title') || '',
+      text: (button.textContent || '').trim()
+    })))
+    const evidence = { layout, controlNames }
+    const issues = []
+    if (!layout.topbar || !layout.inspector || layout.overlap) {
+      issues.push(`chrome overlap: ${JSON.stringify(layout)}`)
+    }
+    if (controlNames.length < 4 || controlNames.some((name) => !name.ariaLabel && !name.title && !name.text)) {
+      issues.push(`unnamed canvas controls: ${JSON.stringify(controlNames)}`)
+    }
+    if (issues.length) throw new Error(`phone editor checks failed: ${issues.join('; ')}`)
+    return evidence
+  })
+
+  await recordResponsive('phoneSnapshotModal', async () => {
+    await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await page.waitForSelector('.ed-topbar', { timeout: 15000 })
+    await page.getByRole('button', { name: 'Snapshots' }).click()
+    await page.locator('.snapshot-modal input[aria-label="Snapshot name"]').fill('phone check')
+    await page.getByRole('button', { name: 'Create snapshot' }).click()
+    await page.waitForFunction(
+      () => document.querySelector('.snapshot-modal tbody')?.textContent.includes('phone check'),
+      null,
+      { timeout: 10000 }
+    )
+    const deleteButton = page.locator('.snapshot-modal tbody button.danger').filter({ hasText: 'Delete' }).first()
+    const box = await deleteButton.boundingBox()
+    const tableWidth = await page.locator('.snapshot-modal .lab-table')
+      .evaluate((element) => element.getBoundingClientRect().width)
+    let clicked = false
+    let clickError = ''
+    try {
+      await deleteButton.click({ timeout: 3000 })
+      clicked = true
+    } catch (error) {
+      clickError = String(error.message).split('\n')[0]
+    }
+    const evidence = { box, tableWidth, clicked, clickError, viewportWidth: 390 }
+    if (!box || box.x < 0 || box.x + box.width > 390 || !clicked) {
+      throw new Error(`snapshot modal actions leave the phone viewport: ${JSON.stringify(evidence)}`)
+    }
+    return evidence
+  })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  if (responsiveFailures.length) {
+    throw new Error(`responsive/a11y checks failed: ${responsiveFailures.join('; ')}`)
+  }
+
   // Unknown URLs and missing labs get useful recovery UI instead of a blank
   // shell or an editor that looks editable.
   await page.goto(`http://127.0.0.1:${uiPort}/ui/nope-route`)
@@ -1833,6 +2025,7 @@ try {
     narrowRailVisible,
     narrowFooterVisible,
     narrowFooterText,
+    responsiveEvidence,
     templatesTabSelected,
     templatesOwnHead,
     imagesOwnHeading,
