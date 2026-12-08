@@ -138,6 +138,101 @@ describe('TemplatePicker demo allowlist', () => {
   })
 })
 
+describe('TemplatePicker engine availability', () => {
+  const vpcsTemplates = [{ id: 'vpcs', name: 'VPCS', kind: 'vpcs' }]
+
+  it('lists VPCS in Ready to deploy when the vpcs engine is installed', () => {
+    const wrapper = mount(TemplatePicker, {
+      props: {
+        templates: vpcsTemplates,
+        images: [],
+        engines: [{ name: 'vpcs', available: true, version: '0.8.0' }]
+      }
+    })
+
+    const ready = wrapper.find('[data-group="ready"]')
+    expect(ready.exists()).toBe(true)
+    expect(ready.text()).toContain('VPCS')
+    expect(ready.text()).toContain('installed on host')
+    expect(wrapper.find('[data-group="needs-image"]').exists()).toBe(false)
+    expect(tile(wrapper, 'ready', 'VPCS')).toBeDefined()
+  })
+
+  it('keeps VPCS in Needs an image when the vpcs engine is not installed', () => {
+    const wrapper = mount(TemplatePicker, {
+      props: {
+        templates: vpcsTemplates,
+        images: [],
+        engines: [{ name: 'vpcs', available: false, version: '' }]
+      }
+    })
+
+    expect(wrapper.find('[data-group="ready"]').exists()).toBe(false)
+    expect(wrapper.find('[data-group="needs-image"]').text()).toContain('VPCS')
+    expect(wrapper.text()).toContain('binary is not installed on the host')
+    expect(wrapper.find('[data-group="needs-image"] code').text()).toBe('vpcs')
+  })
+
+  it('keeps the old grouping when the engine report is empty', () => {
+    const wrapper = mount(TemplatePicker, { props: { templates: vpcsTemplates, images: [] } })
+
+    expect(wrapper.find('[data-group="ready"]').exists()).toBe(false)
+    expect(wrapper.find('[data-group="needs-image"]').text()).toContain('VPCS')
+  })
+
+  it('does not change image-based or docker classification from the engine report', () => {
+    const mixed = [
+      { id: 'linux', name: 'Linux', kind: 'qemu' },
+      { id: 'iol', name: 'Cisco IOL', kind: 'iol' },
+      { id: 'frr', name: 'FRR', kind: 'docker', options: { docker: { image: 'frr:10' } } },
+      ...vpcsTemplates
+    ]
+    const wrapper = mount(TemplatePicker, {
+      props: {
+        templates: mixed,
+        images,
+        engines: [
+          { name: 'vpcs', available: true },
+          { name: 'qemu', available: false },
+          { name: 'iol', available: false }
+        ]
+      }
+    })
+
+    expect(wrapper.find('[data-group="ready"]').text()).toContain('Linux')
+    expect(wrapper.find('[data-group="ready"]').text()).toContain('FRR')
+    expect(wrapper.find('[data-group="ready"]').text()).toContain('VPCS')
+    expect(wrapper.find('[data-group="needs-image"]').text()).toContain('Cisco IOL')
+    expect(wrapper.find('[data-group="needs-image"]').text()).not.toContain('VPCS')
+  })
+
+  it('emits an installed VPCS add with an empty image', async () => {
+    const wrapper = mount(TemplatePicker, {
+      props: { templates: vpcsTemplates, images: [], engines: [{ name: 'vpcs', available: true }] }
+    })
+
+    await tile(wrapper, 'ready', 'VPCS').find('button').trigger('click')
+    expect(wrapper.emitted('add')).toHaveLength(1)
+    expect(wrapper.emitted('add')[0][0]).toMatchObject({ template: { id: 'vpcs' }, count: 1, image: '' })
+  })
+
+  it('keeps the demo allowlist authoritative for an installed VPCS engine', async () => {
+    const wrapper = mount(TemplatePicker, {
+      props: {
+        templates: vpcsTemplates,
+        images: [],
+        engines: [{ name: 'vpcs', available: true }],
+        allowedTemplates: ['linux']
+      }
+    })
+
+    const button = tile(wrapper, 'demo-locked', 'VPCS').find('button')
+    expect(button.element.disabled).toBe(true)
+    await button.trigger('click')
+    expect(wrapper.emitted('add')).toBeUndefined()
+  })
+})
+
 describe('TemplatePicker dismissal', () => {
   it('emits close once when Escape is pressed on the focused search input', async () => {
     const wrapper = mount(TemplatePicker, { props: { templates, images }, attachTo: document.body })

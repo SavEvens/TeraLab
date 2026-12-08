@@ -62,6 +62,7 @@ vi.mock('../src/api', () => ({
     deleteSnapshot: vi.fn(),
     templates: vi.fn(),
     images: vi.fn(),
+    engines: vi.fn(),
     dockerImages: vi.fn(),
     health: vi.fn()
   },
@@ -162,6 +163,7 @@ beforeEach(() => {
   api.labNodes.mockResolvedValue({ data: { nodes: [] } })
   api.templates.mockResolvedValue({ data: [] })
   api.images.mockResolvedValue({ data: [] })
+  api.engines.mockResolvedValue({ data: [] })
   api.dockerImages.mockResolvedValue({ data: [] })
   api.health.mockResolvedValue({ status: 'ok', demo: { enabled: false, landing: 'login', templates: [] } })
   session.user = null
@@ -1254,6 +1256,43 @@ describe('Editor load states', () => {
     const picker = wrapper.find('.template-picker')
     expect(picker.exists()).toBe(true)
     expect(picker.find('[data-group="ready"]').text()).toContain('Linux')
+    wrapper.unmount()
+  })
+
+  it('shows VPCS as ready in the Add node picker when the engine report says it is installed', async () => {
+    api.templates.mockResolvedValue({ data: [
+      { id: 'linux', name: 'Linux', kind: 'qemu' },
+      { id: 'vpcs', name: 'VPCS', kind: 'vpcs' }
+    ] })
+    api.images.mockResolvedValue({ data: [] })
+    api.engines.mockResolvedValue({ data: [
+      { name: 'qemu', available: false },
+      { name: 'vpcs', available: true }
+    ] })
+    const wrapper = await mountEditor()
+
+    expect(api.engines).toHaveBeenCalledTimes(1)
+    await wrapper.find('.add-node').trigger('click')
+    await flushPromises()
+
+    const picker = wrapper.find('.template-picker')
+    expect(picker.find('[data-group="ready"]').text()).toContain('VPCS')
+    expect(picker.find('[data-group="needs-image"]').text()).not.toContain('VPCS')
+    wrapper.unmount()
+  })
+
+  it('keeps VPCS in Needs an image when the engine report says it is not installed', async () => {
+    api.templates.mockResolvedValue({ data: [{ id: 'vpcs', name: 'VPCS', kind: 'vpcs' }] })
+    api.images.mockResolvedValue({ data: [] })
+    api.engines.mockResolvedValue({ data: [{ name: 'vpcs', available: false }] })
+    const wrapper = await mountEditor()
+
+    await wrapper.find('.add-node').trigger('click')
+    await flushPromises()
+
+    const picker = wrapper.find('.template-picker')
+    expect(picker.find('[data-group="ready"]').exists()).toBe(false)
+    expect(picker.find('[data-group="needs-image"]').text()).toContain('VPCS')
     wrapper.unmount()
   })
 
