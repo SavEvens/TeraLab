@@ -93,7 +93,9 @@ function toggleNav() {
   else openNav()
 }
 
-watch(() => route.fullPath, () => closeNav())
+// A route change closes the drawer; move focus back to the toggle so it never
+// stays on a link that has just become invisible.
+watch(() => route.fullPath, () => closeNav({ restoreFocus: true }))
 
 function onGlobalKeydown(event) {
   if (event.key === 'Escape' && navOpen.value) {

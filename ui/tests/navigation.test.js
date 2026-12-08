@@ -46,7 +46,12 @@ vi.mock('../src/api', () => ({
 }))
 
 import { api } from '../src/api'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import App from '../src/App.vue'
+// jsdom does not apply media-query CSS, so assert the mobile visibility rule
+// at source level here; Chromium Tab behaviour is covered by the E2E suite.
+const shellStyles = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8')
 import router from '../src/router'
 import { session } from '../src/stores/session'
 import AboutView from '../src/views/AboutView.vue'
@@ -148,9 +153,10 @@ describe('App mobile navigation drawer', () => {
     wrapper.unmount()
   })
 
-  it('closes the drawer when the route changes', async () => {
+  it('closes the drawer on a route change and returns focus to the toggle', async () => {
     const { wrapper, router: localRouter } = await mountShell()
     await openDrawer(wrapper)
+    expect(document.activeElement).toBe(wrapper.find('#primary-nav .rail-link').element)
 
     await localRouter.push('/appliances')
     await flushPromises()
@@ -158,7 +164,20 @@ describe('App mobile navigation drawer', () => {
     expect(wrapper.find('nav#primary-nav.rail-open').exists()).toBe(false)
     expect(wrapper.find('.nav-scrim').exists()).toBe(false)
     expect(wrapper.find('.nav-toggle').attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(wrapper.find('.nav-toggle').element)
     wrapper.unmount()
+  })
+
+  it('takes the closed mobile drawer out of the tab order via visibility', () => {
+    const start = shellStyles.indexOf('/* The rail is a fixed drawer below this width.')
+    const mobileCss = shellStyles.slice(start, shellStyles.indexOf('@media (max-width: 640px)', start))
+    expect(mobileCss).not.toBe('')
+    const closedRail = /\.rail\s*\{([^}]*)\}/.exec(mobileCss)?.[1] || ''
+    const openRail = /\.rail\.rail-open\s*\{([^}]*)\}/.exec(mobileCss)?.[1] || ''
+
+    expect(closedRail).toContain('visibility: hidden')
+    expect(closedRail).not.toMatch(/transition:[^;]*visibility/)
+    expect(openRail).toContain('visibility: visible')
   })
 
   it('closes the drawer on Escape and returns focus to the toggle', async () => {

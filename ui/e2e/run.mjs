@@ -236,12 +236,67 @@ try {
       .click({ timeout: 3000 })
     await page.waitForURL('**/ui/appliances', { timeout: 5000 })
     const closedOnRoute = await page.locator('#primary-nav.rail-open').count()
-    const evidence = { name, namedToggle, expandedBefore, opened, labsLinkVisible, expandedAfter, closedOnRoute }
+    await page.waitForFunction(
+      () => document.activeElement?.classList?.contains('nav-toggle') === true,
+      null,
+      { timeout: 3000 }
+    )
+    const focusAfterRoute = await page.evaluate(() => ({
+      onToggle: document.activeElement?.classList?.contains('nav-toggle') === true,
+      insideNav: !!document.activeElement?.closest('#primary-nav')
+    }))
+    // A visibility-hidden drawer must be skipped by Chromium's sequential
+    // focus navigation even though it is still mounted in the DOM.
+    const tabTargets = []
+    for (let index = 0; index < 5; index += 1) {
+      await page.keyboard.press('Tab')
+      tabTargets.push(await page.evaluate(() => ({
+        insideNav: !!document.activeElement?.closest('#primary-nav'),
+        label: document.activeElement?.getAttribute('aria-label')
+          || (document.activeElement?.textContent || '').trim().slice(0, 24)
+      })))
+    }
+    const evidence = {
+      name, namedToggle, expandedBefore, opened, labsLinkVisible,
+      expandedAfter, closedOnRoute, focusAfterRoute, tabTargets
+    }
     if (namedToggle !== 1 || expandedBefore !== 'false' || opened !== 1 || !labsLinkVisible
-      || expandedAfter !== 'true' || closedOnRoute !== 0) {
+      || expandedAfter !== 'true' || closedOnRoute !== 0
+      || !focusAfterRoute.onToggle || focusAfterRoute.insideNav
+      || tabTargets.some((target) => target.insideNav)) {
       throw new Error(`tablet navigation drawer is not accessible: ${JSON.stringify(evidence)}`)
     }
     return evidence
+  })
+
+  await recordResponsive('tabletEditorLayout', async () => {
+    await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await page.waitForSelector('.ed-topbar', { timeout: 15000 })
+    const layout = await page.evaluate(() => {
+      const box = (selector) => {
+        const element = document.querySelector(selector)
+        if (!element) return null
+        const rect = element.getBoundingClientRect()
+        if (!rect.width || !rect.height) return null
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+      }
+      const topbar = box('.ed-topbar')
+      const inspector = box('.floating-inspector:not(.network-inspector)')
+      const palette = box('.floating-palette')
+      const overlaps = (panel) => !!(topbar && panel
+        && topbar.left < panel.right && topbar.right > panel.left
+        && topbar.top < panel.bottom && topbar.bottom > panel.top)
+      return {
+        topbar, inspector, palette,
+        inspectorOverlap: overlaps(inspector), paletteOverlap: overlaps(palette)
+      }
+    })
+    // The editor only renders the Inspector; the palette panel is optional.
+    if (!layout.topbar || !layout.inspector || layout.inspectorOverlap
+      || (layout.palette && layout.paletteOverlap)) {
+      throw new Error(`tablet editor chrome overlaps: ${JSON.stringify(layout)}`)
+    }
+    return layout
   })
 
   await page.setViewportSize({ width: 390, height: 844 })
@@ -295,6 +350,36 @@ try {
       issues.push(`unnamed canvas controls: ${JSON.stringify(controlNames)}`)
     }
     if (issues.length) throw new Error(`phone editor checks failed: ${issues.join('; ')}`)
+    return evidence
+  })
+
+  await recordResponsive('phoneSnapshotModal', async () => {
+    await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await page.waitForSelector('.ed-topbar', { timeout: 15000 })
+    await page.getByRole('button', { name: 'Snapshots' }).click()
+    await page.locator('.snapshot-modal input[aria-label="Snapshot name"]').fill('phone check')
+    await page.getByRole('button', { name: 'Create snapshot' }).click()
+    await page.waitForFunction(
+      () => document.querySelector('.snapshot-modal tbody')?.textContent.includes('phone check'),
+      null,
+      { timeout: 10000 }
+    )
+    const deleteButton = page.locator('.snapshot-modal tbody button.danger').filter({ hasText: 'Delete' }).first()
+    const box = await deleteButton.boundingBox()
+    const tableWidth = await page.locator('.snapshot-modal .lab-table')
+      .evaluate((element) => element.getBoundingClientRect().width)
+    let clicked = false
+    let clickError = ''
+    try {
+      await deleteButton.click({ timeout: 3000 })
+      clicked = true
+    } catch (error) {
+      clickError = String(error.message).split('\n')[0]
+    }
+    const evidence = { box, tableWidth, clicked, clickError, viewportWidth: 390 }
+    if (!box || box.x < 0 || box.x + box.width > 390 || !clicked) {
+      throw new Error(`snapshot modal actions leave the phone viewport: ${JSON.stringify(evidence)}`)
+    }
     return evidence
   })
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs`)

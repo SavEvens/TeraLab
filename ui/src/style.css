@@ -661,24 +661,31 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
     top: 48px; bottom: 0; left: 0;
     width: min(280px, 82vw);
     transform: translateX(-100%);
+    /* Visibility flips immediately so closed links leave the tab order; only
+       the slide is animated. No visibility delay on close. */
+    visibility: hidden;
     transition: transform 160ms ease;
     display: flex; padding: 14px 10px;
   }
-  .rail.rail-open { transform: translateX(0); }
+  .rail.rail-open { transform: translateX(0); visibility: visible; }
   .rail-link { justify-content: flex-start; padding: 10px; }
   .rail-link span { display: inline; }
   .rail-footer { display: flex; }
   .nav-scrim { position: fixed; inset: 48px 0 0 0; z-index: 24; background: rgba(0, 0, 0, 0.5); }
   .app-main { padding: 16px; }
-  .lab-table { min-width: 720px; }
+  /* Only wrapped tables scroll horizontally; modal/standalone tables keep
+     their auto layout so their actions stay inside narrow viewports. */
+  .table-scroll > .lab-table { min-width: 720px; }
   .ed-topbar { flex-wrap: wrap; }
   .lab-name { min-width: 0; max-width: 100%; width: 100%; }
   .ed-actions { width: 100%; justify-content: flex-start; }
-  .floating-palette, .floating-inspector { width: calc(100vw - 24px); max-height: 46vh; }
+  /* The wrapped top bar ends around 95px at 768px; clear it before the panels
+     start, and let the <=640px bottom-sheet rule override these offsets. */
+  .floating-palette, .floating-inspector { top: 110px; width: calc(100vw - 24px); max-height: 46vh; }
   .ed-bottom { display: none; }
 }
 @media (max-width: 640px) {
-  .lab-table { min-width: 640px; }
+  .table-scroll > .lab-table { min-width: 640px; }
   /* Phone-width panels become bottom sheets above the status bar. With the
      console open they follow the dock instead of hiding behind it. */
   .floating-inspector, .floating-palette {
