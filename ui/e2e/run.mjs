@@ -136,9 +136,9 @@ try {
     }
   }
 
-  // Editor loads can finish an incidental autosave after the canvas renders.
-  // Wait until both the stored revision and the save label settle before typing,
-  // so that autosave cannot race the edit we are about to make.
+  // General settle helper: wait until the stored revision and the save label
+  // are quiet before the next interaction. A read-only open does not autosave;
+  // the explicit check at the first editor open verifies that contract.
   const waitForEditorIdle = async (target) => {
     const deadline = Date.now() + 8000
     let lastRevision = null
@@ -440,6 +440,24 @@ try {
   await page.waitForURL(`**/ui/labs/lab1`)
   await page.waitForSelector('.lab-node')
   const editorMs = Date.now() - editorStart
+
+  // D-01 regression: a read-only open must not dirty the lab. Vue Flow's
+  // post-render node bookkeeping used to trip the deep watcher and issue a PUT
+  // after ~1 s. Wait past that debounce and check revision, requests and label.
+  const readOnlyBefore = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+  await sleep(2600)
+  const readOnlyAfter = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+  const readOnlyOpen = {
+    revisionBefore: readOnlyBefore.lab.revision,
+    revisionAfter: readOnlyAfter.lab.revision,
+    puts: readOnlyAfter.labPutCount - readOnlyBefore.labPutCount,
+    label: await page.locator('.save-state').innerText()
+  }
+  if (readOnlyOpen.puts !== 0 || readOnlyOpen.revisionAfter !== readOnlyOpen.revisionBefore
+    || /unsaved|saving/i.test(readOnlyOpen.label)) {
+    throw new Error(`read-only editor open dirtied the lab: ${JSON.stringify(readOnlyOpen)}`)
+  }
+
   const editorButtons = (await page.locator('.editor button').allTextContents()).map((text) => text.trim())
   const yamlButtonWithoutMarker = await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).count()
   const addLinkTop = await page.locator('.ed-actions button').filter({ hasText: '+ Add link' }).count()
@@ -1759,6 +1777,7 @@ try {
     timezoneUtcOptions,
     escapeClosedPicker,
     editorMs,
+    readOnlyOpen,
     consoleMs,
     consoleUrlCount: mock.wsUrls.length,
     consoleUrlsClean: !mock.wsUrls.some((url) => /[?&](?:access_?|auth_?)?token=/i.test(url)),

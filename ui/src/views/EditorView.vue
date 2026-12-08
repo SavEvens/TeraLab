@@ -406,6 +406,9 @@ const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.va
 const yamlSource = computed(() => labExtensions.value?.source || null)
 let autosaveTimer = null
 let suppressWatch = true
+// Canonical persisted state at the last successful load/save. Vue Flow adds
+// render-only fields to nodes; only the server payload may decide dirtiness.
+let cleanBaseline = ''
 // Baseline for the in-flight invalid RAM draft: when it is discarded, only a
 // real change since that point should keep the editor dirty and autosave it.
 let ramDraftBaseline = null
@@ -430,6 +433,24 @@ function scheduleAutosave() {
   autosaveTimer = window.setTimeout(() => {
     if (dirty.value && !conflict.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
   }, 1000)
+}
+
+// The revision is pinned: it is server bookkeeping and must never dirty a lab
+// whose persisted fields have not changed. This is the same serializer the API
+// receives, so fields Vue Flow owns cannot influence dirty state.
+function canonicalState() {
+  return JSON.stringify(toPayload(labName.value, 0, nodes.value))
+}
+
+function markClean() {
+  cleanBaseline = canonicalState()
+  dirty.value = false
+}
+
+function commitSaved(sentCanonical) {
+  cleanBaseline = sentCanonical
+  dirty.value = canonicalState() !== cleanBaseline
+  if (dirty.value) scheduleAutosave()
 }
 
 function clearRamDraft({ reschedule = true } = {}) {
@@ -597,6 +618,7 @@ function resetLoad() {
   dockerImages.value = []
   error.value = ''
   dirty.value = false
+  cleanBaseline = ''
   conflict.value = null
   autosavePaused.value = false
   saving.value = false
@@ -650,6 +672,9 @@ async function load() {
   } finally {
     await nextTick()
     restoreViewport()
+    // Baseline after the canvas has rendered: any Vue Flow bookkeeping added
+    // during the render is already present, but none of it is persisted.
+    if (loadState.value === 'ready') markClean()
     suppressWatch = false
   }
 }
@@ -1504,17 +1529,24 @@ async function save({ silent = false } = {}) {
   if (saving.value) return false
   saving.value = true
   error.value = ''
+  let sentCanonical = ''
+  let saved = false
   try {
+    // The baseline must match the bytes sent, not the state when the response
+    // arrives. An edit made during the request stays dirty and schedules next.
+    sentCanonical = canonicalState()
     const data = (await api.saveLab(props.id, payload())).data
     revision.value = data.revision
     savedAt.value = new Date()
-    dirty.value = false
     clearRamDraft({ reschedule: false })
     autosavePaused.value = false
     if (!silent) notify('success', 'Lab saved')
+    saved = true
     return true
   } catch (exception) {
     if (exception.status === 409) {
+      // No baseline update: the conflict flow keeps the editor dirty and the
+      // conflict modal visible until the user reloads or overwrites.
       autosavePaused.value = true
       conflict.value = { revision: exception.details?.revision ?? '?' }
       return false
@@ -1533,6 +1565,7 @@ async function save({ silent = false } = {}) {
     }
   } finally {
     saving.value = false
+    if (saved) commitSaved(sentCanonical)
   }
 }
 
@@ -1740,8 +1773,12 @@ watch(
   [nodes, labName],
   () => {
     if (suppressWatch) return
-    dirty.value = true
-    scheduleAutosave()
+    // An invalid RAM draft is held in the Inspector, not in the canonical
+    // payload. Keep it dirty until clearRamDraft() restores the prior state.
+    if (ramInvalidNodeId.value !== '') return
+    const changed = canonicalState() !== cleanBaseline
+    dirty.value = changed
+    if (changed) scheduleAutosave()
   },
   { deep: true }
 )

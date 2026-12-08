@@ -141,6 +141,9 @@ export function startMockServer(port = 8099) {
   let lastValidate = null
   let lastYamlApply = null
   let lastDemoSweep = null
+  // Count PUTs to lab1 independently of revision so a read-only editor open
+  // can prove that no autosave request was sent at all.
+  let lab1PutCount = 0
   // Console capabilities are single-use-per-request in this mock: every
   // console-open call issues a new token, and revoking one makes the next
   // WebSocket handshake fail until the UI asks for a fresh capability.
@@ -342,6 +345,7 @@ export function startMockServer(port = 8099) {
         lastValidate,
         lastYamlApply,
         lastDemoSweep,
+        labPutCount: lab1PutCount,
         nodeStates: { ...nodeStates.lab1 }
       })
     }
@@ -1051,6 +1055,7 @@ export function startMockServer(port = 8099) {
       })
     }
     if (path === '/api/v2/labs/lab1' && request.method === 'PUT') {
+      lab1PutCount += 1
       const input = await body(request)
       if (conflict) {
         conflict = false
