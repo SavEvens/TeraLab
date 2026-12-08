@@ -270,33 +270,41 @@ try {
   })
 
   await recordResponsive('tabletEditorLayout', async () => {
-    await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
-    await page.waitForSelector('.ed-topbar', { timeout: 15000 })
-    const layout = await page.evaluate(() => {
-      const box = (selector) => {
-        const element = document.querySelector(selector)
-        if (!element) return null
-        const rect = element.getBoundingClientRect()
-        if (!rect.width || !rect.height) return null
-        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+    // The top bar wraps differently across 641-820px: its mock height is ~124px
+    // at 700px but only ~83px at 768px. Check both so a panel top that only
+    // clears the wider breakpoint cannot pass the suite.
+    const byWidth = {}
+    for (const width of [768, 700]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+      await page.waitForSelector('.ed-topbar', { timeout: 15000 })
+      const layout = await page.evaluate(() => {
+        const box = (selector) => {
+          const element = document.querySelector(selector)
+          if (!element) return null
+          const rect = element.getBoundingClientRect()
+          if (!rect.width || !rect.height) return null
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+        }
+        const topbar = box('.ed-topbar')
+        const inspector = box('.floating-inspector:not(.network-inspector)')
+        const palette = box('.floating-palette')
+        const overlaps = (panel) => !!(topbar && panel
+          && topbar.left < panel.right && topbar.right > panel.left
+          && topbar.top < panel.bottom && topbar.bottom > panel.top)
+        return {
+          topbar, inspector, palette,
+          inspectorOverlap: overlaps(inspector), paletteOverlap: overlaps(palette)
+        }
+      })
+      byWidth[width] = layout
+      // The editor only renders the Inspector; the palette panel is optional.
+      if (!layout.topbar || !layout.inspector || layout.inspectorOverlap
+        || (layout.palette && layout.paletteOverlap)) {
+        throw new Error(`tablet editor chrome overlaps at ${width}px: ${JSON.stringify(byWidth)}`)
       }
-      const topbar = box('.ed-topbar')
-      const inspector = box('.floating-inspector:not(.network-inspector)')
-      const palette = box('.floating-palette')
-      const overlaps = (panel) => !!(topbar && panel
-        && topbar.left < panel.right && topbar.right > panel.left
-        && topbar.top < panel.bottom && topbar.bottom > panel.top)
-      return {
-        topbar, inspector, palette,
-        inspectorOverlap: overlaps(inspector), paletteOverlap: overlaps(palette)
-      }
-    })
-    // The editor only renders the Inspector; the palette panel is optional.
-    if (!layout.topbar || !layout.inspector || layout.inspectorOverlap
-      || (layout.palette && layout.paletteOverlap)) {
-      throw new Error(`tablet editor chrome overlaps: ${JSON.stringify(layout)}`)
     }
-    return layout
+    return byWidth
   })
 
   await page.setViewportSize({ width: 390, height: 844 })

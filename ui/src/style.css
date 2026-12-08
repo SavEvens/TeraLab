@@ -679,9 +679,10 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
   .ed-topbar { flex-wrap: wrap; }
   .lab-name { min-width: 0; max-width: 100%; width: 100%; }
   .ed-actions { width: 100%; justify-content: flex-start; }
-  /* The wrapped top bar ends around 95px at 768px; clear it before the panels
-     start, and let the <=640px bottom-sheet rule override these offsets. */
-  .floating-palette, .floating-inspector { top: 110px; width: calc(100vw - 24px); max-height: 46vh; }
+  /* The wrapped top bar reaches ~112px tall (bottom ~124px) at 641-768px;
+     clear it before the panels start, and let the <=640px bottom-sheet rule
+     override these offsets. */
+  .floating-palette, .floating-inspector { top: 136px; width: calc(100vw - 24px); max-height: 46vh; }
   .ed-bottom { display: none; }
 }
 @media (max-width: 640px) {
