@@ -1154,11 +1154,17 @@ ids, like lab and image ids, must match
   warning, and a save that still contains it is rejected until it is replaced.
 - The `PUT`/`POST` template endpoints validate a bounded `options.docker`
   block (`image`, `console_command`, `cap_add`, `pull`, `daemons`,
-  `config_path`); unknown keys are rejected, and `kind: docker` requires
-  `options.docker.image`. `daemons` is a list of at most 12 unique names from
-  a fixed FRR allowlist; `config_path` is an absolute container path
-  (`^/[A-Za-z0-9_./-]{1,200}$`) with no `..` segment, and it may not target
-  `/proc`, `/sys` or `/dev`. Template YAML is capped at 256 KiB, with at most
+  `config_path`, `ready_command`, `ready_timeout_seconds`); unknown keys are
+  rejected, and `kind: docker` requires `options.docker.image`. `daemons` is a
+  list of at most 12 unique names from a fixed FRR allowlist; `config_path` is
+  an absolute container path (`^/[A-Za-z0-9_./-]{1,200}$`) with no `..` segment,
+  and it may not target `/proc`, `/sys` or `/dev`. `ready_command` is an
+  optional argv of 1–8 strings: element 0 must be an absolute path
+  (`^/[A-Za-z0-9_./+-]{1,255}$`) and trailing arguments are bounded plain
+  strings (`^[A-Za-z0-9_./:=+ -]{1,128}$`) passed as separate `docker exec`
+  arguments, never through a shell. `ready_timeout_seconds` is 1–30 (0 selects
+  the 10 s default). With no `ready_command`, a Docker node is ready as soon
+  as its container runs. Template YAML is capped at 256 KiB, with at most
   64 `options` keys and 16 `defaults` keys, 16 nesting levels and 8 collection
   aliases.
 - The same endpoints validate `options.qemu_disks` for every template kind: a

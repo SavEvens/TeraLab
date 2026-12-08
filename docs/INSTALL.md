@@ -1027,7 +1027,7 @@ namespaced and unprivileged.
 | `daemons` | list, optional | FRR daemons to enable: `zebra`, `bgpd`, `ospfd`, `ospf6d`, `ripd`, `ripngd`, `isisd`, `pimd`, `pim6d`, `ldpd`, `nhrpd`, `eigrpd`, `babeld`, `sharpd`, `pbrd`, `bfdd`, `fabricd`, `vrrpd`, `pathd`. At most 12 entries, no duplicates; every start rewrites `/etc/frr/daemons` as described above. |
 | `config_path` | absolute path, optional | Where the node startup config is copied before each start, e.g. `/etc/frr/frr.conf`. Must match `^/[A-Za-z0-9_./-]{1,200}$` with no `..` segment. |
 | `pull` | bool, optional | Default `true`. When `false`, a missing local image fails with a message telling the operator to `docker pull` it. |
-| `ready_command` | list of strings, optional | In-container argv for a readiness probe, at most 8 elements. Element 0 must be an absolute path matching `^/[A-Za-z0-9_./+-]{1,255}$`; the rest are bounded plain arguments (`^[A-Za-z0-9_./:=+ -]{1,128}$`), so spaces are allowed inside one argument but quotes, shell metacharacters, newlines and NUL are not. Run with `docker exec` as separate argv entries, never through a shell. |
+| `ready_command` | list of strings, optional | In-container argv for a readiness probe, at most 8 elements. Element 0 must be an absolute path matching `^/[A-Za-z0-9_./+-]{1,255}$`; the rest are bounded plain arguments (`^[A-Za-z0-9_./:=+ -]{1,128}$`), so spaces are allowed inside one argument but quotes, shell metacharacters, newlines and NUL are not. Run with `docker exec` as separate argv entries, never through a shell. It runs before lab interfaces are attached, so it must not depend on lab link state. |
 | `ready_timeout_seconds` | int, optional | `0`–`30`, default `10` when a probe is declared. Bounds the whole probe; a timeout fails the node start with the last output and does not leave an orphan fresh container. |
 
 For a Docker node **ready** means the declared application probe passed, not
@@ -1035,8 +1035,12 @@ just that the container reached the running state. With `daemons` selected,
 every selected name must appear in the probe's stdout (the FRR templates use
 `/usr/bin/vtysh -c "show daemons"`); otherwise exit code 0 is enough. A Docker
 node with no `ready_command` keeps the historical behaviour: ready as soon as
-the container runs. The probe runs before the console and interface attach,
-and the node is only reported ready after both succeed.
+the container runs. The probe is non-blocking for setup: it runs before the
+console and before any lab interface is attached, so a `ready_command` must not
+depend on lab interface state (do not wait for an address, neighbor or route
+learned from a lab link). `Ready` is still set only after both the probe
+succeeds and every interface attach succeeds; a probe timeout fails the start
+instead of leaving a half-ready node.
 
 FRR BGP note: FRR 10 with `frr defaults traditional` enables
 `bgp ebgp-requires-policy` (RFC 8212) by default. A BGP session can be
@@ -1076,9 +1080,16 @@ are trusted to grant the allowlisted container capabilities (`NET_ADMIN`,
 only for images that genuinely need it, such as FRR zebra.
 
 A missing image is pulled during start, bounded to 45 s (the API call times
-out at 60 s). The agent runs `docker` as root, but its service has no access to
-a user Docker config (`ProtectHome=yes` masks `/root`), so pulls are
-unauthenticated. Pre-pull private images on the host with
+out at 60 s). The readiness probe is part of the same first-start budget: it
+runs after the pull and `docker start` and may use up to
+`ready_timeout_seconds` (10 s by default, 30 s at maximum). A slow pull plus a
+full probe can therefore approach the 60 s API timeout. Pre-pull large images
+to keep headroom. Set `ready_timeout_seconds` in a custom template to decrease
+the budget (1–30 s; `0` selects the 10 s default) when the application starts
+quickly, or raise it when slow daemons need more time, accepting the larger
+share of the API timeout. The agent runs `docker` as root, but its service has
+no access to a user Docker config (`ProtectHome=yes` masks `/root`), so pulls
+are unauthenticated. Pre-pull private images on the host with
 `sudo docker pull <reference>` before starting the node; the same command is
 the reliable option for large images on slow registries or offline hosts. The
 built-in `docker` template defaults to `alpine:3.20`; override the image per
