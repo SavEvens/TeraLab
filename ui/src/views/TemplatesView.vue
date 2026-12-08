@@ -18,12 +18,14 @@
       <aside class="palette">
         <h2>Library</h2>
         <input v-model="search" placeholder="Filter templates" aria-label="Filter templates" />
-        <ul>
+        <ul v-if="templatesLoaded">
           <li v-for="template in filtered" :key="template.id" :class="{ active: selected?.id === template.id }" @click="select(template)">
             <strong>{{ template.name || template.id }}</strong>
             <small>{{ template.kind }} · {{ template.source }}</small>
           </li>
+          <li v-if="search && !filtered.length" class="empty" role="status">No templates match “{{ search }}”.</li>
         </ul>
+        <p v-else class="empty" role="status">Loading templates…</p>
       </aside>
       <div class="template-editor">
         <template v-if="selected">
@@ -81,6 +83,7 @@ const readOnlyHint = computed(() => isGuest.value
   : 'The template catalogue is read-only for your account. Creating, importing, changing, duplicating, and deleting templates require an administrator account.')
 
 const templates = ref([])
+const templatesLoaded = ref(false)
 const selected = ref(null)
 const yamlText = ref('')
 const search = ref('')
@@ -97,6 +100,8 @@ async function load() {
     templates.value = (await api.templates()).data
   } catch (exception) {
     error.value = exception.message
+  } finally {
+    templatesLoaded.value = true
   }
 }
 

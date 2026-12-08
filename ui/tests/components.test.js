@@ -326,11 +326,26 @@ describe('NetworkPicker', () => {
     expect(wrapper.find('input[aria-label="Network name"]').element.disabled).toBe(true)
   })
 
-  it('clamps the count to the remaining network slots', async () => {
+  it('announces the truncated count and emits only the remaining slots', async () => {
+    const wrapper = mountPicker(2)
+    await wrapper.find('input[aria-label="Network count"]').setValue('63')
+
+    const notice = wrapper.find('.network-count-warning')
+    expect(notice.attributes('role')).toBe('status')
+    expect(notice.text()).toBe('Only 62 more networks can be added (64 total).')
+    expect(wrapper.find('input[aria-label="Network count"]').element.value).toBe('63')
+    expect(wrapper.find('.add-network-confirm').attributes('aria-describedby')).toBe('network-count-notice')
+
+    await wrapper.find('.add-network-confirm').trigger('click')
+    expect(wrapper.emitted('add')[0][0].count).toBe(62)
+  })
+
+  it('uses the singular notice when a single slot remains', async () => {
     const wrapper = mountPicker(63)
     await wrapper.find('input[aria-label="Network count"]').setValue('5')
-    await wrapper.find('.add-network-confirm').trigger('click')
 
+    expect(wrapper.find('.network-count-warning').text()).toBe('Only 1 more network can be added (64 total).')
+    await wrapper.find('.add-network-confirm').trigger('click')
     expect(wrapper.emitted('add')[0][0].count).toBe(1)
   })
 
@@ -1234,6 +1249,44 @@ describe('TemplatesView', () => {
 
     expect(api.saveTemplate).toHaveBeenCalledWith('linux', 'id: linux\nkind: qemu\n')
     expect(wrapper.find('p.error[role="alert"]').text()).toContain('Administrator role required.')
+    wrapper.unmount()
+  })
+
+  it('shows a no-results row for an unmatched filter and restores rows when it is cleared', async () => {
+    api.templates.mockResolvedValue({
+      data: [templateFixture(), templateFixture({ id: 'linux-2', name: 'Linux 2' })]
+    })
+    const wrapper = mount(TemplatesView)
+    await flushPromises()
+    expect(wrapper.findAll('.palette li')).toHaveLength(2)
+
+    const filter = wrapper.find('input[aria-label="Filter templates"]')
+    await filter.setValue('zzzz')
+    const noResults = wrapper.find('.palette li.empty')
+    expect(noResults.exists()).toBe(true)
+    expect(noResults.attributes('role')).toBe('status')
+    expect(noResults.text()).toBe('No templates match “zzzz”.')
+    expect(wrapper.findAll('.palette li')).toHaveLength(1)
+
+    await filter.setValue('')
+    expect(wrapper.findAll('.palette li')).toHaveLength(2)
+    expect(wrapper.find('.palette li.empty').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('does not report no results for a catalogue that is still loading', async () => {
+    let resolveTemplates
+    api.templates.mockReturnValue(new Promise((resolve) => { resolveTemplates = resolve }))
+    const wrapper = mount(TemplatesView)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Loading templates…')
+    expect(wrapper.text()).not.toContain('No templates match')
+    expect(wrapper.findAll('.palette li')).toHaveLength(0)
+
+    resolveTemplates({ data: [templateFixture()] })
+    await flushPromises()
+    expect(wrapper.findAll('.palette li')).toHaveLength(1)
     wrapper.unmount()
   })
 })

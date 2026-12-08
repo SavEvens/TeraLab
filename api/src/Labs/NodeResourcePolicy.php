@@ -94,7 +94,7 @@ final class NodeResourcePolicy
             throw new HttpException(
                 422,
                 $field . ' must be between ' . LabLimits::MIN_RAM_MB . ' and ' . $max
-                    . ' MiB; 0 is not a valid RAM value (omit ram for the '
+                    . ' MiB; ' . $ram . ' is not a valid RAM value (omit ram for the '
                     . LabLimits::DEFAULT_RAM_MB . ' MiB default).',
                 self::errorDetails($node, $type),
             );

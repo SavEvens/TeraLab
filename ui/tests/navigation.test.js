@@ -332,6 +332,90 @@ describe('LabsView create-project dialog', () => {
   })
 })
 
+describe('LabsView initial loading', () => {
+  const mountLabsView = async () => {
+    const localRouter = testRouter()
+    await localRouter.push('/labs')
+    await localRouter.isReady()
+    return mount(LabsView, {
+      global: {
+        plugins: [localRouter],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } }
+      }
+    })
+  }
+
+  it('shows a loading row instead of the empty state until labs resolve', async () => {
+    let resolveLabs
+    api.labs.mockReturnValue(new Promise((resolve) => { resolveLabs = resolve }))
+    const wrapper = await mountLabsView()
+    await flushPromises()
+
+    expect(wrapper.text()).not.toContain('No labs yet')
+    expect(wrapper.find('.labs p.empty[role="status"]').text()).toContain('Loading labs…')
+    expect(wrapper.find('.lab-table').exists()).toBe(false)
+
+    resolveLabs({ data: [{ id: '1', name: 'Lab A' }, { id: '2', name: 'Lab B' }] })
+    await flushPromises()
+
+    expect(wrapper.find('.lab-table tbody').findAll('tr')).toHaveLength(2)
+    expect(wrapper.text()).toContain('Lab A')
+    expect(wrapper.text()).not.toContain('Loading labs…')
+    wrapper.unmount()
+  })
+
+  it('shows an ellipsis in the Trash label until the trash fetch resolves', async () => {
+    let resolveTrash
+    api.trash.mockReturnValue(new Promise((resolve) => { resolveTrash = resolve }))
+    const wrapper = await mountLabsView()
+    await flushPromises()
+
+    const trashButton = () => wrapper.findAll('button').find((button) => button.text().startsWith('Trash ('))
+    expect(trashButton().text()).toBe('Trash (…)')
+    expect(wrapper.text()).not.toContain('Trash (0)')
+
+    resolveTrash({ data: [{ id: '1' }, { id: '2' }, { id: '3' }] })
+    await flushPromises()
+    expect(trashButton().text()).toBe('Trash (3)')
+
+    await trashButton().trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.trash .lab-table tbody').findAll('tr')).toHaveLength(3)
+    expect(wrapper.text()).not.toContain('Loading trash…')
+    wrapper.unmount()
+  })
+
+  it('settles to the empty state after an initial labs error', async () => {
+    api.labs.mockRejectedValueOnce(new Error('labs unavailable'))
+    const wrapper = await mountLabsView()
+    await flushPromises()
+
+    expect(wrapper.find('.labs p.error[role="alert"]').text()).toContain('labs unavailable')
+    expect(wrapper.text()).toContain('No labs yet')
+    expect(wrapper.text()).not.toContain('Loading labs…')
+    wrapper.unmount()
+  })
+
+  it('does not flash the loading row on a background refresh', async () => {
+    const wrapper = await mountLabsView()
+    await flushPromises()
+    expect(wrapper.text()).toContain('No labs yet')
+
+    let resolveNext
+    api.labs.mockReturnValueOnce(new Promise((resolve) => { resolveNext = resolve }))
+    const refresh = wrapper.vm.refreshLabs()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Loading labs…')
+    expect(wrapper.text()).toContain('No labs yet')
+
+    resolveNext({ data: [{ id: '2', name: 'Later lab' }] })
+    await refresh
+    await flushPromises()
+    expect(wrapper.text()).toContain('Later lab')
+    wrapper.unmount()
+  })
+})
+
 describe('SystemView About tab', () => {
   it('initializes the active tab from the query and updates the query on click', async () => {
     const { wrapper, router: localRouter } = await mountAt(SystemView, '/system?tab=About')

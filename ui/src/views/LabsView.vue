@@ -20,13 +20,13 @@
         <input type="file" accept=".unl,.yaml,.yml,application/xml,application/yaml,text/yaml" hidden @change="importLab" />
       </label>
       <button class="ghost" @click="load">Refresh</button>
-      <button class="ghost" @click="toggleTrash">Trash ({{ trash.length }})</button>
+      <button class="ghost" @click="toggleTrash">Trash ({{ trashLoaded ? trash.length : '…' }})</button>
     </div>
     <p v-if="dragging" class="drop-hint">Drop a `.unl`, `.yaml`, or `.yml` file to import it</p>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
-    <table class="lab-table">
+    <table v-if="labsLoaded" class="lab-table">
       <thead>
         <tr><th>Name</th><th>Owner</th><th>Revision</th><th>Nodes</th><th>Status</th><th>Lock</th><th>Actions</th></tr>
       </thead>
@@ -67,8 +67,9 @@
         </tr>
       </tbody>
     </table>
-    <p v-if="!labs.length" class="empty">No labs yet. Create a project, drop a `.unl` file, or import one. You can also create a project from pasted YAML.</p>
-    <p v-else-if="!filteredLabs.length" class="empty">No labs match “{{ search }}”.</p>
+    <p v-else class="empty" role="status">Loading labs…</p>
+    <p v-if="labsLoaded && !labs.length" class="empty">No labs yet. Create a project, drop a `.unl` file, or import one. You can also create a project from pasted YAML.</p>
+    <p v-else-if="labsLoaded && !filteredLabs.length" class="empty">No labs match “{{ search }}”.</p>
 
     <div v-if="createOpen" class="modal-backdrop" @click.self="closeCreate" @keydown.esc="closeCreate">
       <div
@@ -177,6 +178,7 @@
             </ul>
             <p v-if="yamlCountsLabel" class="yaml-counts">{{ yamlCountsLabel }}</p>
           </div>
+          <p v-if="yamlBlockReason" class="hint yaml-create-blocked" role="status">{{ yamlBlockReason }}</p>
           <div class="row">
             <button type="button" class="ghost" :disabled="creating" @click="closeCreate">Cancel</button>
             <button
@@ -185,7 +187,7 @@
               :disabled="!yamlText.trim() || validating || creating"
               @click="validateYaml"
             >{{ validating ? 'Validating…' : 'Validate' }}</button>
-            <button type="submit" :disabled="!yamlText.trim() || creating">
+            <button type="submit" :disabled="!yamlText.trim() || creating || validating || yamlCreateBlocked">
               {{ creating ? 'Creating…' : 'Create from YAML' }}
             </button>
           </div>
@@ -210,7 +212,7 @@
     <section v-if="showTrash" class="trash">
       <h2>Trash</h2>
       <p class="hint">Deleted labs are kept for 30 days and can be restored.</p>
-      <table class="lab-table">
+      <table v-if="trashLoaded" class="lab-table">
         <thead><tr><th>Name</th><th>Original path</th><th>Deleted</th><th>Expires</th><th>Actions</th></tr></thead>
         <tbody>
           <tr v-for="entry in trash" :key="entry.trash_token">
@@ -227,7 +229,8 @@
           </tr>
         </tbody>
       </table>
-      <p v-if="!trash.length" class="empty">Trash is empty.</p>
+      <p v-else class="empty" role="status">Loading trash…</p>
+      <p v-if="trashLoaded && !trash.length" class="empty">Trash is empty.</p>
     </section>
   </section>
 </template>
@@ -242,6 +245,8 @@ import { notify } from '../stores/toasts'
 const router = useRouter()
 const labs = ref([])
 const trash = ref([])
+const labsLoaded = ref(false)
+const trashLoaded = ref(false)
 const showTrash = ref(false)
 const dragging = ref(false)
 const search = ref('')
@@ -268,6 +273,21 @@ const yamlCountsLabel = computed(() => {
   const networks = Number.isFinite(Number(counts.networks)) ? Number(counts.networks) : 0
   const links = Number.isFinite(Number(counts.links)) ? Number(counts.links) : 0
   return `${nodes} nodes · ${networks} networks · ${links} links`
+})
+// Only a known validation result may block creation. An unvalidated paste is
+// still sent to the server, which validates it again on import.
+const yamlCreateBlocked = computed(() => {
+  const validation = yamlValidation.value
+  if (!validation) return false
+  if (!validation.valid) return true
+  const counts = validation.counts
+  return counts !== null && typeof counts === 'object' && Number(counts.nodes) === 0
+})
+const yamlBlockReason = computed(() => {
+  if (!yamlCreateBlocked.value) return ''
+  return yamlValidation.value?.valid
+    ? 'Add at least one node before creating the lab.'
+    : 'Fix the validation errors before creating the lab.'
 })
 const filteredLabs = computed(() => {
   const needle = search.value.trim().toLowerCase()
@@ -299,7 +319,12 @@ async function load() {
 }
 
 async function refreshLabs() {
-  labs.value = (await api.labs()).data
+  try {
+    labs.value = (await api.labs()).data
+  } finally {
+    // The 15 s background refresh keeps this true, so loading never flashes.
+    labsLoaded.value = true
+  }
 }
 
 async function loadTrash() {
@@ -307,6 +332,8 @@ async function loadTrash() {
     trash.value = (await api.trash()).data
   } catch {
     trash.value = []
+  } finally {
+    trashLoaded.value = true
   }
 }
 
@@ -394,7 +421,11 @@ function normalizeValidation(response) {
 }
 
 async function createFromYaml() {
-  if (creating.value) return
+  if (creating.value || validating.value || yamlCreateBlocked.value) {
+    // Keyboard activation bypasses the disabled button, so guard here too.
+    if (yamlCreateBlocked.value) yamlError.value = yamlBlockReason.value
+    return
+  }
   const yaml = yamlText.value
   if (!yaml.trim()) {
     yamlError.value = 'Paste lab YAML before creating the project.'
