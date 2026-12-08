@@ -846,7 +846,7 @@ describe('Editor RAM validation', () => {
 
   it('consumes the API 422 envelope (top-level details) into the banner and inline field', async () => {
     const requestId = 'req-a1b2c3d4'
-    const rawMessage = 'Node "1" ram must be between 64 and 131072 MiB; 0 is not a valid RAM value (omit ram for the 512 MiB default).'
+    const rawMessage = 'Node "1" ram must be between 64 and 131072 MiB; 63 is not a valid RAM value (omit ram for the 512 MiB default).'
     const rejected = new ApiError(
       422,
       `${rawMessage} (request ${requestId.slice(0, 8)})`,

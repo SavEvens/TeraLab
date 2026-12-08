@@ -30,10 +30,11 @@
           min="1"
           :max="Math.max(1, remaining)"
           aria-label="Network count"
+          :aria-describedby="countNotice ? 'network-count-notice' : undefined"
           :disabled="full"
-          @change="count = clampCount(count)"
         />
       </label>
+      <p v-if="countNotice" id="network-count-notice" class="hint network-count-warning" role="status">{{ countNotice }}</p>
       <label>Type
         <select v-model="type" aria-label="Network type" :disabled="full">
           <option value="bridge">bridge</option>
@@ -47,7 +48,12 @@
       </p>
 
       <div class="row">
-        <button class="add-network-confirm" :disabled="full" @click="add">Add network</button>
+        <button
+          class="add-network-confirm"
+          :disabled="full"
+          :aria-describedby="countNotice ? 'network-count-notice' : undefined"
+          @click="add"
+        >Add network</button>
         <button class="ghost" @click="$emit('close')">Cancel</button>
       </div>
     </div>
@@ -70,6 +76,13 @@ const type = ref('bridge')
 
 const remaining = computed(() => Math.max(0, MAX_NETWORKS - props.existing))
 const full = computed(() => remaining.value === 0)
+const requested = computed(() => Math.max(1, Math.trunc(Number(count.value) || 1)))
+const overLimit = computed(() => !full.value && requested.value > remaining.value)
+// Keep the typed value visible: the notice explains why Add will use fewer
+// networks, instead of silently rewriting what the user entered.
+const countNotice = computed(() => overLimit.value
+  ? `Only ${remaining.value} more network${remaining.value === 1 ? '' : 's'} can be added (${MAX_NETWORKS} total).`
+  : '')
 
 function clampCount(value) {
   const total = Math.max(1, Math.trunc(Number(value) || 1))

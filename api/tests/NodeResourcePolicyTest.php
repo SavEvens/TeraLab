@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace TeraLab\Api\Tests;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Labs\LabLimits;
@@ -38,6 +39,33 @@ final class NodeResourcePolicyTest extends TestCase
                 self::assertSame(LabLimits::MAX_RAM_MB, $exception->details['max']);
                 self::assertSame(LabLimits::DEFAULT_RAM_MB, $exception->details['default']);
             }
+        }
+    }
+
+    /**
+     * @return iterable<string, array{0: int|string, 1: string}>
+     */
+    public static function rejectedRamValues(): iterable
+    {
+        yield 'below the minimum' => [63, 'qemu'];
+        yield 'above the qemu maximum' => [131073, 'qemu'];
+        yield 'above the dynamips maximum' => [8193, 'dynamips'];
+        yield 'negative integer-form string' => ['-1', 'qemu'];
+    }
+
+    #[DataProvider('rejectedRamValues')]
+    public function testOutOfRangeErrorsNameTheRejectedValue(int|string $value, string $type): void
+    {
+        try {
+            NodeResourcePolicy::ram($value, 'R1', $type);
+            self::fail('expected a 422 for ' . var_export($value, true));
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString(
+                (string) $value . ' is not a valid RAM value',
+                $exception->getMessage(),
+            );
+            self::assertStringNotContainsString('0 is not a valid RAM value', $exception->getMessage());
         }
     }
 

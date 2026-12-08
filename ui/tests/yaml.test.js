@@ -189,6 +189,54 @@ describe('LabsView create-from-YAML mode', () => {
     expect(wrapper.find('.yaml-errors').attributes('role')).toBe('alert')
     expect(wrapper.find('.yaml-errors').text()).toContain('unknown template "missing"')
     expect(wrapper.find('.yaml-validation .ok').exists()).toBe(false)
+    expect(submit().element.disabled).toBe(true)
+    expect(wrapper.find('.yaml-create-blocked').text()).toBe('Fix the validation errors before creating the lab.')
+
+    // Editing the YAML clears the known-failed result and re-enables Create.
+    await wrapper.find('textarea[aria-label="Lab YAML"]').setValue('schema: 1\nname: Fixed\n')
+    expect(submit().element.disabled).toBe(false)
+    expect(wrapper.find('.yaml-create-blocked').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('blocks create for a valid result with zero nodes, including keyboard activation', async () => {
+    api.validateLabYaml.mockResolvedValue({
+      data: { valid: true, errors: [], warnings: [], counts: { nodes: 0, networks: 0, links: 0 } }
+    })
+    const { wrapper } = await mountLabs()
+    await wrapper.findAll('button').find((button) => button.text() === 'Create project').trigger('click')
+    await openYamlMode(wrapper)
+
+    await wrapper.find('textarea[aria-label="Lab YAML"]').setValue(SOURCE)
+    await wrapper.findAll('.create-project button').find((button) => button.text() === 'Validate').trigger('click')
+    await flushPromises()
+
+    const submit = () => wrapper.find('.create-project button[type="submit"]')
+    expect(submit().element.disabled).toBe(true)
+    expect(wrapper.find('.yaml-create-blocked').text()).toBe('Add at least one node before creating the lab.')
+
+    await wrapper.find('textarea[aria-label="Lab YAML"]').trigger('keydown.ctrl.enter')
+    await flushPromises()
+    expect(api.importLab).not.toHaveBeenCalled()
+    expect(wrapper.find('.create-project .error[role="alert"]').text()).toBe('Add at least one node before creating the lab.')
+    wrapper.unmount()
+  })
+
+  it('does not block create when a valid validation result has no counts', async () => {
+    api.validateLabYaml.mockResolvedValue({
+      data: { valid: true, errors: [], warnings: [] }
+    })
+    const { wrapper } = await mountLabs()
+    await wrapper.findAll('button').find((button) => button.text() === 'Create project').trigger('click')
+    await openYamlMode(wrapper)
+
+    await wrapper.find('textarea[aria-label="Lab YAML"]').setValue(SOURCE)
+    await wrapper.findAll('.create-project button').find((button) => button.text() === 'Validate').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.yaml-validation .ok').text()).toBe('Valid YAML')
+    expect(wrapper.find('.create-project button[type="submit"]').element.disabled).toBe(false)
+    expect(wrapper.find('.yaml-create-blocked').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -638,6 +686,30 @@ describe('EditorView YAML entry point', () => {
     })
     expect(Number.isInteger(payload.networks[0].left)).toBe(true)
     expect(Number.isInteger(payload.networks[0].top)).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('adds only the remaining networks for an oversized count and announces the truncation', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'Two networks',
+        revision: 1,
+        node_list: [],
+        network_list: [
+          { id: '1', name: 'Net-1', type: 'bridge', left: 0, top: 0 },
+          { id: '2', name: 'Net-2', type: 'bridge', left: 100, top: 0 }
+        ]
+      }
+    })
+    const wrapper = await mountEditor()
+    expect(wrapper.find('.ed-status').text()).toContain('2 networks')
+
+    await wrapper.vm.addNetworks({ count: 63 })
+    await flushPromises()
+
+    expect(wrapper.find('.ed-status').text()).toContain('64 networks')
+    expect(toasts.some((toast) => toast.kind === 'info'
+      && /Only 62 more networks could be added/.test(toast.message))).toBe(true)
     wrapper.unmount()
   })
 

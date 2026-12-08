@@ -828,10 +828,14 @@ function addNetworks({ name = '', count = 1, type = 'bridge' } = {}) {
     notify('info', 'This lab already has 64 networks')
     return
   }
-  const total = Math.min(remaining, Math.max(1, Math.trunc(Number(count) || 1)))
+  const requested = Math.max(1, Math.trunc(Number(count) || 1))
+  const total = Math.min(remaining, requested)
+  if (total < requested) {
+    notify('info', `Only ${total} more network${total === 1 ? '' : 's'} could be added (64 max).`)
+  }
   const base = networkPickerPosition.value || viewportCenter()
   const baseName = String(name || '').trim()
-  record()
+  if (total > 0) record()
   for (let index = 0; index < total; index += 1) {
     const networkId = nextNetworkId()
     const networkName = baseName
