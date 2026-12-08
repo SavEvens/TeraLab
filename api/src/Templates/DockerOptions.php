@@ -14,9 +14,10 @@ use TeraLab\Api\Http\HttpException;
  * A docker node is a container, not a virtual machine: there is no image store
  * lookup, no iso/kernel/initrd and no QEMU parameters. The values a template
  * can contribute are the container reference, the console command, a small
- * capability allowlist, an optional daemon selection and the container path
- * where the node's startup config is injected. The agent validates the same
- * values again (defence in depth); this class is the API-side authority.
+ * capability allowlist, an optional daemon selection, the container path
+ * where the node's startup config is injected and an optional in-container
+ * readiness probe. The agent validates the same values again (defence in
+ * depth); this class is the API-side authority.
  */
 final class DockerOptions
 {
@@ -24,7 +25,10 @@ final class DockerOptions
     public const OPTION = 'docker';
 
     /** Keys allowed inside `options.docker`. */
-    public const KEYS = ['image', 'console_command', 'cap_add', 'pull', 'daemons', 'config_path'];
+    public const KEYS = [
+        'image', 'console_command', 'cap_add', 'pull', 'daemons', 'config_path',
+        'ready_command', 'ready_timeout_seconds',
+    ];
 
     /**
      * Docker reference grammar: optional registry host (with optional port),
@@ -61,6 +65,19 @@ final class DockerOptions
     ];
 
     public const MAX_DAEMONS = 12;
+
+    /**
+     * A readiness probe is a short argv executed with docker exec, never a
+     * shell. argv[0] reuses CONSOLE_COMMAND_PATTERN (an absolute path); the
+     * remaining elements are bounded plain arguments. Spaces are allowed
+     * inside one element ("show daemons") but quotes, shell metacharacters,
+     * control characters and newlines are not.
+     */
+    public const READY_ARGUMENT_PATTERN = '~^[A-Za-z0-9_./:=+ -]{1,128}\z~';
+
+    public const MAX_READY_COMMAND_ARGS = 8;
+
+    public const MAX_READY_TIMEOUT_SECONDS = 30;
 
     /**
      * Container path for the node's startup config: absolute, no shell
@@ -165,6 +182,13 @@ final class DockerOptions
         if (array_key_exists('pull', $docker) && !is_bool($docker['pull'])) {
             throw new HttpException(422, 'Template option docker.pull must be a boolean.');
         }
+
+        if (array_key_exists('ready_command', $docker)) {
+            self::assertReadyCommand($docker['ready_command']);
+        }
+        if (array_key_exists('ready_timeout_seconds', $docker)) {
+            self::assertReadyTimeout($docker['ready_timeout_seconds']);
+        }
     }
 
     /**
@@ -249,6 +273,21 @@ final class DockerOptions
             throw new HttpException(422, 'Template option docker.pull must be a boolean.');
         }
         $spec['pull'] = $pull;
+
+        $readyCommand = $docker['ready_command'] ?? null;
+        if ($readyCommand !== null) {
+            $command = self::assertReadyCommand($readyCommand);
+            if ($command !== []) {
+                $spec['ready_command'] = $command;
+            }
+        }
+        $readyTimeout = $docker['ready_timeout_seconds'] ?? null;
+        if ($readyTimeout !== null) {
+            $seconds = self::assertReadyTimeout($readyTimeout);
+            if ($seconds !== 0) {
+                $spec['ready_timeout_seconds'] = $seconds;
+            }
+        }
 
         return $spec;
     }
@@ -337,6 +376,64 @@ final class DockerOptions
                 );
             }
         }
+    }
+
+    /**
+     * Validate the in-container readiness argv and return it as a list.
+     * Order matters: this is argv, not a set, so entries are never deduped.
+     *
+     * @throws HttpException 422 when the argv is not bounded or unsafe
+     * @return list<string>
+     */
+    private static function assertReadyCommand(mixed $command): array
+    {
+        if (!is_array($command) || !array_is_list($command)) {
+            throw new HttpException(422, 'Template option docker.ready_command must be a list.');
+        }
+        if (count($command) > self::MAX_READY_COMMAND_ARGS) {
+            throw new HttpException(
+                422,
+                'Template option docker.ready_command allows at most ' . self::MAX_READY_COMMAND_ARGS . ' entries.',
+            );
+        }
+        $valid = [];
+        foreach ($command as $index => $argument) {
+            if (!is_string($argument)) {
+                throw new HttpException(422, 'Template option docker.ready_command entries must be strings.');
+            }
+            if ($index === 0) {
+                if (preg_match(self::CONSOLE_COMMAND_PATTERN, $argument) !== 1) {
+                    throw new HttpException(
+                        422,
+                        'Template option docker.ready_command argv[0] must be an absolute path without shell metacharacters.',
+                    );
+                }
+            } elseif (preg_match(self::READY_ARGUMENT_PATTERN, $argument) !== 1) {
+                throw new HttpException(
+                    422,
+                    'Template option docker.ready_command accepts only bounded plain arguments.',
+                );
+            }
+            $valid[] = $argument;
+        }
+
+        return $valid;
+    }
+
+    /**
+     * @throws HttpException 422 when the timeout is out of range
+     */
+    private static function assertReadyTimeout(mixed $seconds): int
+    {
+        if (!is_int($seconds) || $seconds < 0 || $seconds > self::MAX_READY_TIMEOUT_SECONDS) {
+            throw new HttpException(
+                422,
+                'Template option docker.ready_timeout_seconds must be an integer between 0 and '
+                    . self::MAX_READY_TIMEOUT_SECONDS . '.',
+            );
+        }
+
+        return $seconds;
     }
 
     /**

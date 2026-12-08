@@ -1107,7 +1107,10 @@ metadata.
   (`cpu_usage_percent`), disk, nodes, engines, and host interfaces.
 - `GET /api/v2/labs/{id}/nodes` reports per-node `state` and `ready`; `ready`
   turns true when the guest answers on its console, not when the process
-  starts.
+  starts. For a Docker node, `ready` means the template-declared
+  `options.docker.ready_command` probe passed (and its interfaces attached),
+  or — when no probe is declared — that the container is running. A probe that
+  times out fails the start with the last probe output.
 - `GET /api/v2/system/logs?source=api|agent` tails logs (admin).
 - `GET|PUT /api/v2/system/settings` reads/updates runtime settings; see
   [System settings](#system-settings).

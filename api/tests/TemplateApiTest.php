@@ -102,6 +102,31 @@ final class TemplateApiTest extends TestCase
         self::assertSame(['zebra', 'ospfd', 'bgpd'], $template['options']['docker']['daemons']);
         self::assertSame('/etc/frr/frr.conf', $template['options']['docker']['config_path']);
         self::assertTrue($template['options']['docker']['pull']);
+        self::assertSame(['/usr/bin/vtysh', '-c', 'show daemons'], $template['options']['docker']['ready_command']);
+        self::assertSame(10, $template['options']['docker']['ready_timeout_seconds']);
+    }
+
+    public function testAllFrrTemplatesExposeTheReadyProbe(): void
+    {
+        foreach (['frr', 'frr-ospf', 'frr-bgp'] as $id) {
+            $response = $this->request('GET', '/api/v2/templates/' . $id, [], [], $this->cookie);
+            self::assertSame(200, $response->getStatusCode(), $id . ': ' . (string) $response->getBody());
+            $docker = $this->json($response)['data']['options']['docker'];
+            self::assertSame(['/usr/bin/vtysh', '-c', 'show daemons'], $docker['ready_command'], $id);
+            self::assertSame(10, $docker['ready_timeout_seconds'], $id);
+        }
+    }
+
+    public function testBuiltinDockerTemplateGrantsNetAdminOnly(): void
+    {
+        $response = $this->request('GET', '/api/v2/templates/docker', [], [], $this->cookie);
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+
+        $docker = $this->json($response)['data']['options']['docker'];
+        self::assertSame('alpine:3.20', $docker['image']);
+        self::assertSame(['NET_ADMIN'], $docker['cap_add']);
+        self::assertNotContains('SYS_ADMIN', $docker['cap_add']);
+        self::assertArrayNotHasKey('ready_command', $docker, 'the generic shell image keeps immediate readiness');
     }
 
     public function testInvalidDaemonAndConfigPathAreRejectedByTheApi(): void

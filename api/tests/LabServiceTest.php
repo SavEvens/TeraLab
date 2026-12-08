@@ -2117,7 +2117,9 @@ final class LabServiceTest extends TestCase
             'daemons' => ['zebra', 'ospfd', 'bgpd'],
             'config_path' => '/etc/frr/frr.conf',
             'pull' => true,
-        ], $payload['docker']);
+            'ready_command' => ['/usr/bin/vtysh', '-c', 'show daemons'],
+            'ready_timeout_seconds' => 10,
+        ], $payload['docker'], 'the FRR readiness probe reaches the agent next to the daemon selection');
         self::assertSame($node['config'], $payload['config'], 'the node startup config reaches the engine verbatim');
         foreach (['iso', 'kernel', 'initrd', 'append', 'nvram', 'platform', 'serial'] as $key) {
             self::assertArrayNotHasKey($key, $payload, 'docker specs must not carry ' . $key);
@@ -2142,6 +2144,28 @@ final class LabServiceTest extends TestCase
         self::assertSame(['zebra', 'ospfd'], $payload['docker']['daemons']);
         self::assertSame('/etc/frr/frr.conf', $payload['docker']['config_path']);
         self::assertArrayNotHasKey('config', $payload, 'an empty node config must not be emitted');
+    }
+
+    public function testGenericDockerNodeSpecGrantsNetAdminForInterfaces(): void
+    {
+        $this->template('docker', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/docker.yaml'));
+        $service = $this->service();
+        $node = $this->node('1', 'D1', 'docker', '', [0]);
+        $node['template'] = 'docker';
+        $lab = $service->create([
+            'name' => 'Generic Docker Lab',
+            'networks' => [['id' => '0', 'name' => 'Net-1']],
+            'nodes' => [$node],
+        ]);
+
+        $service->start((string) $lab['id']);
+        $payload = $this->startPayload();
+
+        self::assertSame('docker', $payload['engine']);
+        self::assertSame('alpine:3.20', $payload['image']);
+        self::assertContains('NET_ADMIN', $payload['docker']['cap_add']);
+        self::assertNotContains('SYS_ADMIN', $payload['docker']['cap_add']);
+        self::assertArrayNotHasKey('ready_command', $payload['docker']);
     }
 
     public function testDockerNodeStartsWithATelnetConsoleWhateverTheStoredMode(): void

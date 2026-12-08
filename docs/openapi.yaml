@@ -1355,7 +1355,13 @@ paths:
                             name: { type: string }
                             type: { type: string }
                             state: { type: string }
-                            ready: { type: boolean }
+                            ready:
+                              type: boolean
+                              description: >-
+                                Console/agent readiness. For docker nodes it is true only
+                                after a template-declared ready_command probe passed (and
+                                interfaces attached), or, when no probe is declared, once
+                                the container is running.
                             last_activity:
                               type: integer
                               nullable: true

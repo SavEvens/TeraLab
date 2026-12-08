@@ -16,7 +16,12 @@ defaults:
   ethernet: 3
   console: telnet
 options:
-  description: FRRouting with zebra and bgpd only - BGP labs.
+  description: >-
+    FRRouting with zebra and bgpd only - BGP labs. FRR 10 enables
+    bgp ebgp-requires-policy by default: a session can be Established but show
+    (Policy) and exchange no prefixes until an explicit policy is configured
+    or the config contains "no bgp ebgp-requires-policy". Activate IPv4
+    neighbors in address-family ipv4 unicast as well.
   docker:
     image: quay.io/frrouting/frr:10.7.1
     console_command: /usr/bin/vtysh
@@ -24,3 +29,5 @@ options:
     daemons: [zebra, bgpd]
     config_path: /etc/frr/frr.conf
     pull: true
+    ready_command: [/usr/bin/vtysh, -c, "show daemons"]
+    ready_timeout_seconds: 10

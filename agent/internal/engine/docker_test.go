@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -135,6 +137,370 @@ func dockerTestSpec(t *testing.T) Spec {
 	}
 
 	return spec
+}
+
+// shortDockerReadyPoll shortens the production 100 ms cadence for a unit
+// test and restores it when the test ends.
+func shortDockerReadyPoll(t *testing.T, interval time.Duration) {
+	t.Helper()
+	previous := dockerReadyPollInterval
+	dockerReadyPollInterval = interval
+	t.Cleanup(func() { dockerReadyPollInterval = previous })
+}
+
+func dockerReadyProbeSpec(t *testing.T, timeout int) Spec {
+	t.Helper()
+	spec := dockerTestSpec(t)
+	spec.Docker.Daemons = []string{"zebra", "ospfd"}
+	spec.Docker.ReadyCommand = []string{"/usr/bin/vtysh", "-c", "show daemons"}
+	spec.Docker.ReadyTimeoutSeconds = timeout
+	spec.Normalize()
+	if err := spec.Validate(nil); err != nil {
+		t.Fatalf("ready probe spec does not validate: %v", err)
+	}
+
+	return spec
+}
+
+func TestDockerDaemonsReadyUsesExactStdoutFields(t *testing.T) {
+	cases := []struct {
+		name    string
+		daemons []string
+		output  string
+		want    bool
+	}{
+		{name: "no selection accepts any successful probe", output: "", want: true},
+		{name: "full list", daemons: []string{"zebra", "ospfd"}, output: "mgmtd zebra ospfd staticd watchfrr\n", want: true},
+		{name: "partial list", daemons: []string{"zebra", "ospfd"}, output: "mgmtd zebra watchfrr\n", want: false},
+		{name: "substring is not a daemon", daemons: []string{"ospfd"}, output: "notospfd here\n", want: false},
+		{name: "empty output", daemons: []string{"zebra"}, output: "", want: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := dockerDaemonsReady(testCase.daemons, testCase.output); got != testCase.want {
+				t.Fatalf("dockerDaemonsReady(%v, %q) = %v, want %v", testCase.daemons, testCase.output, got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestDockerWaitReadyProbeOutcomes(t *testing.T) {
+	cases := []struct {
+		name      string
+		daemons   []string
+		timeout   int
+		responses []struct {
+			output string
+			err    error
+		}
+		wantCalls int32
+	}{
+		{
+			name:    "full daemon list on the first call",
+			daemons: []string{"zebra", "ospfd"},
+			timeout: 2,
+			responses: []struct {
+				output string
+				err    error
+			}{{output: "mgmtd zebra ospfd staticd watchfrr\n"}},
+			wantCalls: 1,
+		},
+		{
+			name:    "partial list polls until every daemon appears",
+			daemons: []string{"zebra", "ospfd"},
+			timeout: 2,
+			responses: []struct {
+				output string
+				err    error
+			}{
+				{output: "mgmtd watchfrr\n"},
+				{output: "mgmtd zebra ospfd staticd watchfrr\n"},
+			},
+			wantCalls: 2,
+		},
+		{
+			name:    "probe without daemons only needs exit code zero",
+			timeout: 2,
+			responses: []struct {
+				output string
+				err    error
+			}{{output: "ok\n"}},
+			wantCalls: 1,
+		},
+		{
+			name:    "a failed probe is retried",
+			timeout: 2,
+			responses: []struct {
+				output string
+				err    error
+			}{
+				{output: "starting\n", err: errors.New("exit status 1")},
+				{output: "ok\n"},
+			},
+			wantCalls: 2,
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			shortDockerReadyPoll(t, time.Millisecond)
+			manager := newDockerTestManager(t, "/bin/true")
+			spec := dockerReadyProbeSpec(t, testCase.timeout)
+			spec.Docker.Daemons = testCase.daemons
+			var calls atomic.Int32
+			manager.docker.run = func(_ context.Context, args ...string) ([]byte, error) {
+				if got, want := strings.Join(args, " "), "exec cid /usr/bin/vtysh -c show daemons"; got != want {
+					t.Errorf("probe argv = %q, want %q", got, want)
+				}
+				index := int(calls.Add(1)) - 1
+				if index >= len(testCase.responses) {
+					index = len(testCase.responses) - 1
+				}
+				response := testCase.responses[index]
+
+				return []byte(response.output), response.err
+			}
+
+			if err := manager.waitDockerReady(spec, "cid"); err != nil {
+				t.Fatalf("wait docker ready: %v", err)
+			}
+			if got := calls.Load(); got != testCase.wantCalls {
+				t.Fatalf("probe calls = %d, want %d", got, testCase.wantCalls)
+			}
+		})
+	}
+}
+
+func TestDockerWaitReadyTimeoutReportsOutputAndDaemons(t *testing.T) {
+	shortDockerReadyPoll(t, 5*time.Millisecond)
+	manager := newDockerTestManager(t, "/bin/true")
+	spec := dockerReadyProbeSpec(t, 1)
+
+	var calls atomic.Int32
+	manager.docker.run = func(_ context.Context, _ ...string) ([]byte, error) {
+		calls.Add(1)
+
+		return []byte("mgmtd zebra watchfrr\n"), errors.New("exit status 1: warning: ospfd not started")
+	}
+	start := time.Now()
+	err := manager.waitDockerReady(spec, "cid")
+	if err == nil {
+		t.Fatal("a probe that never sees every daemon must time out")
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("probe took %s despite a 1 s timeout", elapsed)
+	}
+	for _, want := range []string{
+		"did not pass within 1s",
+		"selected daemons: zebra, ospfd",
+		"last stdout: mgmtd zebra watchfrr",
+		"warning: ospfd not started",
+		"context deadline exceeded",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %q in %v", want, err)
+		}
+	}
+	if calls.Load() < 2 {
+		t.Fatalf("probe polled %d times, want at least 2", calls.Load())
+	}
+}
+
+func TestDockerStartReadyProbeRunsBeforeReadyAndAttach(t *testing.T) {
+	shortDockerReadyPoll(t, time.Millisecond)
+	body := `case "$1" in
+image) exit 0 ;;
+inspect)
+  if [ "$2" = "teralab-node-1" ]; then
+    echo "Error: No such object: $2" >&2
+    exit 1
+  fi
+  cat <<'JSON'
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
+JSON
+  ;;
+create) echo fakeid ;;
+start) exit 0 ;;
+cp) exit 0 ;;
+exec) exit 0 ;;
+*) exit 0 ;;
+esac`
+	binary, _ := fakeDocker(t, body)
+	manager := newDockerTestManager(t, binary)
+	spec := dockerReadyProbeSpec(t, 2)
+	spec.Normalize()
+
+	var mu sync.Mutex
+	var netCalls []string
+	manager.net.Run = func(name string, args ...string) ([]byte, error) {
+		mu.Lock()
+		netCalls = append(netCalls, strings.TrimSpace(name+" "+strings.Join(args, " ")))
+		mu.Unlock()
+
+		return nil, nil
+	}
+	realClient := *manager.docker
+	realClient.run = nil
+	var probeCalls atomic.Int32
+	manager.docker.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if len(args) > 0 && args[0] == "exec" && strings.Contains(strings.Join(args, " "), "show daemons") {
+			probeCalls.Add(1)
+			mu.Lock()
+			attached := len(netCalls)
+			mu.Unlock()
+			if attached != 0 {
+				t.Errorf("veth attach started before the readiness probe: %v", netCalls)
+			}
+			if _, registered := manager.nodes[spec.ID]; registered {
+				t.Error("node was registered before the readiness probe completed")
+			}
+			if probeCalls.Load() == 1 {
+				return []byte("mgmtd watchfrr\n"), nil
+			}
+
+			return []byte("mgmtd zebra ospfd staticd watchfrr\n"), nil
+		}
+
+		return realClient.execute(ctx, args...)
+	}
+
+	info, err := manager.startDocker(spec, t.TempDir())
+	if err != nil {
+		t.Fatalf("start docker with probe: %v", err)
+	}
+	if !info.Ready || info.State != "running" {
+		t.Fatalf("node must be ready after the probe and interface attach: %+v", info)
+	}
+	if probeCalls.Load() < 2 {
+		t.Fatalf("probe ran %d times, want a partial response then a full one", probeCalls.Load())
+	}
+	if len(netCalls) == 0 {
+		t.Fatal("the interface attach did not run")
+	}
+}
+
+func TestDockerStartWithoutProbeIsImmediatelyReady(t *testing.T) {
+	body := `case "$1" in
+image) exit 0 ;;
+inspect) cat <<'JSON'
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+JSON
+  ;;
+start) exit 0 ;;
+exec) exit 0 ;;
+*) exit 0 ;;
+esac`
+	binary, _ := fakeDocker(t, body)
+	manager := newDockerTestManager(t, binary)
+	spec := dockerTestSpec(t)
+	spec.Ethernet = 0
+	spec.Networks = nil
+	manager.net.Run = func(string, ...string) ([]byte, error) { return nil, nil }
+	var probeCalls atomic.Int32
+	realClient := *manager.docker
+	realClient.run = nil
+	manager.docker.run = func(ctx context.Context, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), "show daemons") {
+			probeCalls.Add(1)
+		}
+
+		return realClient.execute(ctx, args...)
+	}
+
+	info, err := manager.startDocker(spec, t.TempDir())
+	if err != nil {
+		t.Fatalf("start docker without probe: %v", err)
+	}
+	if !info.Ready || info.State != "running" {
+		t.Fatalf("a node without a probe must be ready when its container runs: %+v", info)
+	}
+	if probeCalls.Load() != 0 {
+		t.Fatalf("a node without ready_command ran %d probes", probeCalls.Load())
+	}
+}
+
+func TestDockerStartProbeTimeoutCleansUp(t *testing.T) {
+	cases := []struct {
+		name          string
+		inspectBody   string
+		wantCleanup   string
+		forbiddenCall string
+	}{
+		{
+			name: "fresh container is removed",
+			inspectBody: `if [ "$2" = "teralab-node-1" ]; then
+    echo "Error: No such object: $2" >&2
+    exit 1
+  fi
+  cat <<'JSON'
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+JSON`,
+			wantCleanup:   "rm -f fakeid",
+			forbiddenCall: "stop fakeid",
+		},
+		{
+			name: "reused container is stopped",
+			inspectBody: `cat <<'JSON'
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+JSON`,
+			wantCleanup:   "stop fakeid",
+			forbiddenCall: "rm -f fakeid",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			shortDockerReadyPoll(t, 10*time.Millisecond)
+			body := `case "$1" in
+image) exit 0 ;;
+inspect)
+  ` + testCase.inspectBody + `
+  ;;
+create) echo fakeid ;;
+start) exit 0 ;;
+cp) exit 0 ;;
+exec) exit 0 ;;
+*) exit 0 ;;
+esac`
+			binary, logPath := fakeDocker(t, body)
+			manager := newDockerTestManager(t, binary)
+			spec := dockerReadyProbeSpec(t, 1)
+			spec.Ethernet = 0
+			spec.Networks = nil
+			manager.net.Run = func(string, ...string) ([]byte, error) { return nil, nil }
+			realClient := *manager.docker
+			realClient.run = nil
+			manager.docker.run = func(ctx context.Context, args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == "exec" && strings.Contains(strings.Join(args, " "), "show daemons") {
+					return []byte("mgmtd zebra watchfrr\n"), errors.New("exit status 1: ospfd not started")
+				}
+
+				return realClient.execute(ctx, args...)
+			}
+
+			start := time.Now()
+			_, err := manager.startDocker(spec, t.TempDir())
+			if err == nil {
+				t.Fatal("a probe timeout must fail the start")
+			}
+			if elapsed := time.Since(start); elapsed > 3*time.Second {
+				t.Fatalf("probe took %s despite a 1 s timeout", elapsed)
+			}
+			for _, want := range []string{"mgmtd zebra watchfrr", "ospfd not started", "zebra, ospfd"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("expected %q in %v", want, err)
+				}
+			}
+			calls := dockerCalls(t, logPath)
+			if !callsContain(calls, testCase.wantCleanup) {
+				t.Fatalf("expected cleanup %q in %v", testCase.wantCleanup, calls)
+			}
+			if callsContain(calls, testCase.forbiddenCall) {
+				t.Fatalf("forbidden cleanup call %q in %v", testCase.forbiddenCall, calls)
+			}
+			if _, registered := manager.nodes[spec.ID]; registered {
+				t.Fatal("a node whose probe timed out must not be registered")
+			}
+		})
+	}
 }
 
 func TestDockerCreateArgsHardenedDefaults(t *testing.T) {

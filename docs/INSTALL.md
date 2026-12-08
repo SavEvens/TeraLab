@@ -966,12 +966,15 @@ options:
     daemons: [zebra, ospfd, bgpd]
     config_path: /etc/frr/frr.conf
     pull: true
+    ready_command: [/usr/bin/vtysh, -c, "show daemons"]
+    ready_timeout_seconds: 10
 ```
 
 `daemons` and `config_path` tell the agent what to write into the container at
 start. Both are optional and come from the node template (the Inspector has no
 per-node field for them). A template that sets neither is untouched: the
-generic `docker` template stays a plain shell container.
+generic `docker` template stays a plain shell image (it does now grant
+`NET_ADMIN`, see below).
 
 - **`daemons`** selects routing daemons from a fixed allowlist. At every start
   the agent renders a complete `/etc/frr/daemons` file — each allowlisted
@@ -1003,10 +1006,16 @@ redirect it.
 Three built-in templates use `quay.io/frrouting/frr:10.7.1`, differing in
 daemon set and RAM: `frr` (zebra, ospfd, bgpd; 256 MB), `frr-ospf` (zebra,
 ospfd; 128 MB) and `frr-bgp` (zebra, bgpd; 128 MB). All three set
-`config_path: /etc/frr/frr.conf` and grant `NET_ADMIN` and `SYS_ADMIN` (zebra
-requires `SYS_ADMIN` in the published image). FRRouting is GPLv2 upstream
-software: TeraLab references the published container image and never bundles
-or links FRR.
+`config_path: /etc/frr/frr.conf`, declare the `ready_command` probe below and
+grant `NET_ADMIN` and `SYS_ADMIN` (zebra requires `SYS_ADMIN` in the published
+image). FRRouting is GPLv2 upstream software: TeraLab references the published
+container image and never bundles or links FRR.
+
+The built-in generic `docker` template (`alpine:3.20`) grants `NET_ADMIN` only,
+so a lab node can assign addresses to the interface the agent attaches
+(`ip addr add 10.20.0.1/24 dev eth0`). It still does not grant `SYS_ADMIN`,
+privileged mode, host mounts or a Docker-managed network; the container remains
+namespaced and unprivileged.
 
 `options.docker` is strict: unknown keys are rejected.
 
@@ -1018,6 +1027,25 @@ or links FRR.
 | `daemons` | list, optional | FRR daemons to enable: `zebra`, `bgpd`, `ospfd`, `ospf6d`, `ripd`, `ripngd`, `isisd`, `pimd`, `pim6d`, `ldpd`, `nhrpd`, `eigrpd`, `babeld`, `sharpd`, `pbrd`, `bfdd`, `fabricd`, `vrrpd`, `pathd`. At most 12 entries, no duplicates; every start rewrites `/etc/frr/daemons` as described above. |
 | `config_path` | absolute path, optional | Where the node startup config is copied before each start, e.g. `/etc/frr/frr.conf`. Must match `^/[A-Za-z0-9_./-]{1,200}$` with no `..` segment. |
 | `pull` | bool, optional | Default `true`. When `false`, a missing local image fails with a message telling the operator to `docker pull` it. |
+| `ready_command` | list of strings, optional | In-container argv for a readiness probe, at most 8 elements. Element 0 must be an absolute path matching `^/[A-Za-z0-9_./+-]{1,255}$`; the rest are bounded plain arguments (`^[A-Za-z0-9_./:=+ -]{1,128}$`), so spaces are allowed inside one argument but quotes, shell metacharacters, newlines and NUL are not. Run with `docker exec` as separate argv entries, never through a shell. |
+| `ready_timeout_seconds` | int, optional | `0`–`30`, default `10` when a probe is declared. Bounds the whole probe; a timeout fails the node start with the last output and does not leave an orphan fresh container. |
+
+For a Docker node **ready** means the declared application probe passed, not
+just that the container reached the running state. With `daemons` selected,
+every selected name must appear in the probe's stdout (the FRR templates use
+`/usr/bin/vtysh -c "show daemons"`); otherwise exit code 0 is enough. A Docker
+node with no `ready_command` keeps the historical behaviour: ready as soon as
+the container runs. The probe runs before the console and interface attach,
+and the node is only reported ready after both succeed.
+
+FRR BGP note: FRR 10 with `frr defaults traditional` enables
+`bgp ebgp-requires-policy` (RFC 8212) by default. A BGP session can be
+Established while `show bgp summary` shows `(Policy)` and no prefixes are
+exchanged until an inbound/outbound policy is configured or the config has
+`no bgp ebgp-requires-policy`. In `address-family ipv4 unicast`, activate each
+neighbor explicitly and declare the networks. See the
+[FRR BGP policy example](examples/frr-bgp.yaml) and the
+[FRR documentation](https://docs.frrouting.org/en/latest/bgp.html).
 
 Templates saved by earlier TeraLab versions with `kind: docker` and no
 `options.docker.image` are ignored by the current validator; add an `image` to
