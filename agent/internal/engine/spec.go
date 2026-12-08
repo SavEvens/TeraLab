@@ -51,8 +51,13 @@ var (
 	)
 	// dockerConsolePattern accepts an absolute console command with no words
 	// or shell metacharacters; the engine runs it directly, never through a
-	// shell.
+	// shell. A readiness probe reuses it for argv[0].
 	dockerConsolePattern = regexp.MustCompile(`^/[A-Za-z0-9_./+-]{1,255}$`)
+	// dockerReadyArgPattern accepts one plain argv element after the command.
+	// Spaces are allowed inside an element ("show daemons" as one argument),
+	// but quotes, shell metacharacters, control characters and newlines are
+	// not. docker exec receives every element separately; no shell is used.
+	dockerReadyArgPattern = regexp.MustCompile(`^[A-Za-z0-9_./:=+ -]{1,128}$`)
 	// dockerConfigPathPattern is the container path a template may copy the
 	// node startup configuration to. ".." segments and control characters are
 	// rejected separately, and the final value must be in
@@ -68,6 +73,12 @@ const (
 	maxDockerDaemons   = 12
 	maxDockerConfigLen = 65536
 	dockerDaemonsPath  = "/etc/frr/daemons"
+	// maxDockerReadyArgs bounds the argv of a template-declared readiness
+	// probe; zero means no probe. defaultDockerReadyTimeoutSeconds applies
+	// when a template declares a probe without an explicit timeout.
+	maxDockerReadyArgs               = 8
+	defaultDockerReadyTimeoutSeconds = 10
+	maxDockerReadyTimeoutSeconds     = 30
 )
 
 // dockerTemplateCapabilities is the complete template cap_add allowlist. It is
@@ -169,6 +180,14 @@ type DockerOptions struct {
 	// Pull controls whether a missing image may be pulled. A nil value keeps
 	// the historical default: pull once, with a bounded timeout.
 	Pull *bool `json:"pull,omitempty"`
+	// ReadyCommand is an optional in-container command that reports whether
+	// the container's application is ready. It is run with docker exec, never
+	// through a shell. When Daemons is non-empty, every selected daemon name
+	// must appear in the command's stdout before the node is ready.
+	ReadyCommand []string `json:"ready_command,omitempty"`
+	// ReadyTimeoutSeconds bounds the probe. Zero uses
+	// defaultDockerReadyTimeoutSeconds.
+	ReadyTimeoutSeconds int `json:"ready_timeout_seconds,omitempty"`
 }
 
 // PullEnabled reports whether the engine may pull a missing image.
@@ -650,6 +669,49 @@ func validateDockerOptions(options *DockerOptions) error {
 	}
 	if err := validateDockerConfigPath(options.ConfigPath); err != nil {
 		return err
+	}
+	if err := validateDockerReadyCommand(options.ReadyCommand, options.ReadyTimeoutSeconds); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// validateDockerReadyCommand bounds the optional readiness probe. No probe is
+// left alone; a declared probe is a short argv whose first element is an
+// absolute path and whose remaining elements are plain arguments. Daemons may
+// be selected without a probe for backward compatibility, and a probe may be
+// declared without daemons for generic application readiness.
+func validateDockerReadyCommand(command []string, timeoutSeconds int) error {
+	if len(command) > maxDockerReadyArgs {
+		return fmt.Errorf(
+			"docker ready_command may not contain more than %d arguments",
+			maxDockerReadyArgs,
+		)
+	}
+	for index, argument := range command {
+		if index == 0 {
+			if !dockerConsolePattern.MatchString(argument) {
+				return fmt.Errorf(
+					"invalid docker ready_command %q: argv[0] must be an absolute path without shell characters",
+					argument,
+				)
+			}
+			continue
+		}
+		if hasControlChars(argument) || strings.ContainsRune(argument, 0) ||
+			!dockerReadyArgPattern.MatchString(argument) {
+			return fmt.Errorf(
+				"invalid docker ready_command argument %q: plain arguments only",
+				argument,
+			)
+		}
+	}
+	if timeoutSeconds < 0 || timeoutSeconds > maxDockerReadyTimeoutSeconds {
+		return fmt.Errorf(
+			"docker ready_timeout_seconds must be between 0 and %d",
+			maxDockerReadyTimeoutSeconds,
+		)
 	}
 
 	return nil

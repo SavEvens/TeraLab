@@ -188,6 +188,8 @@ final class DockerOptionsTest extends TestCase
             'daemons' => $daemons,
             'config_path' => '/etc/frr/frr.conf',
             'pull' => true,
+            'ready_command' => ['/usr/bin/vtysh', '-c', 'show daemons'],
+            'ready_timeout_seconds' => 10,
         ], DockerOptions::spec($template['options']));
     }
 
@@ -234,6 +236,117 @@ final class DockerOptionsTest extends TestCase
             'config_path' => '/etc/frr/frr.conf',
             'pull' => true,
         ], DockerOptions::spec($template['options']));
+    }
+
+    public function testReadyProbeRoundTripsThroughTheTemplateRepository(): void
+    {
+        $docker = [
+            'image' => 'quay.io/frrouting/frr:10.7.1',
+            'daemons' => ['zebra', 'ospfd'],
+            'ready_command' => ['/usr/bin/vtysh', '-c', 'show daemons'],
+            'ready_timeout_seconds' => 10,
+        ];
+        $template = $this->repository()->saveCustom('frr-ready', $this->templateYaml('frr-ready', $docker));
+
+        self::assertSame($docker, $template['options']['docker']);
+        self::assertSame([
+            'daemons' => ['zebra', 'ospfd'],
+            'pull' => true,
+            'ready_command' => ['/usr/bin/vtysh', '-c', 'show daemons'],
+            'ready_timeout_seconds' => 10,
+        ], DockerOptions::spec($template['options']));
+    }
+
+    public function testReadyProbeStaysAdditiveForOlderTemplates(): void
+    {
+        self::assertSame(['pull' => true], DockerOptions::spec([
+            'docker' => ['image' => 'alpine:3.20'],
+        ]));
+        self::assertSame([
+            'pull' => true,
+            'ready_command' => ['/usr/local/bin/healthcheck', '--quiet', 'ready now'],
+        ], DockerOptions::spec([
+            'docker' => [
+                'image' => 'alpine:3.20',
+                'ready_command' => ['/usr/local/bin/healthcheck', '--quiet', 'ready now'],
+            ],
+        ]), 'a probe without daemons is allowed and argv order is preserved');
+        self::assertSame([
+            'pull' => true,
+            'ready_command' => ['/usr/bin/vtysh', '-c', 'show daemons'],
+        ], DockerOptions::spec([
+            'docker' => [
+                'image' => 'alpine:3.20',
+                'ready_command' => ['/usr/bin/vtysh', '-c', 'show daemons'],
+                'ready_timeout_seconds' => 0,
+            ],
+        ]), 'zero is the default timeout and is omitted');
+    }
+
+    /**
+     * @param array<string, mixed> $docker
+     */
+    #[DataProvider('invalidReadyProbes')]
+    public function testInvalidReadyProbesAreRejected(array $docker): void
+    {
+        $exception = $this->saveFailure($docker);
+        self::assertSame(422, $exception->status);
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function invalidReadyProbes(): iterable
+    {
+        yield 'not a list' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['bin' => '/bin/sh'],
+        ]];
+        yield 'not an array' => [[
+            'image' => 'alpine:3.20', 'ready_command' => '/bin/sh -c "show daemons"',
+        ]];
+        yield 'relative command' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['sh', '-c', 'show daemons'],
+        ]];
+        yield 'command with a space' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/bin/sh -c', 'show daemons'],
+        ]];
+        yield 'shell metacharacter' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/bin/sh', '-c', 'show daemons; id'],
+        ]];
+        yield 'quote' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/bin/sh', '-c', 'show "daemons"'],
+        ]];
+        yield 'backtick' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/bin/sh', '-c', 'show `id`'],
+        ]];
+        yield 'newline' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/bin/sh', '-c', "show\ndaemons"],
+        ]];
+        yield 'NUL' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/bin/sh', '-c', "show\0daemons"],
+        ]];
+        yield 'non-string argument' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/usr/bin/vtysh', 7],
+        ]];
+        yield 'too many arguments' => [[
+            'image' => 'alpine:3.20',
+            'ready_command' => array_fill(0, 9, 'arg'),
+        ]];
+        yield 'over-long argument' => [[
+            'image' => 'alpine:3.20', 'ready_command' => ['/bin/sh', str_repeat('a', 129)],
+        ]];
+        yield 'negative timeout' => [[
+            'image' => 'alpine:3.20', 'ready_timeout_seconds' => -1,
+        ]];
+        yield 'timeout above the maximum' => [[
+            'image' => 'alpine:3.20', 'ready_timeout_seconds' => 31,
+        ]];
+        yield 'timeout is a string' => [[
+            'image' => 'alpine:3.20', 'ready_timeout_seconds' => '10',
+        ]];
+        yield 'timeout is a boolean' => [[
+            'image' => 'alpine:3.20', 'ready_timeout_seconds' => true,
+        ]];
     }
 
     /**

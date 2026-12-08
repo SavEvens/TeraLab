@@ -4,8 +4,10 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -778,6 +780,167 @@ func TestDockerSpecAcceptsMaximumStartupConfig(t *testing.T) {
 	spec.Config = strings.Repeat("a", maxDockerConfigLen)
 	if err := spec.Validate(nil); err != nil {
 		t.Fatalf("a 64 KiB startup config must validate: %v", err)
+	}
+}
+
+func TestDockerSpecAcceptsReadyProbe(t *testing.T) {
+	frrCommand := []string{"/usr/bin/vtysh", "-c", "show daemons"}
+	cases := []struct {
+		name    string
+		options DockerOptions
+	}{
+		{
+			name: "FRR template shape",
+			options: DockerOptions{
+				Daemons:             []string{"zebra", "ospfd"},
+				ReadyCommand:        frrCommand,
+				ReadyTimeoutSeconds: 10,
+			},
+		},
+		{
+			name: "probe without daemons",
+			options: DockerOptions{
+				ReadyCommand: []string{"/usr/local/bin/healthcheck", "--quiet", "ready now"},
+			},
+		},
+		{
+			name: "daemons without probe keep the old behaviour",
+			options: DockerOptions{
+				Daemons: []string{"zebra", "bgpd"},
+			},
+		},
+		{
+			name: "zero timeout uses the default",
+			options: DockerOptions{
+				ReadyCommand: frrCommand,
+			},
+		},
+		{
+			name: "maximum timeout and arguments",
+			options: DockerOptions{
+				ReadyCommand:        append([]string{"/usr/bin/probe"}, []string{"a", "b", "c", "d", "e", "f", "g"}...),
+				ReadyTimeoutSeconds: maxDockerReadyTimeoutSeconds,
+			},
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			spec := dockerValidationSpec("quay.io/frrouting/frr:10.7.1")
+			spec.Docker = &testCase.options
+			spec.Normalize()
+			if err := spec.Validate(nil); err != nil {
+				t.Fatalf("expected the options to validate: %v", err)
+			}
+		})
+	}
+}
+
+func TestDockerSpecRejectsInvalidReadyProbe(t *testing.T) {
+	cases := []struct {
+		name    string
+		options DockerOptions
+		want    string
+	}{
+		{
+			name:    "relative command",
+			options: DockerOptions{ReadyCommand: []string{"vtysh", "-c", "show daemons"}},
+			want:    "argv[0]",
+		},
+		{
+			name:    "command with arguments embedded",
+			options: DockerOptions{ReadyCommand: []string{"/usr/bin/vtysh -c", "show daemons"}},
+			want:    "argv[0]",
+		},
+		{
+			name:    "more than eight arguments",
+			options: DockerOptions{ReadyCommand: append([]string{"/usr/bin/probe"}, []string{"a", "b", "c", "d", "e", "f", "g", "h"}...)},
+			want:    "more than 8 arguments",
+		},
+		{
+			name:    "shell metacharacter in an argument",
+			options: DockerOptions{ReadyCommand: []string{"/bin/sh", "-c", "show daemons; id"}},
+			want:    "plain arguments",
+		},
+		{
+			name:    "quote in an argument",
+			options: DockerOptions{ReadyCommand: []string{"/bin/sh", "-c", `show "daemons"`}},
+			want:    "plain arguments",
+		},
+		{
+			name:    "backtick in an argument",
+			options: DockerOptions{ReadyCommand: []string{"/bin/sh", "-c", "show `id`"}},
+			want:    "plain arguments",
+		},
+		{
+			name:    "newline in an argument",
+			options: DockerOptions{ReadyCommand: []string{"/bin/sh", "-c", "show\ndaemons"}},
+			want:    "plain arguments",
+		},
+		{
+			name:    "NUL in an argument",
+			options: DockerOptions{ReadyCommand: []string{"/bin/sh", "-c", "show\x00daemons"}},
+			want:    "plain arguments",
+		},
+		{
+			name:    "over-long argument",
+			options: DockerOptions{ReadyCommand: []string{"/bin/sh", strings.Repeat("a", 129)}},
+			want:    "plain arguments",
+		},
+		{
+			name:    "negative timeout",
+			options: DockerOptions{ReadyCommand: []string{"/usr/bin/probe"}, ReadyTimeoutSeconds: -1},
+			want:    "ready_timeout_seconds",
+		},
+		{
+			name:    "timeout above the maximum",
+			options: DockerOptions{ReadyCommand: []string{"/usr/bin/probe"}, ReadyTimeoutSeconds: 31},
+			want:    "ready_timeout_seconds",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			spec := dockerValidationSpec("quay.io/frrouting/frr:10.7.1")
+			spec.Docker = &testCase.options
+			if err := spec.Validate(nil); err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("expected an error containing %q, got %v", testCase.want, err)
+			}
+		})
+	}
+}
+
+func TestDockerSpecReadyProbeJSONRoundTrip(t *testing.T) {
+	command := []string{"/usr/bin/vtysh", "-c", "show daemons"}
+	spec := dockerValidationSpec("quay.io/frrouting/frr:10.7.1")
+	spec.Docker = &DockerOptions{
+		Daemons:             []string{"zebra", "ospfd"},
+		ReadyCommand:        command,
+		ReadyTimeoutSeconds: 10,
+	}
+	payload, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("marshal spec: %v", err)
+	}
+	for _, key := range []string{`"ready_command"`, `"ready_timeout_seconds":10`} {
+		if !strings.Contains(string(payload), key) {
+			t.Fatalf("expected %s in %s", key, payload)
+		}
+	}
+	var decoded Spec
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatalf("unmarshal spec: %v", err)
+	}
+	if decoded.Docker == nil || !reflect.DeepEqual(decoded.Docker.ReadyCommand, command) ||
+		decoded.Docker.ReadyTimeoutSeconds != 10 {
+		t.Fatalf("probe fields did not survive the round trip: %+v", decoded.Docker)
+	}
+
+	// Older state files carry neither key and must decode unchanged.
+	var old Spec
+	if err := json.Unmarshal([]byte(`{"docker":{"console_command":"/bin/sh","pull":false}}`), &old); err != nil {
+		t.Fatalf("unmarshal old spec: %v", err)
+	}
+	if old.Docker == nil || len(old.Docker.ReadyCommand) != 0 || old.Docker.ReadyTimeoutSeconds != 0 {
+		t.Fatalf("a legacy docker block changed on decode: %+v", old.Docker)
 	}
 }
 

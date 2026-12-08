@@ -139,6 +139,27 @@ final class LabYamlCompilerTest extends TestCase
         self::assertSame(1, count($this->interfaces($node)));
     }
 
+    public function testFrrBgpExampleCompilesWithTheBgpTemplateAndPolicy(): void
+    {
+        $this->template('frr-bgp', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/frr-bgp.yaml'));
+        $path = dirname(__DIR__, 2) . '/docs/examples/frr-bgp.yaml';
+        self::assertFileExists($path);
+        $compiled = $this->compiler->compile((string) file_get_contents($path), 'frr-bgp.yaml');
+        $payload = $compiled['payload'];
+        $nodes = $this->nodes($payload);
+
+        self::assertSame('FRR BGP two-node', $payload['name']);
+        self::assertSame(['R1', 'R2'], array_column($nodes, 'name'));
+        self::assertSame(['frr-bgp', 'frr-bgp'], array_column($nodes, 'template'));
+        self::assertSame(['nodes' => 2, 'networks' => 1, 'links' => 2], $compiled['counts']);
+        foreach ($nodes as $node) {
+            $config = (string) $node['config'];
+            self::assertStringContainsString('no bgp ebgp-requires-policy', $config);
+            self::assertStringContainsString('address-family ipv4 unicast', $config);
+            self::assertStringContainsString('activate', $config);
+        }
+    }
+
     public function testDefaultsMergeStillClampsNonRamFields(): void
     {
         $this->template('heavy', <<<'YAML'

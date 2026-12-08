@@ -24,3 +24,5 @@ options:
     daemons: [zebra, ospfd]
     config_path: /etc/frr/frr.conf
     pull: true
+    ready_command: [/usr/bin/vtysh, -c, "show daemons"]
+    ready_timeout_seconds: 10

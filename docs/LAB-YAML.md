@@ -19,11 +19,13 @@ YAML can reach a lab in four ways:
 - **`POST /api/v2/labs/{id}/apply`** — replace an existing stopped lab's
   topology from YAML (see [Apply and staleness](#apply-and-staleness)).
 
-Two complete examples are published in
-[`docs/examples/`](examples/): an IOL OSPF triangle and a mixed IOL/VPCS lab.
-Both are generic labs with no vendor images and no lab-specific content. They
-document the file format; adapt interface names, image references, and
-addresses to your own images and topology before starting them.
+Three complete examples are published in
+[`docs/examples/`](examples/): an IOL OSPF triangle, a mixed IOL/VPCS lab and
+a two-node FRR eBGP lab. The first two are generic labs with no vendor images
+and no lab-specific content; the FRR example references the published FRR
+container image and includes RFC 8212 BGP policy guidance. They document the
+file format; adapt interface names, image references, and addresses to your
+own images and topology before starting them.
 
 ## Quick start
 
@@ -715,6 +717,8 @@ This release deliberately does not include:
   EVE-NG compatibility.
 - [`API.md`](API.md) — API quick reference, including validate and apply.
 - [`openapi.yaml`](openapi.yaml) — request/response schemas.
-- [`examples/ospf-triangle.yaml`](examples/ospf-triangle.yaml) and
-  [`examples/mixed-iol-vpcs.yaml`](examples/mixed-iol-vpcs.yaml) — complete,
-  importable examples.
+- [`examples/ospf-triangle.yaml`](examples/ospf-triangle.yaml),
+  [`examples/mixed-iol-vpcs.yaml`](examples/mixed-iol-vpcs.yaml) and
+  [`examples/frr-bgp.yaml`](examples/frr-bgp.yaml) — complete, importable
+  examples; the FRR lab shows an eBGP pair with explicit RFC 8212 policy
+  guidance.

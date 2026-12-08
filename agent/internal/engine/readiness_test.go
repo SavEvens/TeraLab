@@ -49,6 +49,9 @@ func TestPumpPTYReadinessPerEngine(t *testing.T) {
 		{engine: "iol", wantReady: false},
 		{engine: "vpcs", wantReady: false},
 		{engine: "dynamips", wantReady: false},
+		// Docker readiness comes from the start-time probe (or the running
+		// container when no probe is declared), never from console chatter.
+		{engine: "docker", wantReady: false},
 	}
 
 	for _, test := range tests {
@@ -97,6 +100,38 @@ func TestPumpPTYReadinessPerEngine(t *testing.T) {
 				t.Fatal("pump did not stop after pty close")
 			}
 		})
+	}
+}
+
+// TestDockerInfoReadyFollowsTheProbe pins the API-visible readiness semantics
+// for a container node: a declared probe must succeed before info reports
+// ready, and stopping the node still clears it.
+func TestDockerInfoReadyFollowsTheProbe(t *testing.T) {
+	manager := testConsoleManager(t)
+	node := &Node{
+		Spec: Spec{
+			ID:     "docker-1",
+			Name:   "R1",
+			Engine: "docker",
+			Docker: &DockerOptions{
+				ReadyCommand:        []string{"/usr/bin/vtysh", "-c", "show daemons"},
+				ReadyTimeoutSeconds: 10,
+			},
+		},
+		State: "running",
+	}
+	manager.nodes[node.Spec.ID] = node
+
+	if manager.info(node).Ready {
+		t.Fatal("a docker node must not report ready before its probe passes")
+	}
+	node.Ready.Store(true)
+	if !manager.info(node).Ready {
+		t.Fatal("a docker node must report ready after its probe passes")
+	}
+	node.State = "stopped"
+	if manager.info(node).Ready {
+		t.Fatal("a stopped docker node must not report ready")
 	}
 }
 

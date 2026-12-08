@@ -44,6 +44,10 @@ const (
 	dockerLogTail        = 20
 )
 
+// dockerReadyPollInterval is the production probe cadence. It is a package
+// variable so unit tests can shorten it; tests that replace it must restore it.
+var dockerReadyPollInterval = 100 * time.Millisecond
+
 // errDockerNotFound marks an inspect that found no matching object.
 var errDockerNotFound = errors.New("docker container not found")
 
@@ -517,6 +521,97 @@ func (m *Manager) waitDockerRunning(containerID string) (*dockerInspect, error) 
 	)
 }
 
+// dockerReadyTimeout returns the bounded duration of the optional readiness
+// probe. Zero means the default defined with the template options.
+func dockerReadyTimeout(options *DockerOptions) time.Duration {
+	if options == nil || options.ReadyTimeoutSeconds == 0 {
+		return time.Duration(defaultDockerReadyTimeoutSeconds) * time.Second
+	}
+
+	return time.Duration(options.ReadyTimeoutSeconds) * time.Second
+}
+
+// dockerDaemonsReady reports whether the probe output satisfies the template's
+// selected daemons. With no selection, a successful exit (err == nil) is
+// enough. `show daemons` prints space-separated names, so fields are exact.
+func dockerDaemonsReady(daemons []string, output string) bool {
+	if len(daemons) == 0 {
+		return true
+	}
+	seen := map[string]bool{}
+	for _, field := range strings.Fields(output) {
+		seen[field] = true
+	}
+	for _, daemon := range daemons {
+		if !seen[daemon] {
+			return false
+		}
+	}
+
+	return true
+}
+
+func dockerReadyError(spec Spec, timeout time.Duration, output []byte, lastErr, cause error) error {
+	message := fmt.Sprintf(
+		"docker readiness probe for node %s did not pass within %s",
+		spec.ID,
+		timeout,
+	)
+	if len(spec.Docker.Daemons) > 0 {
+		message += "; selected daemons: " + strings.Join(spec.Docker.Daemons, ", ")
+	}
+	if text := strings.TrimSpace(string(output)); text != "" {
+		message += "; last stdout: " + text
+	}
+	if lastErr != nil {
+		// dockerClient.execute folds stderr into its error.
+		message += "; last error: " + lastErr.Error()
+	}
+	if cause != nil {
+		message += ": " + cause.Error()
+	}
+
+	return errors.New(message)
+}
+
+// waitDockerReady runs a template-declared in-container probe with docker
+// exec (argv, never a shell) until the deadline. FRR templates check that
+// every selected daemon appears in stdout; a generic probe only needs exit
+// code 0. A spec without ready_command is immediately ready, preserving the
+// old behaviour for shell images.
+func (m *Manager) waitDockerReady(spec Spec, containerID string) error {
+	if spec.Docker == nil || len(spec.Docker.ReadyCommand) == 0 {
+		return nil
+	}
+	timeout := dockerReadyTimeout(spec.Docker)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	started := time.Now()
+	arguments := append([]string{"exec", containerID}, spec.Docker.ReadyCommand...)
+	var lastOutput []byte
+	var lastErr error
+	for {
+		probeCtx, probeCancel := context.WithTimeout(ctx, dockerCommandTimeout)
+		output, err := m.docker.execute(probeCtx, arguments...)
+		probeCancel()
+		lastOutput, lastErr = output, err
+		if err == nil && dockerDaemonsReady(spec.Docker.Daemons, string(output)) {
+			m.logger.Info(
+				"docker readiness probe passed",
+				"id", spec.ID,
+				"duration", time.Since(started).Round(time.Millisecond),
+			)
+
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return dockerReadyError(spec, timeout, lastOutput, lastErr, ctx.Err())
+		case <-time.After(dockerReadyPollInterval):
+		}
+	}
+}
+
 func (m *Manager) dockerExitError(containerID string, inspect *dockerInspect) error {
 	ctx, cancel := context.WithTimeout(context.Background(), dockerInspectTimeout)
 	defer cancel()
@@ -672,6 +767,18 @@ func (m *Manager) startDocker(spec Spec, runDir string) (NodeInfo, error) {
 	if configCopied {
 		m.chownDockerConfig(spec, containerID)
 	}
+	// An application probe belongs after docker start and before the API
+	// returns. A timeout cleans up a fresh container exactly like a failed
+	// start; a reused container is stopped so it cannot be reported ready.
+	if err := m.waitDockerReady(spec, containerID); err != nil {
+		if createdFresh {
+			_ = m.removeDockerContainer(containerID)
+		} else {
+			m.stopDockerContainer(containerID)
+		}
+
+		return NodeInfo{}, err
+	}
 
 	taps := make([]string, 0, spec.Ethernet)
 	for index := 0; index < spec.Ethernet; index++ {
@@ -703,7 +810,9 @@ func (m *Manager) startDocker(spec Spec, runDir string) (NodeInfo, error) {
 		consoleDone:  make(chan struct{}),
 		subscribers:  map[chan []byte]struct{}{},
 	}
-	// Docker has no prompt probe: a running container is ready for the API.
+	// Docker is ready only after a declared application probe has passed and
+	// the interfaces have been attached. With no probe this is the historical
+	// "container is running" definition.
 	node.Ready.Store(true)
 	if master, command := m.startDockerConsole(spec, containerID, runDir); master != nil {
 		node.PTY = master
