@@ -19,7 +19,7 @@
 
       <section v-if="ready.length" class="template-group" data-group="ready">
         <h3>Ready to deploy <span class="badge">{{ ready.length }}</span></h3>
-        <p class="hint">An image is mapped, or the template supplies a container image.</p>
+        <p class="hint">An image is mapped, the template supplies a container image, or the engine binary is installed.</p>
         <ul class="template-grid">
           <li v-for="template in ready" :key="template.id">
             <img v-if="safeIconSrc(template.icon)" :src="safeIconSrc(template.icon)" alt="" />
@@ -36,6 +36,7 @@
       <section v-if="needsImage.length" class="template-group" data-group="needs-image">
         <h3>Needs an image <span class="badge">{{ needsImage.length }}</span></h3>
         <p class="hint">No image is mapped yet. Add the node now and map an image on the Images page.</p>
+        <p v-if="vpcsNeedsBinary && vpcsKnownUnavailable" class="hint">VPCS needs no image: the <code>vpcs</code> binary is not installed on the host, so the node cannot start yet.</p>
         <ul class="template-grid">
           <li v-for="template in needsImage" :key="template.id">
             <img v-if="safeIconSrc(template.icon)" :src="safeIconSrc(template.icon)" alt="" />
@@ -91,7 +92,10 @@ const props = defineProps({
   // Demo guests receive the template ids their account may use. A null
   // allowlist means no filtering (non-guest or health unavailable); an empty
   // array is a real policy: the demo allows no catalogue templates.
-  allowedTemplates: { type: Array, default: null }
+  allowedTemplates: { type: Array, default: null },
+  // Agent engine report (GET /api/v2/engines). An empty or missing report keeps
+  // the historical image-based grouping; availability is advisory for authoring.
+  engines: { type: Array, default: () => [] }
 })
 const emit = defineEmits(['add', 'close'])
 
@@ -138,6 +142,16 @@ const allowSet = computed(() => {
   return new Set(props.allowedTemplates.filter(Boolean))
 })
 const mappedIds = computed(() => new Set(props.images.map((image) => image.template).filter(Boolean)))
+// VPCS is an image-less engine: it runs the vpcs binary on the host. The agent's
+// engine report is the single source of truth for whether that binary exists.
+const installedEngines = computed(() => new Set((Array.isArray(props.engines) ? props.engines : [])
+  .filter((engine) => engine && engine.available === true)
+  .map((engine) => String(engine.name || '').toLowerCase())))
+
+function isReady(template) {
+  if (isDocker(template) || mappedIds.value.has(template.id)) return true
+  return template.kind === 'vpcs' && installedEngines.value.has('vpcs')
+}
 const matching = computed(() => {
   const needle = search.value.trim().toLowerCase()
 
@@ -149,8 +163,14 @@ const available = computed(() => allowSet.value
 const locked = computed(() => allowSet.value
   ? matching.value.filter((template) => !allowSet.value.has(template.id))
   : [])
-const ready = computed(() => available.value.filter((template) => isDocker(template) || mappedIds.value.has(template.id)))
-const needsImage = computed(() => available.value.filter((template) => !isDocker(template) && !mappedIds.value.has(template.id)))
+const ready = computed(() => available.value.filter(isReady))
+const needsImage = computed(() => available.value.filter((template) => !isReady(template)))
+const vpcsNeedsBinary = computed(() => needsImage.value.some((template) => template.kind === 'vpcs'))
+// Only claim the binary is missing when the report actually says so. An empty
+// (failed or unavailable) report leaves grouping unchanged but proves nothing
+// about the host, so the picker must not assert that VPCS is not installed.
+const vpcsKnownUnavailable = computed(() => (Array.isArray(props.engines) ? props.engines : [])
+  .some((engine) => String(engine?.name || '').toLowerCase() === 'vpcs' && engine.available !== true))
 
 function imagesFor(template) {
   return props.images.filter((image) => image.template === template.id)
@@ -172,6 +192,7 @@ function lockedTitle(template) {
 // kinds keep listing the mapped image names.
 function detail(template) {
   if (isDocker(template)) return `docker · ${template.options?.docker?.image || 'no default image'}`
+  if (template.kind === 'vpcs' && installedEngines.value.has('vpcs')) return 'vpcs · installed on host'
   return `${template.kind} · ${imagesFor(template).map((image) => image.name).join(', ')}`
 }
 

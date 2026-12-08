@@ -234,6 +234,7 @@
       v-if="editorReady && templatePickerOpen"
       :templates="templates"
       :images="images"
+      :engines="engines"
       :allowed-templates="allowedTemplates"
       @add="addFromPicker"
       @close="templatePickerOpen = false"
@@ -366,6 +367,7 @@ const nodes = ref([])
 const edges = ref([])
 const templates = ref([])
 const images = ref([])
+const engines = ref([])
 const allowedTemplates = ref(null)
 const dockerImages = ref([])
 const selected = ref(null)
@@ -630,6 +632,18 @@ async function loadNodeStates() {
   }
 }
 
+// The picker needs the agent's engine report to tell image-less engines (VPCS)
+// from templates that still need a mapped image. Advisory like node state: a
+// failed probe leaves the historical image-based grouping in place.
+async function loadEngines() {
+  try {
+    const response = await api.engines()
+    return Array.isArray(response?.data) ? response.data : []
+  } catch {
+    return []
+  }
+}
+
 // Demo guests see the picker grouped by the health allowlist so the policy is
 // visible before the API rejects an add. Health is advisory for authoring: a
 // failed request leaves the picker unfiltered rather than blocking an editor.
@@ -661,6 +675,7 @@ function resetLoad() {
   labExtensions.value = {}
   templates.value = []
   images.value = []
+  engines.value = []
   dockerImages.value = []
   error.value = ''
   dirty.value = false
@@ -703,6 +718,7 @@ async function load() {
     rebuildEdges()
     templates.value = (await api.templates()).data
     images.value = (await api.images()).data
+    engines.value = await loadEngines()
     dockerImages.value = await loadDockerImages()
     await loadNodeStates()
     savedAt.value = new Date()
