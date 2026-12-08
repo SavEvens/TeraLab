@@ -178,6 +178,31 @@ describe('TemplatePicker engine availability', () => {
 
     expect(wrapper.find('[data-group="ready"]').exists()).toBe(false)
     expect(wrapper.find('[data-group="needs-image"]').text()).toContain('VPCS')
+    expect(wrapper.text()).not.toContain('binary is not installed')
+  })
+
+  it('does not claim VPCS is missing when the engine report is an empty array', () => {
+    const wrapper = mount(TemplatePicker, {
+      props: { templates: vpcsTemplates, images: [], engines: [] }
+    })
+
+    expect(wrapper.find('[data-group="needs-image"]').text()).toContain('VPCS')
+    expect(wrapper.text()).not.toContain('binary is not installed')
+    expect(wrapper.find('[data-group="needs-image"] code').exists()).toBe(false)
+  })
+
+  it('does not claim VPCS is missing when the report has no vpcs entry', () => {
+    const wrapper = mount(TemplatePicker, {
+      props: {
+        templates: vpcsTemplates,
+        images: [],
+        engines: [{ name: 'qemu', available: false }, { name: 'docker', available: true }]
+      }
+    })
+
+    expect(wrapper.find('[data-group="ready"]').exists()).toBe(false)
+    expect(wrapper.find('[data-group="needs-image"]').text()).toContain('VPCS')
+    expect(wrapper.text()).not.toContain('binary is not installed')
   })
 
   it('does not change image-based or docker classification from the engine report', () => {

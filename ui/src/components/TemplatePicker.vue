@@ -36,7 +36,7 @@
       <section v-if="needsImage.length" class="template-group" data-group="needs-image">
         <h3>Needs an image <span class="badge">{{ needsImage.length }}</span></h3>
         <p class="hint">No image is mapped yet. Add the node now and map an image on the Images page.</p>
-        <p v-if="vpcsNeedsBinary" class="hint">VPCS needs no image: the <code>vpcs</code> binary is not installed on the host, so the node cannot start yet.</p>
+        <p v-if="vpcsNeedsBinary && vpcsKnownUnavailable" class="hint">VPCS needs no image: the <code>vpcs</code> binary is not installed on the host, so the node cannot start yet.</p>
         <ul class="template-grid">
           <li v-for="template in needsImage" :key="template.id">
             <img v-if="safeIconSrc(template.icon)" :src="safeIconSrc(template.icon)" alt="" />
@@ -166,6 +166,11 @@ const locked = computed(() => allowSet.value
 const ready = computed(() => available.value.filter(isReady))
 const needsImage = computed(() => available.value.filter((template) => !isReady(template)))
 const vpcsNeedsBinary = computed(() => needsImage.value.some((template) => template.kind === 'vpcs'))
+// Only claim the binary is missing when the report actually says so. An empty
+// (failed or unavailable) report leaves grouping unchanged but proves nothing
+// about the host, so the picker must not assert that VPCS is not installed.
+const vpcsKnownUnavailable = computed(() => (Array.isArray(props.engines) ? props.engines : [])
+  .some((engine) => String(engine?.name || '').toLowerCase() === 'vpcs' && engine.available !== true))
 
 function imagesFor(template) {
   return props.images.filter((image) => image.template === template.id)

@@ -1296,6 +1296,24 @@ describe('Editor load states', () => {
     wrapper.unmount()
   })
 
+  it('keeps the old picker grouping when the engine report request fails', async () => {
+    api.templates.mockResolvedValue({ data: [{ id: 'vpcs', name: 'VPCS', kind: 'vpcs' }] })
+    api.images.mockResolvedValue({ data: [] })
+    api.engines.mockRejectedValue(new Error('agent down'))
+    const wrapper = await mountEditor()
+
+    expect(api.engines).toHaveBeenCalledTimes(1)
+    await wrapper.find('.add-node').trigger('click')
+    await flushPromises()
+
+    const picker = wrapper.find('.template-picker')
+    expect(picker.exists()).toBe(true)
+    expect(picker.find('[data-group="ready"]').exists()).toBe(false)
+    expect(picker.find('[data-group="needs-image"]').text()).toContain('VPCS')
+    expect(picker.text()).not.toContain('binary is not installed')
+    wrapper.unmount()
+  })
+
   it('closes the Add node picker exactly once from its focused search input', async () => {
     const wrapper = await mountEditor()
     await wrapper.find('.add-node').trigger('click')
