@@ -85,6 +85,10 @@ type Config struct {
 	TSharkBinary   string
 	IOLIourc       string
 	NetworkBackend string
+	// HostUplinks is the allowlist of operator-owned host bridges a host
+	// network may attach to. Empty disables the feature entirely. Changes
+	// require an agent restart because this is environment configuration.
+	HostUplinks []string
 	// BridgeGroupFwdMask is written to each lab bridge port so STP and LACP
 	// frames cross the emulated segment. 0 disables the per-port write.
 	BridgeGroupFwdMask uint16
@@ -171,6 +175,12 @@ func Load() (Config, error) {
 	}
 	cfg.BridgeGroupFwdMask = mask
 
+	uplinks, err := hostUplinks()
+	if err != nil {
+		return cfg, err
+	}
+	cfg.HostUplinks = uplinks
+
 	secret := os.Getenv("TERALAB_AGENT_SECRET")
 	if secret == "" {
 		path := env("TERALAB_AGENT_SECRET_FILE", "/etc/teralab/agent.secret")
@@ -207,6 +217,17 @@ func (c Config) ImageRoots() []string {
 	roots = append(roots, c.ImagesDir)
 
 	return append(roots, c.ImageExtraRoots...)
+}
+
+// HostUplinkSet returns a copy of the host-uplink allowlist for fast membership
+// checks. Callers cannot mutate the configuration through the returned map.
+func (c Config) HostUplinkSet() map[string]bool {
+	set := make(map[string]bool, len(c.HostUplinks))
+	for _, name := range c.HostUplinks {
+		set[name] = true
+	}
+
+	return set
 }
 
 // imageExtraRoots parses TERALAB_IMAGE_EXTRA_ROOTS (colon-separated, like PATH).
@@ -249,6 +270,36 @@ func bridgeGroupFwdMask() (uint16, error) {
 	}
 
 	return uint16(value), nil
+}
+
+// hostUplinks parses TERALAB_HOST_UPLINKS (comma-separated host bridge names).
+// An absent or empty value disables host networks. Every entry must be a valid
+// link name and must not be lo or a TeraLab-owned tl* link, so a typo or an
+// attempt to allowlist the loopback device stops the agent at startup instead
+// of silently widening the host boundary. Duplicates are removed in order.
+func hostUplinks() ([]string, error) {
+	raw := os.Getenv("TERALAB_HOST_UPLINKS")
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	uplinks := make([]string, 0)
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(raw, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if err := network.ValidateHostUplinkName(entry); err != nil {
+			return nil, fmt.Errorf("invalid TERALAB_HOST_UPLINKS entry %q: %w", entry, err)
+		}
+		if seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		uplinks = append(uplinks, entry)
+	}
+
+	return uplinks, nil
 }
 
 // defaultAllowedAgentUIDs is the documented fallback for direct invocations

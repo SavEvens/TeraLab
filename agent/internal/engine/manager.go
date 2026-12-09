@@ -164,6 +164,7 @@ type Manager struct {
 func NewManager(cfg config.Config, logger *slog.Logger) *Manager {
 	links := network.New(cfg.VMUser, cfg.NetworkBackend)
 	links.BridgeGroupFwdMask = cfg.BridgeGroupFwdMask
+	links.HostUplinks = cfg.HostUplinkSet()
 	if logger != nil {
 		links.Logf = func(format string, args ...any) {
 			logger.Warn(fmt.Sprintf(format, args...))
@@ -694,9 +695,10 @@ func (m *Manager) TCPConsole(id string) (int, bool) {
 	return node.ConsolePort, true
 }
 
-// EnsureLab creates the bridges for a lab's networks.
-func (m *Manager) EnsureLab(labID string, networkIDs []string) (map[string]string, error) {
-	return m.net.EnsureLab(labID, networkIDs)
+// EnsureLab creates the bridges for a lab's networks and attaches host
+// network uplink veth pairs when configured.
+func (m *Manager) EnsureLab(labID string, networks []network.Network) (map[string]string, error) {
+	return m.net.EnsureLab(labID, networks)
 }
 
 // liveLinks returns every tap and bridge that running nodes currently use,

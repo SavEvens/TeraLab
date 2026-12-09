@@ -31,6 +31,33 @@ func reconcileTestConfig(t *testing.T) config.Config {
 	}
 }
 
+// TestReconcileRemovesStaleUplinkVethsButSparesHostBridge pins the cleanup
+// boundary for host networks: only TeraLab-owned tl* veths are swept.
+func TestReconcileRemovesStaleUplinkVethsButSparesHostBridge(t *testing.T) {
+	manager, deleted := newCleanupTestManager(t)
+	labEnd := network.UplinkName("lab-1", "3")
+	hostEnd := network.UplinkPeerName("lab-1", "3")
+	hostBridge := "br0"
+	otherPort := "phys0"
+	createTestLinks(t, manager.net.SysClassNet, labEnd, hostEnd, hostBridge, otherPort)
+
+	result, err := manager.Reconcile(nil)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if !contains(result.RemovedLinks, labEnd) || !contains(result.RemovedLinks, hostEnd) {
+		t.Fatalf("stale uplink veths were not removed: %v", result.RemovedLinks)
+	}
+	for _, name := range []string{hostBridge, otherPort} {
+		if contains(result.RemovedLinks, name) || contains(*deleted, name) {
+			t.Fatalf("host bridge or its port was removed: %v / %v", result.RemovedLinks, *deleted)
+		}
+		if _, err := os.Stat(filepath.Join(manager.net.SysClassNet, name)); err != nil {
+			t.Fatalf("host link %s disappeared: %v", name, err)
+		}
+	}
+}
+
 func TestReconcileKillsOrphansAndRemovesResources(t *testing.T) {
 	cfg := reconcileTestConfig(t)
 	sleepPath, err := exec.LookPath("sleep")

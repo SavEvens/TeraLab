@@ -33,12 +33,15 @@ type Status struct {
 	Nodes       []engine.NodeInfo `json:"nodes"`
 	Engines     []EngineStatus    `json:"engines"`
 	Interfaces  []InterfaceInfo   `json:"interfaces"`
-	Load1       float64           `json:"load1"`
-	Load5       float64           `json:"load5"`
-	Load15      float64           `json:"load15"`
-	DiskFree    uint64            `json:"disk_free_bytes"`
-	DiskTotal   uint64            `json:"disk_total_bytes"`
-	Time        time.Time         `json:"time"`
+	// HostUplinks is the agent's configured allowlist of operator-owned host
+	// bridges. Empty means host networks are disabled.
+	HostUplinks []string  `json:"host_uplinks"`
+	Load1       float64   `json:"load1"`
+	Load5       float64   `json:"load5"`
+	Load15      float64   `json:"load15"`
+	DiskFree    uint64    `json:"disk_free_bytes"`
+	DiskTotal   uint64    `json:"disk_total_bytes"`
+	Time        time.Time `json:"time"`
 }
 
 func Collect(ctx context.Context, cfg config.Config, manager *engine.Manager) Status {
@@ -47,6 +50,8 @@ func Collect(ctx context.Context, cfg config.Config, manager *engine.Manager) St
 	usage := cpuUsage(ctx, procStatPath)
 	load1, load5, load15 := loadAverage()
 	free, total := diskUsage(cfg.ImagesDir)
+	uplinks := make([]string, len(cfg.HostUplinks))
+	copy(uplinks, cfg.HostUplinks)
 
 	return Status{
 		Version:     config.Version,
@@ -59,7 +64,8 @@ func Collect(ctx context.Context, cfg config.Config, manager *engine.Manager) St
 		Running:     manager.Count(),
 		Nodes:       manager.List(),
 		Engines:     Engines(ctx, cfg, manager),
-		Interfaces:  interfaces(),
+		Interfaces:  interfaces(cfg.HostUplinkSet()),
+		HostUplinks: uplinks,
 		Load1:       load1,
 		Load5:       load5,
 		Load15:      load15,
@@ -69,13 +75,32 @@ func Collect(ctx context.Context, cfg config.Config, manager *engine.Manager) St
 	}
 }
 
-// EngineStatus reports whether an engine binary or image is available.
+// InterfaceInfo describes one host interface. Bridge reports Linux bridge
+// detection; Uplink reports whether the name is in the configured host-uplink
+// allowlist.
 type InterfaceInfo struct {
 	Name      string   `json:"name"`
 	MAC       string   `json:"mac,omitempty"`
 	MTU       int      `json:"mtu"`
 	Up        bool     `json:"up"`
 	Addresses []string `json:"addresses,omitempty"`
+	Bridge    bool     `json:"bridge"`
+	Uplink    bool     `json:"uplink"`
+}
+
+// sysClassNet is a variable so tests can point bridge detection at a temporary
+// sysfs tree instead of the production host.
+var sysClassNet = "/sys/class/net"
+
+// linuxBridge reports whether the interface is a Linux bridge. OVS bridges do
+// not expose a sysfs bridge directory and therefore report false in v1.
+func linuxBridge(name string) bool {
+	if name == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(sysClassNet, name, "bridge"))
+
+	return err == nil && info.IsDir()
 }
 
 type EngineStatus struct {
@@ -300,26 +325,39 @@ func diskUsage(path string) (uint64, uint64) {
 	return stat.Bavail * blockSize, stat.Blocks * blockSize
 }
 
-func interfaces() []InterfaceInfo {
+// interfaces lists host links and annotates Linux bridges and allowlisted
+// uplink bridges. The optional set keeps older, no-allowlist callers working.
+func interfaces(allowlist ...map[string]bool) []InterfaceInfo {
+	var uplinks map[string]bool
+	if len(allowlist) > 0 {
+		uplinks = allowlist[0]
+	}
 	links, err := net.Interfaces()
 	if err != nil {
 		return []InterfaceInfo{}
 	}
 	result := make([]InterfaceInfo, 0, len(links))
 	for _, link := range links {
-		info := InterfaceInfo{
-			Name: link.Name,
-			MAC:  link.HardwareAddr.String(),
-			MTU:  link.MTU,
-			Up:   link.Flags&net.FlagUp != 0,
-		}
-		if addrs, err := link.Addrs(); err == nil {
-			for _, addr := range addrs {
-				info.Addresses = append(info.Addresses, addr.String())
-			}
-		}
-		result = append(result, info)
+		result = append(result, interfaceInfo(link, uplinks))
 	}
 
 	return result
+}
+
+func interfaceInfo(link net.Interface, uplinks map[string]bool) InterfaceInfo {
+	info := InterfaceInfo{
+		Name:   link.Name,
+		MAC:    link.HardwareAddr.String(),
+		MTU:    link.MTU,
+		Up:     link.Flags&net.FlagUp != 0,
+		Bridge: linuxBridge(link.Name),
+		Uplink: uplinks[link.Name],
+	}
+	if addrs, err := link.Addrs(); err == nil {
+		for _, addr := range addrs {
+			info.Addresses = append(info.Addresses, addr.String())
+		}
+	}
+
+	return info
 }

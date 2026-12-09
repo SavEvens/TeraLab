@@ -30,6 +30,24 @@ func ValidateLinkName(name string) error {
 // interfaces such as eth0, br0 or docker0.
 const ownedLinkPrefix = "tl"
 
+// ValidateHostUplinkName validates a name from the operator's host-uplink
+// allowlist. Loopback and TeraLab-owned tl* links are rejected even when an
+// operator lists them: a host uplink is always an external, operator-owned
+// bridge, never a link this agent creates or removes.
+func ValidateHostUplinkName(name string) error {
+	if err := ValidateLinkName(name); err != nil {
+		return errors.New("host uplink must be a valid 1-15 character link name")
+	}
+	if name == "lo" {
+		return errors.New("host uplink may not be lo")
+	}
+	if strings.HasPrefix(name, ownedLinkPrefix) {
+		return errors.New("host uplink may not be a TeraLab-owned tl* link")
+	}
+
+	return nil
+}
+
 // OwnsLinkName reports whether name is a valid TeraLab-managed link name.
 func OwnsLinkName(name string) bool {
 	return strings.HasPrefix(name, ownedLinkPrefix) && ValidateLinkName(name) == nil

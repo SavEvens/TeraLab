@@ -209,7 +209,7 @@ func TestEnsureLabCreatesBridges(t *testing.T) {
 		}
 	}
 
-	bridges, err := manager.EnsureLab("lab-1", []string{"0", "1"})
+	bridges, err := manager.EnsureLab("lab-1", []Network{{ID: "0", Name: "A"}, {ID: "1", Name: "B"}})
 	if err != nil {
 		t.Fatalf("ensure lab: %v", err)
 	}

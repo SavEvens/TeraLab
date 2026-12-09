@@ -7,17 +7,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/SavEvens/TeraLab/agent/internal/capture"
 	"github.com/SavEvens/TeraLab/agent/internal/config"
 	"github.com/SavEvens/TeraLab/agent/internal/engine"
 	"github.com/SavEvens/TeraLab/agent/internal/images"
+	"github.com/SavEvens/TeraLab/agent/internal/network"
 	"github.com/SavEvens/TeraLab/agent/internal/system"
 	"github.com/SavEvens/TeraLab/agent/internal/token"
 )
@@ -47,11 +53,71 @@ type consoleRequest struct {
 }
 
 type labEnsureRequest struct {
-	LabID    string `json:"lab_id"`
-	Networks []struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"networks"`
+	LabID    string             `json:"lab_id"`
+	Networks []labEnsureNetwork `json:"networks"`
+}
+
+// labEnsureNetwork is the lab.ensure payload contract. An absent type means
+// "bridge" so older API callers that send only id and name keep working.
+type labEnsureNetwork struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Type   string `json:"type,omitempty"`
+	Uplink string `json:"uplink,omitempty"`
+}
+
+var ensureIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// parseEnsureNetworks validates the request shape before any host networking
+// runs: unknown types, a host network without a binding, a binding on a
+// non-host network and malformed ids/names are all client errors. The
+// allowlist and host bridge state are checked later by the network manager.
+func parseEnsureNetworks(payload labEnsureRequest) ([]network.Network, error) {
+	specs := make([]network.Network, 0, len(payload.Networks))
+	for _, entry := range payload.Networks {
+		if !ensureIDPattern.MatchString(entry.ID) {
+			return nil, errors.New("network id is required (1-64 alphanumeric, '.', '_' or '-' characters)")
+		}
+		// Name is informational for the agent and optional for older API
+		// callers; a supplied name must still be a bounded, printable label.
+		if entry.Name != "" && (utf8.RuneCountInString(entry.Name) > 128 ||
+			strings.IndexFunc(entry.Name, unicode.IsControl) >= 0) {
+			return nil, fmt.Errorf("network %q has an invalid name", entry.ID)
+		}
+		kind := entry.Type
+		if kind == "" {
+			kind = network.NetworkTypeBridge
+		}
+		switch kind {
+		case network.NetworkTypeBridge, network.NetworkTypeOVS:
+			if entry.Uplink != "" {
+				return nil, fmt.Errorf(
+					"network %q may not set an uplink unless its type is %q",
+					entry.ID, network.NetworkTypeHost,
+				)
+			}
+		case network.NetworkTypeHost:
+			if err := network.ValidateHostUplinkName(entry.Uplink); err != nil {
+				return nil, fmt.Errorf("network %q has an invalid host uplink: %w", entry.ID, err)
+			}
+		default:
+			return nil, fmt.Errorf("network %q has unknown type %q", entry.ID, entry.Type)
+		}
+		specs = append(specs, network.Network{
+			ID:     entry.ID,
+			Name:   entry.Name,
+			Type:   kind,
+			Uplink: entry.Uplink,
+		})
+	}
+
+	return specs, nil
+}
+
+// ensureLab is the narrow seam used by the HTTP contract tests. Production
+// always calls the real engine manager; no test can touch host networking.
+var ensureLab = func(manager *engine.Manager, labID string, networks []network.Network) (map[string]string, error) {
+	return manager.EnsureLab(labID, networks)
 }
 
 type labCleanupRequest struct {
@@ -163,15 +229,12 @@ func (s *Server) handleLabEnsure(writer http.ResponseWriter, request *http.Reque
 		writeError(writer, http.StatusBadRequest, "invalid_request", "lab_id is required")
 		return
 	}
-	ids := make([]string, 0, len(payload.Networks))
-	for _, network := range payload.Networks {
-		if network.ID == "" {
-			writeError(writer, http.StatusBadRequest, "invalid_request", "network id is required")
-			return
-		}
-		ids = append(ids, network.ID)
+	specs, err := parseEnsureNetworks(payload)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, "invalid_request", err.Error())
+		return
 	}
-	bridges, err := s.manager.EnsureLab(payload.LabID, ids)
+	bridges, err := ensureLab(s.manager, payload.LabID, specs)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "network_failed", err.Error())
 		return
