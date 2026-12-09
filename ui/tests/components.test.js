@@ -360,6 +360,80 @@ describe('NetworkPicker', () => {
 
     expect(types).toEqual(['bridge', 'ovs'])
   })
+
+  it('never offers a host network or requests host status for a non-admin', async () => {
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const wrapper = mountPicker()
+    const types = wrapper.find('select[aria-label="Network type"]').findAll('option').map((option) => option.element.value)
+
+    expect(types).toEqual(['bridge', 'ovs'])
+    expect(api.host).not.toHaveBeenCalled()
+    await wrapper.find('.add-network-confirm').trigger('click')
+    expect(wrapper.emitted('add')[0][0]).toEqual({ name: '', count: 1, type: 'bridge' })
+  })
+
+  it('offers host networks to admins with allowlisted uplinks and forces one', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    api.host.mockResolvedValue({
+      data: { host_uplinks: ['br0', 'pnet0'], interfaces: [{ name: 'br0', uplink: true }, { name: 'eth0', uplink: false }] }
+    })
+    const wrapper = mountPicker()
+    await flushPromises()
+
+    const select = wrapper.find('select[aria-label="Network type"]')
+    expect(select.findAll('option').map((option) => option.element.value)).toEqual(['bridge', 'ovs', 'host'])
+    await select.setValue('host')
+    await flushPromises()
+
+    const count = wrapper.find('input[aria-label="Network count"]')
+    expect(count.element.value).toBe('1')
+    expect(count.element.disabled).toBe(true)
+    expect(wrapper.find('select[aria-label="Host uplink"]').findAll('option').map((option) => option.element.value))
+      .toEqual(['br0', 'pnet0'])
+    const warning = wrapper.find('.host-security-warning').text()
+    for (const phrase of ['direct L2', 'NAT', 'DHCP', 'own IP', 'STP/LLDP/LACP', 'host LAN']) {
+      expect(warning).toContain(phrase)
+    }
+    await wrapper.find('.add-network-confirm').trigger('click')
+    expect(wrapper.emitted('add')[0][0]).toEqual({ name: '', count: 1, type: 'host', uplink: 'br0' })
+  })
+
+  it('disables Add with an inline error when no uplinks are configured', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    api.host.mockResolvedValue({ data: { host_uplinks: [], interfaces: [] } })
+    const wrapper = mountPicker()
+    await flushPromises()
+    await wrapper.find('select[aria-label="Network type"]').setValue('host')
+
+    expect(wrapper.find('.host-picker-error').attributes('role')).toBe('alert')
+    expect(wrapper.find('.host-picker-error').text()).toContain('No host uplinks')
+    expect(wrapper.find('.add-network-confirm').element.disabled).toBe(true)
+    expect(wrapper.emitted('add')).toBeUndefined()
+  })
+
+  it('disables Add with an inline error when the agent is unreachable', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    api.host.mockRejectedValue(new Error('agent unreachable'))
+    const wrapper = mountPicker()
+    await flushPromises()
+    await wrapper.find('select[aria-label="Network type"]').setValue('host')
+
+    expect(wrapper.find('.host-picker-error').text()).toMatch(/agent|unavailable/i)
+    expect(wrapper.find('.add-network-confirm').element.disabled).toBe(true)
+  })
+
+  it('derives host uplinks from interfaces flagged as uplinks', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    api.host.mockResolvedValue({
+      data: { interfaces: [{ name: 'br0', uplink: true, bridge: true }, { name: 'eth0', uplink: false }] }
+    })
+    const wrapper = mountPicker()
+    await flushPromises()
+    await wrapper.find('select[aria-label="Network type"]').setValue('host')
+
+    expect(wrapper.find('select[aria-label="Host uplink"]').findAll('option').map((option) => option.element.value))
+      .toEqual(['br0'])
+  })
 })
 
 describe('AttachNetworkDialog', () => {
@@ -490,6 +564,56 @@ describe('NetworkInspector', () => {
     await wrapper.find('.delete-network').trigger('click')
 
     expect(wrapper.emitted('delete')[0][0].data.id).toBe('1')
+  })
+})
+
+describe('Host network policy in NetworkInspector', () => {
+  const network = (data = {}) => ({
+    id: '__network-2',
+    type: 'network',
+    position: { x: 0, y: 0 },
+    data: { id: '2', name: 'Uplink', type: 'host', uplink: 'br0', icon: 'cloud.png', attachments: 1, ...data }
+  })
+  const mountHost = (data = {}, options = {}) => mount(NetworkInspector, {
+    props: { node: network(data), uplinks: options.uplinks || ['br0', 'pnet0'], ...options.props }
+  })
+
+  it('shows an editor a read-only binding and no type change or delete, but allows rename', async () => {
+    const wrapper = mountHost({}, { props: { canAdmin: false } })
+
+    expect(wrapper.find('[data-test="host-uplink-readonly"]').text()).toContain('br0')
+    expect(wrapper.find('select[aria-label="Host uplink"]').exists()).toBe(false)
+    expect(wrapper.find('select[aria-label="Network type"]').element.disabled).toBe(true)
+    expect(wrapper.find('.delete-network').exists()).toBe(false)
+    expect(wrapper.find('.host-network-hint').text()).toMatch(/guests need their own IP/i)
+
+    await wrapper.find('input[aria-label="Network name"]').setValue('WAN')
+    expect(wrapper.emitted('update')[0][0]).toEqual({ key: 'name', value: 'WAN' })
+  })
+
+  it('lets an administrator rebind, retype and delete a host network', async () => {
+    const wrapper = mountHost({}, { props: { canAdmin: true } })
+
+    await wrapper.find('select[aria-label="Host uplink"]').setValue('pnet0')
+    expect(wrapper.emitted('update')[0][0]).toEqual({ key: 'uplink', value: 'pnet0' })
+    await wrapper.find('select[aria-label="Network type"]').setValue('bridge')
+    expect(wrapper.emitted('update')[1][0]).toEqual({ key: 'type', value: 'bridge' })
+    await wrapper.find('.delete-network').trigger('click')
+    expect(wrapper.emitted('delete')[0][0].data.id).toBe('2')
+  })
+
+  it('offers the admin-only bind action for imported networks', async () => {
+    const admin = mountHost({ type: 'pnet0', icon: 'cloud.png', uplink: undefined }, { props: { canAdmin: true } })
+
+    expect(admin.find('.network-warning').text()).toContain('isolated bridge')
+    expect(admin.find('[data-test="bind-host-uplink"]').exists()).toBe(true)
+    await admin.find('select[aria-label="Bind to host uplink"]').setValue('br0')
+    await admin.find('[data-test="bind-host-uplink"]').trigger('click')
+    expect(admin.emitted('bind')[0][0]).toEqual({ uplink: 'br0' })
+
+    const editor = mountHost({ type: 'pnet0', icon: 'cloud.png', uplink: undefined }, { props: { canAdmin: false } })
+    expect(editor.find('[data-test="bind-host-uplink"]').exists()).toBe(false)
+    expect(editor.find('.network-warning').text()).toContain('isolated bridge')
   })
 })
 

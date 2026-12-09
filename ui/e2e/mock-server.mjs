@@ -141,6 +141,20 @@ export function startMockServer(port = 8099) {
   let lastValidate = null
   let lastYamlApply = null
   let lastDemoSweep = null
+  // Host-network fixtures. The allowlist, agent reachability and bridge state
+  // are switches so the mock can exercise the picker/start error states without
+  // touching host networking.
+  let hostUplinks = ['br0', 'pnet0']
+  let hostAgentUnreachable = false
+  let hostBridgeMissing = false
+  let hostRequests = 0
+  let hostNonAdminRequests = 0
+  let hostPolicyEvents = []
+  const hasHostNetworkLab = () => lab.network_list.some((network) => network.type === 'host')
+  const hostPolicyDeny = (response, operation, status, message) => {
+    hostPolicyEvents.push({ operation, status, message })
+    return send(response, status, { status: 'error', message })
+  }
   // Count PUTs to lab1 independently of revision so a read-only editor open
   // can prove that no autosave request was sent at all.
   let lab1PutCount = 0
@@ -346,7 +360,15 @@ export function startMockServer(port = 8099) {
         lastYamlApply,
         lastDemoSweep,
         labPutCount: lab1PutCount,
-        nodeStates: { ...nodeStates.lab1 }
+        nodeStates: { ...nodeStates.lab1 },
+        host: {
+          uplinks: [...hostUplinks],
+          unreachable: hostAgentUnreachable,
+          bridgeMissing: hostBridgeMissing,
+          requests: hostRequests,
+          nonAdminRequests: hostNonAdminRequests,
+          policyEvents: [...hostPolicyEvents]
+        }
       })
     }
     if (request.method === 'POST' && (path === '/__yaml' || path === '/__yaml-stopped')) {
@@ -480,6 +502,49 @@ export function startMockServer(port = 8099) {
       const states = nodeStates[input.lab] || (nodeStates[input.lab] = {})
       states[String(input.node)] = String(input.state || 'stopped')
       return send(response, 200, { ok: true })
+    }
+    // Host-network fixture: an administrator-created uplink plus a YAML source
+    // marker so the editor's admin-only hints can be exercised.
+    if (request.method === 'POST' && path === '/__host-network') {
+      lab = {
+        ...lab,
+        name: 'Host Lab',
+        revision: 10,
+        networks: 1,
+        nodes: 1,
+        network_list: [{
+          id: '0', name: 'WAN', type: 'host', uplink: 'br0', left: 320, top: 100,
+          attributes: { icon: 'cloud.png', visibility: '0' }
+        }],
+        node_list: [{
+          id: '1', name: 'R1', type: 'vpcs', template: 'vpcs', image: '',
+          console: 'telnet', cpu: 1, ram: 512, left: 120, top: 100,
+          interfaces: [
+            { id: 0, name: 'eth0', type: 'ethernet', network_id: '' },
+            { id: 1, name: 'eth1', type: 'ethernet', network_id: '' }
+          ]
+        }],
+        extensions: {
+          source: {
+            kind: 'yaml', name: 'host-lab.yaml', sha256: 'b'.repeat(64), revision: 10,
+            text: YAML_SOURCE
+          }
+        }
+      }
+      nodeStates.lab1 = {}
+      hostUplinks = ['br0', 'pnet0']
+      hostAgentUnreachable = false
+      hostBridgeMissing = false
+      hostPolicyEvents = []
+      snapshots = [{ id: 'snap1', lab_id: 'lab1', name: 'Host snapshot', revision: 10, created_at: 0 }]
+      return send(response, 200, { ok: true, lab: lab.name })
+    }
+    if (request.method === 'POST' && path === '/__host-uplinks') {
+      const input = await body(request)
+      if (Array.isArray(input.uplinks)) hostUplinks = input.uplinks.map(String)
+      hostAgentUnreachable = input.unreachable === true
+      hostBridgeMissing = input.bridgeMissing === true
+      return send(response, 200, { ok: true, uplinks: hostUplinks })
     }
     // Give the running R1 one connected and one disconnected interface so the
     // UI gating can be checked without relying on earlier link-drag mutations.
@@ -947,6 +1012,10 @@ export function startMockServer(port = 8099) {
     }
     const applyMatch = /^\/api\/v2\/labs\/([^/]+)\/apply$/.exec(path)
     if (request.method === 'POST' && applyMatch) {
+      if (hasHostNetworkLab() && sessionUser(request)?.role !== 'admin') {
+        return hostPolicyDeny(response, 'apply-host', 403,
+          'Only an administrator may apply YAML to a lab containing a host network.')
+      }
       const id = decodeURIComponent(applyMatch[1])
       const input = await body(request)
       const states = nodeStates[id] || {}
@@ -1072,6 +1141,34 @@ export function startMockServer(port = 8099) {
         details: violation.details,
         request_id: 'req-mock-ram'
       })
+      const HOST_CHANGE = 'Only an administrator may add or change a host network.'
+      const previousHosts = new Map(lab.network_list
+        .filter((network) => network.type === 'host')
+        .map((network) => [String(network.id), String(network.uplink || '')]))
+      const incoming = Array.isArray(input.networks) ? input.networks : lab.network_list
+      const nextHosts = new Map(incoming
+        .filter((network) => network.type === 'host')
+        .map((network) => [String(network.id), String(network.uplink || '')]))
+      const isAdmin = sessionUser(request)?.role === 'admin'
+      const hostsChanged = nextHosts.size !== previousHosts.size
+        || [...nextHosts].some(([id, uplink]) => previousHosts.get(id) !== uplink)
+      if (!isAdmin && hostsChanged) return hostPolicyDeny(response, 'save-host', 403, HOST_CHANGE)
+      for (const network of incoming) {
+        if (network.type === 'host') {
+          // An unchanged binding must remain editable/offline-safe; only a new
+          // or re-pointed binding asks the agent for the allowlist.
+          if (hostsChanged && hostAgentUnreachable) {
+            return hostPolicyDeny(response, 'save-host-agent', 503, 'The agent is unreachable; the host uplink allowlist cannot be checked.')
+          }
+          if (hostsChanged && !hostUplinks.includes(String(network.uplink || ''))) {
+            return hostPolicyDeny(response, 'save-host-uplink', 422,
+              `Host uplink "${network.uplink || ''}" is not configured on the agent.`)
+          }
+        } else if (network.uplink) {
+          return hostPolicyDeny(response, 'save-host-uplink', 422,
+            'A network may not set an uplink unless its type is "host".')
+        }
+      }
       lab = {
         ...lab,
         name: input.name || lab.name,
@@ -1085,6 +1182,14 @@ export function startMockServer(port = 8099) {
     }
     if (path === '/api/v2/labs/lab1/start' || path === '/api/v2/labs/lab1/stop' || path === '/api/v2/labs/lab1/wipe') {
       const action = path.split('/').pop()
+      if (action === 'start') {
+        for (const network of lab.network_list.filter((entry) => entry.type === 'host')) {
+          if (hostAgentUnreachable || hostBridgeMissing || !hostUplinks.includes(String(network.uplink || ''))) {
+            return hostPolicyDeny(response, 'start-host', 422,
+              `Network "${network.name}" has host uplink "${network.uplink || ''}" that is not an available Linux bridge on the agent.`)
+          }
+        }
+      }
       lab = {
         ...lab,
         running: action === 'start',
@@ -1123,7 +1228,20 @@ export function startMockServer(port = 8099) {
       snapshots = [snapshot, ...snapshots]
       return send(response, 201, { status: 'success', data: snapshot })
     }
-    if (path.startsWith('/api/v2/labs/lab1/snapshots/') && path.endsWith('/restore')) return send(response, 200, { status: 'success', data: lab })
+    if (path.startsWith('/api/v2/labs/lab1/snapshots/') && path.endsWith('/restore')) {
+      if (hasHostNetworkLab() && sessionUser(request)?.role !== 'admin') {
+        return hostPolicyDeny(response, 'restore-host', 403,
+          'Only an administrator may restore a lab containing a host network.')
+      }
+      return send(response, 200, { status: 'success', data: lab })
+    }
+    if (path === '/api/v2/labs/lab1/duplicate' && request.method === 'POST') {
+      if (hasHostNetworkLab() && sessionUser(request)?.role !== 'admin') {
+        return hostPolicyDeny(response, 'duplicate-host', 403,
+          'Only an administrator may duplicate a lab containing a host network.')
+      }
+      return send(response, 201, { status: 'success', data: { ...lab, id: 'dup1', name: `${lab.name} copy` } })
+    }
     if (path.startsWith('/api/v2/labs/lab1/snapshots/') && request.method === 'DELETE') {
       snapshots = []
       return send(response, 200, { status: 'success' })
@@ -1237,9 +1355,25 @@ export function startMockServer(port = 8099) {
       })
     }
     if (path === '/api/v2/system/host') {
+      if (sessionUser(request)?.role !== 'admin') hostNonAdminRequests += 1
       const actor = requireAdmin(request, response)
       if (!actor) return
-      return send(response, 200, { data: { load1: 0.2, load5: 0.1, load15: 0.1, cpu_usage_percent: 12.5, disk_free_bytes: 1000000, disk_total_bytes: 2000000, nodes: [], engines: [{ name: 'qemu', available: true, version: '10.0' }, { name: 'dynamips', available: false, version: '' }], interfaces: [{ name: 'eth0', up: true, mac: '00:11:22:33:44:55', addresses: ['192.0.2.10'] }, { name: 'eth1', up: false, mac: '00:11:22:33:44:56', addresses: [] }] } })
+      hostRequests += 1
+      if (hostAgentUnreachable) {
+        return send(response, 503, { message: 'The agent is unreachable.' })
+      }
+      return send(response, 200, { data: {
+        load1: 0.2, load5: 0.1, load15: 0.1, cpu_usage_percent: 12.5,
+        disk_free_bytes: 1000000, disk_total_bytes: 2000000, nodes: [],
+        engines: [{ name: 'qemu', available: true, version: '10.0' }, { name: 'dynamips', available: false, version: '' }],
+        host_uplinks: [...hostUplinks],
+        interfaces: [
+          { name: 'eth0', up: true, mac: '00:11:22:33:44:55', addresses: ['192.0.2.10'], bridge: false, uplink: false },
+          ...hostUplinks.map((name) => ({
+            name, up: true, mac: '02:00:00:00:00:01', addresses: [], bridge: !hostBridgeMissing, uplink: true
+          }))
+        ]
+      } })
     }
     if (path === '/api/v2/system/settings' && request.method === 'GET') {
       const actor = sessionUser(request)

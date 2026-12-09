@@ -61,6 +61,17 @@ console dock. No external UI kit or web fonts are used.
   runtime. Owner actions still use the raw owner id, never the display name.
 - Portable lab files: EVE-NG-compatible saves with named image references,
   decoded base64 configs and an import report (see `docs/LAB-FORMAT.md`).
+- Host networks: administrators can add a **Host network** bound to one
+  allowlisted host uplink from the Add network dialog, rebind/retype/delete it
+  in the Network Inspector, and bind an imported pnet/cloud network to an
+  uplink. Each host network adds exactly one segment and shows a cloud icon.
+  It is a direct L2 connection with no TeraLab NAT or DHCP: guests need their
+  own IP addressing, and lab STP/LLDP/LACP frames can reach the host LAN.
+  Other roles never see the option or request the admin-only host status; they
+  can rename, attach interfaces to, move and save an unchanged admin-created
+  host network. Adding, rebinding or deleting one is rejected by the server.
+  YAML Apply, Duplicate and snapshot Restore are shown as administrator-only
+  for a lab containing a host network; the API enforces the same rule.
 - Template library: YAML import/export, duplicate, custom editing.
 - Vue Flow topology editor: inspector (name, template, image, CPU, RAM, NIC
   driver, port/serial counts, console), drag-to-link, links, undo/redo,

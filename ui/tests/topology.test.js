@@ -134,6 +134,41 @@ describe('topology helpers', () => {
     expect(networkNodeFromLab({ id: '1', type: 'pnet0' }).data.icon).toBe('cloud.png')
   })
 
+  it('round-trips a host uplink binding and uses the cloud icon', () => {
+    expect(defaultNetworkIcon('host')).toBe('cloud.png')
+    const host = networkNodeFromLab({ id: '4', name: 'WAN', type: 'host', uplink: 'br0', left: 300, top: 40 })
+    expect(host.data.type).toBe('host')
+    expect(host.data.kind).toBe('host')
+    expect(host.data.uplink).toBe('br0')
+    expect(host.data.icon).toBe('cloud.png')
+
+    const bridge = networkNodeFromLab({ id: '5', type: 'bridge', uplink: 'br0' })
+    expect(bridge.data.uplink).toBe('')
+
+    const devices = [labNode(1, '4'), labNode(2, '5')]
+    const payload = toPayload('Host Lab', 7, [...devices, host, bridge])
+    expect(payload.networks).toHaveLength(2)
+    expect(payload.networks[0]).toMatchObject({ id: '4', name: 'WAN', type: 'host', uplink: 'br0' })
+    expect(payload.networks[1].type).toBe('bridge')
+    expect(Object.hasOwn(payload.networks[1], 'uplink')).toBe(false)
+  })
+
+  it('never collapses a two-endpoint host uplink into a direct link', () => {
+    const left = labNode(1, '3', { x: 100, y: 100 })
+    const right = labNode(2, '3', { x: 400, y: 100 })
+    const host = networkNodeFromLab({ id: '3', type: 'host', uplink: 'br0', left: 250, top: 100 })
+    const nodes = [left, right, host]
+
+    const state = networkAttachmentState(nodes).get('3')
+    expect(state.attachments).toBe(2)
+    expect(state.collapsed).toBe(false)
+
+    const built = buildEdges(nodes)
+    expect(built.edges).toHaveLength(2)
+    expect(built.edges.every((edge) => edge.data.collapsed !== true)).toBe(true)
+    expect(built.edges.some((edge) => edge.data.networkId === '3')).toBe(true)
+  })
+
   it('builds one spoke edge per attached interface and orients it by x', () => {
     const device = labNode(1, '3', { x: 0, y: 0 })
     const network = netNode(3, { x: 300, y: 0 })

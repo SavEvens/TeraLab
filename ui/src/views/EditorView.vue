@@ -179,12 +179,24 @@
           v-show="selectedNetwork"
           class="floating-inspector"
           :node="selectedNetwork"
+          :can-admin="canAdmin"
+          :uplinks="hostUplinks"
           @update="updateNetwork"
+          @bind="bindHostUplink"
           @delete="deleteNetwork"
         />
 
         <div class="ed-bottom" role="toolbar" aria-label="Topology tools">
-          <button class="ghost" @click="duplicateSelected">Duplicate</button>
+          <button
+            class="ghost duplicate-selection"
+            data-test="duplicate-selection"
+            :disabled="hostActionRestricted"
+            :title="hostActionRestricted ? 'Duplicating a lab with a host network requires an administrator.' : undefined"
+            @click="duplicateSelected"
+          >Duplicate</button>
+          <span v-if="hostActionRestricted" class="host-action-hint" data-test="duplicate-host-hint">
+            A lab with a host network can only be duplicated by an administrator.
+          </span>
           <button class="ghost" @click="fit">Fit</button>
           <button class="ghost" :class="{ active: snap }" @click="snap = !snap">Snap</button>
           <button class="ghost" :class="{ active: showGrid }" @click="showGrid = !showGrid">Grid</button>
@@ -219,6 +231,9 @@
       <div class="modal snapshot-modal" role="dialog" aria-modal="true" aria-label="Lab snapshots">
         <h2>Lab snapshots</h2>
         <p class="hint">Topology and configuration checkpoints. Runtime state is not included.</p>
+        <p v-if="hostActionRestricted" class="error host-action-hint" data-test="restore-host-hint">
+          Restoring a snapshot of a lab with a host network requires an administrator. The server also enforces this rule.
+        </p>
         <form class="row" @submit.prevent="createSnapshot">
           <input v-model="snapshotName" placeholder="Snapshot name" aria-label="Snapshot name" required />
           <button type="submit">Create snapshot</button>
@@ -233,7 +248,13 @@
               <td>{{ new Date(snapshot.created_at * 1000).toLocaleString() }}</td>
               <td>
                 <div class="row-actions">
-                  <button class="ghost" @click="restoreSnapshot(snapshot)">Restore</button>
+                  <button
+                    class="ghost restore-snapshot"
+                    data-test="restore-snapshot"
+                    :disabled="hostActionRestricted"
+                    :title="hostActionRestricted ? 'Restoring a host network snapshot requires an administrator.' : undefined"
+                    @click="restoreSnapshot(snapshot)"
+                  >Restore</button>
                   <button class="danger" @click="deleteSnapshot(snapshot)">Delete</button>
                 </div>
               </td>
@@ -267,6 +288,9 @@
     <NetworkPicker
       v-if="editorReady && networkPickerOpen"
       :existing="networkNodes.length"
+      :can-admin="canAdmin"
+      :uplinks="hostUplinks"
+      :host-state="hostState"
       @add="addNetworks"
       @close="closeNetworkPicker"
     />
@@ -309,6 +333,7 @@
       :marker-revision="Number(yamlSource?.revision || 0)"
       :revision="Number(revision)"
       :node-states="nodeStates"
+      :host-network-admin-only="hostActionRestricted"
       @applied="onYamlApplied"
       @close="yamlPanelOpen = false"
     />
@@ -367,6 +392,12 @@ import {
   toPayload
 } from '../topology'
 import { session } from '../stores/session'
+import {
+  HOST_ADMIN_CHANGE_MESSAGE,
+  hasHostNetwork,
+  hostUplinksFrom,
+  isHostNetwork
+} from '../host-network'
 
 const props = defineProps({ id: { type: String, required: true } })
 const router = useRouter()
@@ -442,6 +473,10 @@ const canAdmin = computed(() => session.user?.role === 'admin')
 // suggestion list nor offer a free-text override; they inherit the image the
 // administrator configured on the selected template.
 const canListDockerImages = canAdmin
+// GET /api/v2/system/host is administrator-only. Editors never request it; the
+// admin picker and inspector share the small allowlist it returns.
+const hostUplinks = ref([])
+const hostState = ref('')
 const selectionCount = computed(() => getSelectedNodes.value.length || (selected.value ? 1 : 0))
 const canUndo = computed(() => history.value.length > 0)
 const canRedo = computed(() => future.value.length > 0)
@@ -468,6 +503,10 @@ const networkObjects = computed(() => networkNodes.value.map((node) => ({
   attachments: Math.max(0, Number(node.data.attachments) || 0),
   collapsed: node.hidden === true || node.data.collapsed === true
 })))
+// Host-bound labs stay editable for their ordinary objects, but creating a new
+// binding, duplicating the lab or restoring a snapshot stays administrator-only.
+// The UI only explains the rule; the API remains authoritative.
+const hostActionRestricted = computed(() => !canAdmin.value && hasHostNetwork(nodes.value))
 const selectedNetwork = computed(() => (selected.value?.type === 'network' ? selected.value : null))
 // The device Inspector never receives a network node; NetworkInspector owns it.
 const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.value))
@@ -652,6 +691,25 @@ async function loadNodeStates() {
   }
 }
 
+// The admin-only host status supplies the uplink allowlist. A failed probe is
+// advisory here: the picker shows its own inline error instead of hiding the
+// form, and the API still fails closed when a binding is saved or started.
+async function loadHostUplinks() {
+  if (!canAdmin.value || typeof api.host !== 'function') {
+    hostUplinks.value = []
+    hostState.value = ''
+    return
+  }
+  try {
+    const uplinks = hostUplinksFrom((await api.host())?.data)
+    hostUplinks.value = uplinks
+    hostState.value = uplinks.length ? '' : 'empty'
+  } catch {
+    hostUplinks.value = []
+    hostState.value = 'unreachable'
+  }
+}
+
 // The picker needs the agent's engine report to tell image-less engines (VPCS)
 // from templates that still need a mapped image. Advisory like node state: a
 // failed probe leaves the historical image-based grouping in place.
@@ -697,6 +755,8 @@ function resetLoad() {
   images.value = []
   engines.value = []
   dockerImages.value = []
+  hostUplinks.value = []
+  hostState.value = ''
   error.value = ''
   dirty.value = false
   cleanBaseline = ''
@@ -741,6 +801,7 @@ async function load() {
     images.value = (await api.images()).data
     engines.value = await loadEngines()
     dockerImages.value = await loadDockerImages()
+    await loadHostUplinks()
     await loadNodeStates()
     savedAt.value = new Date()
     dirty.value = false
@@ -904,15 +965,20 @@ function closeNetworkPicker() {
 
 // Add one or more network objects at the click point or viewport centre. The
 // picker caps the count at what the 64-network format limit still allows.
-function addNetworks({ name = '', count = 1, type = 'bridge' } = {}) {
+function addNetworks({ name = '', count = 1, type = 'bridge', uplink = '' } = {}) {
   if (!editorReady.value) return
+  if (type === 'host' && !canAdmin.value) {
+    notify('error', HOST_ADMIN_CHANGE_MESSAGE)
+    return
+  }
   const remaining = Math.max(0, 64 - networkNodes.value.length)
   if (remaining === 0) {
     notify('info', 'This lab already has 64 networks')
     return
   }
   const requested = Math.max(1, Math.trunc(Number(count) || 1))
-  const total = Math.min(remaining, requested)
+  // Every host network needs its own binding, so a host add is always one node.
+  const total = type === 'host' ? Math.min(remaining, 1) : Math.min(remaining, requested)
   if (total < requested) {
     notify('info', `Only ${total} more network${total === 1 ? '' : 's'} could be added (64 max).`)
   }
@@ -925,7 +991,7 @@ function addNetworks({ name = '', count = 1, type = 'bridge' } = {}) {
       ? (total === 1 ? baseName : `${baseName}-${index + 1}`)
       : `Net-${networkId}`
     const network = networkNodeFromLab(
-      { id: networkId, name: networkName, type },
+      { id: networkId, name: networkName, type, uplink: type === 'host' ? uplink : '' },
       networkNodes.value.length,
       nodes.value,
       nodes.value.map((node) => node.id)
@@ -1247,16 +1313,28 @@ function updateNetwork({ key, value }) {
   const network = selectedNetwork.value
   if (!network) return
   if (key === 'name') {
+    // Renaming an admin-provided host network is explicitly allowed.
     network.data.name = value
   } else if (key === 'type') {
     const previous = String(network.data.type || 'bridge')
     const next = String(value || 'bridge')
+    if ((previous === 'host' || next === 'host') && !canAdmin.value) {
+      notify('error', HOST_ADMIN_CHANGE_MESSAGE)
+      return
+    }
+    if (next === 'host' && previous !== 'host' && !hostUplinks.value.length) {
+      notify('error', 'No host uplinks are configured on the agent. An administrator must configure the allowlist first.')
+      return
+    }
     // Rewrite the icon only while it is still the previous type's default.
     if (network.data.icon === defaultNetworkIcon(previous)) {
       network.data.icon = defaultNetworkIcon(next)
     }
     network.data.type = next
     network.data.kind = next
+    network.data.uplink = next === 'host'
+      ? (previous === 'host' ? String(network.data.uplink || '') : hostUplinks.value[0])
+      : ''
     network.data.attributes = {
       ...(network.data.attributes || {}),
       icon: network.data.icon,
@@ -1264,8 +1342,50 @@ function updateNetwork({ key, value }) {
     }
     // The collapse rule follows the type and the current attachment count.
     rebuildEdges()
+  } else if (key === 'uplink') {
+    if (!isHostNetwork(network) || !canAdmin.value) {
+      notify('error', HOST_ADMIN_CHANGE_MESSAGE)
+      return
+    }
+    const next = String(value || '')
+    if (!hostUplinks.value.includes(next)) {
+      notify('error', `Host uplink "${next}" is not configured on the agent.`)
+      return
+    }
+    network.data.uplink = next
   }
   dirty.value = true
+}
+
+// Convert an imported pnet/cloud/NAT/internal network to a real host binding.
+// Only an administrator may introduce the binding; the usual type-change path
+// deliberately refuses to guess an uplink.
+function bindHostUplink({ uplink = '' } = {}) {
+  if (!editorReady.value || !canAdmin.value) {
+    notify('error', HOST_ADMIN_CHANGE_MESSAGE)
+    return
+  }
+  const network = selectedNetwork.value
+  if (!network || isHostNetwork(network)) return
+  const next = String(uplink || '')
+  if (!hostUplinks.value.includes(next)) {
+    notify('error', `Host uplink "${next}" is not configured on the agent.`)
+    return
+  }
+  record()
+  const previous = String(network.data.type || 'bridge')
+  if (network.data.icon === defaultNetworkIcon(previous)) network.data.icon = defaultNetworkIcon('host')
+  network.data.type = 'host'
+  network.data.kind = 'host'
+  network.data.uplink = next
+  network.data.attributes = {
+    ...(network.data.attributes || {}),
+    icon: network.data.icon,
+    visibility: String(network.data.visibility ?? '0')
+  }
+  rebuildEdges()
+  dirty.value = true
+  notify('success', `Bound ${network.data.name} to host uplink ${next}`)
 }
 
 // Removing a network detaches every interface that used it. The interfaces
@@ -1273,6 +1393,10 @@ function updateNetwork({ key, value }) {
 function deleteNetwork(node) {
   if (!editorReady.value) return
   if (!node || node.type !== 'network') return
+  if (isHostNetwork(node) && !canAdmin.value) {
+    notify('error', HOST_ADMIN_CHANGE_MESSAGE)
+    return
+  }
   record()
   const networkId = String(node.data.id)
   for (const item of nodes.value) {
@@ -1355,6 +1479,10 @@ async function createSnapshot() {
 
 async function restoreSnapshot(snapshot) {
   if (!editorReady.value) return
+  if (hostActionRestricted.value) {
+    notify('error', 'Restoring a snapshot of a lab with a host network requires an administrator.')
+    return
+  }
   if (!window.confirm(`Restore snapshot “${snapshot.name}”?`)) return
   try {
     if (!(await save({ silent: true }))) return
@@ -1482,7 +1610,7 @@ async function nodeControl(action, node) {
 }
 
 function duplicateNode(node) {
-  if (!editorReady.value) return
+  if (!editorReady.value || hostActionRestricted.value) return
   if (node?.type === 'network') return
   record()
   const next = nodes.value.reduce((max, item) => Math.max(max, Number(item.id) || 0), 0) + 1
@@ -1512,7 +1640,9 @@ function openNodeMenu(payload) {
       },
       { label: 'Edit network', action: () => { selected.value = node } },
       { separator: true },
-      { label: 'Delete network', danger: true, action: () => deleteNetwork(node) }
+      (!isHostNetwork(node) || canAdmin.value)
+        ? { label: 'Delete network', danger: true, action: () => deleteNetwork(node) }
+        : { label: 'Delete network (admin only)', danger: true, disabled: true }
     ]
     contextMenu.value = { ...menuPosition(event), items }
     return
@@ -1547,7 +1677,11 @@ function openNodeMenu(payload) {
     items.push({ separator: true })
   }
   items.push({ label: 'Configure', action: () => { selected.value = node } })
-  items.push({ label: 'Duplicate', action: () => duplicateNode(node) })
+  items.push({
+    label: 'Duplicate',
+    disabled: hostActionRestricted.value,
+    action: () => duplicateNode(node)
+  })
   items.push({ label: 'Delete', danger: true, action: () => confirmDeleteNode(node) })
   contextMenu.value = { ...menuPosition(event), items }
 }
@@ -1764,7 +1898,12 @@ async function run(action) {
       loadNodeStates()
     }
   } catch (exception) {
-    notify('error', exception.message)
+    // A broken host binding fails before any node starts. Name the remediation
+    // so an editor knows an administrator must fix the binding, not the device.
+    const message = /uplink|host network/i.test(exception.message || '')
+      ? `${exception.message} An administrator must re-bind or remove the host network before starting.`
+      : exception.message
+    notify('error', message)
   }
 }
 
@@ -1773,6 +1912,10 @@ function fit() {
 }
 
 function duplicateSelected() {
+  if (hostActionRestricted.value) {
+    notify('error', 'Duplicating a lab with a host network requires an administrator.')
+    return
+  }
   const selectedNodes = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
     .filter((node) => node.type !== 'network')
   if (!selectedNodes.length) return
@@ -1988,4 +2131,5 @@ onBeforeUnmount(() => {
 }
 .conflict-banner button { font-size: 10px; }
 .bulk-wipe { color: var(--err, #ff5d7a); }
+.host-action-hint { color: var(--amber, #ffb454); font: 500 11px/1.3 var(--mono); }
 </style>

@@ -2039,7 +2039,207 @@ try {
     })
   }
 
+  // Host network (uplink) flow in its own session. The admin adds a host
+  // network, an editor can use and save it but cannot introduce or change a
+  // binding, and admin-only operations are hinted in the UI and enforced by
+  // the mock API. Error switches exercise the picker and start states.
+  const mockFetch = (endpoint, payload) => fetch(`http://127.0.0.1:${mockPort}${endpoint}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {})
+  })
+  const hostState = async () => (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).lab
+  const mockHostState = async () => (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).host
+  await mockFetch('/__csrf', { rotation: false })
+  await mockFetch('/__host-network', {})
+  const hostContext = await browser.newContext()
+  const hostPage = await hostContext.newPage()
+  const hostErrors = []
+  hostPage.on('pageerror', (error) => hostErrors.push(error.message))
+  hostPage.on('console', (message) => {
+    if (message.type() === 'error' && !message.text().includes('Failed to load resource')) {
+      hostErrors.push(`console: ${message.text()}`)
+    }
+  })
+  const hostLogin = async (username) => {
+    await hostPage.goto(`http://127.0.0.1:${uiPort}/ui/login`)
+    await hostPage.getByLabel('Username').fill(username)
+    await hostPage.getByLabel('Password').fill(`${username}-password`)
+    await hostPage.getByRole('button', { name: 'Sign in' }).click()
+    await hostPage.waitForURL('**/ui/labs')
+    await hostPage.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await hostPage.waitForSelector('.network-node', { timeout: 15000 })
+    await waitForEditorIdle(hostPage)
+  }
+  const hostOpenPicker = async () => {
+    await hostPage.locator('.add-network').click()
+    await hostPage.waitForSelector('.network-picker')
+    await hostPage.locator('.network-picker select[aria-label="Network type"]').selectOption('host')
+  }
+
+  await hostLogin('admin')
+  const hostRequestsBeforeAdmin = (await mockHostState()).requests
+  await hostOpenPicker()
+  const hostTypeOptions = await hostPage.locator('.network-picker select[aria-label="Network type"] option')
+    .evaluateAll((options) => options.map((option) => option.value))
+  const hostCount = {
+    value: await hostPage.locator('.network-picker input[aria-label="Network count"]').inputValue(),
+    disabled: await hostPage.locator('.network-picker input[aria-label="Network count"]').isDisabled()
+  }
+  const hostUplinkOptions = await hostPage.locator('.network-picker select[aria-label="Host uplink"] option')
+    .evaluateAll((options) => options.map((option) => option.value))
+  const hostSecurityWarning = (await hostPage.locator('.network-picker .host-security-warning').innerText()).replace(/\s+/g, ' ').trim()
+  await hostPage.locator('.network-picker select[aria-label="Host uplink"]').selectOption('br0')
+  await hostPage.locator('.network-picker .add-network-confirm').click()
+  await hostPage.waitForFunction(() => document.querySelectorAll('.network-node').length === 2, null, { timeout: 10000 })
+  const adminHostNodeIcon = await hostPage.locator('.network-node .node-icon img').last().getAttribute('src')
+  await hostPage.keyboard.press('Control+s')
+  await waitForEditorIdle(hostPage)
+  const afterAdminAdd = await hostState()
+  const adminAddedHost = afterAdminAdd.network_list.find((network) => network.type === 'host' && network.name !== 'WAN')
+
+  await hostPage.locator('.lab-node').first().click({ button: 'right' })
+  await hostPage.getByText('Attach to network…', { exact: true }).click()
+  await hostPage.waitForSelector('.attach-network-dialog')
+  await hostPage.locator('.attach-network-dialog select[aria-label="Network"]').selectOption(adminAddedHost.id)
+  await hostPage.locator('.attach-network-dialog select[aria-label="Interface"]').selectOption('0')
+  await hostPage.getByRole('button', { name: 'Attach interface' }).click()
+  await hostPage.keyboard.press('Control+s')
+  await waitForEditorIdle(hostPage)
+  const afterAdminAttach = await hostState()
+  const hostAttachedInterface = afterAdminAttach.node_list[0]?.interfaces?.[0]?.network_id
+
+  // No allowlisted uplinks and an unreachable agent both disable Add inline.
+  await mockFetch('/__host-uplinks', { uplinks: [], unreachable: false, bridgeMissing: false })
+  await hostPage.reload()
+  await hostPage.waitForSelector('.network-node', { timeout: 15000 })
+  await hostOpenPicker()
+  const emptyUplinksError = (await hostPage.locator('.host-picker-error').innerText()).replace(/\s+/g, ' ').trim()
+  const emptyUplinksAddDisabled = await hostPage.locator('.network-picker .add-network-confirm').isDisabled()
+  await hostPage.locator('.network-picker button[aria-label="Close"]').click()
+
+  await mockFetch('/__host-uplinks', { uplinks: ['br0'], unreachable: true })
+  await hostPage.reload()
+  await hostPage.waitForSelector('.network-node', { timeout: 15000 })
+  await hostOpenPicker()
+  const unreachableError = (await hostPage.locator('.host-picker-error').innerText()).replace(/\s+/g, ' ').trim()
+  const unreachableAddDisabled = await hostPage.locator('.network-picker .add-network-confirm').isDisabled()
+  await hostPage.locator('.network-picker button[aria-label="Close"]').click()
+
+  // A missing host bridge fails at start before any node is started.
+  await mockFetch('/__host-uplinks', { uplinks: ['br0'], unreachable: false, bridgeMissing: true })
+  await hostPage.reload()
+  await hostPage.waitForSelector('.network-node', { timeout: 15000 })
+  await hostPage.getByRole('button', { name: '▶ Start lab' }).click()
+  await hostPage.waitForFunction(() => [...document.querySelectorAll('.toast')]
+    .some((toast) => /not an available Linux bridge/i.test(toast.textContent || '')), null, { timeout: 15000 })
+  const startHostError = (await hostPage.locator('.toast').first().innerText()).replace(/\s+/g, ' ').trim()
+
+  await mockFetch('/__host-uplinks', { uplinks: ['br0', 'pnet0'], unreachable: false, bridgeMissing: false })
+  const hostRequestsBeforeEditor = (await mockHostState()).requests
+  // The editor route renders the app shell in bare mode, so leave it before
+  // using the shell's Log out control.
+  await hostPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+  await hostPage.locator('button[aria-label="Log out"]').click()
+  await hostPage.waitForURL('**/ui/login')
+  await hostPage.getByLabel('Username').fill('editor')
+  await hostPage.getByLabel('Password').fill('editor-password')
+  await hostPage.getByRole('button', { name: 'Sign in' }).click()
+  await hostPage.waitForURL('**/ui/labs')
+  await hostPage.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await hostPage.waitForSelector('.network-node', { timeout: 15000 })
+  await waitForEditorIdle(hostPage)
+  const hostRequestsAfterEditorOpen = (await mockHostState()).requests
+  const hostNonAdminRequests = (await mockHostState()).nonAdminRequests
+  await hostPage.locator('.add-network').click()
+  await hostPage.waitForSelector('.network-picker')
+  const editorTypeOptions = await hostPage.locator('.network-picker select[aria-label="Network type"] option')
+    .evaluateAll((options) => options.map((option) => option.value))
+  await hostPage.locator('.network-picker button[aria-label="Close"]').click()
+
+  // An editor may attach a node interface to the admin-provided uplink.
+  await hostPage.locator('.lab-node').first().click({ button: 'right' })
+  await hostPage.getByText('Attach to network…', { exact: true }).click()
+  await hostPage.waitForSelector('.attach-network-dialog')
+  await hostPage.locator('.attach-network-dialog select[aria-label="Network"]').selectOption(adminAddedHost.id)
+  await hostPage.locator('.attach-network-dialog select[aria-label="Interface"]').selectOption('1')
+  await hostPage.getByRole('button', { name: 'Attach interface' }).click()
+  await hostPage.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length >= 2, null, { timeout: 10000 })
+
+  await hostPage.locator('.network-node').last().click()
+  await hostPage.waitForSelector('.network-inspector [data-test="host-uplink-readonly"]')
+  const editorReadOnlyBinding = (await hostPage.locator('[data-test="host-uplink-readonly"]').innerText()).replace(/\s+/g, ' ').trim()
+  const editorReadOnlyType = await hostPage.locator('.network-inspector select[aria-label="Network type"]').isDisabled()
+  const editorDeleteButtons = await hostPage.locator('.network-inspector .delete-network').count()
+  await hostPage.locator('.network-inspector input[aria-label="Network name"]').fill('WAN-editor')
+  await hostPage.keyboard.press('Control+s')
+  await waitForEditorIdle(hostPage)
+  const afterEditorSave = await hostState()
+  const editorSavedHost = afterEditorSave.network_list.find((network) => network.name === 'WAN-editor')
+
+  const currentLab = afterEditorSave
+  const putAsEditor = (networks) => fetch(`http://127.0.0.1:${mockPort}/api/v2/labs/lab1`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: currentLab.name, revision: currentLab.revision, nodes: currentLab.node_list, networks })
+  })
+  const editorAddStatus = await putAsEditor([
+    ...currentLab.network_list,
+    { id: '9', name: 'Bad', type: 'host', uplink: 'br0', left: 0, top: 0, attributes: {} }
+  ])
+  const editorAddBody = await editorAddStatus.json()
+  const editorRebindStatus = await putAsEditor(currentLab.network_list.map((network) => (
+    network.type === 'host' ? { ...network, uplink: 'pnet0' } : network
+  )))
+  const editorRebindBody = await editorRebindStatus.json()
+  const editorDeleteStatus = await putAsEditor(currentLab.network_list.filter((network) => network.type !== 'host'))
+  const editorDeleteBody = await editorDeleteStatus.json()
+
+  await hostPage.locator('.ed-actions .yaml-source-button').click()
+  await hostPage.waitForSelector('.yaml-host-hint')
+  const editorYamlHint = (await hostPage.locator('.yaml-host-hint').innerText()).replace(/\s+/g, ' ').trim()
+  const editorYamlApplyDisabled = await hostPage.locator('.yaml-apply').isDisabled()
+  await hostPage.locator('.yaml-panel').getByRole('button', { name: 'Close' }).click()
+  const editorDuplicateDisabled = await hostPage.locator('[data-test="duplicate-selection"]').isDisabled()
+  const editorDuplicateHint = await hostPage.locator('[data-test="duplicate-host-hint"]').count()
+  await hostPage.getByRole('button', { name: 'Snapshots' }).click()
+  await hostPage.waitForSelector('[data-test="restore-host-hint"]')
+  const editorRestoreHint = (await hostPage.locator('[data-test="restore-host-hint"]').innerText()).replace(/\s+/g, ' ').trim()
+  const editorRestoreDisabled = await hostPage.locator('[data-test="restore-snapshot"]').isDisabled()
+  await hostPage.locator('.snapshot-modal').getByRole('button', { name: 'Close' }).click()
+
+  const adminOnlyPost = async (endpoint) => fetch(`http://127.0.0.1:${mockPort}/api/v2/labs/lab1${endpoint}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ yaml: 'schema: 1\nname: X\n', revision: currentLab.revision })
+  }).then(async (response) => ({ status: response.status, message: (await response.json()).message }))
+  const editorApplyDenied = await adminOnlyPost('/apply')
+  const editorDuplicateDenied = await adminOnlyPost('/duplicate')
+  const editorRestoreDenied = await adminOnlyPost(`/snapshots/snap1/restore`)
+  const hostPolicyEvents = (await mockHostState()).policyEvents
+  const hostEvidence = {
+    hostTypeOptions, hostCount, hostUplinkOptions,
+    hostSecurityWarning, adminHostNodeIcon,
+    adminAddedHost: adminAddedHost
+      ? { id: adminAddedHost.id, name: adminAddedHost.name, type: adminAddedHost.type, uplink: adminAddedHost.uplink }
+      : null,
+    hostAttachedInterface,
+    hostRequestsBeforeAdmin, hostRequestsBeforeEditor, hostRequestsAfterEditorOpen, hostNonAdminRequests,
+    editorTypeOptions, editorReadOnlyBinding, editorReadOnlyType, editorDeleteButtons,
+    editorSavedHost: editorSavedHost ? { name: editorSavedHost.name, type: editorSavedHost.type, uplink: editorSavedHost.uplink } : null,
+    editorAttachedInterface: afterEditorSave.node_list[0]?.interfaces?.[1]?.network_id,
+    emptyUplinksError, emptyUplinksAddDisabled, unreachableError, unreachableAddDisabled,
+    startHostError,
+    editorAddStatus: editorAddStatus.status, editorAddMessage: editorAddBody.message,
+    editorRebindStatus: editorRebindStatus.status, editorRebindMessage: editorRebindBody.message,
+    editorDeleteStatus: editorDeleteStatus.status, editorDeleteMessage: editorDeleteBody.message,
+    editorYamlHint, editorYamlApplyDisabled, editorDuplicateDisabled, editorDuplicateHint,
+    editorRestoreHint, editorRestoreDisabled,
+    editorApplyDenied, editorDuplicateDenied, editorRestoreDenied,
+    hostPolicyEvents, pageErrors: hostErrors
+  }
+  await hostContext.close()
+
   const result = {
+    hostNetwork: hostEvidence,
     loginMs,
     configuredSetupLinkCount,
     firstRunSetupLink,
@@ -2840,6 +3040,58 @@ try {
   if (expiredSessionNext !== '/labs/lab1') {
     throw new Error(`login recovery did not preserve next: ${expiredSessionNext}`)
   }
+  const host = hostEvidence
+  if (!host.hostTypeOptions.includes('host')) throw new Error(`admin picker hidden the host type: ${JSON.stringify(host.hostTypeOptions)}`)
+  if (host.hostCount.value !== '1' || !host.hostCount.disabled) throw new Error(`host count was not forced to 1: ${JSON.stringify(host.hostCount)}`)
+  if (!host.hostUplinkOptions.includes('br0') || !host.hostUplinkOptions.includes('pnet0')) {
+    throw new Error(`host uplink allowlist missing: ${JSON.stringify(host.hostUplinkOptions)}`)
+  }
+  for (const phrase of ['direct L2', 'NAT', 'DHCP', 'own IP', 'STP/LLDP/LACP', 'host LAN']) {
+    if (!host.hostSecurityWarning.includes(phrase)) throw new Error(`host warning missing "${phrase}": ${host.hostSecurityWarning}`)
+  }
+  if (host.adminHostNodeIcon !== '/images/icons/cloud.png') throw new Error(`host network did not use the cloud icon: ${host.adminHostNodeIcon}`)
+  if (!host.adminAddedHost || host.adminAddedHost.type !== 'host' || host.adminAddedHost.uplink !== 'br0') {
+    throw new Error(`admin host network was not saved with its binding: ${JSON.stringify(host.adminAddedHost)}`)
+  }
+  if (host.hostAttachedInterface !== host.adminAddedHost.id) throw new Error(`admin could not attach to the host network: ${host.hostAttachedInterface}`)
+  if (host.editorTypeOptions.includes('host')) throw new Error(`editor saw the host type: ${JSON.stringify(host.editorTypeOptions)}`)
+  if (host.hostRequestsAfterEditorOpen !== host.hostRequestsBeforeEditor || host.hostNonAdminRequests !== 0) {
+    throw new Error(`editor requested the admin-only host status: ${JSON.stringify({
+      before: host.hostRequestsBeforeEditor, after: host.hostRequestsAfterEditorOpen, nonAdmin: host.hostNonAdminRequests
+    })}`)
+  }
+  if (!/br0/.test(host.editorReadOnlyBinding) || !host.editorReadOnlyType || host.editorDeleteButtons !== 0) {
+    throw new Error(`editor host inspector is not read-only: ${JSON.stringify({
+      binding: host.editorReadOnlyBinding, typeDisabled: host.editorReadOnlyType, deleteButtons: host.editorDeleteButtons
+    })}`)
+  }
+  if (host.editorAttachedInterface !== host.adminAddedHost.id) throw new Error(`editor could not attach to the host network: ${host.editorAttachedInterface}`)
+  if (!host.editorSavedHost || host.editorSavedHost.type !== 'host' || host.editorSavedHost.uplink !== 'br0') {
+    throw new Error(`editor save lost the host binding: ${JSON.stringify(host.editorSavedHost)}`)
+  }
+  for (const [label, status, message] of [
+    ['add', host.editorAddStatus, host.editorAddMessage],
+    ['rebind', host.editorRebindStatus, host.editorRebindMessage],
+    ['delete', host.editorDeleteStatus, host.editorDeleteMessage]
+  ]) {
+    if (status !== 403 || !/administrator/i.test(message)) throw new Error(`editor ${label} was not rejected: ${status}/${message}`)
+  }
+  if (!/No host uplinks/i.test(host.emptyUplinksError) || !host.emptyUplinksAddDisabled) {
+    throw new Error(`empty allowlist did not disable Add: ${host.emptyUplinksError}/${host.emptyUplinksAddDisabled}`)
+  }
+  if (!/unreachable|agent/i.test(host.unreachableError) || !host.unreachableAddDisabled) {
+    throw new Error(`unreachable agent did not disable Add: ${host.unreachableError}/${host.unreachableAddDisabled}`)
+  }
+  if (!/not an available Linux bridge/i.test(host.startHostError)) throw new Error(`start did not explain the missing host bridge: ${host.startHostError}`)
+  if (!/administrator/i.test(host.editorYamlHint) || !host.editorYamlApplyDisabled) throw new Error(`YAML Apply hint/gate missing: ${host.editorYamlHint}`)
+  if (!host.editorDuplicateDisabled || host.editorDuplicateHint !== 1) throw new Error('Duplicate hint/gate missing')
+  if (!/administrator/i.test(host.editorRestoreHint) || !host.editorRestoreDisabled) throw new Error(`Restore hint/gate missing: ${host.editorRestoreHint}`)
+  for (const [label, denied] of [
+    ['apply', host.editorApplyDenied], ['duplicate', host.editorDuplicateDenied], ['restore', host.editorRestoreDenied]
+  ]) {
+    if (denied.status !== 403) throw new Error(`editor ${label} was accepted by the API: ${JSON.stringify(denied)}`)
+  }
+  if (host.pageErrors.length) throw new Error(`host network page errors: ${host.pageErrors.join('; ')}`)
   console.log('UI_E2E_OK')
 } finally {
   clearTimeout(watchdog)
