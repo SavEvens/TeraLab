@@ -172,6 +172,9 @@ and no `.unl` format change.
   user information is exposed.
 - The Vue application declares and serves its own `favicon.ico` at
   `/ui/favicon.ico`, copied unchanged from the existing project asset.
+- Browser and Apple touch favicons now use refreshed TeraLab original artwork:
+  transparent-background ICO rasters and a white-backed 180 x 180 apple-touch
+  icon. `/ui/favicon.ico` remains byte-identical to `/favicon.ico`.
 
 ## Editor data, validation and removed-node cleanup
 

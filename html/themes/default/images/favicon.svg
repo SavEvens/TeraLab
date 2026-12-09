@@ -2,28 +2,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <defs>
     <style>
-      .cls-1{fill:#ffffff}
-      .cls-2{fill:#000000}
-      .cls-3{fill:none;stroke:#ed1e79;stroke-width:1;stroke-miterlimit:10}
-      .cls-4{fill:none;stroke:url(#linear-gradient-1);stroke-width:1;stroke-miterlimit:10}
-      .cls-5{fill:none;stroke:#29abe2;stroke-width:3;stroke-miterlimit:10}
-      .cls-6{fill:none;stroke:#ed1e79;stroke-width:3;stroke-miterlimit:10}
-      .cls-7{fill:#ffffff}
+      .cls-1{fill:#d4145a}
+      .cls-2{fill:#662d91}
+      .cls-3{fill:#29abe2}
     </style>
-    <linearGradient id="linear-gradient-1" x1="20.394" y1="23.265" x2="11.982" y2="23.266" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#ed1e79"/>
-      <stop offset="0.4639" stop-color="#8b65ae" data-vc-midpoint="0.4639"/>
-      <stop offset="1" stop-color="#29abe2"/>
-    </linearGradient>
   </defs>
   <title>TeraLab</title>
   <g id="Layer_1" data-name="Layer 1">
-    <rect width="32" height="32" class="cls-1"/>
-    <path d="M5.444 8.889 L26.704 8.889 C27.256 8.889 27.704 9.337 27.704 9.889 L27.704 22.704 C27.704 23.256 27.256 23.704 26.704 23.704 L5.444 23.704 C4.892 23.704 4.444 23.256 4.444 22.704 L4.444 9.889 C4.444 9.337 4.892 8.889 5.444 8.889 Z" class="cls-2"/>
-    <path d="M25.334 14.605 L26.056 22.091 C26.085 22.531 25.969 22.758 25.643 23.06 L25.643 23.06 C25.622 23.086 25.428 23.185 25.334 23.215 C25.248 23.237 25.092 23.266 25.031 23.266 L14.983 23.264" class="cls-3"/>
-    <path d="M6.801 15.096 L6.079 22.091 C6.05 22.531 6.166 22.758 6.492 23.06 L6.492 23.06 C6.513 23.086 6.706 23.185 6.801 23.215 C6.887 23.237 7.043 23.266 7.104 23.266 L20.394 23.265" class="cls-4"/>
-    <circle cx="11.111" cy="15.998" r="3.407" class="cls-5"/>
-    <circle cx="21.111" cy="16" r="3.407" class="cls-6"/>
-    <polygon points="20.624,20.704 21.111,23.704 11.111,23.704 11.595,20.704" class="cls-7"/>
+    <rect x="-0.685" y="10" width="11" height="11" class="cls-1"/>
+    <rect x="21.315" y="10" width="11" height="11" class="cls-1"/>
+    <rect x="10.315" y="10" width="11" height="11" class="cls-2"/>
+    <rect x="10.315" y="21" width="11" height="11" class="cls-3"/>
+    <rect x="21.315" y="21" width="11" height="11" class="cls-3"/>
+    <rect x="10.315" y="-1" width="11" height="11" class="cls-3"/>
   </g>
 </svg>

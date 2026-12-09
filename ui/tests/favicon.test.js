@@ -266,6 +266,14 @@ describe('favicon binary assets', () => {
     expect(svg).toContain('<title>TeraLab</title>')
     expect(svg.trimEnd().endsWith('</svg>')).toBe(true)
   })
+
+  it('favicon.svg uses the owner-original TeraLab palette without xlink', () => {
+    const svg = readFileSync(path.join(IMAGES, 'favicon.svg'), 'utf8')
+    expect(svg).toContain('fill:#d4145a')
+    expect(svg).toContain('fill:#662d91')
+    expect(svg).toContain('fill:#29abe2')
+    expect(svg).not.toContain('xmlns:xlink')
+  })
 })
 
 describe('UI-owned favicon asset', () => {
