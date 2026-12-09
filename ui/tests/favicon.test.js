@@ -308,3 +308,12 @@ describe('UI-owned favicon asset', () => {
     expect(readFileSync(path.join(buildDir, 'index.html'), 'utf8')).toContain('href="/ui/favicon.ico"')
   })
 })
+
+describe('Apache docroot favicon alias', () => {
+  it('aliases /favicon.ico to the committed docroot asset', () => {
+    const conf = readFileSync(
+      path.join(REPO_ROOT, 'packaging', 'teralab', 'teralab.apache.conf'), 'utf8'
+    )
+    expect(conf.split('\n')).toContain('Alias /favicon.ico "@ROOT@/html/favicon.ico"')
+  })
+})
