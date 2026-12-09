@@ -268,6 +268,7 @@ final class App
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
         $app->get('/api/v2/system/status', fn ($request, $response) => $container->get(SystemController::class)->status($request, $response))
+            ->add($adminRole())
             ->add($container->get(AuthMiddleware::class));
         $app->get('/api/v2/labs', fn ($request, $response) => $container->get(LabController::class)->index($request, $response))
             ->add($container->get(AuthMiddleware::class));

@@ -36,6 +36,9 @@ final class UsersApiTest extends TestCase
     /** @var array<string, bool> Agent node id => running. */
     private array $running = [];
 
+    /** @var list<string> Agent ids wiped during the test. */
+    private array $wipes = [];
+
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/teralab-users-' . bin2hex(random_bytes(6));
@@ -66,7 +69,11 @@ final class UsersApiTest extends TestCase
                 return [200, '{"ok":true,"result":{"id":"node","state":"running","ready":true}}'];
             }
             if ($path === '/v1/node.stop' || $path === '/v1/node.wipe') {
-                unset($this->running[(string) ($payload['id'] ?? '')]);
+                $id = (string) ($payload['id'] ?? '');
+                unset($this->running[$id]);
+                if ($path === '/v1/node.wipe') {
+                    $this->wipes[] = $id;
+                }
 
                 return [200, '{"ok":true,"result":{"state":"ok"}}'];
             }
@@ -447,6 +454,38 @@ final class UsersApiTest extends TestCase
 
         $actions = $this->pdo->query('SELECT action FROM audit_log')->fetchAll(PDO::FETCH_COLUMN);
         self::assertContains('user.delete', $actions);
+    }
+
+    public function testDeleteLabsWipesStoppedRuntimeBeforeTrashing(): void
+    {
+        $owner = $this->createUser([
+            'username' => 'trash-wipe-owner',
+            'role' => 'editor',
+            'password' => 'Teralab-Trash-Wipe-2026!',
+        ]);
+        [$cookie, $csrf] = $this->login('trash-wipe-owner', 'Teralab-Trash-Wipe-2026!');
+        $lab = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Trash Wipe Lab',
+            'nodes' => [[
+                'id' => '1',
+                'name' => 'PC1',
+                'type' => 'vpcs',
+                'interfaces' => [],
+            ]],
+        ], [], $cookie, $csrf);
+        self::assertSame(201, $lab->getStatusCode(), (string) $lab->getBody());
+        $labID = (string) $this->json($lab)['data']['id'];
+        $this->wipes = [];
+
+        $deleted = $this->request('DELETE', '/api/v2/users/' . $owner['user']['id'], ['delete_labs' => true]);
+        self::assertSame(200, $deleted->getStatusCode(), (string) $deleted->getBody());
+        self::assertSame(1, $this->json($deleted)['data']['labs_trashed']);
+        self::assertNotEmpty(
+            array_filter($this->wipes, static fn (string $id): bool => str_contains($id, $labID)),
+            'user deletion with delete_labs=true must reclaim the stopped lab runtime',
+        );
+        $trash = $this->json($this->request('GET', '/api/v2/labs/trash'))['data'];
+        self::assertContains($labID, array_column($trash, 'id'));
     }
 
     public function testDeleteWithRunningLabIsBlocked(): void

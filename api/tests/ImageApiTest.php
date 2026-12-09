@@ -146,6 +146,11 @@ final class ImageApiTest extends TestCase
     {
         $image = $this->uploadImage("QFI\xfb" . str_repeat('a', 96), 'shared-editor.qcow2');
         $before = $this->json($this->request('GET', '/api/v2/images'))['data'];
+        $beforeEditor = $before;
+        foreach ($beforeEditor as &$row) {
+            unset($row['path'], $row['backing_file']);
+        }
+        unset($row);
 
         [$editorCookie, $editorCsrf] = $this->editorSession();
         $savedCookie = $this->cookie;
@@ -164,7 +169,7 @@ final class ImageApiTest extends TestCase
             $response = $this->request($method, $path, $body, [], $file, $fields);
             self::assertSame(403, $response->getStatusCode(), $method . ' ' . $path);
         }
-        self::assertSame($before, $this->json($this->request('GET', '/api/v2/images'))['data']);
+        self::assertSame($beforeEditor, $this->json($this->request('GET', '/api/v2/images'))['data']);
         self::assertFileDoesNotExist($this->root . '/data/images/editor.qcow2');
 
         // Admins can still mutate the shared catalogue.
@@ -372,6 +377,11 @@ final class ImageApiTest extends TestCase
     {
         $image = $this->uploadImage("QFI\xfb" . str_repeat('d', 128), 'shared.qcow2');
         $before = $this->json($this->request('GET', '/api/v2/images'))['data'];
+        $beforeGuest = $before;
+        foreach ($beforeGuest as &$row) {
+            unset($row['path'], $row['backing_file']);
+        }
+        unset($row);
 
         $adminCookie = $this->cookie;
         $adminCsrf = $this->csrf;
@@ -403,7 +413,7 @@ final class ImageApiTest extends TestCase
 
         // Reads stay available and the store is unchanged.
         self::assertSame(200, $this->request('GET', '/api/v2/images')->getStatusCode());
-        self::assertSame($before, $this->json($this->request('GET', '/api/v2/images'))['data']);
+        self::assertSame($beforeGuest, $this->json($this->request('GET', '/api/v2/images'))['data']);
         self::assertFileDoesNotExist($this->root . '/data/images/guest.qcow2');
 
         // Admin mutations are unaffected.

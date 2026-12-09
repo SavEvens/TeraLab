@@ -65,7 +65,11 @@ final class SystemController
 
     public function status(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
-        $this->access->user($request);
+        $user = $this->access->user($request);
+        // Defence in depth: the route also carries admin middleware, but a
+        // direct controller call must not expose user/lab counts or the PHP
+        // and OS values to editors, users or guests.
+        $this->access->requireRole($user, 'admin');
         $users = $this->pdo->query('SELECT COUNT(*) FROM users');
 
         return Json::response($response, [
@@ -223,13 +227,27 @@ final class SystemController
         $userId = (string) $user['id'];
         $body = Json::body($request);
         $name = $body['name'] ?? null;
-        $scopes = $body['scopes'] ?? ['read', 'write'];
+        // Absent means the documented read/write default. A present key must
+        // stand on its own: an explicit [] is invalid, not a request for the
+        // default. Validate before any cap, rate or DB write.
+        $scopes = array_key_exists('scopes', $body) ? $body['scopes'] : ['read', 'write'];
         $expiresIn = $body['expires_in'] ?? null;
         if (!is_string($name)) {
             throw new HttpException(422, 'name is required.');
         }
         if (!is_array($scopes)) {
             throw new HttpException(422, 'scopes must be an array.');
+        }
+        if (!array_is_list($scopes) || $scopes === []) {
+            throw new HttpException(422, 'At least one scope is required.');
+        }
+        $supported = array_values(array_filter($scopes, static fn (mixed $scope): bool => in_array(
+            $scope,
+            ['read', 'write'],
+            true,
+        )));
+        if ($supported === []) {
+            throw new HttpException(422, 'At least one scope is required.');
         }
 
         $guest = DemoPolicy::isGuest($user);
@@ -257,7 +275,7 @@ final class SystemController
         $token = $this->tokens->create(
             $userId,
             $name,
-            array_values(array_filter($scopes, 'is_string')),
+            $supported,
             is_int($expiresIn) ? $expiresIn : null,
         );
         $this->audit->log($userId, $address, 'auth.token.create', (string) $token['id'], 'success');

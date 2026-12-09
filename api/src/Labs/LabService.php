@@ -83,9 +83,6 @@ final class LabService
     /** @var array<string, array<string, string>> Template id => resolved QEMU spec fields. */
     private array $templateOptions = [];
 
-    /** @var array<string, array{image: string, docker: array<string, mixed>}> Template id => docker spec. */
-    private array $templateDockerOptions = [];
-
     /**
      * Template id => validated `qemu_disks` entries (image references unresolved).
      *
@@ -95,6 +92,8 @@ final class LabService
 
     /** @var array<string, list<array<string, string|int>>> Template id => resolved disk spec entries. */
     private array $resolvedTemplateDisks = [];
+
+    private ?NodeTemplatePolicy $policy = null;
 
     /**
      * @param array<string, mixed> $input
@@ -106,6 +105,7 @@ final class LabService
         ?string $author = null,
         ?string $ownerId = null,
         ?array $extensions = null,
+        bool $isAdmin = false,
     ): array {
         $name = self::labName($input['name'] ?? null);
         [$nodes, $networks] = $this->pruneLinks(
@@ -113,6 +113,7 @@ final class LabService
             $this->normalizeNetworks($input['networks'] ?? []),
         );
         $this->demoGuard?->assertCanAuthor($ownerId, $nodes);
+        $this->assertNodeTemplatePolicy($nodes, $isAdmin);
         $lab = [
             'id' => $this->uuid(),
             'name' => $name,
@@ -202,6 +203,10 @@ final class LabService
                 $lab['attributes']['tags'] = $tags;
             }
         }
+        // Re-check the effective topology even for a metadata-only save: a
+        // legacy override must not become writable by a non-admin because the
+        // node list was omitted from the request.
+        $this->assertNodeTemplatePolicy($prunedNodes, $isAdmin);
         // Write and XML-validate the new lab before stopping anything, so a
         // failed write cannot wipe a runtime node the stored lab still names.
         $lab = $this->write($path, $lab, $userId, (string) $lab['id']);
@@ -232,8 +237,12 @@ final class LabService
     /**
      * @return array<string, mixed>
      */
-    public function import(UploadedFileInterface $file, ?string $author, ?string $ownerId = null): array
-    {
+    public function import(
+        UploadedFileInterface $file,
+        ?string $author,
+        ?string $ownerId = null,
+        bool $isAdmin = false,
+    ): array {
         if ($file->getError() !== UPLOAD_ERR_OK) {
             throw new HttpException(400, 'The lab upload did not complete.');
         }
@@ -263,6 +272,7 @@ final class LabService
             $this->labNetworks($lab),
         );
         $this->demoGuard?->assertCanAuthor($ownerId, $this->labNodes($lab));
+        $this->assertNodeTemplatePolicy($lab['node_list'], $isAdmin);
         $lab['id'] = $this->uuid();
         $lab['author'] = $lab['author'] !== '' ? $lab['author'] : ($author ?? '');
         $lab['revision'] = 1;
@@ -295,6 +305,7 @@ final class LabService
         string $filename,
         ?string $author = null,
         ?string $ownerId = null,
+        bool $isAdmin = false,
     ): array {
         $compiled = $this->yamlCompiler()->compile($contents, $filename);
         $payload = $compiled['payload'];
@@ -303,7 +314,7 @@ final class LabService
         $source = $compiled['source'];
         $source['revision'] = 1;
 
-        return $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source]);
+        return $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source], $isAdmin);
     }
 
     /**
@@ -384,6 +395,7 @@ final class LabService
             $this->normalizeNetworks($payload['networks'] ?? []),
         );
         $this->demoGuard?->assertCanAuthor($userId, $nodes, (string) $lab['id']);
+        $this->assertNodeTemplatePolicy($nodes, $isAdmin);
 
         $oldRuns = [];
         foreach ($this->engineNodes($lab) as $node) {
@@ -535,6 +547,7 @@ final class LabService
         if (!$isAdmin) {
             $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($restored));
         }
+        $this->assertNodeTemplatePolicy($this->labNodes($restored), $isAdmin);
         $restored['id'] = $lab['id'];
         $restored['revision'] = (int) $lab['revision'] + 1;
         $restored['attributes']['updated_at'] = gmdate('c');
@@ -564,10 +577,11 @@ final class LabService
     /**
      * @return array<string, mixed>
      */
-    public function duplicate(string $id, ?string $ownerId = null): array
+    public function duplicate(string $id, ?string $ownerId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
         $this->demoGuard?->assertCanAuthor($ownerId, $this->labNodes($lab));
+        $this->assertNodeTemplatePolicy($this->labNodes($lab), $isAdmin);
         $lab['id'] = $this->uuid();
         $lab['name'] = self::labName($lab['name'] . ' copy');
         $lab['revision'] = 1;
@@ -614,7 +628,40 @@ final class LabService
     public function delete(string $id, ?string $userId = null): void
     {
         [$lab, $path] = $this->loadById($id);
+        // A running lab is never a delete candidate: stop retention is
+        // deliberate and stopping alone must not release a runtime slot.
         $this->assertNoRunningNodes($lab);
+
+        // Reclaim this lab's stopped runtime before any durable change. A
+        // failure here leaves topology/config live; the error names how many
+        // nodes were already wiped and makes no rollback claim. There is no
+        // global reconcile and no kill of any other lab on this path.
+        $wiped = [];
+        try {
+            $this->stopAndWipeLabRuntime($lab, $wiped);
+        } catch (\Throwable $exception) {
+            $total = count($this->engineNodes($lab));
+            $partial = $wiped !== [] && count($wiped) < $total;
+            throw new HttpException(
+                $exception instanceof HttpException ? $exception->status : 500,
+                'Deletion stopped before the lab was moved to Trash: runtime cleanup failed'
+                    . ($partial
+                        ? ' after ' . count($wiped) . ' of ' . $total . ' node runtimes were wiped; the remaining runtime is still live'
+                        : ($wiped !== [] ? ' after all node runtimes were wiped' : ' before any runtime was wiped'))
+                    . '. No rollback was attempted; retry after resolving the agent error. '
+                    . $exception->getMessage(),
+                [
+                    'runtime_cleanup_failed' => true,
+                    'partial_runtime_cleanup' => $partial,
+                    'wiped_nodes' => array_column($wiped, 'node_id'),
+                    'lab_id' => (string) $lab['id'],
+                ],
+            );
+        }
+        if ($wiped !== []) {
+            $this->safeCleanupLab((string) $lab['id']);
+        }
+
         $this->purgeExpiredTrash();
 
         $trash = $this->trashDir();
@@ -857,6 +904,10 @@ final class LabService
         $this->validateEngineRam($lab);
         $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($lab));
         $this->demoGuard?->assertMemoryFloor($userId);
+        // Re-resolve the selected templates at start: a template edit after
+        // save, or a lab written before this policy existed, must not bypass
+        // the invariant. This precedes locks, bridges, UIDs, pulls and agents.
+        $this->assertNodeTemplatePolicyForStart($this->labNodes($lab), $isAdmin);
         $nodes = $this->engineNodes($lab);
         if ($nodes === []) {
             throw new HttpException(422, 'The lab has no engine nodes.');
@@ -887,7 +938,7 @@ final class LabService
         foreach ($pending as $node) {
             $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
             try {
-                $started[] = $this->agent->start($this->spec($lab, $node, $bridges));
+                $started[] = $this->agent->start($this->spec($lab, $node, $bridges, $isAdmin));
             } catch (HttpException $exception) {
                 // Status/start race: another caller may have started this node
                 // between the preflight and this call. Only a fresh status that
@@ -1047,24 +1098,7 @@ final class LabService
     {
         [$lab] = $this->loadById($id);
         $wiped = [];
-        foreach ($this->engineNodes($lab) as $node) {
-            $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
-            try {
-                $this->agent->stop($agentID);
-            } catch (HttpException $exception) {
-                if ($exception->status !== 404) {
-                    throw $exception;
-                }
-            }
-            try {
-                $result = $this->agent->wipe($agentID);
-                $wiped[] = ['node_id' => $node['id'], 'agent_id' => $agentID, 'result' => $result];
-            } catch (HttpException $exception) {
-                if ($exception->status !== 404) {
-                    throw $exception;
-                }
-            }
-        }
+        $this->stopAndWipeLabRuntime($lab, $wiped);
         $this->safeCleanupLab((string) $lab['id']);
         if ($userId !== null) {
             $this->locks->release((string) $lab['id'], $userId, $isAdmin);
@@ -1082,13 +1116,14 @@ final class LabService
         $this->validateEngineRam($lab);
         $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($lab));
         $this->demoGuard?->assertMemoryFloor($userId);
+        $this->assertNodeTemplatePolicyForStart($this->labNodes($lab), $isAdmin);
         $node = $this->findNode($lab, $nodeID);
         if ($userId !== null) {
             $this->locks->acquire((string) $lab['id'], $userId, $isAdmin);
         }
         $bridges = $this->ensureNetworks($lab);
         try {
-            return $this->agent->start($this->spec($lab, $node, $bridges));
+            return $this->agent->start($this->spec($lab, $node, $bridges, $isAdmin));
         } catch (HttpException $exception) {
             // A failed single-node start must not touch the lab's links: the node
             // may still be running and other nodes of the lab may be running too.
@@ -1801,21 +1836,40 @@ final class LabService
      * @param array<string, mixed> $node
      * @return array<string, mixed>
      */
-    private function dockerSpec(array $spec, array $node): array
+    private function dockerSpec(array $spec, array $node, bool $isAdmin): array
     {
+        // Re-resolve the catalogue here, not a cached template snapshot: the
+        // agent's override metadata must describe the template actually
+        // selected by this start request.
         $docker = $this->dockerTemplate((string) ($node['template'] ?? ''));
         $image = trim((string) ($node['image'] ?? ''));
         if ($image === '') {
             $image = $docker['image'];
         }
+        $label = (string) ($node['name'] ?? $node['id'] ?? '');
         if ($image === '') {
             throw new HttpException(
                 422,
-                'Docker node "' . (string) ($node['name'] ?? $node['id'] ?? '') . '" has no container image reference.',
+                'Docker node "' . $label . '" has no container image reference.',
+            );
+        }
+        if ($docker['image'] === '') {
+            // The agent requires template_image metadata for every Docker
+            // spec. Never invent it from the node image: that would turn an
+            // arbitrary client reference into an approved template default.
+            throw new HttpException(
+                422,
+                'Docker node "' . $label . '" has no administrator-authored template image. '
+                    . 'Select a container template with options.docker.image or ask an administrator to configure one.',
             );
         }
         $spec['image'] = $image;
         $spec['docker'] = $docker['docker'];
+        // Defense-in-depth metadata for the agent. Both values come solely
+        // from the resolved template and the authenticated global role; no
+        // lab, XML or client field can set them.
+        $spec['template_image'] = $docker['image'];
+        $spec['allow_image_override'] = $isAdmin;
         // A docker console is an exec PTY, so the engine only ever speaks
         // telnet. Stored nodes may still carry another mode (old labs, manual
         // edits); normalise instead of letting the agent reject the start.
@@ -1835,20 +1889,7 @@ final class LabService
      */
     private function dockerTemplate(string $templateID): array
     {
-        if ($templateID === '') {
-            return ['image' => '', 'docker' => DockerOptions::spec([])];
-        }
-        if (isset($this->templateDockerOptions[$templateID])) {
-            return $this->templateDockerOptions[$templateID];
-        }
-        $repository = $this->templates ?? new TemplateRepository($this->config);
-        $template = $repository->find($templateID);
-        $options = $template !== null && is_array($template['options'] ?? null) ? $template['options'] : [];
-
-        return $this->templateDockerOptions[$templateID] = [
-            'image' => DockerOptions::image($options) ?? '',
-            'docker' => DockerOptions::spec($options),
-        ];
+        return $this->policy()->dockerTemplate($templateID);
     }
 
     /**
@@ -1895,7 +1936,7 @@ final class LabService
      * @param array<string, string> $bridges
      * @return array<string, mixed>
      */
-    private function spec(array $lab, array $node, array $bridges): array
+    private function spec(array $lab, array $node, array $bridges, bool $isAdmin = false): array
     {
         $type = (string) ($node['type'] ?? 'qemu');
         if (!in_array($type, self::ENGINES, true)) {
@@ -1929,7 +1970,7 @@ final class LabService
             'console' => (string) ($node['console'] ?? 'telnet'),
         ];
         if ($type === 'docker') {
-            return $this->dockerSpec($spec, $node);
+            return $this->dockerSpec($spec, $node, $isAdmin);
         }
         if (($node['uuid'] ?? '') !== '') {
             $spec['uuid'] = (string) $node['uuid'];
@@ -2176,6 +2217,41 @@ final class LabService
     }
 
     /**
+     * Stopped-lab runtime reclamation shared by wipe() and delete().
+     *
+     * Only definitive agent 404s mean "already clean"; any other agent error
+     * aborts the caller before it writes, renames or deletes anything. $wiped
+     * accumulates successful wipes in call order so a failed caller can report
+     * partial cleanup honestly instead of claiming a rollback.
+     *
+     * @param array<string, mixed> $lab
+     * @param list<array{node_id: mixed, agent_id: string, result: mixed}> $wiped
+     */
+    private function stopAndWipeLabRuntime(array $lab, array &$wiped): void
+    {
+        $labID = (string) $lab['id'];
+        foreach ($this->engineNodes($lab) as $node) {
+            $agentID = $this->agentNodeID($labID, (string) $node['id']);
+            try {
+                $this->agent->stop($agentID);
+            } catch (HttpException $exception) {
+                if ($exception->status !== 404) {
+                    throw $exception;
+                }
+            }
+            try {
+                $result = $this->agent->wipe($agentID);
+            } catch (HttpException $exception) {
+                if ($exception->status !== 404) {
+                    throw $exception;
+                }
+                continue;
+            }
+            $wiped[] = ['node_id' => $node['id'], 'agent_id' => $agentID, 'result' => $result];
+        }
+    }
+
+    /**
      * Low-level stop/wipe for explicit runtime node ids. A missing agent node
      * is already clean, so agent 404s are tolerated on both calls; every other
      * failure propagates to the caller for an honest error response.
@@ -2237,6 +2313,29 @@ final class LabService
     private function yamlCompiler(): LabYamlCompiler
     {
         return $this->yamlCompiler ?? new LabYamlCompiler($this->templates ?? new TemplateRepository($this->config));
+    }
+
+    private function policy(): NodeTemplatePolicy
+    {
+        return $this->policy ??= new NodeTemplatePolicy(
+            $this->templates ?? new TemplateRepository($this->config)
+        );
+    }
+
+    /**
+     * @param list<array<string, mixed>> $nodes
+     */
+    private function assertNodeTemplatePolicy(array $nodes, bool $isAdmin): void
+    {
+        $this->policy()->assertAuthorable($nodes, $isAdmin);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $nodes
+     */
+    private function assertNodeTemplatePolicyForStart(array $nodes, bool $isAdmin): void
+    {
+        $this->policy()->assertStartable($nodes, $isAdmin);
     }
 
     private function safeStop(string $agentID): void

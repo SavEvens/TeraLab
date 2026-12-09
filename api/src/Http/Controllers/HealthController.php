@@ -41,7 +41,8 @@ final class HealthController
         return Json::response($response, [
             'status' => 'ok',
             'version' => $this->config->version(),
-            'php' => PHP_VERSION,
+            // The exact PHP version is intentionally absent from the public
+            // endpoint. /api/v2/system/status is admin-only if it is needed.
             'time' => time(),
             // Public feature flags for the login page. The Turnstile secret is
             // deliberately absent: only the site key may leave the server.

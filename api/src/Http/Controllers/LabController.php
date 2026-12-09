@@ -93,7 +93,12 @@ final class LabController
     {
         $user = $this->access->user($request);
         $this->access->requireRole($user, 'editor');
-        $lab = $this->service->create(Json::body($request), $this->author($request), (string) $user['id']);
+        $lab = $this->service->create(
+            Json::body($request),
+            $this->author($request),
+            (string) $user['id'],
+            isAdmin: $this->access->isAdmin($user),
+        );
         $this->audit->log((string) $user['id'], $this->ip($request), 'lab.create', (string) $lab['id'], 'success');
 
         return Json::response($response, ['status' => 'success', 'data' => $lab], 201);
@@ -150,6 +155,7 @@ final class LabController
                 $filename !== '' ? $filename : 'lab.yaml',
                 $this->author($request),
                 (string) $user['id'],
+                $this->access->isAdmin($user),
             );
             $this->audit->log(
                 (string) $user['id'],
@@ -166,7 +172,12 @@ final class LabController
         $stream = $file->getStream();
         $stream->rewind();
         try {
-            $lab = $this->service->import($file, $this->author($request), (string) $user['id']);
+            $lab = $this->service->import(
+                $file,
+                $this->author($request),
+                (string) $user['id'],
+                $this->access->isAdmin($user),
+            );
         } catch (HttpException|\RuntimeException $xmlError) {
             if ($this->looksLikeXml($contents)) {
                 throw $xmlError;
@@ -177,6 +188,7 @@ final class LabController
                     $filename !== '' ? $filename : 'lab.yaml',
                     $this->author($request),
                     (string) $user['id'],
+                    $this->access->isAdmin($user),
                 );
             } catch (HttpException|\RuntimeException $yamlError) {
                 throw new HttpException(
@@ -503,7 +515,11 @@ final class LabController
     {
         $user = $this->access->user($request);
         $lab = $this->access->assertLabAccessWithRole($user, $args['id'] ?? '', 'editor');
-        $copy = $this->service->duplicate((string) $lab['id'], (string) $user['id']);
+        $copy = $this->service->duplicate(
+            (string) $lab['id'],
+            (string) $user['id'],
+            $this->access->isAdmin($user),
+        );
         $this->audit->log((string) $user['id'], $this->ip($request), 'lab.duplicate', (string) $copy['id'], 'success');
 
         return Json::response($response, ['status' => 'success', 'data' => $copy], 201);
