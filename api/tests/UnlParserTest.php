@@ -110,6 +110,54 @@ final class UnlParserTest extends TestCase
         self::assertSame('0', $iol['attributes']['keepalive'] ?? '');
     }
 
+    public function testHostUplinkRoundTripsThroughWriterAndParser(): void
+    {
+        $lab = [
+            'id' => 'host-lab',
+            'name' => 'Host Round Trip',
+            'revision' => 1,
+            'node_list' => [],
+            'network_list' => [[
+                'id' => '3',
+                'name' => 'Uplink',
+                'type' => 'host',
+                'uplink' => 'br0',
+                'left' => 300,
+                'top' => 120,
+                'attributes' => ['icon' => 'cloud.png'],
+            ]],
+        ];
+        $xml = (new UnlWriter())->write($lab);
+        self::assertStringContainsString('type="host" name="Uplink" uplink="br0"', $xml);
+
+        $again = (new UnlParser())->parseXml($xml);
+        $network = $again['network_list'][0];
+        self::assertSame('host', $network['type']);
+        self::assertSame('br0', $network['uplink']);
+        self::assertArrayNotHasKey('uplink', $network['attributes']);
+        self::assertSame('cloud.png', $network['attributes']['icon']);
+    }
+
+    public function testEveNgPnetWithUplinkIsRestoredAsHostAndPlainPnetStaysIsolated(): void
+    {
+        $parser = new UnlParser();
+        $bound = $parser->parseXml(
+            '<?xml version="1.0" encoding="UTF-8"?><lab name="EVE" id="eve" version="1">'
+            . '<topology><nodes/><networks>'
+            . '<network id="1" type="pnet0" name="Cloud" uplink="br0"/>'
+            . '<network id="2" type="pnet1" name="Isolated"/>'
+            . '</networks></topology></lab>'
+        );
+        self::assertSame('host', $bound['network_list'][0]['type']);
+        self::assertSame('br0', $bound['network_list'][0]['uplink']);
+        self::assertSame('pnet1', $bound['network_list'][1]['type']);
+        self::assertArrayNotHasKey('uplink', $bound['network_list'][1]);
+
+        $writer = new UnlWriter();
+        $xml = $writer->write($bound);
+        self::assertStringContainsString('type="host" name="Cloud" uplink="br0"', $xml);
+    }
+
     public function testPictureNodesRoundTripThroughExtensions(): void
     {
         $lab = [

@@ -66,6 +66,7 @@ final class AuthorizationApiTest extends TestCase
                         'load15' => 0.3,
                         'disk_free_bytes' => 1000,
                         'disk_total_bytes' => 2000,
+                        'host_uplinks' => ['br0', 'br1'],
                     ],
                 ], JSON_THROW_ON_ERROR)],
                 $path === '/v1/node.start' => [200, json_encode([
@@ -404,7 +405,17 @@ final class AuthorizationApiTest extends TestCase
         self::assertCount(1, $ensureCalls);
         self::assertSame('/v1/lab.ensure', $ensureCalls[0]['path']);
         self::assertSame($labID, $ensureCalls[0]['payload']['lab_id']);
-        self::assertSame([['id' => '0', 'name' => 'Net-1']], $ensureCalls[0]['payload']['networks']);
+        self::assertSame(
+            [['id' => '0', 'name' => 'Net-1', 'type' => 'bridge']],
+            array_map(
+                static fn (array $network): array => [
+                    'id' => $network['id'],
+                    'name' => $network['name'],
+                    'type' => $network['type'],
+                ],
+                $ensureCalls[0]['payload']['networks'],
+            ),
+        );
 
         $beforeCleanup = count($this->calls);
         self::assertSame(200, $this->request('POST', '/api/v2/labs/' . $labID . '/networks/cleanup', [], [], $bCookie, $bCsrf)->getStatusCode());
@@ -412,6 +423,98 @@ final class AuthorizationApiTest extends TestCase
         self::assertCount(1, $cleanupCalls);
         self::assertSame('/v1/lab.cleanup', $cleanupCalls[0]['path']);
         self::assertSame($labID, $cleanupCalls[0]['payload']['lab_id']);
+    }
+
+    public function testHostBindingCannotBeSmuggledThroughNetworkEnsureAndEditorsCanUseIt(): void
+    {
+        [$bCookie, $bCsrf] = $this->login('editor-b', self::USER_PASSWORD);
+        $lab = $this->createNetworkLabAs($bCookie, $bCsrf, 'Host Binding Lab');
+        $labID = (string) $lab['id'];
+
+        // An admin may add a binding to an editor-owned lab.
+        $add = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 1,
+            'networks' => [['id' => '0', 'name' => 'Net-1', 'type' => 'host', 'uplink' => 'br0']],
+        ]);
+        self::assertSame(200, $add->getStatusCode(), (string) $add->getBody());
+        $saved = $this->json($add)['data'];
+        self::assertSame('host', $saved['network_list'][0]['type']);
+        self::assertSame('br0', $saved['network_list'][0]['uplink']);
+
+        $before = count($this->calls);
+        foreach ([
+            ['id' => '0', 'type' => 'host', 'uplink' => 'br1'],
+            ['id' => '0', 'uplink' => 'br1'],
+            ['id' => '0', 'type' => 'bridge'],
+        ] as $smuggled) {
+            $response = $this->request(
+                'POST',
+                '/api/v2/labs/' . $labID . '/networks',
+                ['networks' => [$smuggled]],
+                [],
+                $bCookie,
+                $bCsrf,
+            );
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getBody());
+            self::assertSame(
+                'Network types and host uplinks are derived from the stored lab and are not accepted.',
+                $this->json($response)['message'],
+            );
+        }
+        self::assertCount($before, $this->calls);
+
+        $ensure = $this->request(
+            'POST',
+            '/api/v2/labs/' . $labID . '/networks',
+            ['networks' => [['id' => '0', 'name' => 'Client name']]],
+            [],
+            $bCookie,
+            $bCsrf,
+        );
+        self::assertSame(200, $ensure->getStatusCode(), (string) $ensure->getBody());
+        $ensureCalls = array_slice($this->calls, $before);
+        self::assertCount(1, $ensureCalls);
+        $network = $ensureCalls[0]['payload']['networks'][0];
+        self::assertSame(['id' => '0', 'name' => 'Net-1', 'type' => 'host', 'uplink' => 'br0'], [
+            'id' => $network['id'],
+            'name' => $network['name'],
+            'type' => $network['type'],
+            'uplink' => $network['uplink'],
+        ]);
+
+        // An editor can start the admin-provided binding; an editor cannot
+        // rebind or delete it through the ordinary save path.
+        $start = $this->request(
+            'POST',
+            '/api/v2/labs/' . $labID . '/start',
+            [],
+            [],
+            $bCookie,
+            $bCsrf,
+        );
+        self::assertSame(202, $start->getStatusCode(), (string) $start->getBody());
+        $startEnsure = array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['path'] === '/v1/lab.ensure',
+        ));
+        self::assertSame('br0', $startEnsure[array_key_last($startEnsure)]['payload']['networks'][0]['uplink']);
+
+        $rename = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 2,
+            'networks' => [['id' => '0', 'name' => 'WAN']],
+        ], [], $bCookie, $bCsrf);
+        self::assertSame(200, $rename->getStatusCode(), (string) $rename->getBody());
+        self::assertSame('br0', $this->json($rename)['data']['network_list'][0]['uplink']);
+
+        $rebind = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 3,
+            'networks' => [['id' => '0', 'name' => 'WAN', 'type' => 'host', 'uplink' => 'br1']],
+        ], [], $bCookie, $bCsrf);
+        self::assertSame(403, $rebind->getStatusCode(), (string) $rebind->getBody());
+        self::assertSame(
+            'Only an administrator may add or change a host network.',
+            $this->json($rebind)['message'],
+        );
     }
 
     public function testJobsAreFilteredToTheCreatorAndAdminsSeeAll(): void

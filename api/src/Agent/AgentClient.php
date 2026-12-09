@@ -139,7 +139,11 @@ final class AgentClient
     }
 
     /**
-     * @param list<array{id: string, name?: string}> $networks
+     * Networks are built from the stored lab definitions. `type` is one of
+     * `bridge`, `ovs` or `host`; `uplink` is present only for `host` and is
+     * validated again by the agent before any link is created.
+     *
+     * @param list<array{id: string, name?: string, type?: string, uplink?: string}> $networks
      * @return array<string, mixed>
      */
     public function ensureLab(string $labID, array $networks): array

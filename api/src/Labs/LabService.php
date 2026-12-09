@@ -95,6 +95,8 @@ final class LabService
 
     private ?NodeTemplatePolicy $policy = null;
 
+    private ?NetworkUplinkPolicy $uplinkPolicy = null;
+
     /**
      * @param array<string, mixed> $input
      * @param array<string, mixed>|null $extensions
@@ -106,6 +108,7 @@ final class LabService
         ?string $ownerId = null,
         ?array $extensions = null,
         bool $isAdmin = false,
+        bool $checkUplinkAllowlist = true,
     ): array {
         $name = self::labName($input['name'] ?? null);
         [$nodes, $networks] = $this->pruneLinks(
@@ -113,6 +116,13 @@ final class LabService
             $this->normalizeNetworks($input['networks'] ?? []),
         );
         $this->demoGuard?->assertCanAuthor($ownerId, $nodes);
+        $this->demoGuard?->assertNoHostNetworks($ownerId, $networks);
+        $this->uplinkPolicy()->assertCreate($networks, $isAdmin);
+        // Imports deliberately skip this check: a stale binding must import
+        // cleanly and fail at start until an administrator re-binds it.
+        if ($checkUplinkAllowlist && $isAdmin) {
+            $this->assertUplinkAllowlist($this->uplinkPolicy()->changedUplinks([], $networks));
+        }
         $this->assertNodeTemplatePolicy($nodes, $isAdmin);
         $lab = [
             'id' => $this->uuid(),
@@ -158,6 +168,13 @@ final class LabService
                 'revision' => $revision,
             ]);
         }
+        $oldNetworks = $this->labNetworks($lab);
+        $storedNetworks = [];
+        foreach ($oldNetworks as $network) {
+            if (isset($network['id']) && is_string($network['id'])) {
+                $storedNetworks[$network['id']] = $network;
+            }
+        }
 
         // Engine ids present only in the stored topology must have their run
         // state cleaned up after the new revision is written. Compute the set
@@ -178,8 +195,8 @@ final class LabService
             $this->demoGuard?->assertCanAuthor($userId, $nodes, (string) $lab['id']);
         }
         $networks = array_key_exists('networks', $input)
-            ? $this->normalizeNetworks($input['networks'])
-            : $this->labNetworks($lab);
+            ? $this->normalizeNetworks($input['networks'], $storedNetworks)
+            : $oldNetworks;
         [$prunedNodes, $prunedNetworks] = $this->pruneLinks($nodes, $networks);
         foreach ($prunedNodes as $node) {
             if (in_array((string) ($node['type'] ?? 'qemu'), self::ENGINES, true)) {
@@ -207,6 +224,18 @@ final class LabService
         // legacy override must not become writable by a non-admin because the
         // node list was omitted from the request.
         $this->assertNodeTemplatePolicy($prunedNodes, $isAdmin);
+        $this->uplinkPolicy()->assertSave($oldNetworks, $prunedNetworks, $isAdmin);
+        // The lab owner decides demo status, so an admin editing a guest lab
+        // cannot add a host network on the guest's behalf either.
+        $this->demoGuard?->assertNoHostNetworks(
+            isset($lab['attributes']['owner']) && is_string($lab['attributes']['owner'])
+                ? $lab['attributes']['owner']
+                : $userId,
+            $prunedNetworks,
+        );
+        if ($isAdmin) {
+            $this->assertUplinkAllowlist($this->uplinkPolicy()->changedUplinks($oldNetworks, $prunedNetworks));
+        }
         // Write and XML-validate the new lab before stopping anything, so a
         // failed write cannot wipe a runtime node the stored lab still names.
         $lab = $this->write($path, $lab, $userId, (string) $lab['id']);
@@ -271,6 +300,8 @@ final class LabService
             $this->labNodes($lab),
             $this->labNetworks($lab),
         );
+        $this->uplinkPolicy()->assertAdminOnly($lab['network_list'], $isAdmin, 'import');
+        $this->demoGuard?->assertNoHostNetworks($ownerId, $lab['network_list']);
         $this->demoGuard?->assertCanAuthor($ownerId, $this->labNodes($lab));
         $this->assertNodeTemplatePolicy($lab['node_list'], $isAdmin);
         $lab['id'] = $this->uuid();
@@ -309,12 +340,17 @@ final class LabService
     ): array {
         $compiled = $this->yamlCompiler()->compile($contents, $filename);
         $payload = $compiled['payload'];
+        $networks = is_array($payload['networks'] ?? null) ? $payload['networks'] : [];
+        $this->uplinkPolicy()->assertAdminOnly($networks, $isAdmin, 'yaml.import');
+        $this->demoGuard?->assertNoHostNetworks($ownerId, $networks);
         $yamlAuthor = $payload['author'] ?? null;
         $effectiveAuthor = is_string($yamlAuthor) && $yamlAuthor !== '' ? $yamlAuthor : $author;
         $source = $compiled['source'];
         $source['revision'] = 1;
 
-        return $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source], $isAdmin);
+        // A YAML import restores the authored binding verbatim. A binding that
+        // has since left the agent allowlist imports cleanly and fails at start.
+        return $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source], $isAdmin, false);
     }
 
     /**
@@ -395,6 +431,13 @@ final class LabService
             $this->normalizeNetworks($payload['networks'] ?? []),
         );
         $this->demoGuard?->assertCanAuthor($userId, $nodes, (string) $lab['id']);
+        $this->uplinkPolicy()->assertAdminOnly($networks, $isAdmin, 'yaml.apply');
+        $this->demoGuard?->assertNoHostNetworks(
+            isset($lab['attributes']['owner']) && is_string($lab['attributes']['owner'])
+                ? $lab['attributes']['owner']
+                : $userId,
+            $networks,
+        );
         $this->assertNodeTemplatePolicy($nodes, $isAdmin);
 
         $oldRuns = [];
@@ -464,9 +507,47 @@ final class LabService
         // value through the writer's int cast. Accepted values are canonical.
         $this->validateEngineRam($lab);
 
+        // EVE-NG has no host-network object: map host segments to pnet0..pnet9
+        // on a copy, keep uplink so an admin can restore the binding on
+        // re-import, and warn in the exported file that it is not portable.
+        $export = $lab;
+        $hostCount = 0;
+        foreach ($this->labNetworks($lab) as $network) {
+            if ($this->uplinkPolicy()->isHost($network)) {
+                $hostCount++;
+            }
+        }
+        if ($hostCount > 10) {
+            throw new HttpException(
+                422,
+                'At most 10 host networks can be exported to EVE-NG (pnet0..pnet9); this lab has ' . $hostCount . '.',
+            );
+        }
+        $exportNetworks = [];
+        $pnet = 0;
+        foreach ($this->labNetworks($lab) as $network) {
+            if ($this->uplinkPolicy()->isHost($network)) {
+                $network['type'] = 'pnet' . $pnet++;
+            }
+            $exportNetworks[] = $network;
+        }
+        $export['network_list'] = $exportNetworks;
+        $xml = $this->writer->write($export);
+        if ($hostCount > 0) {
+            $comment = '<!-- TeraLab: host networks are exported as EVE-NG pnet0..pnet9. '
+                . 'The uplink attribute is TeraLab-only and is not active in EVE-NG; '
+                . 'an administrator must re-bind it after importing back into TeraLab. -->';
+            $xml = (string) preg_replace(
+                '/^(<\?xml[^>]*\?>\s*)/',
+                '$1' . $comment . "\n",
+                $xml,
+                1,
+            );
+        }
+
         return [
             'filename' => $this->slug((string) $lab['name']) . '.unl',
-            'xml' => $this->writer->write($lab),
+            'xml' => $xml,
         ];
     }
 
@@ -544,9 +625,17 @@ final class LabService
             throw new HttpException(404, 'Snapshot not found.');
         }
         $restored = $this->parser->parseXml((string) $snapshot['xml']);
+        $restoredNetworks = $this->labNetworks($restored);
         if (!$isAdmin) {
             $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($restored));
         }
+        $this->uplinkPolicy()->assertAdminOnly($restoredNetworks, $isAdmin, 'snapshot.restore');
+        $this->demoGuard?->assertNoHostNetworks(
+            isset($lab['attributes']['owner']) && is_string($lab['attributes']['owner'])
+                ? $lab['attributes']['owner']
+                : $userId,
+            $restoredNetworks,
+        );
         $this->assertNodeTemplatePolicy($this->labNodes($restored), $isAdmin);
         $restored['id'] = $lab['id'];
         $restored['revision'] = (int) $lab['revision'] + 1;
@@ -581,6 +670,7 @@ final class LabService
     {
         [$lab] = $this->loadById($id);
         $this->demoGuard?->assertCanAuthor($ownerId, $this->labNodes($lab));
+        $this->uplinkPolicy()->assertAdminOnly($this->labNetworks($lab), $isAdmin, 'duplicate');
         $this->assertNodeTemplatePolicy($this->labNodes($lab), $isAdmin);
         $lab['id'] = $this->uuid();
         $lab['name'] = self::labName($lab['name'] . ' copy');
@@ -747,6 +837,12 @@ final class LabService
             $token = (string) $entry['trash_token'];
             $labFile = $directory . '/' . $token . '.unl';
             $lab = $this->parser->parse($labFile);
+            // Trash restore moves the same lab back; it does not introduce a
+            // new binding, so editors stay allowed. Demo guests still may not
+            // get a host network back into their labs.
+            $networks = $this->labNetworks($lab);
+            $this->uplinkPolicy()->assertNetworks($networks);
+            $this->demoGuard?->assertNoHostNetworks($lab['attributes']['owner'] ?? null, $networks);
             $folder = dirname((string) $entry['original_path']);
             $folder = $folder === '.' ? '' : $folder;
             $path = $this->targetPath($this->slug((string) $lab['name']), $folder === '' ? null : $folder);
@@ -1898,16 +1994,46 @@ final class LabService
      */
     private function ensureNetworks(array $lab): array
     {
-        $ids = [];
+        $specs = [];
+        $hostNetworks = [];
         foreach (($lab['network_list'] ?? []) as $network) {
-            if (is_array($network) && isset($network['id']) && is_string($network['id'])) {
-                $ids[] = ['id' => $network['id']];
+            if (!is_array($network) || !isset($network['id']) || !is_string($network['id'])) {
+                continue;
             }
+            $this->uplinkPolicy()->assertNetwork($network);
+            $type = strtolower(trim((string) ($network['type'] ?? 'bridge')));
+            $spec = ['id' => $network['id']];
+            if (($network['name'] ?? '') !== '') {
+                $spec['name'] = (string) $network['name'];
+            }
+            // Imported cloud/NAT/pnet/internal types stay in the lab file but
+            // run as isolated bridges; the agent only knows these three types.
+            $spec['type'] = in_array($type, ['bridge', 'ovs', 'host'], true) ? $type : 'bridge';
+            if ($type === 'host') {
+                $spec['uplink'] = (string) ($network['uplink'] ?? '');
+                $hostNetworks[] = $spec;
+            }
+            $specs[] = $spec;
         }
-        if ($ids === []) {
+        if ($specs === []) {
             return [];
         }
-        $result = $this->agent->ensureLab((string) $lab['id'], $ids);
+        try {
+            $result = $this->agent->ensureLab((string) $lab['id'], $specs);
+        } catch (HttpException $exception) {
+            // A stale or unavailable binding must read as an authored error,
+            // not as an opaque agent failure. Transport failures keep 503.
+            if ($hostNetworks !== [] && $exception->status < 500) {
+                $host = $hostNetworks[0];
+                throw new HttpException(
+                    422,
+                    'Network "' . (string) ($host['name'] ?? $host['id']) . '" of type "host" cannot use uplink "'
+                        . (string) $host['uplink'] . '": ' . $exception->getMessage()
+                        . ' Ask an administrator to re-bind or remove it.',
+                );
+            }
+            throw $exception;
+        }
         $bridges = $result['bridges'] ?? [];
         $map = [];
         if (is_array($bridges)) {
@@ -2089,7 +2215,7 @@ final class LabService
                 continue;
             }
             $type = (string) ($network['type'] ?? 'bridge');
-            if ($type === 'bridge' || $type === '') {
+            if ($type === 'bridge' || $type === 'host' || $type === '') {
                 continue;
             }
             $warnings[] = [
@@ -2320,6 +2446,56 @@ final class LabService
         return $this->policy ??= new NodeTemplatePolicy(
             $this->templates ?? new TemplateRepository($this->config)
         );
+    }
+
+    private function uplinkPolicy(): NetworkUplinkPolicy
+    {
+        return $this->uplinkPolicy ??= new NetworkUplinkPolicy();
+    }
+
+    /**
+     * Audit detail for host binding changes. The controller compares the
+     * authorized (pre-write) lab with the returned (post-write) metadata.
+     *
+     * @param list<array<string, mixed>> $previous
+     * @param list<array<string, mixed>> $next
+     * @return list<array{network: string, uplink: string, change: string}>
+     */
+    public function hostUplinkAuditDetails(array $previous, array $next): array
+    {
+        return $this->uplinkPolicy()->auditDetails($previous, $next);
+    }
+
+    /**
+     * Admin save-time allowlist read. Only new or changed bindings are checked:
+     * an unchanged binding keeps offline saves working, and the agent repeats
+     * validation at start.
+     *
+     * @param list<string> $uplinks
+     */
+    private function assertUplinkAllowlist(array $uplinks): void
+    {
+        if ($uplinks === []) {
+            return;
+        }
+        try {
+            $status = $this->agent->status();
+        } catch (HttpException $exception) {
+            if ($exception->status >= 500) {
+                throw new HttpException(
+                    503,
+                    'The TeraLab agent is unavailable; the host uplink cannot be validated.',
+                );
+            }
+            throw $exception;
+        }
+        $allowed = $status['host_uplinks'] ?? [];
+        $allowed = is_array($allowed) ? array_values(array_filter($allowed, 'is_string')) : [];
+        foreach ($uplinks as $uplink) {
+            if (!in_array($uplink, $allowed, true)) {
+                throw new HttpException(422, 'Host uplink "' . $uplink . '" is not configured on the agent.');
+            }
+        }
     }
 
     /**
@@ -2780,9 +2956,10 @@ final class LabService
     }
 
     /**
+     * @param array<string, array<string, mixed>> $storedById Stored definitions, used to keep an existing binding when a client omits type/uplink
      * @return list<array<string, mixed>>
      */
-    private function normalizeNetworks(mixed $input): array
+    private function normalizeNetworks(mixed $input, array $storedById = []): array
     {
         if (!is_array($input)) {
             throw new HttpException(422, 'networks must be a list.');
@@ -2808,7 +2985,7 @@ final class LabService
             }
             $seen[$id] = true;
             $context = 'Network "' . $id . '"';
-            $attributes = $this->normalizeAttributes($raw['attributes'] ?? [], ['id', 'name', 'type', 'left', 'top']);
+            $attributes = $this->normalizeAttributes($raw['attributes'] ?? [], ['id', 'name', 'type', 'uplink', 'left', 'top']);
             $networkLabel = $this->label($raw['name'] ?? ('Net-' . $id), 'Net-' . $id, $context);
             if (array_key_exists('icon', $raw) || array_key_exists('icon', $attributes)) {
                 $icon = $this->iconPolicy()->validate(
@@ -2821,14 +2998,35 @@ final class LabService
                     $attributes['icon'] = $icon;
                 }
             }
-            $networks[] = [
+            $previous = $storedById[$id] ?? null;
+            $rawType = array_key_exists('type', $raw)
+                ? $raw['type']
+                : ($previous['type'] ?? 'bridge');
+            $type = strtolower($this->field($rawType, $context . ' type', LabLimits::MAX_TYPE_BYTES)) ?: 'bridge';
+            // Preserve an existing binding when the client does not send a
+            // network type at all (legacy canvas clients). An explicit retype
+            // never inherits the old uplink, so retyping stays a real change.
+            $uplink = '';
+            if ($type === 'host') {
+                $rawUplink = array_key_exists('uplink', $raw)
+                    ? $raw['uplink']
+                    : ($previous['uplink'] ?? '');
+                $uplink = is_string($rawUplink) ? $rawUplink : '';
+            } elseif (array_key_exists('uplink', $raw) && is_string($raw['uplink'])) {
+                $uplink = $raw['uplink'];
+            }
+            $network = [
                 'id' => $id,
                 'name' => $networkLabel,
-                'type' => $this->field($raw['type'] ?? 'bridge', $context . ' type', LabLimits::MAX_TYPE_BYTES) ?: 'bridge',
+                'type' => $type,
                 'left' => max(0, min(1000000, (int) ($raw['left'] ?? 0))),
                 'top' => max(0, min(1000000, (int) ($raw['top'] ?? 0))),
                 'attributes' => $attributes,
             ];
+            if ($uplink !== '') {
+                $network['uplink'] = $uplink;
+            }
+            $networks[] = $network;
         }
 
         return $networks;

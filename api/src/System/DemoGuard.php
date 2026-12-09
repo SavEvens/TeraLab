@@ -89,6 +89,25 @@ final class DemoGuard
     }
 
     /**
+     * Demo guests can never use a host network. The check uses the lab owner
+     * (not just the current actor), so an administrator editing a guest lab
+     * cannot add an uplink on the guest's behalf.
+     *
+     * @param list<array<string, mixed>> $networks
+     */
+    public function assertNoHostNetworks(?string $userId, array $networks): void
+    {
+        if (!$this->isGuarded($userId)) {
+            return;
+        }
+        foreach ($networks as $network) {
+            if (strtolower(trim((string) ($network['type'] ?? 'bridge'))) === 'host') {
+                throw new HttpException(422, 'The demo does not allow host networks.');
+            }
+        }
+    }
+
+    /**
      * Refuse a guest write whose compiled lab file would exceed the byte cap.
      *
      * Called with the exact XML length after compilation and before any file is

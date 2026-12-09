@@ -43,14 +43,16 @@ final class NetworkController
             if (array_key_exists('bridge', $network)) {
                 throw new HttpException(422, 'Bridge names are derived by the agent and are not accepted.');
             }
-            if (!isset($declared[$network['id']])) {
+            if (array_key_exists('type', $network) || array_key_exists('uplink', $network)) {
+                throw new HttpException(422, 'Network types and host uplinks are derived from the stored lab and are not accepted.');
+            }
+            $stored = $declared[$network['id']] ?? null;
+            if ($stored === null) {
                 throw new HttpException(422, 'Network id is not declared in this lab.');
             }
-            $entry = ['id' => $network['id']];
-            if (isset($network['name']) && is_string($network['name'])) {
-                $entry['name'] = $network['name'];
-            }
-            $payload[] = $entry;
+            // Copy the stored definition: neither a client name nor a client
+            // binding may change what the agent creates.
+            $payload[] = $stored;
         }
 
         $labID = (string) $lab['id'];
@@ -87,15 +89,18 @@ final class NetworkController
     }
 
     /**
+     * Stored network definitions, keyed by id. The agent payload is built from
+     * these values only (including type/uplink for host networks).
+     *
      * @param array<string, mixed> $lab
-     * @return array<string, true>
+     * @return array<string, array<string, mixed>>
      */
     private function declaredNetworks(array $lab): array
     {
         $declared = [];
         foreach (($lab['network_list'] ?? []) as $network) {
             if (is_array($network) && isset($network['id']) && is_string($network['id']) && $network['id'] !== '') {
-                $declared[$network['id']] = true;
+                $declared[$network['id']] = $network;
             }
         }
 

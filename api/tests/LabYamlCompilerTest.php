@@ -683,6 +683,142 @@ final class LabYamlCompilerTest extends TestCase
         self::assertSame(['nodes' => 0, 'networks' => 0, 'links' => 0], $invalid['counts']);
     }
 
+    public function testHostNetworkCompilesWithUplink(): void
+    {
+        $yaml = <<<'YAML'
+        schema: 1
+        name: Host YAML
+        defaults: {template: vpcs}
+        networks:
+          wan:
+            type: host
+            uplink: br0
+            icon: cloud.png
+        nodes:
+          A:
+            links: {e0: wan}
+          B:
+            links: {e0: wan}
+        YAML;
+        $compiled = $this->compiler->compile($yaml, 'host.yaml');
+        $networks = $this->networks($compiled['payload']);
+        self::assertCount(1, $networks);
+        self::assertSame('host', $networks[0]['type']);
+        self::assertSame('br0', $networks[0]['uplink']);
+        self::assertSame('cloud.png', $networks[0]['icon']);
+        self::assertArrayNotHasKey('uplink', $this->networks($compiled['payload'])[0]['attributes']);
+    }
+
+    public function testHostUplinkIsRequiredAndForbiddenOnOtherTypes(): void
+    {
+        $base = <<<'YAML'
+        schema: 1
+        name: Invalid Uplink
+        defaults: {template: vpcs}
+        networks:
+          wan:
+            type: host
+        nodes:
+          A:
+            links: {e0: wan}
+          B:
+            links: {e0: wan}
+        YAML;
+        self::assertSame(
+            'Network "wan" of type "host" requires an uplink.',
+            $this->compileError($base),
+        );
+
+        $invalid = <<<'YAML'
+        schema: 1
+        name: Invalid Uplink
+        defaults: {template: vpcs}
+        networks:
+          wan:
+            type: host
+            uplink: "br 0"
+        nodes:
+          A:
+            links: {e0: wan}
+          B:
+            links: {e0: wan}
+        YAML;
+        self::assertSame(
+            'Network "wan" has an invalid host uplink.',
+            $this->compileError($invalid),
+        );
+        $stray = str_replace('type: host', 'type: bridge', $this->hostYaml());
+        self::assertSame(
+            'Network "wan" may not set an uplink unless its type is "host".',
+            $this->compileError($stray),
+        );
+    }
+
+    public function testHostYamlImportAndApplyAreAdminOnly(): void
+    {
+        $pdo = (new Database($this->config))->pdo();
+        (new Migrator($pdo, $this->config->migrationsDir()))->migrate();
+        $templates = new TemplateRepository($this->config);
+        $agent = new AgentClient($this->config, static function (string $method, string $path, array $payload): array {
+            if (str_starts_with($path, '/v1/node.status')) {
+                return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
+            }
+
+            return [200, '{"ok":true,"result":{"nodes":[],"host_uplinks":["br0"]}}'];
+        });
+        $service = new LabService(
+            $this->config,
+            new UnlParser(),
+            new UnlWriter(),
+            $agent,
+            new LabLocks($pdo),
+            new ImageReferences($pdo, $this->config),
+            null,
+            $templates,
+            $this->compiler,
+        );
+        $yaml = $this->hostYaml();
+
+        try {
+            $service->importYaml($yaml, 'host.yaml', 'editor', 'editor-id', false);
+            self::fail('editor must not import host YAML');
+        } catch (HttpException $exception) {
+            self::assertSame(403, $exception->status);
+            self::assertSame('Only an administrator may add or change a host network.', $exception->getMessage());
+        }
+        $imported = $service->importYaml($yaml, 'host.yaml', 'admin', 'admin-id', true);
+        self::assertSame('host', $imported['network_list'][0]['type']);
+        self::assertSame('br0', $imported['network_list'][0]['uplink']);
+
+        $id = (string) $imported['id'];
+        try {
+            $service->applyYaml($id, $yaml, 'host.yaml', 1, 'editor-id', false);
+            self::fail('editor must not apply host YAML');
+        } catch (HttpException $exception) {
+            self::assertSame(403, $exception->status);
+        }
+        $applied = $service->applyYaml($id, $yaml, 'host.yaml', 1, 'admin-id', true);
+        self::assertSame('br0', $applied['network_list'][0]['uplink']);
+    }
+
+    private function hostYaml(): string
+    {
+        return <<<'YAML'
+        schema: 1
+        name: Host YAML Lab
+        defaults: {template: vpcs}
+        networks:
+          wan:
+            type: host
+            uplink: br0
+        nodes:
+          A:
+            links: {e0: wan}
+          B:
+            links: {e0: wan}
+        YAML;
+    }
+
     /**
      * @param array<string, mixed> $payload
      * @return array<string, mixed>

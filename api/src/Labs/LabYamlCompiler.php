@@ -49,7 +49,7 @@ final class LabYamlCompiler
         'nvram', 'delay', 'icon',
     ];
 
-    private const NETWORK_FIELDS = ['name', 'type', 'visibility', 'icon', 'position'];
+    private const NETWORK_FIELDS = ['name', 'type', 'uplink', 'visibility', 'icon', 'position'];
     private const LAYOUT_FIELDS = ['mode', 'root', 'spacing'];
     private const POSITION_FIELDS = ['left', 'top'];
     private const LINK_FIELDS = ['endpoints', 'name'];
@@ -62,10 +62,12 @@ final class LabYamlCompiler
     ) {
         $this->icons = $icons ?? new IconPolicy($templates->root());
         $this->pictures = $pictures ?? new PicturePolicy($templates->root());
+        $this->uplinks = new NetworkUplinkPolicy();
     }
 
     private readonly IconPolicy $icons;
     private readonly PicturePolicy $pictures;
+    private readonly NetworkUplinkPolicy $uplinks;
 
     /**
      * @return array{
@@ -367,7 +369,7 @@ final class LabYamlCompiler
     }
 
     /**
-     * @return array<string, array{name: string, type: string, attributes: array<string, string>, position: array<string, int>}>
+     * @return array<string, array{name: string, type: string, attributes: array<string, string>, position: array<string, int>, uplink?: string}>
      */
     private function declaredNetworks(mixed $value): array
     {
@@ -397,7 +399,7 @@ final class LabYamlCompiler
     }
 
     /**
-     * @return array{name: string, type: string, attributes: array<string, string>, position: array<string, int>}
+     * @return array{name: string, type: string, attributes: array<string, string>, position: array<string, int>, uplink?: string}
      */
     private function networkOptions(string $key, mixed $value): array
     {
@@ -420,9 +422,26 @@ final class LabYamlCompiler
             if (!is_string($body['type']) || trim($body['type']) === '') {
                 throw new HttpException(422, $context . ': type must be text.');
             }
-            $type = trim($body['type']);
+            $type = strtolower(trim($body['type']));
         }
         $this->assertXmlSafe($type, 'Network "' . $key . '" type');
+        $uplink = '';
+        if (array_key_exists('uplink', $body) && $body['uplink'] !== null) {
+            if (!is_string($body['uplink'])) {
+                throw new HttpException(422, $context . ': uplink must be text.');
+            }
+            $uplink = $body['uplink'];
+        }
+        // The same policy as JSON/.unl authoring: required for host, forbidden
+        // for every other type, with the same 422 messages.
+        if ($type === 'host' || $uplink !== '') {
+            $this->uplinks->assertNetwork([
+                'id' => $key,
+                'name' => $name,
+                'type' => $type,
+                'uplink' => $uplink,
+            ]);
+        }
         $attributes = [];
         if (array_key_exists('visibility', $body) && $body['visibility'] !== null) {
             $visibility = $body['visibility'];
@@ -445,12 +464,17 @@ final class LabYamlCompiler
             }
         }
 
-        return [
+        $options = [
             'name' => $name,
             'type' => $type,
             'attributes' => $attributes,
             'position' => $this->position($body['position'] ?? null, $context),
         ];
+        if ($type === 'host') {
+            $options['uplink'] = $uplink;
+        }
+
+        return $options;
     }
 
     /**
@@ -753,7 +777,7 @@ final class LabYamlCompiler
     }
 
     /**
-     * @param array<string, array{name: string, type: string, attributes: array<string, string>, position: array<string, int>}> $declared
+     * @param array<string, array{name: string, type: string, attributes: array<string, string>, position: array<string, int>, uplink?: string}> $declared
      * @param list<array{endpoints: list<array{node: string, port: int, port_name: string}>, name: ?string}> $links
      * @return list<array<string, mixed>>
      */
@@ -767,6 +791,9 @@ final class LabYamlCompiler
                 'type' => $options['type'],
                 'attributes' => $options['attributes'],
             ];
+            if (isset($options['uplink'])) {
+                $network['uplink'] = $options['uplink'];
+            }
             if (isset($options['attributes']['visibility'])) {
                 $network['visibility'] = (int) $options['attributes']['visibility'];
             }
