@@ -25,6 +25,80 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 - Source installs are unchanged: `packaging/teralab/install.sh` still produces
   the same layout and remains the upgrade path for existing checkouts.
 
+# TeraLab v1.6-dev remediation notes (unreleased candidate)
+
+These notes cover the current unreleased v1.6-dev candidate only. No released
+section above or below is rewritten, and no `v1.6.x` tag or release artifact is
+claimed here.
+
+## Docker image and template policy (S1, release-blocking)
+
+- A node's `type` must now match its selected template's `kind`; mismatches
+  return 422 for every role at authoring and at start. Docker image references
+  are validated at authoring (422 when malformed). Only authenticated global
+  administrators may author a custom container image; editors, users, guests
+  and lab-local editors/admins must use an empty image or an exact string match
+  of the selected template's `options.docker.image` (403 otherwise). No
+  equivalent-tag or alternate-registry normalisation is performed.
+- The policy runs on create, save, `.unl`/YAML import, YAML apply, duplicate,
+  snapshot restore, full-lab start and single-node start. Start re-resolves
+  templates so later template edits and pre-policy labs cannot bypass it.
+  Rejected requests cause no file write, network creation, UID allocation,
+  pull or agent call.
+- Legacy labs remain readable and exportable; their images are not silently
+  rewritten. Non-admin authoring or start of a legacy override fails with an
+  actionable message, and kind mismatches refuse start for every role. The
+  agent spec now carries `template_image` (resolved template) and
+  `allow_image_override` (authenticated global role); neither can be set from
+  a lab, XML or client field. FRR's shipped capabilities are unchanged.
+- Administrator-authored registries/tags remain trusted. Pin a digest in a
+  template where immutable image references are needed; no new registry
+  allowlist is introduced.
+
+## Runtime reclamation, deletion and confirmation (B2B)
+
+- Deleting a stopped lab now stops and wipes every engine node before the file
+  is moved to Trash, snapshots are deleted or trash metadata is written. Only
+  definitive agent 404s are tolerated; any other error aborts the delete with
+  a message naming how many nodes were already wiped and no rollback claim.
+  Running labs are never deleted or killed, and DELETE does not invoke global
+  maintenance reconcile. `delete_labs=true` on user deletion inherits the
+  same semantics; restored labs start from saved topology/config with fresh
+  runtime, and snapshots deleted on trash stay deleted.
+- Stopping still preserves per-lab runtime state and its slot. Failed starts in
+  the Go agent release only identities that no longer have run state. The
+  default 64-slot pool is unchanged. Slots leaked by older builds or already
+  trashed labs need one administrator maintenance reconcile after upgrade;
+  there is no automatic migration claim.
+- The editor now confirms lab, single-node and bulk Wipe actions before any
+  save or API call, and keeps a cancelled topology conflict recoverable via a
+  persistent Resolve control. These are UI-only changes with no API contract
+  change.
+
+## Metadata, scopes and transport (S2–S6)
+
+- Public health no longer reports the exact PHP version; `/system/status` is
+  administrator-only. Engine listings drop binary paths for every role, and
+  non-admin image list/show responses omit `path` and `backing_file` while
+  keeping portable reference/hash/format/size/template/catalogue access.
+- An explicitly empty token scope list now returns 422 and creates no token
+  row; omitted scopes still default to `read,write`.
+- A declared cross-site `GET /api/v2/auth/me` returns the current user without
+  rotating or returning a CSRF token; same-origin/reload rotation and all
+  mutation CSRF checks are unchanged. `X-Forwarded-Proto` is trusted only from
+  configured proxies for both cookie `Secure` detection and capture exchange.
+- Exact `/` and `/index.html` redirect (302) to `/ui/`. Plain HTTP cannot offer
+  Secure cookies or HSTS: production uses TLS at the terminator with HSTS
+  there. IOL ELF uploads remain an administrator trust boundary executed under
+  an unprivileged per-lab UID.
+- Console examples now use the implemented 60-second `expires_in`; the bearer
+  is intentionally replayable within its TTL for reconnects, while query
+  tokens and foreign/null `Origin` consoles are rejected.
+- Documentation only: the stock FRR image's missing `vtysh.conf` and
+  `processing failure 11` lines are benign for those exact messages, but other
+  errors still need investigation. QEMU keeps `-no-reboot`, so an ASAv
+  clone/licence reboot leaves the node stopped rather than rebooting it.
+
 # TeraLab v1.6-dev release notes
 
 - Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause

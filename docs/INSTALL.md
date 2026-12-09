@@ -294,6 +294,13 @@ sudo systemctl reload php8.4-fpm
 sudo systemctl reload apache2
 ```
 
+The web root policy is explicit: exact `/` and `/index.html` answer a temporary
+**302** redirect to `/ui/`, so visitors reach the SPA instead of the Debian
+Apache default page. The redirect does not rewrite `/ui/index.html`, API,
+image or `/themes/default/` paths, change the host `DocumentRoot`, or disable
+unrelated sites. The legacy UI at `/themes/default/` remains installed for
+compatibility and v1 stays disabled by default.
+
 The TeraLab configuration routes only its own directories to the dedicated
 pool socket with a directory-scoped handler:
 
@@ -598,14 +605,20 @@ source/build notes.
 ## TLS and cookies
 
 Session cookies use the `Secure` attribute automatically when the request
-arrives over HTTPS (direct TLS, `X-Forwarded-Proto: https`, or port 443). On a
-plain-HTTP install the cookie is not marked Secure, so first-run login works
-without extra configuration.
+arrives over HTTPS (direct TLS, port 443, or a forwarded protocol from a
+**trusted** proxy). On a plain-HTTP install the cookie is not marked Secure, so
+first-run login works without extra configuration.
 
-For a TLS-terminating reverse proxy, forward `X-Forwarded-Proto: https`, or set
-`TERALAB_COOKIE_SECURE=1` (environment) / `'cookie_secure' => true` in
-`/etc/teralab/config.php`. Do not expose the agent or the API without TLS in
-production.
+`X-Forwarded-Proto` is now gated on the trusted-peer list: PHP applies the same
+rule to cookie auto-detection and to the capture exchange. A direct peer may
+set `HTTPS` or port 443; a forwarded `https` counts only when `REMOTE_ADDR`
+matches `TERALAB_TRUSTED_PROXIES` / `trusted_proxies`. A spoofed header from
+any other peer cannot turn a plain-HTTP login into a Secure cookie. For a
+TLS-terminating reverse proxy, forward `X-Forwarded-Proto: https` from a
+listed address, or set `TERALAB_COOKIE_SECURE=1` (environment) /
+`'cookie_secure' => true` in `/etc/teralab/config.php`. Do not expose the agent
+or the API without TLS in production, and set HSTS only at the TLS terminator
+(see [HSTS](#hsts)): plain HTTP cannot provide Secure-cookie transport or HSTS.
 
 ### Desktop capture exchange and TLS state
 
@@ -833,7 +846,12 @@ and every visitor shares one rate-limit bucket.
 - IOL: supply an x86-64 `.bin` and `iourc`; set `TERALAB_IOL_IOURC` if not
   `/etc/teralab/iourc`. The shipped agent unit grants `CAP_FOWNER` so the agent
   can set the mode on the per-lab `/tmp/netio<uid>` and `/tmp/netl1<uid>` socket
-  directories after handing them to the lab uid.
+  directories after handing them to the lab uid. Only administrators may upload
+  these ELF binaries: they are an explicit administrator trust boundary and run
+  under an unprivileged per-lab UID, not root. TeraLab does not sandbox IOL
+  beyond that UID separation; obtain binaries from a trusted source. SSH and
+  host network hardening remain owner-approved operations tasks, not changes
+  made by this release.
 - Dynamips: build and install the separate package:
   `sudo apt-get install cmake libelf-dev libpcap-dev && packaging/dynamips/build.sh`
   then `sudo dpkg -i dist/teralab-dynamips_*.deb`. A licensed IOS image is
@@ -966,11 +984,15 @@ In the editor:
   reads `docker · <options.docker.image>`.
 - Adding such a template sets the node image to the template's container
   reference.
-- The Inspector shows Type `docker` and a free-text **Image** field for the
-  container reference. Images already pulled on the agent host are offered as
-  suggestions while typing (`GET /api/v2/docker/images`); an empty field keeps
-  using the template default. If Docker is unavailable the field still works,
-  simply without suggestions.
+- The Inspector shows Type `docker` and an **Image** field. Global
+  administrators keep the free-text override and suggestions of images already
+  pulled on the agent host (`GET /api/v2/docker/images`, admin-only). For every
+  other role the field is a read-only view of the selected template's default:
+  custom images require an administrator-created/configured template. An empty
+  field inherits that default. Existing non-default values are never silently
+  cleared; the API returns an actionable refusal when a non-admin tries to
+  author or start one. If Docker is unavailable, admin suggestions simply stay
+  empty.
 - ISO, NIC driver, serial ports, startup config and the VNC console option are
   hidden for docker nodes; containers use none of them and the console is
   telnet only.
@@ -991,7 +1013,7 @@ defaults: { cpu: 1, ram: 256, ethernet: 3, console: telnet }
 options:
   description: Free Range Routing appliance container.
   docker:
-    image: quay.io/frrouting/frr:10.7.1  # node image may override
+    image: quay.io/frrouting/frr:10.7.1  # administrators may override per node
     console_command: /usr/bin/vtysh
     cap_add: [NET_ADMIN, SYS_ADMIN]
     daemons: [zebra, ospfd, bgpd]
@@ -1052,7 +1074,7 @@ namespaced and unprivileged.
 
 | Key | Type | Meaning |
 |---|---|---|
-| `image` | string, required | Container reference such as `quay.io/frrouting/frr:10.7.1`; digest references (`@sha256:…`) are accepted. A node's `image` attribute overrides it. It is not an image-store file. |
+| `image` | string, required | Container reference such as `quay.io/frrouting/frr:10.7.1`; digest references (`@sha256:…`) are accepted. A node's `image` attribute may override it only for a global administrator; non-admins must leave it empty or match this string exactly, without tag normalisation or a different registry. It is not an image-store file. |
 | `console_command` | absolute path, optional | Command for the console tab; default `/bin/sh`. |
 | `cap_add` | list, optional | Only `NET_ADMIN`, `NET_RAW` or `SYS_ADMIN`, at most 8 entries. `SYS_ADMIN` is opt-in and weakens isolation inside the container. |
 | `daemons` | list, optional | FRR daemons to enable: `zebra`, `bgpd`, `ospfd`, `ospf6d`, `ripd`, `ripngd`, `isisd`, `pimd`, `pim6d`, `ldpd`, `nhrpd`, `eigrpd`, `babeld`, `sharpd`, `pbrd`, `bfdd`, `fabricd`, `vrrpd`, `pathd`. At most 12 entries, no duplicates; every start rewrites `/etc/frr/daemons` as described above. |
@@ -1072,6 +1094,23 @@ depend on lab interface state (do not wait for an address, neighbor or route
 learned from a lab link). `Ready` is still set only after both the probe
 succeeds and every interface attach succeeds; a probe timeout fails the start
 instead of leaving a half-ready node.
+
+FRR console note: the stock FRR image does not ship an optional
+`/etc/frr/vtysh.conf`. A console session can therefore print a missing-file
+message for `vtysh.conf` followed by `processing failure 11` naming
+`frr.conf`. Those two exact lines are benign upstream noise for this image:
+the submitted config is applied by the daemons. Other error codes, rejected
+config lines, or a running config that does not match the saved config still
+require investigation. TeraLab does not inject `vtysh.conf` or filter the PTY
+stream, so do not treat every `processing failure` message as safe.
+
+ASAv/QEMU note: TeraLab starts QEMU with `-no-reboot`. An ASAv clone-detection
+or licence reboot therefore exits QEMU and leaves the node `stopped` instead of
+rebooting it. Address the vendor provisioning issue and start the node again;
+use the C8000V template as the acceptance baseline. A `stopped` state alone
+does not prove whether the guest reset, powered off, or QEMU failed — check the
+console and agent logs before assigning a cause. The `-no-reboot` flag remains
+in place.
 
 FRR BGP note: FRR 10 with `frr defaults traditional` enables
 `bgp ebgp-requires-policy` (RFC 8212) by default. A BGP session can be
@@ -1105,10 +1144,31 @@ An image that expects a capability outside this baseline must have it added to
 the template's `cap_add` (the allowlist is bounded); `SYS_ADMIN` weakens
 isolation inside the container even though the container remains namespaced.
 
-Template editors can author templates and call the node-start endpoint, so they
-are trusted to grant the allowlisted container capabilities (`NET_ADMIN`,
-`NET_RAW`, `SYS_ADMIN`). Capability grants are not admin-gated; use `SYS_ADMIN`
-only for images that genuinely need it, such as FRR zebra.
+Capability grants come from the administrator-authored template, never from a
+node's image or a request field. Only global administrators can author
+templates, select a custom container image and thereby combine that image with
+the template's `cap_add` block (`NET_ADMIN`, `NET_RAW`, `SYS_ADMIN`). Editors and
+other non-admins can only select an installed template and use its exact
+default image. Use `SYS_ADMIN` only for images that genuinely need it, such as
+FRR zebra.
+
+The selected template `kind` must match the node `type` for every role. The API
+enforces this on create, ordinary save, `.unl`/YAML import, YAML apply,
+duplicate, snapshot restore, full-lab start and single-node start, and
+re-resolves the template at start so later edits cannot bypass it. Malformed
+image references and kind mismatches return 422; a valid but unauthorised
+custom image returns 403 before any file write, network creation, UID
+allocation, image pull or agent start. An empty node image inherits the
+template default. Labs authored before this policy remain readable and
+exportable, but a non-admin cannot author or start a legacy override: select
+the template default or ask an administrator to perform the operation. The
+agent additionally receives `template_image` (from the resolved template) and
+`allow_image_override` (from the authenticated global role) as defence in
+depth; no lab or client field can set them. A Docker node whose template has no
+`options.docker.image` cannot start (422), because the agent requires that
+metadata. Administrator-authored registries and tags remain trusted; pin a
+digest (`@sha256:…`) in the template when immutable supply-chain references
+are required.
 
 A missing image is pulled during start, bounded to 45 s (the API call times
 out at 60 s). The readiness probe is part of the same first-start budget: it
@@ -1123,8 +1183,10 @@ no access to a user Docker config (`ProtectHome=yes` masks `/root`), so pulls
 are unauthenticated. Pre-pull private images on the host with
 `sudo docker pull <reference>` before starting the node; the same command is
 the reliable option for large images on slow registries or offline hosts. The
-built-in `docker` template defaults to `alpine:3.20`; override the image per
-node, or copy the template and pin your own reference.
+built-in `docker` template defaults to `alpine:3.20`; a global administrator
+may override the image per node, or copy the template and pin your own
+reference. For other roles, an administrator must add a template for a custom
+image.
 
 `Stop` preserves the container, so filesystem state survives stop → start
 (unless the template image or owning lab changed, in which case the container
@@ -1148,6 +1210,24 @@ sets it to 0 (runtime `sysctl -w kernel.yama.ptrace_scope=0`, or a persistent
 sysctl drop-in) or grants the agent `CAP_SYS_PTRACE` as a local exception.
 Lowering yama weakens a host hardening setting. System → Engines reports Docker
 availability and version.
+
+### Lab deletion, restore and runtime slots
+
+Moving a **stopped** lab to Trash now stops and wipes each engine node's
+runtime before the file is renamed, snapshots are removed or trash metadata is
+written. Only definitive agent 404s are treated as already clean; another agent
+error aborts the delete with an explicit partial-cleanup message and leaves
+topology/config live. Running labs are never deleted or killed; stopping alone
+still preserves runtime state and its slot. Restoring from Trash brings back
+the saved topology and startup configs with a fresh runtime — nodes must be
+started again — and does not restore snapshots deleted at trash time. User
+deletion with `delete_labs=true` follows the same path.
+
+The default pool has 64 per-lab runtime slots. Slots leaked by older builds,
+or by labs already in Trash before this release, are **not** auto-migrated:
+after upgrading, an administrator should run maintenance reconcile once
+(`POST /api/v2/maintenance/reconcile`) to reclaim them. The delete endpoint
+never invokes that global reconcile.
 
 ## Host firewall (Docker hosts)
 

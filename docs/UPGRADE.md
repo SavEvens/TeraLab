@@ -3,6 +3,60 @@
 
 # Upgrading TeraLab
 
+## v1.6-dev: security and runtime reclamation
+
+This section applies to the v1.6-dev remediation line. There is no database
+migration and no `.unl` format change; existing labs remain readable and
+exportable. Review the behaviour changes before upgrading a shared or demo
+installation.
+
+- **Docker image policy (P0).** A node's `type` must match its selected
+  template's `kind` (422 when it does not) and the Docker image reference is
+  validated at authoring (422 when malformed). Only global administrators may
+  author a custom image; every other caller must use an empty reference or an
+  exact string match of the selected template's `options.docker.image` (403
+  otherwise, with no tag/registry normalisation). Lab-local editor or admin
+  permission does **not** grant image override. This is enforced on create,
+  save, `.unl`/YAML import, YAML apply, duplicate, snapshot restore and again
+  at full-lab/single-node start. Templates may have changed since a lab was
+  saved, so start re-resolves them.
+- **Legacy labs are not rewritten.** A lab authored before this policy with a
+  custom image or mismatched kind stays readable and exportable. Non-admin
+  authoring or start fails with an actionable message: select the template
+  default or ask an administrator to perform the operation. A kind mismatch
+  refuses start for every role, administrators included. The agent also
+  receives `template_image` and `allow_image_override` from the resolved
+  template and authenticated global role as defence in depth.
+- **Trash and runtime slots.** Deleting a stopped lab now stops and wipes every
+  engine node before the file is moved to Trash, snapshots deleted or metadata
+  written. A non-404 agent error aborts with an honest partial-cleanup report;
+  topology/config stay live. Running labs are still refused (409) and are never
+  killed. Restoring brings back topology/config with fresh runtime; snapshots
+  are not restored. `delete_labs=true` on user deletion inherits these rules.
+- **One-time administrator reconcile.** Runtime slots leaked by older builds or
+  by labs trashed before this release are not automatically migrated. After
+  upgrading, run `POST /api/v2/maintenance/reconcile` once as administrator to
+  reclaim them. `DELETE /api/v2/labs/{id}` does not call global reconcile.
+- **Metadata and token contracts.** `GET /api/v2/health` no longer returns the
+  exact PHP version; `GET /api/v2/system/status` is administrator-only (403 for
+  editor/user/guest). `/api/v2/engines` drops `binary` for every role, and
+  non-admin image list/show responses omit `path` and `backing_file`.
+  `scopes: []` on token creation is now rejected (422, no token row); omitting
+  `scopes` still defaults to `read,write`.
+- **Web, CSRF and transport.** Exact `/` and `/index.html` issue 302 redirects
+  to `/ui/`; `/themes/default/` and `/ui/` are unchanged. A declared cross-site
+  `GET /api/v2/auth/me` returns the user without rotating or returning a CSRF
+  token; same-origin/reload behaviour is unchanged. `X-Forwarded-Proto` for
+  cookie `Secure` detection is honoured only from a configured trusted proxy.
+  Plain HTTP still cannot provide Secure cookies or HSTS; terminate TLS at the
+  edge and set HSTS there. IOL ELF uploads remain an administrator trust
+  boundary executed under an unprivileged per-lab UID.
+- **FRR and ASAv documentation.** The stock FRR image can print a missing
+  `vtysh.conf` and `processing failure 11` line even when the submitted config
+  applied; only those exact lines are benign. QEMU keeps `-no-reboot`, so an
+  ASAv clone/licence reboot leaves the node stopped rather than rebooting it.
+  See `INSTALL.md` for details.
+
 ## v1.6-dev: network objects and network icons
 
 No database or `.unl` migration is required. Existing labs render their declared
