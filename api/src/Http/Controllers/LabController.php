@@ -121,7 +121,14 @@ final class LabController
             (string) $user['id'],
             $this->access->isAdmin($user),
         );
-        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.save', (string) $lab['id'], 'success');
+        $this->audit->log(
+            (string) $user['id'],
+            $this->ip($request),
+            'lab.save',
+            (string) $lab['id'],
+            'success',
+            $this->uplinkAudit($authorized, $lab),
+        );
 
         return Json::response($response, ['status' => 'success', 'data' => $lab]);
     }
@@ -163,7 +170,7 @@ final class LabController
                 'lab.import',
                 (string) $lab['id'],
                 'success',
-                ['source' => 'yaml'],
+                ['source' => 'yaml'] + $this->uplinkAudit([], $lab),
             );
 
             return $this->importResponse($response, $lab);
@@ -203,7 +210,7 @@ final class LabController
                 'lab.import',
                 (string) $lab['id'],
                 'success',
-                ['source' => 'yaml'],
+                ['source' => 'yaml'] + $this->uplinkAudit([], $lab),
             );
 
             return $this->importResponse($response, $lab);
@@ -214,7 +221,7 @@ final class LabController
             'lab.import',
             (string) $lab['id'],
             'success',
-            ['source' => 'unl'],
+            ['source' => 'unl'] + $this->uplinkAudit([], $lab),
         );
 
         return $this->importResponse($response, $lab);
@@ -281,7 +288,7 @@ final class LabController
             'lab.apply',
             (string) $lab['id'],
             'success',
-            ['revision' => $applied['revision'] ?? null],
+            ['revision' => $applied['revision'] ?? null] + $this->uplinkAudit($lab, $applied),
         );
 
         return Json::response($response, [
@@ -316,6 +323,24 @@ final class LabController
         }
 
         return $contents;
+    }
+
+    /**
+     * Host binding changes are server-derived (never request-controlled) and
+     * are attached as a detail field to the existing lab audit entries.
+     *
+     * @param array<string, mixed> $previous
+     * @param array<string, mixed> $next
+     * @return array<string, mixed>
+     */
+    private function uplinkAudit(array $previous, array $next): array
+    {
+        $changes = $this->service->hostUplinkAuditDetails(
+            is_array($previous['network_list'] ?? null) ? $previous['network_list'] : [],
+            is_array($next['network_list'] ?? null) ? $next['network_list'] : [],
+        );
+
+        return $changes === [] ? [] : ['uplink_changes' => $changes];
     }
 
     /**
@@ -393,7 +418,14 @@ final class LabController
         $this->access->requireRole($user, 'editor');
         $this->assertTrashEntry($user, $args['id'] ?? '');
         $lab = $this->service->restore($args['id'] ?? '');
-        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.restore', (string) $lab['id'], 'success');
+        $this->audit->log(
+            (string) $user['id'],
+            $this->ip($request),
+            'lab.restore',
+            (string) $lab['id'],
+            'success',
+            $this->uplinkAudit([], $lab),
+        );
 
         return Json::response($response, ['status' => 'success', 'data' => $lab]);
     }
@@ -520,7 +552,14 @@ final class LabController
             (string) $user['id'],
             $this->access->isAdmin($user),
         );
-        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.duplicate', (string) $copy['id'], 'success');
+        $this->audit->log(
+            (string) $user['id'],
+            $this->ip($request),
+            'lab.duplicate',
+            (string) $copy['id'],
+            'success',
+            $this->uplinkAudit([], $copy),
+        );
 
         return Json::response($response, ['status' => 'success', 'data' => $copy], 201);
     }
@@ -585,7 +624,14 @@ final class LabController
             (string) $user['id'],
             $this->access->isAdmin($user),
         );
-        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.snapshot.restore', (string) $lab['id'], 'success', ['snapshot' => $args['snapshot'] ?? '']);
+        $this->audit->log(
+            (string) $user['id'],
+            $this->ip($request),
+            'lab.snapshot.restore',
+            (string) $lab['id'],
+            'success',
+            ['snapshot' => $args['snapshot'] ?? ''] + $this->uplinkAudit($lab, $restored),
+        );
 
         return Json::response($response, ['status' => 'success', 'data' => $restored]);
     }

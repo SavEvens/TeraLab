@@ -50,11 +50,12 @@ export function nodeFromLab(raw, index) {
 }
 
 // Default icon for a network type. Bridges and OVS bridges render as a LAN;
-// imported cloud, NAT, pnet and internal segments render as a cloud.
+// host uplinks and imported cloud, NAT, pnet and internal segments render as a
+// cloud.
 export function defaultNetworkIcon(type) {
   const kind = String(type || '').toLowerCase()
   if (kind === '' || kind === 'bridge' || kind === 'ovs') return 'lan.png'
-
+  // Host uplinks share the cloud icon with imported cloud/NAT/pnet segments.
   return 'cloud.png'
 }
 
@@ -111,6 +112,9 @@ export function networkNodeFromLab(network, index = 0, nodes = [], occupied = []
       name: network.name || `Net-${networkId}`,
       kind: type,
       type,
+      // Only a host network carries an uplink binding; ordinary bridges keep
+      // this empty so no stray binding can reach the API.
+      uplink: type === 'host' ? String(network.uplink || '') : '',
       icon,
       visibility: String(attributes.visibility ?? '0'),
       attachments: attached.length,
@@ -150,7 +154,8 @@ export function portLabel(node, index) {
 // Single grouping source for network attachments. A bridge/OVS network with
 // exactly two attached interfaces on two different devices is a direct link:
 // the editor hides its network node and draws one device-to-device edge.
-// Imported types and 0/1/3+ attachment networks stay visible with spokes.
+// Imported types, host uplinks and 0/1/3+ attachment networks stay visible with
+// spokes: a two-endpoint uplink must not look like a plain direct cable.
 const COLLAPSIBLE_NETWORK_TYPES = new Set(['bridge', 'ovs'])
 
 export function networkAttachmentState(nodes) {
@@ -339,14 +344,21 @@ export function toPayload(name, revision, nodes) {
         attributes: iface.attributes || {}
       }))
     })),
-    networks: networks.map((network) => ({
-      id: network.data.id,
-      name: network.data.name,
-      type: network.data.type || 'bridge',
-      left: Math.round(network.position?.x || 0),
-      top: Math.round(network.position?.y || 0),
-      attributes: networkAttributes(network.data)
-    }))
+    networks: networks.map((network) => {
+      const type = network.data.type || 'bridge'
+      const payload = {
+        id: network.data.id,
+        name: network.data.name,
+        type,
+        left: Math.round(network.position?.x || 0),
+        top: Math.round(network.position?.y || 0),
+        attributes: networkAttributes(network.data)
+      }
+      // The binding is a host-only field; every other network type must not
+      // send one (the API rejects uplinks on non-host networks).
+      if (type === 'host') payload.uplink = String(network.data.uplink || '')
+      return payload
+    })
   }
 }
 

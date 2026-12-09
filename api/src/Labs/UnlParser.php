@@ -32,7 +32,7 @@ final class UnlParser
         'machine', 'delay', 'sat', 'config', 'left', 'top',
     ];
     private const INTERFACE_MANAGED = ['id', 'name', 'type', 'network_id'];
-    private const NETWORK_MANAGED = ['id', 'name', 'type'];
+    private const NETWORK_MANAGED = ['id', 'name', 'type', 'uplink'];
 
     /**
      * @return array<string, mixed>
@@ -127,14 +127,26 @@ final class UnlParser
             foreach ($topology->getElementsByTagName('network') as $network) {
                 $id = trim($network->getAttribute('id'));
                 $networkIds[$id] = true;
-                $networks[] = [
+                $type = $network->getAttribute('type') !== '' ? $network->getAttribute('type') : 'bridge';
+                $uplink = trim($network->getAttribute('uplink'));
+                // An EVE-NG export maps TeraLab host networks to pnetN but keeps
+                // uplink. Restore the host type so an admin import/apply can
+                // bring the binding back; a pnet* without uplink stays isolated.
+                if ($uplink !== '' && $this->isImportedNetworkType($type)) {
+                    $type = 'host';
+                }
+                $entry = [
                     'id' => $id,
                     'name' => $network->getAttribute('name'),
-                    'type' => $network->getAttribute('type') !== '' ? $network->getAttribute('type') : 'bridge',
+                    'type' => $type,
                     'left' => (int) ($network->getAttribute('left') !== '' ? $network->getAttribute('left') : 0),
                     'top' => (int) ($network->getAttribute('top') !== '' ? $network->getAttribute('top') : 0),
                     'attributes' => $this->extraAttributes($network, self::NETWORK_MANAGED),
                 ];
+                if ($uplink !== '' || $network->hasAttribute('uplink')) {
+                    $entry['uplink'] = $uplink;
+                }
+                $networks[] = $entry;
             }
             foreach ($topology->getElementsByTagName('node') as $node) {
                 $nodes[] = $this->parseNode($node, $format, $configs, $networkIds, $warnings);
@@ -175,6 +187,19 @@ final class UnlParser
             'nodes' => count($nodes),
             'networks' => count($networks),
         ];
+    }
+
+    /**
+     * Imported network types that EVE-NG uses for external segments. Only these
+     * are upgraded to `host` when the TeraLab `uplink` attribute is present;
+     * an uplink on an ordinary bridge/ovs network stays a policy error.
+     */
+    private function isImportedNetworkType(string $type): bool
+    {
+        $type = strtolower(trim($type));
+
+        return preg_match('/^pnet\d{1,2}$/', $type) === 1
+            || in_array($type, ['cloud', 'nat0', 'internal'], true);
     }
 
     private function detectFormat(DOMElement $root): string

@@ -37,6 +37,10 @@ final class AuthorizationApiTest extends TestCase
     private AgentClient $agent;
     /** @var list<array{method: string, path: string, payload: array<string, mixed>}> */
     private array $calls = [];
+
+    /** @var list<string> Uplinks the fake agent rejects at lab.ensure with 422. */
+    private array $failingEnsureUplinks = [];
+
     private string $adminCookie = '';
     private string $adminCsrf = '';
 
@@ -66,6 +70,7 @@ final class AuthorizationApiTest extends TestCase
                         'load15' => 0.3,
                         'disk_free_bytes' => 1000,
                         'disk_total_bytes' => 2000,
+                        'host_uplinks' => ['br0', 'br1'],
                     ],
                 ], JSON_THROW_ON_ERROR)],
                 $path === '/v1/node.start' => [200, json_encode([
@@ -83,18 +88,7 @@ final class AuthorizationApiTest extends TestCase
                 $path === '/v1/node.stop' => [200, '{"ok":true,"result":{"state":"stopped"}}'],
                 $path === '/v1/node.wipe' => [200, '{"ok":true,"result":{"state":"wiped"}}'],
                 $path === '/v1/console.open' => [200, '{"ok":true,"result":{"kind":"telnet","token":"token1","expires_in":300}}'],
-                $path === '/v1/lab.ensure' => [200, json_encode([
-                    'ok' => true,
-                    'result' => [
-                        'bridges' => array_fill_keys(
-                            array_map(
-                                static fn (array $network): string => (string) ($network['id'] ?? ''),
-                                is_array($payload['networks'] ?? null) ? $payload['networks'] : [],
-                            ),
-                            'tl-test-bridge',
-                        ),
-                    ],
-                ], JSON_THROW_ON_ERROR)],
+                $path === '/v1/lab.ensure' => $this->ensureResponse($payload),
                 $path === '/v1/lab.cleanup' => [200, '{"ok":true,"result":{"state":"ok"}}'],
                 $path === '/v1/docker/images' => [200, json_encode([
                     'ok' => true,
@@ -404,7 +398,17 @@ final class AuthorizationApiTest extends TestCase
         self::assertCount(1, $ensureCalls);
         self::assertSame('/v1/lab.ensure', $ensureCalls[0]['path']);
         self::assertSame($labID, $ensureCalls[0]['payload']['lab_id']);
-        self::assertSame([['id' => '0', 'name' => 'Net-1']], $ensureCalls[0]['payload']['networks']);
+        self::assertSame(
+            [['id' => '0', 'name' => 'Net-1', 'type' => 'bridge']],
+            array_map(
+                static fn (array $network): array => [
+                    'id' => $network['id'],
+                    'name' => $network['name'],
+                    'type' => $network['type'],
+                ],
+                $ensureCalls[0]['payload']['networks'],
+            ),
+        );
 
         $beforeCleanup = count($this->calls);
         self::assertSame(200, $this->request('POST', '/api/v2/labs/' . $labID . '/networks/cleanup', [], [], $bCookie, $bCsrf)->getStatusCode());
@@ -412,6 +416,137 @@ final class AuthorizationApiTest extends TestCase
         self::assertCount(1, $cleanupCalls);
         self::assertSame('/v1/lab.cleanup', $cleanupCalls[0]['path']);
         self::assertSame($labID, $cleanupCalls[0]['payload']['lab_id']);
+    }
+
+    public function testHostBindingCannotBeSmuggledThroughNetworkEnsureAndEditorsCanUseIt(): void
+    {
+        [$bCookie, $bCsrf] = $this->login('editor-b', self::USER_PASSWORD);
+        $lab = $this->createNetworkLabAs($bCookie, $bCsrf, 'Host Binding Lab');
+        $labID = (string) $lab['id'];
+
+        // An admin may add a binding to an editor-owned lab.
+        $add = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 1,
+            'networks' => [['id' => '0', 'name' => 'Net-1', 'type' => 'host', 'uplink' => 'br0']],
+        ]);
+        self::assertSame(200, $add->getStatusCode(), (string) $add->getBody());
+        $saved = $this->json($add)['data'];
+        self::assertSame('host', $saved['network_list'][0]['type']);
+        self::assertSame('br0', $saved['network_list'][0]['uplink']);
+
+        $before = count($this->calls);
+        foreach ([
+            ['id' => '0', 'type' => 'host', 'uplink' => 'br1'],
+            ['id' => '0', 'uplink' => 'br1'],
+            ['id' => '0', 'type' => 'bridge'],
+        ] as $smuggled) {
+            $response = $this->request(
+                'POST',
+                '/api/v2/labs/' . $labID . '/networks',
+                ['networks' => [$smuggled]],
+                [],
+                $bCookie,
+                $bCsrf,
+            );
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getBody());
+            self::assertSame(
+                'Network types and host uplinks are derived from the stored lab and are not accepted.',
+                $this->json($response)['message'],
+            );
+        }
+        self::assertCount($before, $this->calls);
+
+        $ensure = $this->request(
+            'POST',
+            '/api/v2/labs/' . $labID . '/networks',
+            ['networks' => [['id' => '0', 'name' => 'Client name']]],
+            [],
+            $bCookie,
+            $bCsrf,
+        );
+        self::assertSame(200, $ensure->getStatusCode(), (string) $ensure->getBody());
+        $ensureCalls = array_slice($this->calls, $before);
+        self::assertCount(1, $ensureCalls);
+        $network = $ensureCalls[0]['payload']['networks'][0];
+        self::assertSame(['id' => '0', 'name' => 'Net-1', 'type' => 'host', 'uplink' => 'br0'], [
+            'id' => $network['id'],
+            'name' => $network['name'],
+            'type' => $network['type'],
+            'uplink' => $network['uplink'],
+        ]);
+
+        // An editor can start the admin-provided binding; an editor cannot
+        // rebind or delete it through the ordinary save path.
+        $start = $this->request(
+            'POST',
+            '/api/v2/labs/' . $labID . '/start',
+            [],
+            [],
+            $bCookie,
+            $bCsrf,
+        );
+        self::assertSame(202, $start->getStatusCode(), (string) $start->getBody());
+        $startEnsure = array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['path'] === '/v1/lab.ensure',
+        ));
+        self::assertSame('br0', $startEnsure[array_key_last($startEnsure)]['payload']['networks'][0]['uplink']);
+
+        $rename = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 2,
+            'networks' => [['id' => '0', 'name' => 'WAN']],
+        ], [], $bCookie, $bCsrf);
+        self::assertSame(200, $rename->getStatusCode(), (string) $rename->getBody());
+        self::assertSame('br0', $this->json($rename)['data']['network_list'][0]['uplink']);
+
+        $rebind = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 3,
+            'networks' => [['id' => '0', 'name' => 'WAN', 'type' => 'host', 'uplink' => 'br1']],
+        ], [], $bCookie, $bCsrf);
+        self::assertSame(403, $rebind->getStatusCode(), (string) $rebind->getBody());
+        self::assertSame(
+            'Only an administrator may add or change a host network.',
+            $this->json($rebind)['message'],
+        );
+    }
+
+    public function testStaleHostUplinkFailsEnsureAndStartWithAnActionable422(): void
+    {
+        [$bCookie, $bCsrf] = $this->login('editor-b', self::USER_PASSWORD);
+        $lab = $this->createNetworkLabAs($bCookie, $bCsrf, 'Stale Uplink Lab');
+        $labID = (string) $lab['id'];
+        $saved = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 1,
+            'networks' => [['id' => '0', 'name' => 'Net-1', 'type' => 'host', 'uplink' => 'br0']],
+        ]);
+        self::assertSame(200, $saved->getStatusCode(), (string) $saved->getBody());
+
+        $this->failingEnsureUplinks[] = 'br0';
+        foreach ([
+            'ensure' => fn (): ResponseInterface => $this->request(
+                'POST',
+                '/api/v2/labs/' . $labID . '/networks',
+                ['networks' => [['id' => '0']]],
+                [],
+                $bCookie,
+                $bCsrf,
+            ),
+            'start' => fn (): ResponseInterface => $this->request(
+                'POST',
+                '/api/v2/labs/' . $labID . '/start',
+                [],
+                [],
+                $bCookie,
+                $bCsrf,
+            ),
+        ] as $operation => $call) {
+            $response = $call();
+            self::assertSame(422, $response->getStatusCode(), $operation . ': ' . (string) $response->getBody());
+            $message = (string) $this->json($response)['message'];
+            self::assertStringContainsString('uplink "br0"', $message);
+            self::assertStringContainsString('host uplink is not configured on the agent', $message);
+            self::assertStringContainsString('Ask an administrator to re-bind or remove it.', $message);
+        }
     }
 
     public function testJobsAreFilteredToTheCreatorAndAdminsSeeAll(): void
@@ -604,6 +739,34 @@ final class AuthorizationApiTest extends TestCase
             ':expiration' => time() + 3600,
             ':now' => time(),
         ]);
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{0: int, 1: string}
+     */
+    private function ensureResponse(array $payload): array
+    {
+        foreach ($payload['networks'] ?? [] as $network) {
+            if (is_array($network)
+                && in_array((string) ($network['uplink'] ?? ''), $this->failingEnsureUplinks, true)
+            ) {
+                return [422, '{"ok":false,"error":{"code":"host_uplink_unavailable","message":"host uplink is not configured on the agent"}}'];
+            }
+        }
+
+        return [200, json_encode([
+            'ok' => true,
+            'result' => [
+                'bridges' => array_fill_keys(
+                    array_map(
+                        static fn (array $network): string => (string) ($network['id'] ?? ''),
+                        is_array($payload['networks'] ?? null) ? $payload['networks'] : [],
+                    ),
+                    'tl-test-bridge',
+                ),
+            ],
+        ], JSON_THROW_ON_ERROR)];
     }
 
     /**

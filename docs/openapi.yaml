@@ -113,16 +113,29 @@ components:
         A standalone lab network. Declared networks are retained with zero, one
         or many attached interfaces until they are explicitly deleted. Deleting
         a node detaches its own interfaces but keeps the network. Imported
-        cloud/NAT/pnet/internal types are preserved and run as isolated bridges;
-        the editor only creates `bridge` and `ovs` networks.
+        cloud/NAT/pnet/internal types are preserved and run as isolated bridges.
+        `host` binds the segment to an operator-owned Linux bridge; only an
+        administrator may add, re-bind, re-type or delete that binding. Editors
+        may preserve an existing host network and rename or move it.
       properties:
         id: { type: string }
         name: { type: string }
         type:
           type: string
           description: |
-            `bridge` and `ovs` are offered by the editor. Imported cloud, NAT,
-            pnet and internal types are preserved as stored.
+            `bridge` and `ovs` are offered by the editor; `host` is
+            administrator-only. Imported cloud, NAT, pnet and internal types are
+            preserved as stored and run as isolated bridges.
+        uplink:
+          type: string
+          minLength: 1
+          maxLength: 15
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_.-]*$'
+          description: |
+            Host bridge name. Present only when `type: host`; forbidden for
+            every other type. 1–15 bytes, not `lo`, not `tl*`, no whitespace or
+            control characters. The agent re-validates against
+            `TERALAB_HOST_UPLINKS` on ensure/start.
         left: { type: integer }
         top: { type: integer }
         attributes:
@@ -142,6 +155,30 @@ components:
               description: |
                 Preserved metadata (`0` or `1`); it does not hide the network in
                 the editor.
+    HostStatus:
+      type: object
+      description: |
+        Admin-only agent status. Adds the configured host uplink allowlist and
+        per-interface flags used by the administrator's uplink picker; it never
+        exposes host paths, routes or firewall state.
+      properties:
+        host_uplinks:
+          type: array
+          items: { type: string }
+          description: |
+            Names configured through `TERALAB_HOST_UPLINKS` on the agent. An
+            empty list disables host networks. Changes require an agent restart.
+        interfaces:
+          type: array
+          items:
+            type: object
+            properties:
+              bridge:
+                type: boolean
+                description: "True when the interface is a Linux bridge"
+              uplink:
+                type: boolean
+                description: "True when the name is in the host uplink allowlist"
     Image:
       type: object
       properties:
@@ -682,12 +719,21 @@ paths:
   /api/v2/system/host:
     get:
       tags: [system]
-      summary: Host load, disk, nodes, and engine versions (admin)
+      summary: Host load, disk, nodes, uplinks and engine versions (admin)
       description: |
-        Admin-only. Exposes host interfaces, MAC/IP addresses, node run
-        details, and engine versions.
+        Admin-only. Exposes host interfaces (with `bridge` and `uplink` flags),
+        the configured `host_uplinks` allowlist, MAC/IP addresses, node run
+        details, and engine versions. Editors and users receive 403; non-admin
+        clients never request this endpoint for the uplink picker.
       responses:
-        '200': { description: Host status }
+        '200':
+          description: Host status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data: { $ref: '#/components/schemas/HostStatus' }
         '403': { description: Administrator role required }
   /api/v2/setup:
     post:
@@ -1082,6 +1128,15 @@ paths:
         Administrator status comes from the authenticated global user, never
         from a request or lab field. The same checks run on save, `.unl`/YAML
         import, YAML apply, duplicate and snapshot restore, and again at start.
+
+        A network with `type: host` binds an L2 segment to an operator-owned
+        Linux bridge named by `uplink`. Only authenticated global administrators
+        may add it; other callers get `403 Only an administrator may add or change
+        a host network.`. A malformed or stray `uplink` returns `422`. An admin
+        adding/changing a binding also gets `422 Host uplink "…" is not configured
+        on the agent.` when the name is outside `TERALAB_HOST_UPLINKS`, or `503`
+        when the agent cannot be reached. Demo guest labs reject host networks
+        for every role.
       requestBody:
         required: true
         content:
@@ -1097,8 +1152,9 @@ paths:
                 networks: { type: array, items: { $ref: '#/components/schemas/Network' } }
       responses:
         '201': { description: Created }
-        '403': { description: "A non-admin selected a Docker image other than the template default" }
-        '422': { description: "Validation error, image/kind policy failure, or guest demo limit (lab count, total lab bytes, node count, template, or RAM)" }
+        '403': { description: "A non-admin selected a Docker image other than the template default, or authored a host network" }
+        '422': { description: "Validation error, image/kind/uplink policy failure, unconfigured host uplink, or guest demo limit (lab count, total lab bytes, node count, template, or RAM)" }
+        '503': { description: "The agent is unavailable while validating a new host uplink" }
   /api/v2/labs/import:
     post:
       tags: [labs]
@@ -1130,6 +1186,11 @@ paths:
         A demo guest is capped per lab: at most `demo_max_nodes_per_lab` nodes,
         engine nodes may only use templates from `demo_allowed_templates` that
         are installed, and at most `demo_max_ram_per_node` MB per node. A `.unl`
+        A document containing a host network is admin-only for both YAML and
+        `.unl` imports (403 for editors); a stale uplink imports cleanly and
+        only fails at start. An imported `pnet*` network without `uplink` stays
+        an isolated bridge.
+
         import over the
         node-count or template cap returns 422; an over-cap RAM value is clamped
         to the cap and reported as a `demo_limited` warning in `data.warnings`
@@ -1164,9 +1225,9 @@ paths:
                       warnings:
                         type: array
                         items: { $ref: '#/components/schemas/LabYamlWarning' }
-        '403': { description: Editor role or CSRF required }
+        '403': { description: "Editor role or CSRF required; a host network in the document requires an administrator" }
         '413': { description: Request body too large }
-        '422': { description: "Empty/oversized file, invalid engine RAM, YAML compile error, compiled .unl over 10 MB, or a guest demo violation (lab count, lab bytes, node count, or template); ambiguous XML+YAML failures include both messages" }
+        '422': { description: "Empty/oversized file, invalid engine RAM or uplink, YAML compile error, compiled .unl over 10 MB, or a guest demo violation (lab count, lab bytes, node count, or template); ambiguous XML+YAML failures include both messages" }
   /api/v2/labs/validate:
     post:
       tags: [labs]
@@ -1229,6 +1290,12 @@ paths:
         `details` carries `saved`, `revision`, `node`, `node_name` and
         `runtime_cleanup_failed`. It is not a rollback: stop/wipe the node or
         reconcile run state from maintenance.
+
+        An unchanged host network may be preserved (and renamed/moved) by an
+        editor; adding, re-binding, re-typing or deleting its binding is
+        administrator-only (403). Only new or changed bindings trigger the
+        agent allowlist check (422/503); unchanged bindings keep offline saves
+        possible.
       requestBody:
         required: true
         content:
@@ -1302,14 +1369,19 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LabYamlApplyResponse' }
-        '403': { description: "Editor role, CSRF, or lab access denied" }
+        '403': { description: "Editor role, CSRF, or lab access denied; a host network in the YAML document requires an administrator" }
         '404': { description: Lab not found }
         '409': { description: "A node is running or the supplied revision is stale" }
-        '422': { description: "Missing/non-string yaml, bad filename/revision type, YAML compile error, compiled .unl over 10 MB, or a guest demo limit (lab bytes, node count, template, or RAM)" }
+        '422': { description: "Missing/non-string yaml, bad filename/revision type, YAML compile error or invalid uplink, compiled .unl over 10 MB, or a guest demo limit (lab bytes, node count, template, or RAM)" }
   /api/v2/labs/{id}/export:
     get:
       tags: [labs]
       summary: Export a .unl file
+      description: |
+        Editors may export a lab containing a host network: the binding is
+        already visible in the stored topology. Host networks are exported as
+        `pnet0..pnet9` with the TeraLab-only `uplink` attribute retained and a
+        warning comment; a lab with more than ten host networks returns 422.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -1318,6 +1390,7 @@ paths:
           content:
             application/xml:
               schema: { type: string }
+        '422': { description: "More than ten host networks (pnet0..pnet9) cannot be exported" }
   /api/v2/labs/{id}/start:
     post:
       tags: [labs]
@@ -1329,13 +1402,53 @@ paths:
 
         A guest start runs a due demo sweep first, then refuses with 409 when
         host memory is below `demo_memory_floor_mb`. Admin and non-guest editor
-        starts are unaffected.
+        starts are unaffected. Editors may start a lab containing an
+        administrator-provided host network. If the uplink is no longer in the
+        agent allowlist, start fails with 422 naming the network and asking an
+        administrator to re-bind or remove it.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         '202': { description: Started with job_id }
         '409': { description: "Guest start at capacity: The demo is at capacity right now; try again shortly." }
-        '422': { description: "Guest demo limit: node count, template, or RAM" }
+        '422': { description: "Guest demo limit (node count, template, RAM), a demo guest acting on a lab with a host network, or a host uplink that is missing/not allowlisted on the agent" }
+  /api/v2/labs/{id}/networks:
+    post:
+      tags: [labs]
+      summary: Ensure declared lab networks on the agent
+      description: |
+        Requires the effective editor role on the canonical lab. Every id must
+        be declared in the stored `network_list`. The agent payload is built
+        entirely from the stored definitions: client-supplied `bridge`, `type`
+        or `uplink` fields are rejected with 422. Imported cloud/NAT/pnet/internal
+        types are sent as `bridge`, exactly as on the start path. Editors may
+        ensure an administrator-provided host network; they cannot change its
+        binding.
+        `GET /api/v2/labs/{id}` and `POST /api/v2/labs/{id}/start` use the same
+        stored `type`/`uplink` values.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [networks]
+              properties:
+                networks:
+                  type: array
+                  items:
+                    type: object
+                    required: [id]
+                    properties:
+                      id: { type: string }
+                      name: { type: string }
+      responses:
+        '200':
+          description: Ensured; `data.bridges` maps network ids to agent bridges
+        '403': { description: Lab access denied }
+        '422': { description: "Invalid list, undeclared id, or a client-supplied bridge/type/uplink" }
   /api/v2/labs/{id}/stop:
     post:
       tags: [labs]
@@ -1359,11 +1472,13 @@ paths:
       description: |
         For a demo guest the source lab's stored nodes are checked against the
         demo caps before the copy is written; an over-cap source returns 422
-        and no copy is created.
+        and no copy is created. A source lab containing a host network is
+        administrator-only (403 for editors).
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         '201': { description: Duplicated }
+        '403': { description: "A host network in the source requires an administrator" }
         '422': { description: "Guest demo limit on the source lab's nodes or total lab bytes, or the per-guest lab-count cap" }
   /api/v2/labs/{id}/nodes:
     get:
@@ -1745,12 +1860,15 @@ paths:
       description: |
         For a demo guest the snapshot's topology is checked against the demo
         caps before it is written back; an over-cap snapshot returns 422 and
-        the lab is unchanged.
+        the lab is unchanged. A snapshot containing a host network is
+        administrator-only (403 for editors); restoring a trashed lab is
+        different and stays allowed because it reuses the same binding.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: snapshot, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Restored }
+        '403': { description: "A host network in the snapshot requires an administrator" }
         '422': { description: "Guest demo limit on the snapshot's topology" }
   /api/v2/labs/{id}/snapshots/{snapshot}:
     delete:

@@ -860,6 +860,67 @@ and every visitor shares one rate-limit bucket.
   `/usr/bin/docker`); containers are unprivileged and connect only through lab
   bridges. See [Docker nodes](#docker-nodes).
 
+### Host network uplinks (operator-owned)
+
+A lab network with `type: host` extends a lab L2 segment to a **pre-existing
+Linux bridge** on the agent host. This is a deliberate, administrator-controlled
+exception to TeraLab's isolated-bridge design. The operator owns the bridge:
+TeraLab never creates, deletes, addresses, routes, NATs, DHCP-serves or
+firewalls it, and never takes over a physical NIC. All it adds is a
+deterministically named `tl*` veth pair, one end in the lab bridge and one end
+in the allowlisted host bridge; cleanup removes only those `tl*` ends.
+
+Configure the allowlist on the agent (empty/unset disables the feature):
+
+```sh
+sudo systemctl edit teralab-agent.service
+# [Service]
+# Environment=TERALAB_HOST_UPLINKS=br0,pnet0
+sudo systemctl restart teralab-agent   # environment is read at startup only
+```
+
+Names are comma-separated, de-duplicated and validated with the link-name
+rules; `lo`, `tl*` and malformed names fail agent startup with a configuration
+error. `GET /api/v2/system/host` (admin-only) reports the resulting
+`host_uplinks` list and `bridge`/`uplink` flags on host interfaces. An admin
+adding or changing a binding gets `422` when the name is not in that list, and
+`503` when the agent cannot be reached; removing a name from the allowlist
+breaks starts of existing labs until an admin re-binds or removes the binding.
+An agent restart is required after **every** allowlist change.
+
+Example operator-owned bridge (run only with the host owner's approval; do not
+attach the production management NIC):
+
+```sh
+sudo ip link add name br0 type bridge
+sudo ip link set br0 up
+# Add the intended trunk/access port with the site's approved configuration.
+```
+
+The host bridge must exist, be a Linux bridge, be allowlisted, and must not be
+`lo` or a `tl*` link. OVS host bridges are not supported in this release; OVS
+**lab** bridges still work with a Linux host uplink. No systemd capability
+change is needed: the agent already has `CAP_NET_ADMIN` for its Docker veths.
+
+Security and residual risks:
+
+- There is **no NAT, no routing, no DHCP server and no firewall change**. The
+  uplink is L2 only; the `host` network object has no IP. Guests need their own
+  static address or must use the host LAN's existing DHCP server.
+- Lab STP, LLDP and LACP frames pass through the uplink. Use a dedicated bridge
+  or VLAN, treat lab guests as untrusted on that segment, and remember that
+  several labs on one bridge share a broadcast domain.
+- Guests can send arbitrary Ethernet frames and spoof MAC/IP/ARP/DHCP or cause
+  broadcast storms. Host bridge misconfiguration (no physical uplink, wrong
+  VLAN) remains an operator responsibility.
+- Only authenticated global administrators may add, re-bind, re-type or delete
+  a host network. Editors may keep an admin-provided binding, rename/move it
+  and attach interfaces; import/apply/duplicate/snapshot restore are
+  admin-only when a host network is present. Demo guest labs reject it for
+  every role. Binding changes are recorded in the audit log.
+- The legacy HTML UI can display and run an admin-authored host network but
+  has no authoring option for it.
+
 QEMU starts from a fresh qcow2 overlay on the registered image on every start;
 TeraLab does not clone or license vendor images. A vendor image with clone
 detection, such as ASAv, may reboot once on first boot; an image that keeps

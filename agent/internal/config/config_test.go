@@ -5,6 +5,7 @@ package config
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -217,6 +218,80 @@ func TestLoadRejectsInvalidBridgeGroupFwdMask(t *testing.T) {
 		t.Run(raw, func(t *testing.T) {
 			t.Setenv("TERALAB_BRIDGE_GROUP_FWD_MASK", raw)
 			if _, err := Load(); err == nil || !strings.Contains(err.Error(), "TERALAB_BRIDGE_GROUP_FWD_MASK") {
+				t.Fatalf("expected %q to be rejected, got %v", raw, err)
+			}
+		})
+	}
+}
+
+func TestLoadParsesHostUplinks(t *testing.T) {
+	t.Setenv("TERALAB_AGENT_SECRET", strings.Repeat("s", 32))
+	t.Setenv("TERALAB_HOST_UPLINKS", " br0, pnet0 ,br0,,")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	want := []string{"br0", "pnet0"}
+	if !slices.Equal(cfg.HostUplinks, want) {
+		t.Fatalf("host uplinks = %#v, want %#v", cfg.HostUplinks, want)
+	}
+	set := cfg.HostUplinkSet()
+	if len(set) != 2 || !set["br0"] || !set["pnet0"] {
+		t.Fatalf("host uplink set = %#v", set)
+	}
+	// The helper returns a copy: a caller cannot mutate the configuration.
+	set["br0"] = false
+	if !cfg.HostUplinkSet()["br0"] {
+		t.Fatal("HostUplinkSet must return a defensive copy")
+	}
+}
+
+func TestLoadHostUplinksEmptyOrUnsetDisablesFeature(t *testing.T) {
+	for _, raw := range []string{"", "   ", ",", " , , "} {
+		t.Run("value-"+raw, func(t *testing.T) {
+			t.Setenv("TERALAB_AGENT_SECRET", strings.Repeat("s", 32))
+			t.Setenv("TERALAB_HOST_UPLINKS", raw)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if len(cfg.HostUplinks) != 0 || len(cfg.HostUplinkSet()) != 0 {
+				t.Fatalf("empty allowlist must disable host networks, got %#v", cfg.HostUplinks)
+			}
+		})
+	}
+	t.Run("unset", func(t *testing.T) {
+		t.Setenv("TERALAB_AGENT_SECRET", strings.Repeat("s", 32))
+		unsetEnv(t, "TERALAB_HOST_UPLINKS")
+		cfg, err := Load()
+		if err != nil {
+			t.Fatalf("load: %v", err)
+		}
+		if len(cfg.HostUplinks) != 0 || len(cfg.HostUplinkSet()) != 0 {
+			t.Fatalf("unset allowlist must disable host networks, got %#v", cfg.HostUplinks)
+		}
+	})
+}
+
+func TestLoadRejectsInvalidHostUplinks(t *testing.T) {
+	cases := []string{
+		"lo",
+		"tlbridge0",
+		"tlabcd0000000",
+		"bad name",
+		"-leading",
+		strings.Repeat("a", 16),
+		"br0,lo",
+		"br0,br/0",
+		"br0,bad\nname",
+	}
+	for _, raw := range cases {
+		t.Run(raw, func(t *testing.T) {
+			t.Setenv("TERALAB_AGENT_SECRET", strings.Repeat("s", 32))
+			t.Setenv("TERALAB_HOST_UPLINKS", raw)
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "TERALAB_HOST_UPLINKS") {
 				t.Fatalf("expected %q to be rejected, got %v", raw, err)
 			}
 		})

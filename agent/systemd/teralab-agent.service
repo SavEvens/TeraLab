@@ -50,6 +50,10 @@ Environment=TERALAB_LAB_UID_SLOTS=64
 # teralab-images gid into the identity drop-in (0 means no supplementary gid).
 Environment=TERALAB_IMAGE_GID=0
 Environment=TERALAB_NETWORK_BACKEND=auto
+# Host-network uplink allowlist. Empty disables the feature. Comma-separated
+# pre-existing Linux bridge names (for example br0,pnet0). Changes require an
+# agent restart.
+Environment=TERALAB_HOST_UPLINKS=
 Environment=TERALAB_QEMU_SANDBOX=1
 Environment=TERALAB_DISABLE_DOCKER_PULL=0
 StandardOutput=append:/var/lib/teralab/logs/agent.log

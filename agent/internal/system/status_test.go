@@ -6,8 +6,10 @@ package system
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,6 +215,90 @@ func TestStatusNodesExposeLastActivity(t *testing.T) {
 	}
 	if reported.LastActivity.Before(reported.Started) {
 		t.Fatalf("last activity %v is before started %v", reported.LastActivity, reported.Started)
+	}
+}
+
+// TestStatusReportsHostUplinks checks the wire contract with JSON decoding so
+// it fails on a build that does not publish the allowlist at all.
+func TestStatusReportsHostUplinks(t *testing.T) {
+	t.Setenv("TERALAB_AGENT_SECRET", strings.Repeat("s", 32))
+	t.Setenv("TERALAB_IMAGES_DIR", t.TempDir())
+	t.Setenv("TERALAB_HOST_UPLINKS", "br0,pnet0")
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	cfg.QEMUBinary = ""
+	cfg.QEMUImg = ""
+	cfg.VPCSBinary = ""
+	cfg.DynamipsBinary = ""
+	cfg.DockerBinary = ""
+
+	payload, err := json.Marshal(Collect(context.Background(), cfg, engine.NewManager(cfg, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		HostUplinks []string `json:"host_uplinks"`
+		Interfaces  []struct {
+			Name   string `json:"name"`
+			Bridge bool   `json:"bridge"`
+			Uplink bool   `json:"uplink"`
+		} `json:"interfaces"`
+	}
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(decoded.HostUplinks, []string{"br0", "pnet0"}) {
+		t.Fatalf("host_uplinks = %#v, want [br0 pnet0]", decoded.HostUplinks)
+	}
+	if len(decoded.Interfaces) == 0 {
+		t.Fatal("status has no interfaces")
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var rawInterfaces []map[string]json.RawMessage
+	if err := json.Unmarshal(raw["interfaces"], &rawInterfaces); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := rawInterfaces[0]["bridge"]; !ok {
+		t.Fatalf("interfaces lack the bridge flag: %s", payload)
+	}
+	if _, ok := rawInterfaces[0]["uplink"]; !ok {
+		t.Fatalf("interfaces lack the uplink flag: %s", payload)
+	}
+	for _, info := range decoded.Interfaces {
+		if info.Uplink && info.Name != "br0" && info.Name != "pnet0" {
+			t.Fatalf("unexpected uplink interface %q", info.Name)
+		}
+	}
+}
+
+func TestInterfaceInfoBridgeAndUplinkFlags(t *testing.T) {
+	previous := sysClassNet
+	sysClassNet = t.TempDir()
+	t.Cleanup(func() { sysClassNet = previous })
+	if err := os.MkdirAll(filepath.Join(sysClassNet, "br0", "bridge"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sysClassNet, "br2", "bridge"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	allowlist := map[string]bool{"br0": true}
+
+	bridgeUplink := interfaceInfo(net.Interface{Name: "br0", MTU: 1500}, allowlist)
+	if !bridgeUplink.Bridge || !bridgeUplink.Uplink {
+		t.Fatalf("allowlisted linux bridge must report both flags: %+v", bridgeUplink)
+	}
+	bridgeOnly := interfaceInfo(net.Interface{Name: "br2", MTU: 1500}, allowlist)
+	if !bridgeOnly.Bridge || bridgeOnly.Uplink {
+		t.Fatalf("bridge outside the allowlist must not be an uplink: %+v", bridgeOnly)
+	}
+	plain := interfaceInfo(net.Interface{Name: "eth0", MTU: 1500}, allowlist)
+	if plain.Bridge || plain.Uplink {
+		t.Fatalf("plain interface must report neither flag: %+v", plain)
 	}
 }
 

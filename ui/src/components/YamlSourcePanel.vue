@@ -21,6 +21,9 @@
       <p v-if="running" class="error yaml-running" role="status">
         Stop and wipe the lab before applying YAML.
       </p>
+      <p v-if="hostNetworkAdminOnly" class="error yaml-host-hint" data-test="yaml-host-hint" role="status">
+        This lab contains a host network. Applying YAML requires an administrator; the server also enforces this rule.
+      </p>
 
       <label>YAML source
         <textarea
@@ -90,7 +93,10 @@ const props = defineProps({
   markerRevision: { type: Number, default: 0 },
   revision: { type: Number, default: 0 },
   nodeStates: { type: Object, default: () => ({}) },
-  running: { type: Boolean, default: false }
+  running: { type: Boolean, default: false },
+  // A non-admin may open the source but may not apply a document over an
+  // admin-created host network. The API is still the authority.
+  hostNetworkAdminOnly: { type: Boolean, default: false }
 })
 const emit = defineEmits(['applied', 'close'])
 
@@ -121,9 +127,11 @@ const applyDisabled = computed(() => (
   !text.value.trim() ||
   running.value ||
   validation.value?.valid === false ||
-  (unchanged.value && !stale.value)
+  (unchanged.value && !stale.value) ||
+  props.hostNetworkAdminOnly
 ))
 const applyDisabledReason = computed(() => {
+  if (props.hostNetworkAdminOnly) return 'Applying YAML over a host network requires an administrator.'
   if (running.value) return 'Stop and wipe the lab before applying YAML.'
   if (!text.value.trim()) return 'The YAML source is empty.'
   if (unchanged.value && !stale.value) return 'The YAML source has not changed.'

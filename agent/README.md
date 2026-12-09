@@ -41,6 +41,7 @@ go test ./...
 | `TERALAB_DISABLE_KVM` | `0` | Force TCG (nested-VM debugging only) |
 | `TERALAB_NETWORK_BACKEND` | `auto` | `linux`, `ovs`, or `auto` |
 | `TERALAB_BRIDGE_GROUP_FWD_MASK` | `0x5` | Per-port `group_fwd_mask` (STP + LACP); `0` disables |
+| `TERALAB_HOST_UPLINKS` | — (feature disabled) | Comma-separated operator-owned host bridges allowed for `host` networks; names follow link-name rules, `lo`/`tl*` rejected, duplicates removed, restart required after changes |
 | `TERALAB_IOL_IOURC` | `/etc/teralab/iourc` | Default IOL licence file |
 | `TERALAB_VM_USER` | `teralab-vm` | Shared engine/qemu-img user for rollback mode (`TERALAB_PER_LAB_UID=0`) |
 | `TERALAB_PER_LAB_UID` | `1` | Run each lab under its own numeric uid/gid |
@@ -145,12 +146,28 @@ All endpoints require the bearer secret and an allowed peer UID.
 - `POST /v1/node.wipe`
 - `GET /v1/node.status?id=...`
 - `POST /v1/console.open` → WebSocket token/URL
-- `POST /v1/lab.ensure` → create lab bridges
-- `POST /v1/lab.cleanup` → remove lab bridges
+- `POST /v1/lab.ensure` → create lab bridges and host uplink pairs
+- `POST /v1/lab.cleanup` → remove lab bridges and uplink veths
 - `POST /v1/cleanup.stale` → reconcile orphaned processes, links, cgroups,
   run directories (optional body `{"lab_ids": ["<uuid>", ...]}`)
 - `POST /v1/image.inspect` → checksum, format, virtual size, backing file
 - `GET /v1/docker/images` → locally pulled container images (reference, id, size, created)
+
+`lab.ensure` accepts `{"lab_id":"...","networks":[{"id":"3","name":"Uplink",
+"type":"host","uplink":"br0"}]}`. `type` is `bridge` when absent and `name` is
+informational (older callers that send only `id` keep working), `ovs` for an
+OVS lab segment, and `host` for a direct L2 uplink. An unknown type, a `host`
+network with no `uplink` field at all, an `uplink` on a non-host network and
+malformed ids/names are rejected with HTTP 400. An invalid, missing,
+not-allowlisted or non-Linux-bridge uplink (including `lo`, `tl*` and an OVS
+host bridge) fails with HTTP 422 `invalid_host_uplink`, naming the network id
+and uplink. Genuine runtime failures (for example an `ip` command error or
+sysfs IO error) remain HTTP 500 `network_failed`.
+
+`GET /v1/system/status` reports `host_uplinks` (the configured allowlist, empty
+when the feature is disabled) and, per interface, `bridge` (Linux bridge
+detection) and `uplink` (name is in the allowlist). The web tier forwards that
+payload to administrators for the uplink picker.
 
 The console gateway listens on loopback and bridges WebSocket binary frames to
 the QEMU serial pty (`/ws`), the loopback VNC server (`/vnc`), or an engine's
@@ -270,6 +287,30 @@ unavailable; other engines are unaffected.
 
 - Bridges are named `tl<labtag>b<net>` and taps `tl<labtag>t<nodetag><if>`,
   deterministic and at most 15 characters.
+- A `host` network keeps that ordinary lab bridge and adds one deterministic
+  veth pair: lab end `tl<labtag>u<6hex>` (13 characters) in the lab bridge and
+  host end `tl<labtag>v<6hex>` (13 characters) in the operator-owned host
+  bridge. Neither name can collide with lab bridges or taps.
+- The host end gets a stable locally administered unicast MAC: the first six
+  bytes of `SHA-256("uplink-mac:<labID>:<networkID>")`, with bit `0x02` set and
+  the multicast bit cleared. DHCP leases therefore survive agent restarts.
+- Only names in `TERALAB_HOST_UPLINKS` are eligible. On every `lab.ensure` the
+  uplink must exist, be a Linux bridge, and be neither `lo` nor a `tl*` link;
+  an OVS host bridge is rejected in v1. The lab end follows the configured
+  backend (Linux master or OVS port); the host end is attached solely by
+  `AttachHostUplink` (`ip link set master` plus `up`). No sysfs forwarding or
+  multicast-snooping attribute is written on the host bridge, and no existing
+  host port, address, route or firewall rule is modified. There is no NAT, no
+  DHCP server and no firewall change: guests need their own addressing.
+- An existing pair is refreshed (MAC, enslavement, up). If one end is missing
+  or either end is attached to the wrong bridge, the TeraLab-owned end is
+  deleted (the kernel removes its peer) and recreated. `lab.cleanup` and
+  `cleanup.stale` sweep `tl*` links, including uplink veths, but never remove
+  the host bridge or its other ports.
+- Residual risk: lab guests are L2-adjacent to the host LAN and can send
+  arbitrary Ethernet frames. Lab STP/LLDP/LACP frames pass through the uplink,
+  and labs sharing a bridge share a broadcast domain. Use a dedicated uplink
+  bridge or VLAN and treat lab guests as untrusted on that segment.
 - Backend `auto` prefers OVS when `ovs-vsctl` is installed, otherwise the
   Linux bridge.
 - The Linux bridge sets the highest accepted `group_fwd_mask` (LLDP and most
@@ -316,6 +357,23 @@ For VNC nodes the agent:
 VNC access is therefore loopback-only and gated behind the agent token; the
 web tier exposes `/ws/vnc` as a same-origin WebSocket proxy.
 
+## Host-uplink integration test (opt-in)
+
+Unit tests use a fake command runner and a temporary sysfs tree and never touch
+host networking. One guarded integration test can exercise real `ip` commands
+in a disposable VM with `CAP_NET_ADMIN`:
+
+```sh
+TERALAB_TEST_HOST_UPLINK_BRIDGE=hostbr0 go test ./internal/network \
+    -run TestHostUplinkIntegration -v
+```
+
+It skips unless the variable is set, refuses `lo`, `tl*`, the default-route
+(management) interface and a bridge name that already exists, creates only its
+own temporary bridge and dummy port, verifies both veth ends and the stable
+MAC, and removes only its `tl*` veths. Never run it against the production
+management NIC or a bridge carrying real traffic.
+
 ## Safety
 
 - Image paths must resolve under `TERALAB_IMAGES_DIR` or one of
@@ -350,4 +408,9 @@ web tier exposes `/ws/vnc` as a same-origin WebSocket proxy.
   override is authorized, the template's declared capability block still
   applies.
 - Tap names are generated from the node ID and are always `tl`-prefixed.
+- SEC-09/SEC-10 stay intact: node specs only accept lab-owned `tl<labtag>`
+  bridges (a host bridge cannot be attached to a node), `DeleteLink` refuses
+  host links, Docker containers keep `--network=none` with agent-owned veths,
+  and QEMU taps remain agent-owned. The only host-boundary exception is the
+  `host` network veth pair above, whose `tl*` ends are always deletable.
 - QEMU is launched with an argv array; there is no shell.

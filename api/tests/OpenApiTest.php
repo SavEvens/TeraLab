@@ -207,6 +207,28 @@ final class OpenApiTest extends TestCase
         self::assertArrayHasKey('subprotocol', $consoleSession['properties']);
     }
 
+    public function testHostNetworkContractIsDocumented(): void
+    {
+        $network = $this->spec['components']['schemas']['Network'];
+        self::assertArrayHasKey('uplink', $network['properties']);
+        self::assertSame(15, $network['properties']['uplink']['maxLength']);
+        self::assertStringContainsString('administrator', (string) $network['description']);
+
+        $hostStatus = $this->spec['components']['schemas']['HostStatus'];
+        self::assertArrayHasKey('host_uplinks', $hostStatus['properties']);
+        $interface = $hostStatus['properties']['interfaces']['items']['properties'];
+        self::assertArrayHasKey('bridge', $interface);
+        self::assertArrayHasKey('uplink', $interface);
+
+        $host = $this->spec['paths']['/api/v2/system/host']['get'];
+        self::assertStringContainsString('host_uplinks', (string) $host['description']);
+        self::assertStringContainsString('403', implode(',', array_keys($host['responses'])));
+
+        $ensure = $this->spec['paths']['/api/v2/labs/{id}/networks']['post'];
+        self::assertStringContainsString('stored', (string) $ensure['description']);
+        self::assertArrayHasKey('422', $ensure['responses']);
+    }
+
     public function testEveryOperationHasSummaryAndResponses(): void
     {
         $methods = ['get', 'post', 'put', 'patch', 'delete'];

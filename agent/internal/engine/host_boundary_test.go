@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -124,6 +125,42 @@ func TestSpecRejectsHostBridges(t *testing.T) {
 	spec.Normalize()
 	if err := spec.Validate(nil); err != nil {
 		t.Fatalf("a lab bridge must validate: %v", err)
+	}
+}
+
+// TestUplinkVethsAreDeletableButHostBridgeIsNot extends the SEC-10 delete
+// boundary: host-network veth ends are agent-owned and removable, while the
+// operator's host bridge stays untouchable.
+func TestUplinkVethsAreDeletableButHostBridgeIsNot(t *testing.T) {
+	calls := []string{}
+	links := &network.Manager{
+		SysClassNet: t.TempDir(),
+		Backend:     network.BackendLinux,
+		Run: func(name string, args ...string) ([]byte, error) {
+			if name == "ip" && len(args) >= 3 && args[0] == "link" && args[1] == "delete" {
+				calls = append(calls, args[2])
+			}
+			return nil, nil
+		},
+	}
+	for _, name := range []string{
+		network.UplinkName("lab-1", "3"),
+		network.UplinkPeerName("lab-1", "3"),
+	} {
+		if err := links.DeleteLink(name); err != nil {
+			t.Fatalf("uplink veth %s must be deletable: %v", name, err)
+		}
+		if !slices.Contains(calls, name) {
+			t.Fatalf("uplink veth %s was not deleted: %v", name, calls)
+		}
+	}
+	for _, name := range []string{"br0", "pnet0", "eth0", "lo"} {
+		if err := links.DeleteLink(name); err == nil {
+			t.Fatalf("DeleteLink(%q) must be refused", name)
+		}
+		if slices.Contains(calls, name) {
+			t.Fatalf("host link %s reached ip link delete: %v", name, calls)
+		}
 	}
 }
 

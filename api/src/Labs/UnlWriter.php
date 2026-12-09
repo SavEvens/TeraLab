@@ -32,7 +32,7 @@ final class UnlWriter
         'machine', 'delay', 'sat', 'icon', 'config', 'left', 'top',
     ];
     private const INTERFACE_MANAGED = ['id', 'name', 'type', 'network_id'];
-    private const NETWORK_MANAGED = ['id', 'name', 'type', 'left', 'top', 'visibility', 'icon'];
+    private const NETWORK_MANAGED = ['id', 'name', 'type', 'uplink', 'left', 'top', 'visibility', 'icon'];
 
     /**
      * @param array<string, mixed> $lab
@@ -237,6 +237,11 @@ final class UnlWriter
         $element->setAttribute('id', (string) ($network['id'] ?? ''));
         $element->setAttribute('type', (string) ($network['type'] ?? 'bridge'));
         $element->setAttribute('name', (string) ($network['name'] ?? ''));
+        // TeraLab-only binding. EVE-NG ignores the attribute; on re-import an
+        // administrator can restore the host network from it.
+        if (array_key_exists('uplink', $network) && is_string($network['uplink']) && $network['uplink'] !== '') {
+            $element->setAttribute('uplink', (string) $network['uplink']);
+        }
         $element->setAttribute('left', (string) (int) ($network['left'] ?? ($attributes['left'] ?? 0)));
         $element->setAttribute('top', (string) (int) ($network['top'] ?? ($attributes['top'] ?? 0)));
         $element->setAttribute('visibility', (string) ($attributes['visibility'] ?? '0'));

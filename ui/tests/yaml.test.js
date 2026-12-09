@@ -46,6 +46,7 @@ vi.mock('../src/api', () => ({
     templates: vi.fn(),
     images: vi.fn(),
     dockerImages: vi.fn(),
+    host: vi.fn(),
     health: vi.fn()
   },
   setCsrf: vi.fn(),
@@ -96,6 +97,7 @@ beforeEach(() => {
   api.templates.mockResolvedValue({ data: [] })
   api.images.mockResolvedValue({ data: [] })
   api.dockerImages.mockResolvedValue({ data: [] })
+  api.host.mockResolvedValue({ data: { host_uplinks: ['br0'], interfaces: [] } })
   api.health.mockResolvedValue({ status: 'ok', demo: { enabled: false, landing: 'login', templates: [] } })
   session.user = null
 })

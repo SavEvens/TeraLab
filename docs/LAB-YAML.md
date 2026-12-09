@@ -176,6 +176,9 @@ networks:
     name: Branch LAN        # optional display name
     type: bridge            # default; non-bridge types only warn (see Warnings)
     visibility: 0           # preserved metadata (0/1); it does not hide the network
+  wan:
+    type: host              # admin-only; direct L2 to a host bridge
+    uplink: br0             # required for host, forbidden for every other type
     icon: lan.png           # basename from html/images/icons/ (lan.png, lan-segment.png, cloud.png shipped)
     position: {left: 300, top: 120}
 ```
@@ -183,7 +186,8 @@ networks:
 | Field | Required | Meaning |
 |---|---|---|
 | `name` | no | Display name; defaults to the network key. |
-| `type` | no | Network type; defaults to `bridge`. TeraLab currently runs every network as an isolated Linux bridge, so other types produce `network_unsupported`. |
+| `type` | no | Network type; defaults to `bridge`. Imported non-bridge types run as isolated bridges and produce `network_unsupported`. `host` is administrator-only and binds to an operator-owned Linux bridge; it does not produce that warning. |
+| `uplink` | only for `host` | Host bridge name: 1–15 bytes, `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, not `lo`, not `tl*`. Required with `type: host`, rejected on any other type and rejected by an editor at import/apply. Must be in the agent's `TERALAB_HOST_UPLINKS` allowlist to start. |
 | `visibility` | no | `0` or `1` (booleans are accepted). Preserved metadata only: it does **not** hide the network in the editor. |
 | `icon` | no | Icon file name: a basename from the shared `html/images/icons/` allowlist (`lan.png`, `lan-segment.png` and `cloud.png` are shipped). |
 | `position` | no | `{left, top}`; missing axes are placed at the centroid of the member nodes. |
@@ -343,6 +347,16 @@ one-attachment networks, same-device pairs and imported types (`pnet*`, `nat0`,
 `visibility` is preserved metadata and never hides a network in the editor.
 Imported `pnet*`, `nat0`, `internal` and `cloud` networks are rendered and
 retained, but the editor's Add network dialog offers only `bridge` and `ovs`.
+A `pnet*` network with a `uplink` attribute is restored as `type: host`.
+
+A document containing a `type: host` network is administrator-only: import and
+apply return `403 Only an administrator may add or change a host network.` for
+editors, even when the network is unchanged. Validation is a dry run and does
+not enforce roles, so the UI should also disable Apply for editors on such a
+lab; the server still rejects it. Duplicate and snapshot restore follow the
+same rule. Export stays available to editors, and a host network on an ordinary
+canvas save may be preserved and renamed by an editor as long as its binding
+and type are unchanged. Demo guest labs reject host networks for every role.
 
 ## Caps and clamps
 
@@ -394,6 +408,10 @@ network, link, or port wherever one is involved.
 | Unknown layout root | `The layout root "Z" is not a declared node.` |
 | Bad `defaults` | `defaults.ram must be an integer.` / `defaults: unknown field "x".` |
 | Bad network block | `networks must be a mapping of network keys.` / `Network "lan": visibility must be 0 or 1.` |
+| Missing host uplink | `Network "wan" of type "host" requires an uplink.` |
+| Invalid host uplink | `Network "wan" has an invalid host uplink.` |
+| Stray uplink | `Network "lan" may not set an uplink unless its type is "host".` |
+| Editor authoring a host network | `Only an administrator may add or change a host network.` (403) |
 | Too many declared networks | `At most 64 declared networks are allowed.` |
 | Too many networks in total | `At most 64 networks are allowed (declared networks plus generated link networks).` |
 | Missing `nodes` | `nodes is required.` / `nodes must be a mapping of node keys.` |
@@ -723,8 +741,9 @@ This release deliberately does not include:
 - `config_file`, config includes, or multi-file uploads (configs are inline);
 - serial-interface links;
 - text or picture objects;
-- cloud, NAT, OVS, or other host-network types (non-bridge types only warn and
-  run as isolated bridges);
+- cloud, NAT, OVS or other imported non-bridge types as real host attachments
+  (they only warn and run as isolated bridges); `type: host` is the separate,
+  administrator-only uplink binding described above;
 - server-side git integration or automatic re-apply from a repository;
 - any change to the editor's save path or to the `.unl` storage format;
 - an `organic` layout mode (only `grid` and `tree` are implemented).

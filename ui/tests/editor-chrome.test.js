@@ -76,6 +76,7 @@ vi.mock('../src/api', () => ({
     images: vi.fn(),
     engines: vi.fn(),
     dockerImages: vi.fn(),
+    host: vi.fn(),
     health: vi.fn()
   },
   setCsrf: vi.fn(),
@@ -169,6 +170,43 @@ const DIRECT_LAB = {
   }]
 }
 
+// An administrator-created uplink: an editor may use it, but may not rebind,
+// retype or delete it. The source marker exercises the YAML admin gate.
+const HOST_LAB = {
+  name: 'Host Lab',
+  revision: 4,
+  node_list: [{
+    id: '1',
+    name: 'R1',
+    type: 'vpcs',
+    template: 'vpcs',
+    left: 100,
+    top: 100,
+    interfaces: [
+      { id: 0, name: 'eth0', type: 'ethernet', network_id: '0' },
+      { id: 1, name: 'eth1', type: 'ethernet', network_id: '' }
+    ]
+  }],
+  network_list: [{
+    id: '0',
+    name: 'WAN',
+    type: 'host',
+    uplink: 'br0',
+    left: 320,
+    top: 100,
+    attributes: { icon: 'cloud.png', visibility: '0' }
+  }],
+  extensions: {
+    source: {
+      kind: 'yaml',
+      name: 'host-lab.yaml',
+      sha256: 'abcdef012345',
+      revision: 4,
+      text: 'schema: 1\nname: Host Lab\n'
+    }
+  }
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   flowMocks.selected.value = []
@@ -178,6 +216,7 @@ beforeEach(() => {
   api.images.mockResolvedValue({ data: [] })
   api.engines.mockResolvedValue({ data: [] })
   api.dockerImages.mockResolvedValue({ data: [] })
+  api.host.mockResolvedValue({ data: { host_uplinks: ['br0', 'pnet0'], interfaces: [] } })
   api.health.mockResolvedValue({ status: 'ok', demo: { enabled: false, landing: 'login', templates: [] } })
   session.user = null
 })
@@ -1721,5 +1760,156 @@ describe('Editor load states', () => {
     expect(wrapper.find('.template-picker').exists()).toBe(false)
     expect(wrapper.find('.ed-topbar').exists()).toBe(true)
     wrapper.unmount()
+  })
+})
+
+describe('Editor host network policy', () => {
+  async function saveEditor(wrapper) {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+  }
+
+  async function showTable(wrapper) {
+    await wrapper.findAll('.ed-bottom button').find((button) => button.text() === 'Table').trigger('click')
+    await flushPromises()
+  }
+
+  it('lets an administrator add a host network and save its binding', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    const wrapper = await mountEditor()
+    expect(api.host).toHaveBeenCalledTimes(1)
+
+    await wrapper.find('.ed-actions .add-network').trigger('click')
+    await flushPromises()
+    const picker = wrapper.find('.network-picker')
+    await picker.find('input[aria-label="Network name"]').setValue('WAN')
+    await picker.find('select[aria-label="Network type"]').setValue('host')
+    await flushPromises()
+    expect(picker.find('input[aria-label="Network count"]').element.disabled).toBe(true)
+    await picker.find('select[aria-label="Host uplink"]').setValue('pnet0')
+    await picker.find('.add-network-confirm').trigger('click')
+    await flushPromises()
+
+    const network = flowOf(wrapper).props('nodes')
+      .find((node) => node.type === 'network' && node.data.name === 'WAN')
+    expect(network.data).toMatchObject({ type: 'host', uplink: 'pnet0', icon: 'cloud.png' })
+    await saveEditor(wrapper)
+    const payload = api.saveLab.mock.calls.at(-1)[1]
+    expect(payload.networks).toHaveLength(2)
+    const savedHost = payload.networks.find((network) => network.name === 'WAN')
+    expect(savedHost).toMatchObject({ name: 'WAN', type: 'host', uplink: 'pnet0' })
+    expect(Object.hasOwn(savedHost, 'bridge')).toBe(false)
+    expect(Object.hasOwn(payload.networks.find((network) => network.name === 'Net-1'), 'uplink')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('lets an editor see, attach to, rename and save an unchanged host network', async () => {
+    api.lab.mockResolvedValue({ data: HOST_LAB })
+    api.saveLab.mockResolvedValue({ data: { revision: 5 } })
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+
+    expect(api.host).not.toHaveBeenCalled()
+    expect(flow.props('nodes').find((node) => node.type === 'network').data.uplink).toBe('br0')
+    await wrapper.find('.ed-actions .add-network').trigger('click')
+    await flushPromises()
+    const types = wrapper.find('.network-picker select[aria-label="Network type"]')
+      .findAll('option').map((option) => option.element.value)
+    expect(types).toEqual(['bridge', 'ovs'])
+    await wrapper.find('.network-picker .ghost').trigger('click')
+    await flushPromises()
+
+    flow.vm.$emit('connect', { source: '1', target: '__network-0' })
+    await flushPromises()
+    await wrapper.find('.attach-network-dialog select[aria-label="Interface"]').setValue('1')
+    await wrapper.findAll('button').find((button) => button.text() === 'Attach interface').trigger('click')
+    await flushPromises()
+
+    await showTable(wrapper)
+    await wrapper.find('.network-table tbody tr').trigger('click')
+    await flushPromises()
+    const inspector = wrapper.findComponent(NetworkInspector)
+    expect(inspector.find('[data-test="host-uplink-readonly"]').text()).toContain('br0')
+    expect(inspector.find('select[aria-label="Host uplink"]').exists()).toBe(false)
+    expect(inspector.find('.delete-network').exists()).toBe(false)
+    inspector.vm.$emit('update', { key: 'name', value: 'WAN-renamed' })
+    await flushPromises()
+
+    await saveEditor(wrapper)
+    const payload = api.saveLab.mock.calls.at(-1)[1]
+    expect(payload.networks).toHaveLength(1)
+    expect(payload.networks[0]).toMatchObject({ name: 'WAN-renamed', type: 'host', uplink: 'br0' })
+    expect(payload.nodes[0].interfaces.map((iface) => iface.network_id)).toEqual(['0', '0'])
+    wrapper.unmount()
+  })
+
+  it('blocks editor add, rebind, retype and delete and surfaces the 403', async () => {
+    api.lab.mockResolvedValue({ data: HOST_LAB })
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const wrapper = await mountEditor()
+    const flow = flowOf(wrapper)
+    const networkCount = () => flow.props('nodes').filter((node) => node.type === 'network').length
+    const network = () => flow.props('nodes').find((node) => node.type === 'network')
+
+    const editor = wrapper.findComponent(EditorView)
+    editor.vm.addNetworks({ name: 'Second', count: 1, type: 'host', uplink: 'br0' })
+    await flushPromises()
+    expect(networkCount()).toBe(1)
+
+    await showTable(wrapper)
+    await wrapper.find('.network-table tbody tr').trigger('click')
+    await flushPromises()
+    editor.vm.updateNetwork({ key: 'uplink', value: 'pnet0' })
+    editor.vm.updateNetwork({ key: 'type', value: 'bridge' })
+    await flushPromises()
+    expect(network().data).toMatchObject({ type: 'host', uplink: 'br0' })
+
+    editor.vm.deleteNetwork(network())
+    await flushPromises()
+    expect(networkCount()).toBe(1)
+
+    api.saveLab.mockRejectedValue(new ApiError(403, 'Only an administrator may add or change a host network.'))
+    await wrapper.find('.lab-name').setValue('Editor Draft')
+    await saveEditor(wrapper)
+    expect(wrapper.find('.banner.error').text()).toContain('Only an administrator may add or change a host network.')
+    wrapper.unmount()
+  })
+
+  it('hints YAML, Duplicate and snapshot Restore for editors but not admins', async () => {
+    api.lab.mockResolvedValue({ data: HOST_LAB })
+    api.snapshots.mockResolvedValue({ data: [{ id: 'snap1', name: 'S1', revision: 4, created_at: 0 }] })
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const wrapper = await mountEditor()
+
+    await wrapper.find('.ed-actions .yaml-source-button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.yaml-host-hint').text()).toContain('requires an administrator')
+    expect(wrapper.find('.yaml-apply').element.disabled).toBe(true)
+    await wrapper.find('.yaml-panel').findAll('button').find((button) => button.text() === 'Close').trigger('click')
+    await flushPromises()
+
+    const duplicate = wrapper.find('[data-test="duplicate-selection"]')
+    expect(duplicate.element.disabled).toBe(true)
+    expect(wrapper.find('[data-test="duplicate-host-hint"]').exists()).toBe(true)
+
+    await wrapper.findAll('.ed-topbar button').find((button) => button.text() === 'Snapshots').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="restore-host-hint"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="restore-snapshot"]').element.disabled).toBe(true)
+    wrapper.unmount()
+
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    const admin = await mountEditor()
+    await admin.find('.ed-actions .yaml-source-button').trigger('click')
+    await flushPromises()
+    expect(admin.find('.yaml-host-hint').exists()).toBe(false)
+    expect(admin.find('[data-test="duplicate-selection"]').element.disabled).toBe(false)
+    expect(admin.find('[data-test="duplicate-host-hint"]').exists()).toBe(false)
+    await admin.findAll('.ed-topbar button').find((button) => button.text() === 'Snapshots').trigger('click')
+    await flushPromises()
+    expect(admin.find('[data-test="restore-snapshot"]').element.disabled).toBe(false)
+    admin.unmount()
   })
 })

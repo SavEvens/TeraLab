@@ -212,6 +212,34 @@ final class DemoAdminApiTest extends TestCase
         self::assertGreaterThanOrEqual($before, (int) $lastSweep);
     }
 
+    public function testHostNetworkIsRejectedInDemoGuestLabEvenForAdmin(): void
+    {
+        $lab = $this->createGuestLab();
+        $labID = (string) $lab['id'];
+        $networks = [['id' => '1', 'name' => 'Uplink', 'type' => 'host', 'uplink' => 'br0']];
+
+        $guestCreate = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Guest Host Lab',
+            'networks' => $networks,
+            'nodes' => [],
+        ], [], $this->guestCookie, null, $this->guestCsrf);
+        self::assertSame(422, $guestCreate->getStatusCode(), (string) $guestCreate->getBody());
+        self::assertSame('The demo does not allow host networks.', $this->json($guestCreate)['message']);
+
+        // The lab owner is a demo guest, so even an administrator cannot add
+        // a host network on that guest's behalf.
+        $adminSave = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 1,
+            'networks' => $networks,
+        ]);
+        self::assertSame(422, $adminSave->getStatusCode(), (string) $adminSave->getBody());
+        self::assertSame('The demo does not allow host networks.', $this->json($adminSave)['message']);
+
+        $stored = $this->request('GET', '/api/v2/labs/' . $labID, [], [], $this->adminCookie);
+        self::assertSame(200, $stored->getStatusCode());
+        self::assertSame([], $this->json($stored)['data']['network_list']);
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -285,7 +313,7 @@ final class DemoAdminApiTest extends TestCase
                     return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
                 }
                 $result = match ($path) {
-                    '/v1/system/status' => ['nodes' => $this->agentNodes],
+                    '/v1/system/status' => ['nodes' => $this->agentNodes, 'host_uplinks' => ['br0']],
                     '/v1/node.start' => [
                         'id' => (string) ($payload['id'] ?? 'node'),
                         'state' => 'running',
