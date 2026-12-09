@@ -467,7 +467,10 @@ func TestEnginesListIncludesDocker(t *testing.T) {
 }
 
 func dockerValidationSpec(image string) Spec {
-	spec := Spec{ID: "node-1", LabID: "lab-1", Name: "R1", Engine: "docker", Image: image}
+	spec := Spec{
+		ID: "node-1", LabID: "lab-1", Name: "R1", Engine: "docker",
+		Image: image, TemplateImage: image,
+	}
 	spec.Normalize()
 
 	return spec

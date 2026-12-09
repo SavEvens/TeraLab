@@ -80,6 +80,44 @@ pool fails closed with `engine_unavailable` and never falls back to the shared
   qemu-img as `TERALAB_VM_USER`); per-lab state records are quarantined so no
   stale uid can drive a kill. Leave `uidmap.json` in place for a later retry.
 
+### Slot reclamation on failed starts
+
+Stopping a lab intentionally keeps its runtime state and its slot. A start
+that fails after allocation is different: it must not leak a slot.
+
+- `node.start` holds a per-lab preparation lock from allocation through engine
+  creation and cleanup. A sibling start in the same lab cannot slip between
+  another node's allocation and its process creation; other labs are not
+  blocked by that lock.
+- A failure in `prepareRunDir` removes only the failing node's own real run
+  directory and then releases the identity. A failure after engine launch runs
+  the engine-appropriate cleanup first (a preserved Docker container/state file
+  is never deleted), then releases the identity only when the node directory,
+  every sibling directory and any preserved state record are gone.
+- Missing directories are normal; a symlink, non-directory, containment failure,
+  permission/IO error, preserved state file, sibling directory or live process
+  makes rollback fail closed and keeps the slot. The run tree is examined with
+  `Lstat` and resolved-path checks, so cleanup never follows a planted link.
+  `processHoldsUID` remains the final guard inside slot release, not a
+  replacement for these run-state checks.
+- Exhaustion reports used/total capacity and names both remedies: wipe a
+  stopped lab you own, or ask an administrator to reconcile deleted labs.
+  Stopping alone never frees a slot.
+
+### Lab lifecycle and runtime slots
+
+A stopped lab deliberately keeps both its runtime state and its per-lab uid
+slot: stopping never releases a slot. The slot is reclaimed only by wiping the
+lab's runtime, by moving a stopped lab to Trash (the API wipes its stopped
+runtime before the topology/config move), or by an administrator reconcile.
+Restoring from Trash returns saved topology and configuration only; runtime is
+not resurrected, so the restored lab starts with fresh runtime. A failed start
+must not leak a slot either; the agent's error-aware cleanup is described in
+[Slot reclamation on failed starts](#slot-reclamation-on-failed-starts).
+Slots leaked by older builds or by labs already trashed before this change are
+not migrated automatically: run one administrator reconcile after the upgrade
+to reclaim them.
+
 ### Residual risks
 
 - Ownership and mode changes on lab-writable paths are path-based, except for
@@ -300,7 +338,16 @@ web tier exposes `/ws/vnc` as a same-origin WebSocket proxy.
   loopback-only.
 - Docker nodes may join only lab-owned `tl*` bridges; the container template
   `config_path` is allowlisted to `/etc/frr/frr.conf` and `/etc/frr/daemons`.
-  `SYS_ADMIN` remains opt-in for the admin-only FRR templates (owner-signed
-  residual; the catalogue is admin-controlled).
+  `SYS_ADMIN` remains opt-in for the admin-authored FRR templates (owner-signed
+  residual). Read-only catalogue access alone is **not** the trust boundary:
+  the API must derive image selection from the administrator-authored template
+  and the override permission from the authenticated global role. The agent
+  re-checks both through internal spec metadata (`template_image` and
+  `allow_image_override`): no lab, XML or client node field maps to them, a
+  Docker spec without template metadata is rejected, and an image that differs
+  from the template image is rejected unless an administrator explicitly
+  authorized the override. Capabilities are never silently stripped; when the
+  override is authorized, the template's declared capability block still
+  applies.
 - Tap names are generated from the node ID and are always `tl`-prefixed.
 - QEMU is launched with an argv array; there is no shell.

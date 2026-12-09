@@ -82,10 +82,13 @@ const (
 )
 
 // dockerTemplateCapabilities is the complete template cap_add allowlist. It is
-// admin-only since the shared catalogue became read-only for editors in phase
-// 02. SYS_ADMIN is retained because zebra in the published FRR image needs it;
-// that is an owner-signed residual (owner decision, 2026-11-27): a compromised
-// editor cannot request it, and containers are never privileged.
+// admin-authored, but a read-only catalogue is not itself an authorization
+// boundary: an editor must also be unable to substitute an arbitrary image and
+// reuse the template's capabilities. SYS_ADMIN is retained because zebra in the
+// published FRR image needs it; that is an owner-signed residual (owner
+// decision, 2026-11-27). The template_image/allow_image_override spec check
+// below enforces the image half of that trust model; containers are never
+// privileged.
 var dockerTemplateCapabilities = []string{"NET_ADMIN", "NET_RAW", "SYS_ADMIN"}
 
 var dockerCapabilities = map[string]bool{
@@ -247,6 +250,13 @@ type Spec struct {
 	Config        string   `json:"config,omitempty"`
 	// Docker carries the bounded container options for engine "docker".
 	Docker *DockerOptions `json:"docker,omitempty"`
+	// TemplateImage is the image resolved from the administrator-authored
+	// template. The API fills it from the template, never from a lab, XML or
+	// client-supplied node field, and the agent requires it for Docker nodes.
+	TemplateImage string `json:"template_image,omitempty"`
+	// AllowImageOverride is true only for an authenticated global
+	// administrator. No lab, template XML or request field may set it.
+	AllowImageOverride bool `json:"allow_image_override,omitempty"`
 }
 
 func (s *Spec) Normalize() {
@@ -605,6 +615,23 @@ func (s Spec) validateDocker() error {
 	}
 	if err := validateDockerImage(s.Image); err != nil {
 		return err
+	}
+	// Defence in depth: the API resolves the template image and authorizes an
+	// override from the authenticated global role. A spec received from any
+	// other path must carry both facts or it is rejected; catalogue read-only
+	// access alone never authorizes SYS_ADMIN with an arbitrary image.
+	if s.TemplateImage == "" {
+		return errors.New("docker template_image metadata is missing")
+	}
+	if err := validateDockerImage(s.TemplateImage); err != nil {
+		return fmt.Errorf("invalid docker template image: %w", err)
+	}
+	if s.Image != s.TemplateImage && !s.AllowImageOverride {
+		return fmt.Errorf(
+			"docker image %q differs from the template image %q; only a global administrator may override it",
+			s.Image,
+			s.TemplateImage,
+		)
 	}
 	if s.ISO != "" {
 		return errors.New("docker nodes do not accept iso images")

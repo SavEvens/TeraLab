@@ -147,8 +147,11 @@ func (a *uidAllocator) allocate(key, labID string, now time.Time) (uidMapEntry, 
 		}
 
 		return false, fmt.Errorf(
-			"%w: per-lab uid pool exhausted (%d slots in %d..%d); wipe or reconcile labs to free a slot",
+			"%w: per-lab uid pool exhausted: %d/%d per-lab runtime slots are in use; "+
+				"wipe a stopped lab you own, or ask an administrator to reconcile deleted labs. "+
+				"Stopping alone preserves runtime state and its slot (range %d..%d)",
 			ErrEngineUnavailable,
+			len(registry.Labs),
 			a.slots,
 			a.first,
 			uint64(a.first)+uint64(a.slots)-1,

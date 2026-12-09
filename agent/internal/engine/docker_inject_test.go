@@ -195,6 +195,7 @@ func dockerInjectionSpec(t *testing.T) Spec {
 	spec := dockerTestSpec(t)
 	// Keep the fixture image aligned with the fake docker inspect payloads.
 	spec.Image = "quay.io/frrouting/frr:10.7.1"
+	spec.TemplateImage = spec.Image
 	spec.Docker.Daemons = []string{"zebra", "ospfd", "bgpd"}
 	spec.Docker.ConfigPath = "/etc/frr/frr.conf"
 	spec.Config = "frr version 10.7.1\nhostname teralab\n!\n"
@@ -523,12 +524,13 @@ func TestDockerIntegrationInjectsDaemonsAndConfig(t *testing.T) {
 	}
 	manager := NewManager(cfg, slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	spec := Spec{
-		ID:       "dockerfrr" + strconv.FormatInt(time.Now().UnixNano(), 10),
-		Name:     "FRR integration",
-		Engine:   "docker",
-		Image:    image,
-		Ethernet: 0,
-		Config:   "frr version 10.7.1\nhostname teralab-int\n!\n",
+		ID:            "dockerfrr" + strconv.FormatInt(time.Now().UnixNano(), 10),
+		Name:          "FRR integration",
+		Engine:        "docker",
+		Image:         image,
+		TemplateImage: image,
+		Ethernet:      0,
+		Config:        "frr version 10.7.1\nhostname teralab-int\n!\n",
 		Docker: &DockerOptions{
 			ConsoleCommand: "/usr/bin/vtysh",
 			CapAdd:         []string{"NET_ADMIN", "SYS_ADMIN"},

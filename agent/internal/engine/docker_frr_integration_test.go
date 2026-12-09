@@ -58,11 +58,12 @@ func TestFRRDaemonsStartReady(t *testing.T) {
 	}
 	manager := NewManager(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	spec := Spec{
-		ID:       "frrready" + strconv.FormatInt(time.Now().UnixNano(), 10),
-		Name:     "FRR readiness integration",
-		Engine:   "docker",
-		Image:    image,
-		Ethernet: 0,
+		ID:            "frrready" + strconv.FormatInt(time.Now().UnixNano(), 10),
+		Name:          "FRR readiness integration",
+		Engine:        "docker",
+		Image:         image,
+		TemplateImage: image,
+		Ethernet:      0,
 		Config: "frr version 10.7.1\nfrr defaults traditional\nhostname FRRReady\n" +
 			"router ospf\n network 10.0.0.0/8 area 0\n!\n",
 		Docker: &DockerOptions{
