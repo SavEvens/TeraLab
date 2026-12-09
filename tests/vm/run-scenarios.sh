@@ -554,6 +554,12 @@ check_root_redirect() {
 	code="$(http GET "$path")"
 	check_eq "302" "$code" "$path status code"
 	location="$(header_value location)"
+	# mod_alias absolutizes a relative Redirect target, so a correct same-origin
+	# answer may be either "/ui/" or "${API}/ui/". Normalise the absolute form
+	# before comparison; foreign hosts and other paths still fail the check.
+	case "$location" in
+		"${API%/}/ui/") location='/ui/' ;;
+	esac
 	check_eq "/ui/" "$location" "$path redirect target"
 	# Following the redirect reaches the SPA, never the Debian Apache page.
 	code="$(http GET /ui/)"
