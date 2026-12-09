@@ -688,6 +688,41 @@ final class CaptureControllerTest extends TestCase
         self::assertSame([], $this->calls);
     }
 
+    public function testExchangeTrustsForwardedHttpsOnlyFromConfiguredProxy(): void
+    {
+        $this->remove($this->root);
+        $this->root = sys_get_temp_dir() . '/teralab-captures-' . bin2hex(random_bytes(6));
+        mkdir($this->root . '/labs', 0770, true);
+        mkdir($this->root . '/data', 0770, true);
+        $this->installSetupToken(Config::forTests($this->root, $this->root . '/data'));
+        $this->appWithSession(['10.0.0.0/8', '2001:db8::/32']);
+
+        $spoof = $this->send(
+            'POST',
+            '/api/v2/capture/desktop/exchange',
+            $this->exchangeBody('launch-spoof-0001'),
+            [],
+            null,
+            ['REMOTE_ADDR' => '203.0.113.7', 'HTTP_X_FORWARDED_PROTO' => 'https'],
+        );
+        self::assertSame(403, $spoof->getStatusCode(), (string) $spoof->getBody());
+        self::assertSame('Desktop capture exchange requires HTTPS.', $this->json($spoof)['message']);
+
+        foreach (['10.0.0.2', '2001:db8::2'] as $proxy) {
+            $trusted = $this->send(
+                'POST',
+                '/api/v2/capture/desktop/exchange',
+                $this->exchangeBody('launch-trusted-' . str_replace(['.', ':'], '-', $proxy)),
+                [],
+                null,
+                ['REMOTE_ADDR' => $proxy, 'HTTP_X_FORWARDED_PROTO' => 'https'],
+            );
+            self::assertSame(200, $trusted->getStatusCode(), (string) $trusted->getBody());
+        }
+        self::assertSame(2, $this->callCount('/v1/capture.exchange'));
+        self::assertSame(0, $this->callCount('/v1/capture.open'));
+    }
+
     public function testExchangeAcceptsLoopbackPlainHttp(): void
     {
         $response = $this->exchange($this->exchangeBody(), ['REMOTE_ADDR' => '127.0.0.1']);
@@ -831,9 +866,12 @@ final class CaptureControllerTest extends TestCase
         ], JSON_THROW_ON_ERROR)];
     }
 
-    private function appWithSession(): void
+    /**
+     * @param list<string> $trustedProxies
+     */
+    private function appWithSession(array $trustedProxies = []): void
     {
-        $config = Config::forTests($this->root, $this->root . '/data');
+        $config = Config::forTests($this->root, $this->root . '/data', $trustedProxies);
         $client = new AgentClient($config, function (string $method, string $path, array $payload): array {
             $this->calls[] = ['method' => $method, 'path' => $path, 'payload' => $payload];
 

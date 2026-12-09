@@ -188,6 +188,23 @@ final class RequestIpTest extends TestCase
         );
     }
 
+    public function testSharedTrustedPeerMatcherCoversExactCidrAndFamilyCases(): void
+    {
+        $cidrs = ['10.0.0.0/8', '2001:db8::/32', '192.0.2.9'];
+        self::assertTrue(RequestIp::isTrustedPeer('10.0.0.2', $cidrs));
+        self::assertTrue(RequestIp::isTrustedPeer(' 10.255.255.254 ', $cidrs));
+        self::assertFalse(RequestIp::isTrustedPeer('11.0.0.1', $cidrs));
+        self::assertTrue(RequestIp::isTrustedPeer('192.0.2.9', $cidrs));
+        self::assertFalse(RequestIp::isTrustedPeer('192.0.2.10', $cidrs));
+        self::assertTrue(RequestIp::isTrustedPeer('2001:db8:ffff::2', $cidrs));
+        self::assertFalse(RequestIp::isTrustedPeer('2001:db9::2', $cidrs));
+        // Mapped peers use the IPv4 rule, not the IPv6 one.
+        self::assertTrue(RequestIp::isTrustedPeer('::ffff:10.0.0.2', $cidrs));
+        self::assertFalse(RequestIp::isTrustedPeer('garbage', $cidrs));
+        self::assertFalse(RequestIp::isTrustedPeer('10.0.0.2', ['10.0.0.0/33', 'not-a-cidr']));
+        self::assertFalse(RequestIp::isTrustedPeer('10.0.0.2', []));
+    }
+
     public function testMalformedInputFallsBackToTheDirectPeer(): void
     {
         self::assertSame(

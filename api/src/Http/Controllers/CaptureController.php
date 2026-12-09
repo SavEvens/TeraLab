@@ -530,10 +530,15 @@ final class CaptureController
         $server = $request->getServerParams();
         // A client in front of a trusted proxy may legitimately carry a
         // forwarded protocol; an untrusted one must not be able to spoof TLS.
-        if (isset($server['HTTP_X_FORWARDED_PROTO']) && !$this->trustedProxy((string) ($server['REMOTE_ADDR'] ?? ''))) {
+        // Both this check and Config::requestIsHttps use RequestIp's shared
+        // matcher, so there is only one exact/CIDR implementation.
+        if (isset($server['HTTP_X_FORWARDED_PROTO']) && !RequestIp::isTrustedPeer(
+            $server['REMOTE_ADDR'] ?? null,
+            $this->config->trustedProxies,
+        )) {
             unset($server['HTTP_X_FORWARDED_PROTO']);
         }
-        if (Config::requestIsHttps($server)) {
+        if (Config::requestIsHttps($server, $this->config->trustedProxies)) {
             return;
         }
         $address = $this->address($request);
@@ -546,43 +551,4 @@ final class CaptureController
         throw new HttpException(403, 'Desktop capture exchange requires HTTPS.');
     }
 
-    private function trustedProxy(string $address): bool
-    {
-        foreach ($this->config->trustedProxies as $cidr) {
-            if ($cidr === $address) {
-                return true;
-            }
-            if (!str_contains($cidr, '/')) {
-                continue;
-            }
-            [$subnet, $suffix] = explode('/', $cidr, 2);
-            if (!ctype_digit($suffix)) {
-                continue;
-            }
-            $network = @inet_pton($subnet);
-            $peer = @inet_pton($address);
-            if ($network === false || $peer === false || strlen($network) !== strlen($peer)) {
-                continue;
-            }
-            $bits = (int) $suffix;
-            $maximum = strlen($peer) * 8;
-            if ($bits < 0 || $bits > $maximum) {
-                continue;
-            }
-            $whole = intdiv($bits, 8);
-            $remainder = $bits % 8;
-            if ($whole > 0 && substr($network, 0, $whole) !== substr($peer, 0, $whole)) {
-                continue;
-            }
-            if ($remainder === 0) {
-                return true;
-            }
-            $mask = (0xFF << (8 - $remainder)) & 0xFF;
-            if ((ord($network[$whole]) & $mask) === (ord($peer[$whole]) & $mask)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
 }
