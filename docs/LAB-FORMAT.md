@@ -42,6 +42,8 @@ Import accepts all three. Save always writes v2.
     <networks>
       <network id="1" type="bridge" name="Net-1" left="300" top="120"
                visibility="0" icon="lan.png"/>
+      <network id="2" type="host" name="Uplink" uplink="br0"
+               left="300" top="200" visibility="0" icon="cloud.png"/>
     </networks>
   </topology>
   <objects>
@@ -70,6 +72,17 @@ Import accepts all three. Save always writes v2.
   references. The editor draws one direct link and hides the network node;
   attaching a third interface shows the node again. The legacy HTML UI keeps
   its existing network rendering.
+- **Host networks** use `type="host"` with a top-level `uplink="br0"` attribute.
+  `uplink` is required for `host` and forbidden for every other type: 1–15
+  bytes, `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, never `lo` or `tl*`, with no
+  whitespace/control characters. The binding names an operator-owned Linux
+  bridge on the agent host; the agent validates it against
+  `TERALAB_HOST_UPLINKS` on every ensure. Only authenticated global
+  administrators may add, re-bind, re-type or delete it. Editors may keep an
+  unchanged binding and rename, move, change the icon or attach/detach
+  interfaces; import/apply/duplicate/snapshot restore with a host network are
+  admin-only. Demo guest labs reject host networks entirely. The legacy HTML UI
+  can display and run such a lab but offers no host-network authoring option.
 - **Network icons** use the same allowlist as node and template icons: `""` or
   exactly one existing basename from `html/images/icons/` (`lan.png`,
   `lan-segment.png` and `cloud.png` are shipped). The editor renders
@@ -136,7 +149,15 @@ What is preserved but not emulated:
 
 - Cloud/NAT/OVS network types (`pnetX`, `nat0`, `internal`, `ovs`) are kept in
   the file and shown in the editor, but TeraLab runs them as isolated bridges.
-  It never changes host networking.
+  It never changes host networking. A `pnetX` **with** a TeraLab `uplink`
+  attribute is restored as `type="host"` on admin import; without it the
+  network stays isolated.
+- Exporting a lab with host networks maps them to `pnet0`, `pnet1`, … (`pnet9`
+  maximum), retains `uplink` and prepends a warning comment. EVE-NG ignores the
+  attribute; an EVE-NG re-save drops it, so re-import then yields an isolated
+  `pnetN`. More than ten host networks fails export with 422 rather than
+  silently merging segments. Lab STP/LLDP/LACP frames pass through an uplink;
+  use a dedicated bridge or VLAN.
 - Docker nodes import with their stored `image` (a container reference, not an
   image-store file) and start when Docker is available on the agent host.
   EVE-NG's built-in Ethernet switch and cloud nodes import as visible nodes

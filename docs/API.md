@@ -823,6 +823,65 @@ detaches only that node's own interfaces and leaves the network in
 `network_list`. Only `network_id` references to networks the lab does not
 declare are cleared. The `.unl` format is unchanged.
 
+### Host networks (uplinks)
+
+A lab network may have `type: "host"` and a top-level `uplink` field. The uplink
+binds that L2 segment to an operator-owned **Linux bridge** on the agent host;
+TeraLab only adds and removes its own `tl*` veth port. It is not NAT, routing,
+DHCP or a firewall change, and the host network object has no IP address.
+`uplink` is required when `type` is `host` and forbidden for every other type.
+It must be 1–15 bytes matching `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, and may not be
+`lo` or start with `tl`. Imported `cloud`/`nat`/`pnet*`/`internal` types keep
+their stored type and run as isolated bridges.
+
+The same `NetworkUplinkPolicy` checks every authoring path using the
+**authenticated global role**; a request, lab file or XML `is_admin` field has
+no effect:
+
+| Operation | Admin | Editor / lab owner |
+|---|---|---|
+| Create, add, re-bind, re-type or delete a host network | allow | `403` |
+| Keep an existing binding; rename/move/icon/visibility; attach/detach interfaces | allow | allow |
+| Start, stop, console, capture on a lab with a host network | allow | allow |
+| `POST /api/v2/labs/{id}/networks` | allow (stored binding) | allow (stored binding; no client `type`/`uplink`) |
+| YAML import/apply, `.unl` import, duplicate, snapshot restore with a host network | allow | `403` |
+| Trash restore and export | allow | allow |
+| Demo guest lab | `422` | `422` |
+
+Exact error messages:
+
+- `403 Only an administrator may add or change a host network.`
+- `422 Network "X" of type "host" requires an uplink.`
+- `422 Network "X" has an invalid host uplink.`
+- `422 Network "X" may not set an uplink unless its type is "host".`
+- `422 Host uplink "br0" is not configured on the agent.`
+
+`GET /api/v2/system/host` (admin-only) reports `host_uplinks`, the agent's
+`TERALAB_HOST_UPLINKS` allowlist, and `bridge`/`uplink` flags on interface rows.
+When an admin adds or changes a binding, the API reads that allowlist and
+returns `422` for an unknown name or `503` when the agent cannot be reached;
+unchanged bindings skip the call so offline saves still work. Start and ensure
+re-validate: a binding removed from the allowlist fails start with `422`
+naming the network and asking an administrator to re-bind or remove it.
+
+`POST /api/v2/labs/{id}/networks` continues to require the effective editor
+role. Client-supplied `bridge` names were already rejected; `type` and `uplink`
+are now rejected too. The payload sent to the agent is built only from the
+stored `network_list`, as `{id, name, type, uplink}` (with `uplink` only for
+`host`). Legacy imported types are sent to the agent as `bridge` because they
+run as isolated bridges. `LabService::start()` uses the same stored values.
+
+Audit entries keep their existing `lab.save`, `lab.import`, `lab.apply`,
+`lab.duplicate`, `lab.restore` and `lab.snapshot.restore` actions and gain a
+`uplink_changes` detail (`network`, `uplink`, `change: added|changed|deleted`)
+only when a binding actually changes.
+
+Export maps host networks to `pnet0..pnet9`, keeps the `uplink` XML attribute
+and prepends a warning comment that EVE-NG does not activate the binding;
+more than ten host networks returns `422`. Re-importing without an admin re-bind
+keeps the binding but start fails until it is allowlisted again. EVE-NG re-saves
+drop the attribute, so the round-trip then becomes an isolated `pnetN`.
+
 An ordinary save also reconciles runtime state for engine nodes that disappeared
 from the submitted topology: after the new revision is written and XML-validated,
 only those removed nodes are stopped and wiped (agent 404s are tolerated).
@@ -860,6 +919,7 @@ input is echoed. The same caps apply to JSON create/save, YAML import/apply and
 | Description / body | 64 KiB each |
 | Node startup `config` | 64 KiB |
 | Tags | 20 tags × 32 bytes (longer tags are truncated, extra tags dropped) |
+| Host uplink binding | 1–15 bytes, `^[A-Za-z0-9][A-Za-z0-9_.-]*$`, not `lo`/`tl*`; only with `type: host` |
 | Lab, node, template and image ids | `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` |
 | Node route reference | 128 bytes, no control characters |
 | Snapshot and API-token ids | 32 lowercase hex characters |
@@ -1188,7 +1248,8 @@ metadata.
 - `POST /api/v2/labs/{id}/networks` with `{"networks":[{"id":"0","name":"Net-1"}]}`.
   Requires the effective `edit` role on the canonical lab. Every id must be
   declared in the lab's `network_list`; unknown ids and any client-supplied
-  `bridge` name answer 422. The agent allocates the bridge.
+  `bridge`, `type` or `uplink` field answer 422. The agent allocates the bridge
+  from the stored definition, including a host network's binding.
 - `POST /api/v2/labs/{id}/networks/cleanup` requires the same lab role and
   removes only that lab's bridges.
 - `GET /api/v2/engines` reports `name`, `available` and, when the agent
@@ -1205,7 +1266,9 @@ metadata.
   are not exposed. It never pulls or deletes an image. Docker or the agent
   being unavailable returns 502.
 - `GET /api/v2/system/host` is **admin-only** and reports load, CPU usage
-  (`cpu_usage_percent`), disk, nodes, engines, and host interfaces.
+  (`cpu_usage_percent`), disk, nodes, engines, host interfaces, the configured
+  `host_uplinks` allowlist and per-interface `bridge`/`uplink` flags. Editors,
+  users and guests get 403 and never make this call for the uplink picker.
 - `GET /api/v2/labs/{id}/nodes` reports per-node `state` and `ready`; `ready`
   turns true after a node boots, not when the process starts, and turns false
   again when the node stops. `state` (`running`/`stopped`) is only the engine
