@@ -157,10 +157,12 @@ All endpoints require the bearer secret and an allowed peer UID.
 "type":"host","uplink":"br0"}]}`. `type` is `bridge` when absent and `name` is
 informational (older callers that send only `id` keep working), `ovs` for an
 OVS lab segment, and `host` for a direct L2 uplink. An unknown type, a `host`
-network without an `uplink`, an `uplink` on a non-host network and malformed
-ids/names/bindings are rejected with HTTP 400; a missing, not-allowlisted or
-non-Linux-bridge uplink fails with `network_failed` naming the network id and
-uplink.
+network with no `uplink` field at all, an `uplink` on a non-host network and
+malformed ids/names are rejected with HTTP 400. An invalid, missing,
+not-allowlisted or non-Linux-bridge uplink (including `lo`, `tl*` and an OVS
+host bridge) fails with HTTP 422 `invalid_host_uplink`, naming the network id
+and uplink. Genuine runtime failures (for example an `ip` command error or
+sysfs IO error) remain HTTP 500 `network_failed`.
 
 `GET /v1/system/status` reports `host_uplinks` (the configured allowlist, empty
 when the feature is disabled) and, per interface, `bridge` (Linux bridge

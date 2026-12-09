@@ -4,6 +4,7 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -370,6 +371,13 @@ func TestEnsureLabHostUplinkFailsClosed(t *testing.T) {
 					t.Fatalf("error %q does not contain %q", err, wanted)
 				}
 			}
+			var validation *HostUplinkError
+			if !errors.As(err, &validation) || !errors.Is(err, ErrInvalidHostUplink) {
+				t.Fatalf("validation failure must be a typed HostUplinkError: %v", err)
+			}
+			if validation.NetworkID != "3" || validation.Uplink != test.uplink {
+				t.Fatalf("typed error has wrong identity: %+v", validation)
+			}
 			if strings.Contains(err.Error(), state.sys) || strings.Contains(err.Error(), "/sys/") {
 				t.Fatalf("error leaks host sysfs paths: %v", err)
 			}
@@ -377,6 +385,42 @@ func TestEnsureLabHostUplinkFailsClosed(t *testing.T) {
 				t.Fatalf("a veth was created for an invalid uplink: %+v", state.calls)
 			}
 		})
+	}
+}
+
+// TestEnsureLabHostUplinkSysfsIOErrorIsOperational pins the boundary between a
+// rejected binding (422) and a host-side IO failure (500): only the former is
+// a HostUplinkError, and neither leaks sysfs paths to the caller.
+func TestEnsureLabHostUplinkSysfsIOErrorIsOperational(t *testing.T) {
+	manager, state := newUplinkManager(t, BackendLinux, "br0")
+	state.hostBridge("br0")
+	labBridge := BridgeName("lab-1", "3")
+	if err := os.MkdirAll(filepath.Join(state.sys, labBridge, "bridge"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manager.Stat = func(path string) (os.FileInfo, error) {
+		if strings.Contains(path, filepath.Join("br0", "bridge")) {
+			return nil, fmt.Errorf("read %s: permission denied", path)
+		}
+		return os.Stat(path)
+	}
+
+	_, err := manager.EnsureLab("lab-1", []Network{uplinkSpec("br0")})
+	if err == nil {
+		t.Fatal("sysfs IO error was ignored")
+	}
+	var validation *HostUplinkError
+	if errors.As(err, &validation) || errors.Is(err, ErrInvalidHostUplink) {
+		t.Fatalf("operational IO failure must not be a validation error: %v", err)
+	}
+	if !strings.Contains(err.Error(), `host uplink "br0"`) {
+		t.Fatalf("operational error does not name the uplink: %v", err)
+	}
+	if strings.Contains(err.Error(), state.sys) || strings.Contains(err.Error(), "/sys/") {
+		t.Fatalf("operational error leaks host sysfs paths: %v", err)
+	}
+	if state.countVethAdds() != 0 {
+		t.Fatalf("veth was created despite an IO failure: %+v", state.calls)
 	}
 }
 

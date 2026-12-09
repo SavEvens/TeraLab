@@ -47,6 +47,31 @@ type Network struct {
 	Uplink string
 }
 
+// ErrInvalidHostUplink marks a rejected host-uplink binding. It is deliberately
+// distinct from operational failures so the agent can report a caller error
+// (HTTP 422) without mislabelling an ip/sysfs failure as a client mistake.
+var ErrInvalidHostUplink = errors.New("invalid host uplink")
+
+// HostUplinkError is a validation failure for a host network's uplink name or
+// bridge state. It carries only the network id, the uplink name and a short
+// reason: no host paths, sysfs details or unrelated interface data.
+type HostUplinkError struct {
+	NetworkID string
+	Uplink    string
+	Reason    string
+}
+
+func (e *HostUplinkError) Error() string {
+	if e.NetworkID == "" {
+		return fmt.Sprintf("host uplink %q %s", e.Uplink, e.Reason)
+	}
+	return fmt.Sprintf("network %q: host uplink %q %s", e.NetworkID, e.Uplink, e.Reason)
+}
+
+func (e *HostUplinkError) Unwrap() error {
+	return ErrInvalidHostUplink
+}
+
 // CommandRunner executes an external command and returns combined output.
 type CommandRunner func(name string, args ...string) ([]byte, error)
 
@@ -66,7 +91,10 @@ type Manager struct {
 	Logf func(format string, args ...any)
 	// WriteFile is os.WriteFile; tests replace it to inject kernel errors.
 	WriteFile func(path string, data []byte, perm os.FileMode) error
-	Run       CommandRunner
+	// Stat is os.Stat; tests replace it to inject sysfs IO errors. Nil uses
+	// os.Stat.
+	Stat func(path string) (os.FileInfo, error)
+	Run  CommandRunner
 
 	warnMu sync.Mutex
 	warned map[string]bool
@@ -299,23 +327,30 @@ func (m *Manager) EnsureLab(labID string, networks []Network) (map[string]string
 // hostUplinkError reports only the network id and the uplink name. Host paths,
 // sysfs details and unrelated interfaces never reach the API caller.
 func hostUplinkError(id, uplink, reason string) error {
-	return fmt.Errorf("network %q: host uplink %q %s", id, uplink, reason)
+	return &HostUplinkError{NetworkID: id, Uplink: uplink, Reason: reason}
 }
 
 func (m *Manager) hostUplinkAllowed(name string) bool {
 	return name != "" && m.HostUplinks[name]
 }
 
-// isLinuxBridge reports whether name exists in sysfs and is a Linux bridge.
-// OVS bridges are distinct net devices and have no sysfs bridge directory, so
-// they fail closed in v1.
-func (m *Manager) isLinuxBridge(name string) bool {
+// linuxBridgeState reports whether name exists in sysfs and is a Linux bridge.
+// A missing bridge directory (including an OVS bridge, which has no sysfs
+// bridge directory) is a validation result; a real IO error is operational and
+// must not be reported as a bad client binding.
+func (m *Manager) linuxBridgeState(name string) (bool, error) {
 	if ValidateHostUplinkName(name) != nil {
-		return false
+		return false, nil
 	}
-	info, err := os.Stat(filepath.Join(m.SysClassNet, name, "bridge"))
+	info, err := m.stat(filepath.Join(m.SysClassNet, name, "bridge"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
 
-	return err == nil && info.IsDir()
+	return info.IsDir(), nil
 }
 
 // linuxBridgePortAttached reports whether link is enslaved to a Linux bridge
@@ -359,7 +394,14 @@ func (m *Manager) ensureHostUplink(labID string, spec Network, labBridge string)
 	if !m.hostUplinkAllowed(uplink) {
 		return hostUplinkError(spec.ID, uplink, "is not configured")
 	}
-	if !m.isLinuxBridge(uplink) {
+	isBridge, err := m.linuxBridgeState(uplink)
+	if err != nil {
+		// Deliberately omit the underlying sysfs error: it contains host
+		// paths. This is an operational failure, not HostUplinkError.
+		return fmt.Errorf("inspect host uplink %q: cannot check bridge state", uplink)
+	}
+	if !isBridge {
+		// Covers a missing uplink, a plain NIC and an OVS host bridge.
 		return hostUplinkError(spec.ID, uplink, "is not an existing Linux bridge")
 	}
 
@@ -513,10 +555,14 @@ func (m *Manager) AttachHostUplink(link, hostBridge string) error {
 		return err
 	}
 	if !m.hostUplinkAllowed(hostBridge) {
-		return fmt.Errorf("host uplink %q is not configured", hostBridge)
+		return hostUplinkError("", hostBridge, "is not configured")
 	}
-	if !m.isLinuxBridge(hostBridge) {
-		return fmt.Errorf("host uplink %q is not an existing Linux bridge", hostBridge)
+	isBridge, err := m.linuxBridgeState(hostBridge)
+	if err != nil {
+		return fmt.Errorf("inspect host uplink %q: cannot check bridge state", hostBridge)
+	}
+	if !isBridge {
+		return hostUplinkError("", hostBridge, "is not an existing Linux bridge")
 	}
 	if output, err := m.Run("ip", "link", "set", "dev", link, "master", hostBridge); err != nil {
 		return fmt.Errorf("attach uplink %s to %s: %s: %w", link, hostBridge, strings.TrimSpace(string(output)), err)
@@ -590,9 +636,17 @@ func (m *Manager) linkExists(name string) bool {
 	if err := ValidateLinkName(name); err != nil {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(m.SysClassNet, name))
+	_, err := m.stat(filepath.Join(m.SysClassNet, name))
 
 	return err == nil
+}
+
+// stat is the injectable sysfs stat used by bridge detection and link checks.
+func (m *Manager) stat(path string) (os.FileInfo, error) {
+	if m.Stat != nil {
+		return m.Stat(path)
+	}
+	return os.Stat(path)
 }
 
 func (m *Manager) writeSysfs(link, suffix, value string) error {

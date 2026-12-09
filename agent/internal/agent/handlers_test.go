@@ -8,6 +8,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -181,12 +183,9 @@ func TestParseEnsureNetworksRejectsInvalidCombinations(t *testing.T) {
 		want string
 	}{
 		{name: "unknown type", net: labEnsureNetwork{ID: "1", Name: "N", Type: "cloud"}, want: "unknown type"},
-		{name: "host without uplink", net: labEnsureNetwork{ID: "1", Name: "N", Type: "host"}, want: "invalid host uplink"},
+		{name: "host without uplink", net: labEnsureNetwork{ID: "1", Name: "N", Type: "host"}, want: "requires an uplink"},
 		{name: "uplink on bridge", net: labEnsureNetwork{ID: "1", Name: "N", Uplink: "br0"}, want: "may not set an uplink"},
 		{name: "uplink on ovs", net: labEnsureNetwork{ID: "1", Name: "N", Type: "ovs", Uplink: "br0"}, want: "may not set an uplink"},
-		{name: "loopback uplink", net: labEnsureNetwork{ID: "1", Name: "N", Type: "host", Uplink: "lo"}, want: "invalid host uplink"},
-		{name: "owned uplink", net: labEnsureNetwork{ID: "1", Name: "N", Type: "host", Uplink: "tlbr0000000"}, want: "invalid host uplink"},
-		{name: "spaced uplink", net: labEnsureNetwork{ID: "1", Name: "N", Type: "host", Uplink: "br 0"}, want: "invalid host uplink"},
 		{name: "missing id", net: labEnsureNetwork{Name: "N"}, want: "network id"},
 		{name: "invalid id", net: labEnsureNetwork{ID: "a/b", Name: "N"}, want: "network id"},
 		{name: "overlong id", net: labEnsureNetwork{ID: strings.Repeat("a", 65), Name: "N"}, want: "network id"},
@@ -274,7 +273,6 @@ func TestHandleLabEnsureBackwardCompatibleAndRejectsInvalid(t *testing.T) {
 		`{"lab_id":"lab-1","networks":[{"id":"1","name":"N","type":"cloud"}]}`,
 		`{"lab_id":"lab-1","networks":[{"id":"1","name":"N","type":"host"}]}`,
 		`{"lab_id":"lab-1","networks":[{"id":"1","name":"N","uplink":"br0"}]}`,
-		`{"lab_id":"lab-1","networks":[{"id":"1","name":"N","type":"host","uplink":"lo"}]}`,
 	} {
 		recorder := postLabEnsure(t, body)
 		if recorder.Code != http.StatusBadRequest {
@@ -286,20 +284,128 @@ func TestHandleLabEnsureBackwardCompatibleAndRejectsInvalid(t *testing.T) {
 	}
 }
 
-func TestHandleLabEnsureReportsNetworkFailure(t *testing.T) {
+// ensureLabErrorNetwork runs the real network layer against a fake sysfs and
+// fake command runner, so the handler mapping is exercised with the actual
+// validation/operational error classification.
+func ensureLabErrorNetwork(
+	t *testing.T,
+	uplink string,
+	prepare func(*testing.T, string, *network.Manager),
+) error {
+	t.Helper()
+	sys := t.TempDir()
+	links := &network.Manager{
+		SysClassNet: sys,
+		Backend:     network.BackendLinux,
+		HostUplinks: map[string]bool{uplink: true},
+		Run:         func(string, ...string) ([]byte, error) { return nil, nil },
+	}
+	if err := os.MkdirAll(filepath.Join(sys, network.BridgeName("lab-1", "3"), "bridge"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if prepare != nil {
+		prepare(t, sys, links)
+	}
+	_, err := links.EnsureLab("lab-1", []network.Network{{
+		ID: "3", Name: "Uplink", Type: network.NetworkTypeHost, Uplink: uplink,
+	}})
+
+	return err
+}
+
+func TestHandleLabEnsureMapsHostUplinkValidationTo422(t *testing.T) {
 	original := ensureLab
 	t.Cleanup(func() { ensureLab = original })
+	mkdir := func(parts ...string) func(*testing.T, string, *network.Manager) {
+		return func(t *testing.T, sys string, _ *network.Manager) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Join(append([]string{sys}, parts...)...), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	tests := []struct {
+		name    string
+		uplink  string
+		prepare func(*testing.T, string, *network.Manager)
+	}{
+		{name: "not allowlisted", uplink: "br0", prepare: func(_ *testing.T, _ string, m *network.Manager) {
+			m.HostUplinks = map[string]bool{}
+		}},
+		{name: "missing bridge", uplink: "br0"},
+		{name: "not a bridge", uplink: "br0", prepare: mkdir("br0")},
+		{name: "loopback", uplink: "lo", prepare: mkdir("lo", "bridge")},
+		{name: "owned link", uplink: "tlbr0000000", prepare: mkdir("tlbr0000000", "bridge")},
+		{name: "invalid name", uplink: "br 0", prepare: mkdir("br 0", "bridge")},
+		{name: "OVS host bridge", uplink: "pnet0", prepare: mkdir("pnet0")},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := ensureLabErrorNetwork(t, test.uplink, test.prepare)
+			if err == nil {
+				t.Fatal("expected a host-uplink validation error")
+			}
+			var invalid *network.HostUplinkError
+			if !errors.As(err, &invalid) {
+				t.Fatalf("network layer did not classify the failure: %v", err)
+			}
+			ensureLab = func(_ *engine.Manager, _ string, _ []network.Network) (map[string]string, error) {
+				return nil, err
+			}
+			body := `{"lab_id":"lab-1","networks":[{"id":"3","name":"Uplink","type":"host","uplink":"` +
+				test.uplink + `"}]}`
+			recorder := postLabEnsure(t, body)
+			if recorder.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422 (body %s)", recorder.Code, recorder.Body.String())
+			}
+			if !strings.Contains(recorder.Body.String(), `"code":"invalid_host_uplink"`) {
+				t.Fatalf("unexpected error code: %s", recorder.Body.String())
+			}
+			for _, want := range []string{`network \"3\"`, test.uplink} {
+				if !strings.Contains(recorder.Body.String(), want) {
+					t.Fatalf("error message %q lacks %q", recorder.Body.String(), want)
+				}
+			}
+			if strings.Contains(recorder.Body.String(), "/sys/") {
+				t.Fatalf("error leaked host paths: %s", recorder.Body.String())
+			}
+		})
+	}
+}
+
+func TestHandleLabEnsureMapsOperationalFailureTo500(t *testing.T) {
+	original := ensureLab
+	t.Cleanup(func() { ensureLab = original })
+	err := ensureLabErrorNetwork(t, "br0", func(t *testing.T, sys string, links *network.Manager) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(sys, "br0", "bridge"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		links.Run = func(name string, args ...string) ([]byte, error) {
+			if name == "ip" && len(args) >= 2 && args[0] == "link" && args[1] == "add" {
+				return []byte("Operation not permitted"), errors.New("exit status 1")
+			}
+			return nil, nil
+		}
+	})
+	if err == nil {
+		t.Fatal("expected an operational ip failure")
+	}
+	var invalid *network.HostUplinkError
+	if errors.As(err, &invalid) {
+		t.Fatalf("ip failure must not be a validation error: %v", err)
+	}
 	ensureLab = func(_ *engine.Manager, _ string, _ []network.Network) (map[string]string, error) {
-		return nil, errors.New(`network "3": host uplink "br0" is not configured`)
+		return nil, err
 	}
 
 	recorder := postLabEnsure(t, `{"lab_id":"lab-1","networks":[{"id":"3","name":"Uplink","type":"host","uplink":"br0"}]}`)
 	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500", recorder.Code)
+		t.Fatalf("status = %d, want 500 (body %s)", recorder.Code, recorder.Body.String())
 	}
 	if !strings.Contains(recorder.Body.String(), `"code":"network_failed"`) ||
-		!strings.Contains(recorder.Body.String(), `host uplink \"br0\"`) {
-		t.Fatalf("network failure was not reported clearly: %s", recorder.Body.String())
+		!strings.Contains(recorder.Body.String(), "create uplink pair") {
+		t.Fatalf("operational failure was not reported clearly: %s", recorder.Body.String())
 	}
 }
 

@@ -97,8 +97,11 @@ func parseEnsureNetworks(payload labEnsureRequest) ([]network.Network, error) {
 				)
 			}
 		case network.NetworkTypeHost:
-			if err := network.ValidateHostUplinkName(entry.Uplink); err != nil {
-				return nil, fmt.Errorf("network %q has an invalid host uplink: %w", entry.ID, err)
+			// Only the missing binding is a payload error here. Name shape,
+			// allowlist membership and bridge state are checked by the network
+			// layer as HostUplinkError -> HTTP 422.
+			if entry.Uplink == "" {
+				return nil, fmt.Errorf("network %q requires an uplink", entry.ID)
 			}
 		default:
 			return nil, fmt.Errorf("network %q has unknown type %q", entry.ID, entry.Type)
@@ -236,6 +239,14 @@ func (s *Server) handleLabEnsure(writer http.ResponseWriter, request *http.Reque
 	}
 	bridges, err := ensureLab(s.manager, payload.LabID, specs)
 	if err != nil {
+		// A rejected uplink is a caller error (422). ip/sysfs/OVS command
+		// failures keep the existing 500 so an operator can tell an authored
+		// binding mistake from a broken host.
+		var invalid *network.HostUplinkError
+		if errors.As(err, &invalid) {
+			writeError(writer, http.StatusUnprocessableEntity, "invalid_host_uplink", err.Error())
+			return
+		}
 		writeError(writer, http.StatusInternalServerError, "network_failed", err.Error())
 		return
 	}
