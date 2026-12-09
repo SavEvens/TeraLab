@@ -2170,33 +2170,37 @@ final class LabServiceTest extends TestCase
 
     public function testDockerNodeStartsWithATelnetConsoleWhateverTheStoredMode(): void
     {
+        $this->template('docker', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/docker.yaml'));
         $service = $this->service();
         $node = $this->node('1', 'R1', 'docker', 'frrouting/frr:10.0.1', []);
+        $node['template'] = 'docker';
         $node['console'] = 'vnc';
-        $lab = $service->create(['name' => 'Docker Console', 'nodes' => [$node]]);
+        $lab = $service->create(['name' => 'Docker Console', 'nodes' => [$node]], isAdmin: true);
 
         $stored = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
         self::assertSame('vnc', $stored['node_list'][0]['console'], 'the lab file keeps the stored mode');
 
-        $service->start((string) $lab['id']);
+        $service->start((string) $lab['id'], isAdmin: true);
 
         self::assertSame('telnet', $this->startPayload()['console'], 'a docker console is always a telnet PTY');
     }
 
-    public function testDockerNodeImageOverridesTheTemplateAndSurvivesSave(): void
+    public function testAdminDockerNodeImageOverridesTheTemplateAndSurvivesSave(): void
     {
         $this->template('frr', $this->dockerTemplateYaml('frr', 'frrouting/frr:10.0.1'));
         $service = $this->service();
         $node = $this->node('1', 'R1', 'docker', 'frrouting/frr:9.1.0', []);
         $node['template'] = 'frr';
-        $lab = $service->create(['name' => 'Docker Override', 'nodes' => [$node]]);
+        $lab = $service->create(['name' => 'Docker Override', 'nodes' => [$node]], isAdmin: true);
 
         $stored = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
         self::assertSame('frrouting/frr:9.1.0', $stored['node_list'][0]['image'], 'the container reference is stored verbatim');
 
-        $service->start((string) $lab['id']);
+        $service->start((string) $lab['id'], isAdmin: true);
         $payload = $this->startPayload();
         self::assertSame('frrouting/frr:9.1.0', $payload['image'], 'the node image wins over the template default');
+        self::assertSame('frrouting/frr:10.0.1', $payload['template_image']);
+        self::assertSame(true, $payload['allow_image_override']);
         self::assertSame([
             'console_command' => '/usr/bin/vtysh',
             'cap_add' => ['NET_ADMIN'],
@@ -2232,7 +2236,7 @@ final class LabServiceTest extends TestCase
             . ' image="frrouting/frr:10.0.1" console="telnet" cpu="1" ram="256" ethernet="0"/>'
             . '</nodes><networks/></topology></lab>';
 
-        $lab = $this->service()->import($this->upload($xml, 'docker.unl'), 'tester');
+        $lab = $this->service()->import($this->upload($xml, 'docker.unl'), 'tester', isAdmin: true);
         $stored = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
 
         self::assertSame(
@@ -2260,7 +2264,7 @@ final class LabServiceTest extends TestCase
         $lab = $service->create([
             'name' => 'Docker Warnings',
             'nodes' => [$withTemplate, $withImage, $withoutImage, $qemu, $switch],
-        ]);
+        ], isAdmin: true);
 
         $byNode = [];
         foreach ($lab['warnings'] as $warning) {

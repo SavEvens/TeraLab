@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -228,6 +229,236 @@ func (m *Manager) uidInUse(uid uint32) bool {
 	return processHoldsUID(uid)
 }
 
+// errRunStateUnsafe marks a failed start whose run tree could not be verified
+// as real, contained, engine-owned directories. Cleanup and identity release
+// fail closed in that case: an engine user may have planted a symlink or
+// changed permissions, and the agent must not remove through it.
+var errRunStateUnsafe = errors.New("run state cannot be verified safely")
+
+// unsafeStartFailure reports an error that must block rollback. Permission,
+// I/O and containment failures are never treated as "no run state".
+func unsafeStartFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	return errors.Is(err, errRunStateUnsafe) ||
+		errors.Is(err, os.ErrPermission) ||
+		errors.Is(err, syscall.EACCES) ||
+		errors.Is(err, syscall.EPERM) ||
+		errors.Is(err, syscall.EIO)
+}
+
+// labStartLock returns the per-lab lock covering preparation, engine creation
+// and failed-start cleanup. Lab-less nodes use their own key so they never
+// block unrelated labs.
+func (m *Manager) labStartLock(spec Spec) *sync.Mutex {
+	key := labUIDKey(spec.LabID, spec.ID)
+	m.startLocksMu.Lock()
+	defer m.startLocksMu.Unlock()
+	if m.startLocks == nil {
+		m.startLocks = map[string]*sync.Mutex{}
+	}
+	lock := m.startLocks[key]
+	if lock == nil {
+		lock = &sync.Mutex{}
+		m.startLocks[key] = lock
+	}
+
+	return lock
+}
+
+// rollbackFailedStart reclaims a node identity after a failed start. cause is
+// non-nil for a post-allocation prepare failure, where only this node's own
+// directory may be removed; engine-start failures already ran their
+// engine-appropriate cleanup in Start. In both cases the run root is released
+// only when no run state remains and no live process holds the uid (the final
+// guard inside releaseLabSlot).
+func (m *Manager) rollbackFailedStart(spec Spec, runDir string, cause error) {
+	if unsafeStartFailure(cause) {
+		m.warnRollback(spec, "run state is unsafe; keeping the slot", cause)
+		return
+	}
+	if cause != nil {
+		if err := m.removeFailedNodeDir(spec, runDir); err != nil {
+			m.warnRollback(spec, "cannot remove the failed node directory; keeping the slot", err)
+			return
+		}
+	}
+	clear, err := m.failedStartRunStateClear(spec, runDir)
+	if err != nil {
+		m.warnRollback(spec, "cannot verify run state; keeping the slot", err)
+		return
+	}
+	if !clear {
+		m.warnRollback(spec, "run state remains; keeping the slot", nil)
+		return
+	}
+	m.releaseNodeRunRoot(spec)
+}
+
+func (m *Manager) warnRollback(spec Spec, message string, cause error) {
+	if m.logger == nil {
+		return
+	}
+	if cause == nil {
+		m.logger.Warn("failed start rollback", "id", spec.ID, "lab", spec.LabID, "reason", message)
+		return
+	}
+	m.logger.Warn("failed start rollback", "id", spec.ID, "lab", spec.LabID, "reason", message, "error", cause)
+}
+
+// removeFailedNodeDir removes only the failed node's own real directory. It
+// uses Lstat and resolved-path containment at every level, so a planted
+// symlink, a foreign directory or an I/O error stops cleanup instead of
+// deleting through the link or into a sibling lab.
+func (m *Manager) removeFailedNodeDir(spec Spec, runDir string) error {
+	root := filepath.Clean(m.runRoot())
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("%w: resolve run root %q: %v", errRunStateUnsafe, root, err)
+	}
+	labRoot := filepath.Clean(m.labRunRoot(spec))
+	if !pathWithinRoot(root, labRoot) {
+		return fmt.Errorf("%w: lab run root %q is outside %q", errRunStateUnsafe, labRoot, root)
+	}
+	labInfo, err := os.Lstat(labRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if labInfo.Mode()&os.ModeSymlink != 0 || !labInfo.IsDir() {
+		return fmt.Errorf("%w: lab run root %q is not a real directory", errRunStateUnsafe, labRoot)
+	}
+	resolvedLab, err := filepath.EvalSymlinks(labRoot)
+	if err != nil {
+		return fmt.Errorf("%w: resolve lab run root %q: %v", errRunStateUnsafe, labRoot, err)
+	}
+	if !pathWithinRoot(resolvedRoot, resolvedLab) {
+		return fmt.Errorf("%w: lab run root %q resolves outside %q", errRunStateUnsafe, labRoot, root)
+	}
+
+	node := runDir
+	if node == "" {
+		node = m.runDirFor(spec.ID, spec.LabID)
+	}
+	node = filepath.Clean(node)
+	if !pathWithinRoot(labRoot, node) {
+		return fmt.Errorf("%w: node run directory %q is outside %q", errRunStateUnsafe, node, labRoot)
+	}
+	info, err := os.Lstat(node)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%w: node run directory %q is not a real directory", errRunStateUnsafe, node)
+	}
+	resolvedNode, err := filepath.EvalSymlinks(node)
+	if err != nil {
+		return fmt.Errorf("%w: resolve node run directory %q: %v", errRunStateUnsafe, node, err)
+	}
+	if !pathWithinRoot(resolvedLab, resolvedNode) {
+		return fmt.Errorf("%w: node run directory %q resolves outside %q", errRunStateUnsafe, node, labRoot)
+	}
+
+	return os.RemoveAll(node)
+}
+
+// failedStartRunStateClear reports whether a failed start left no run state
+// for this lab or node. A missing directory is safe; a symlink, a non-directory,
+// a path outside the run root, a permission/IO error, a preserved state file
+// (Docker's container association) or another node's directory is not.
+func (m *Manager) failedStartRunStateClear(spec Spec, runDir string) (bool, error) {
+	root := filepath.Clean(m.runRoot())
+	labRoot := filepath.Clean(m.labRunRoot(spec))
+	node := runDir
+	if node == "" {
+		node = m.runDirFor(spec.ID, spec.LabID)
+	}
+	node = filepath.Clean(node)
+	if !pathWithinRoot(root, labRoot) || !pathWithinRoot(labRoot, node) {
+		return false, fmt.Errorf("%w: run directories are outside the run root", errRunStateUnsafe)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false, fmt.Errorf("%w: resolve run root %q: %v", errRunStateUnsafe, root, err)
+	}
+
+	labMissing := false
+	labInfo, err := os.Lstat(labRoot)
+	if errors.Is(err, os.ErrNotExist) {
+		labMissing = true
+	} else if err != nil {
+		return false, err
+	} else {
+		if labInfo.Mode()&os.ModeSymlink != 0 || !labInfo.IsDir() {
+			return false, fmt.Errorf("%w: lab run root %q is not a real directory", errRunStateUnsafe, labRoot)
+		}
+		resolvedLab, resolveErr := filepath.EvalSymlinks(labRoot)
+		if resolveErr != nil {
+			return false, fmt.Errorf("%w: resolve lab run root %q: %v", errRunStateUnsafe, labRoot, resolveErr)
+		}
+		if !pathWithinRoot(resolvedRoot, resolvedLab) {
+			return false, fmt.Errorf("%w: lab run root %q resolves outside %q", errRunStateUnsafe, labRoot, root)
+		}
+	}
+
+	nodeMissing := false
+	nodeInfo, err := os.Lstat(node)
+	if errors.Is(err, os.ErrNotExist) {
+		nodeMissing = true
+	} else if err != nil {
+		return false, err
+	} else {
+		if nodeInfo.Mode()&os.ModeSymlink != 0 || !nodeInfo.IsDir() {
+			return false, fmt.Errorf("%w: node run directory %q is not a real directory", errRunStateUnsafe, node)
+		}
+		resolvedNode, resolveErr := filepath.EvalSymlinks(node)
+		if resolveErr != nil {
+			return false, fmt.Errorf("%w: resolve node run directory %q: %v", errRunStateUnsafe, node, resolveErr)
+		}
+		if !pathWithinRoot(resolvedRoot, resolvedNode) {
+			return false, fmt.Errorf("%w: node run directory %q resolves outside %q", errRunStateUnsafe, node, root)
+		}
+		return false, nil
+	}
+
+	// A preserved state file is the Docker container association and must
+	// keep its slot even when the run directory was removed.
+	if _, err := os.Lstat(m.statePathFor(spec.ID, spec.LabID)); err == nil {
+		return false, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	m.mu.Lock()
+	tracked := m.nodes[spec.ID] != nil
+	m.mu.Unlock()
+	if tracked {
+		return false, nil
+	}
+	if !nodeMissing {
+		return false, nil
+	}
+	if !labMissing {
+		entries, err := os.ReadDir(labRoot)
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			if entry.Name() != "tmp" {
+				return false, nil
+			}
+		}
+	}
+
+	return true, nil
+}
+
 // labRunRoot is the lab's own subtree below RunDir. A lab-less node owns its
 // node directory instead.
 func (m *Manager) labRunRoot(spec Spec) string {
@@ -304,7 +535,7 @@ func (m *Manager) ownLabRunTree(spec Spec, identity labIdentity) error {
 	runRoot := m.runRoot()
 	labRoot := filepath.Clean(m.labRunRoot(spec))
 	if labRoot == runRoot || !pathWithinRoot(runRoot, labRoot) {
-		return fmt.Errorf("refusing to own a path outside the lab run subtree: %s", labRoot)
+		return fmt.Errorf("%w: refusing to own a path outside the lab run subtree: %s", errRunStateUnsafe, labRoot)
 	}
 
 	if !identity.PerLab {

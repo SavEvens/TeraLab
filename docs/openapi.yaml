@@ -149,12 +149,17 @@ components:
         kind: { type: string, enum: [qemu, iso, iol, dynamips] }
         name: { type: string }
         reference: { type: string, description: "Portable image reference used by lab files" }
-        path: { type: string, description: "Absolute path inside the image store" }
+        path:
+          type: string
+          description: "Absolute path inside the image store; administrators only, omitted for other roles"
         sha256: { type: string }
         size: { type: integer }
         virtual_size: { type: integer }
         format: { type: string }
-        backing_file: { type: string, nullable: true }
+        backing_file:
+          type: string
+          nullable: true
+          description: "Backing-file path; administrators only, omitted for other roles"
         notes: { type: string, nullable: true }
         template: { type: string, nullable: true }
         external:
@@ -610,6 +615,9 @@ paths:
         Public. `setup` controls the first-run link, and `demo` and `turnstile`
         drive the rest of the sign-in page. The setup token, user list and
         Turnstile secret are never included; only the public site key is returned.
+        The exact PHP/OS versions are served only by the administrator-only
+        `/api/v2/system/status`; `/api/v2/version` keeps its licence and source
+        notices. Database failure semantics are unchanged (503).
       security: []
       responses:
         '200':
@@ -618,11 +626,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [status, version, php, time, setup, demo, turnstile]
+                required: [status, version, time, setup, demo, turnstile]
                 properties:
                   status: { type: string, enum: [ok] }
                   version: { type: string }
-                  php: { type: string }
                   time: { type: integer }
                   setup:
                     type: object
@@ -830,8 +837,26 @@ paths:
     get:
       tags: [auth]
       summary: Current user and CSRF token
+      description: |
+        Same-origin, same-site, `none` and header-less requests rotate the CSRF
+        token and include `csrf_token`. A browser request declaring
+        `Sec-Fetch-Site: cross-site` (trimmed, case-insensitive) is the sole
+        exception: it returns 200 with the current `user` and no `csrf_token`,
+        and leaves the stored CSRF hash unchanged. All state-changing routes
+        still require a CSRF token.
       responses:
-        '200': { description: Current user }
+        '200':
+          description: Current user; `csrf_token` absent for declared cross-site browser GETs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { type: object, description: "Current authenticated user" }
+                  csrf_token:
+                    type: string
+                    description: "Absent for declared cross-site GETs; otherwise rotated on every call"
   /api/v2/auth/logout:
     post:
       tags: [auth]
@@ -1048,6 +1073,15 @@ paths:
     post:
       tags: [labs]
       summary: Create a lab
+      description: |
+        All topology-producing mutations enforce the node/template policy:
+        the node `type` must match the selected template `kind` (422 otherwise),
+        and a Docker node image must be syntactically valid (422 when malformed).
+        Non-admins may use only an empty image or an exact string match of the
+        template's `options.docker.image`; a valid custom image returns 403.
+        Administrator status comes from the authenticated global user, never
+        from a request or lab field. The same checks run on save, `.unl`/YAML
+        import, YAML apply, duplicate and snapshot restore, and again at start.
       requestBody:
         required: true
         content:
@@ -1063,7 +1097,8 @@ paths:
                 networks: { type: array, items: { $ref: '#/components/schemas/Network' } }
       responses:
         '201': { description: Created }
-        '422': { description: "Validation error or guest demo limit (lab count, total lab bytes, node count, template, or RAM)" }
+        '403': { description: "A non-admin selected a Docker image other than the template default" }
+        '422': { description: "Validation error, image/kind policy failure, or guest demo limit (lab count, total lab bytes, node count, template, or RAM)" }
   /api/v2/labs/import:
     post:
       tags: [labs]
@@ -1215,9 +1250,21 @@ paths:
         '422': { description: "Validation error or a guest demo limit (lab bytes, node count, template, or RAM) when nodes are sent" }
     delete:
       tags: [labs]
-      summary: Move a stopped lab to trash
+      summary: Wipe a stopped lab's runtime, then move it to trash
+      description: |
+        The stopped lab's engine nodes are stopped and wiped first, using the
+        same agent sequence as `POST /api/v2/labs/{id}/wipe`. Only definitive
+        agent 404s are tolerated. Any other failure aborts before the file is
+        renamed, snapshots are deleted or trash metadata is written; the
+        response reports how many nodes were already wiped and makes no
+        rollback claim. Running labs are refused with 409; delete never kills a
+        node and never invokes global reconcile. Restore returns topology and
+        configs only, with fresh runtime; snapshots deleted on trash are not
+        restored.
       responses:
         '200': { description: Trashed }
+        '409': { description: "The lab has a running node" }
+        '500': { description: "Runtime cleanup failed before the trash move; details include wiped_nodes and partial_runtime_cleanup" }
   /api/v2/labs/{id}/apply:
     post:
       tags: [labs]
@@ -1496,6 +1543,33 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Administrator role required }
         '502': { description: "Docker is unavailable, the agent cannot be reached, or the agent returned an invalid image list" }
+  /api/v2/engines:
+    get:
+      tags: [system]
+      summary: Engine availability for the Template picker
+      description: |
+        Any authenticated user. Rows contain `name`, `available` and an
+        optional `version`. Absolute engine `binary` paths are never returned,
+        for any role; availability semantics are unchanged.
+      responses:
+        '200':
+          description: Engines
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, available]
+                      properties:
+                        name: { type: string }
+                        available: { type: boolean }
+                        version: { type: string }
+        '401': { description: Authentication required }
   /api/v2/images:
     get:
       tags: [images]
@@ -1905,9 +1979,15 @@ paths:
   /api/v2/system/status:
     get:
       tags: [system]
-      summary: Database, user, and lab status
+      summary: Database, user, and lab status (admin)
+      description: |
+        Administrator only. Route middleware and a controller role check both
+        enforce this. Admins keep `status`, product version, `php`, `os`,
+        `database`, user and lab counts; editors, users and guests receive 403.
       responses:
         '200': { description: Status }
+        '401': { description: Authentication required }
+        '403': { description: Administrator role required }
   /api/v2/system/logs:
     get:
       tags: [system]
@@ -2242,6 +2322,12 @@ paths:
         the cap answers 422. Minting is also limited to 10 attempts per user
         and client address in 15 minutes; the next attempt answers 429
         `Too many API token requests. Try again later.`
+
+        `scopes` may be omitted (default `["read", "write"]`). When present it
+        must be a non-empty JSON list containing supported scopes (`read`,
+        `write`); an explicit `[]` returns 422 `At least one scope is
+        required.` and creates no token row. Empty-scope validation runs
+        before the cap and rate budget are consumed.
       responses:
         '201': { description: Token created; plaintext returned once }
         '401': { description: Authentication required }

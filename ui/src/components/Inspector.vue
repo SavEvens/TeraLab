@@ -65,11 +65,20 @@
           <input type="number" min="64" max="4096" :value="node.data.nvram || 512" @input="update('nvram', Number($event.target.value))" />
         </label>
       </div>
-      <template v-if="isDocker">
+      <template v-if="isDocker && dockerImageEditable">
         <label>Image
           <input :value="node.data.image" list="docker-image-options" :placeholder="dockerImagePlaceholder" @input="update('image', $event.target.value)" />
         </label>
         <p class="hint">{{ dockerImageHint }}</p>
+      </template>
+      <template v-else-if="isDocker">
+        <!-- Non-admins inherit the administrator's template image. Existing
+             non-default values stay visible, never silently cleared; the API
+             explains any refusal in the editor's existing error banner. -->
+        <label>Image
+          <output class="docker-image-readonly" data-test="docker-image-value">{{ dockerImageValue || '—' }}</output>
+        </label>
+        <p class="hint">{{ dockerImageReadOnlyHint }}</p>
       </template>
       <label v-else>Image
         <select :value="node.data.image" @change="update('image', $event.target.value)">
@@ -82,7 +91,7 @@
           </option>
         </select>
       </label>
-      <datalist v-if="isDocker && dockerImageSuggestions" id="docker-image-options">
+      <datalist v-if="isDocker && dockerImageEditable && dockerImageSuggestions" id="docker-image-options">
         <option v-for="image in dockerImages" :key="image.reference" :value="image.reference">
           {{ image.size ? `${image.reference} (${image.size})` : image.reference }}
         </option>
@@ -126,6 +135,9 @@ const props = defineProps({
   templates: { type: Array, default: () => [] },
   images: { type: Array, default: () => [] },
   dockerImages: { type: Array, default: () => [] },
+  // Only global administrators may override the template image. The editor
+  // passes the session role here; a non-admin gets a read-only inherited value.
+  dockerImageEditable: { type: Boolean, default: true },
   dockerImageSuggestions: { type: Boolean, default: true },
   // Server-side rejection is passed back for inline display; local validation
   // errors never rewrite the visible draft.
@@ -158,6 +170,12 @@ const dockerTemplateImage = computed(() => {
 
   return template?.options?.docker?.image || ''
 })
+// An empty reference inherits the template; a legacy override remains visible
+// read-only so it can be diagnosed instead of being silently discarded.
+const dockerImageValue = computed(() => props.node?.data?.image || dockerTemplateImage.value || '')
+const dockerImageReadOnlyHint = computed(() => dockerTemplateImage.value
+  ? 'Empty uses the template default. Custom images require an administrator-created/configured template.'
+  : 'No image is configured on this template; ask an administrator to configure one.')
 const dockerImagePlaceholder = computed(() => dockerTemplateImage.value || 'e.g. frrouting/frr:v8.4.1')
 const dockerImageHint = computed(() => {
   const base = dockerTemplateImage.value
@@ -266,4 +284,5 @@ function updatePorts(count) {
 <style scoped>
 .field-error { display: block; margin-top: 3px; font-size: 10px; line-height: 1.35; }
 input[aria-invalid="true"] { border-color: var(--red); }
+.docker-image-readonly { display: inline-block; min-width: 180px; padding: 4px 6px; font: 500 11px/1.3 var(--mono); color: var(--muted-2); }
 </style>

@@ -758,7 +758,7 @@ describe('Inspector', () => {
     wrapper.unmount()
   })
 
-  it('hides pulled-image suggestions when the caller may not list them', () => {
+  it('shows only a read-only inherited image when the caller may not override Docker images', () => {
     const templates = [{ id: 'frr', name: 'FRR Router', kind: 'docker', options: { docker: { image: 'frrouting/frr:v8.4.1' } } }]
     const node = {
       id: '7',
@@ -774,16 +774,17 @@ describe('Inspector', () => {
         templates,
         images: [],
         dockerImages: [{ reference: 'frrouting/frr:v8.4.1' }],
+        dockerImageEditable: false,
         dockerImageSuggestions: false
       }
     })
 
-    const input = wrapper.find('input[list="docker-image-options"]')
-    expect(input.exists()).toBe(true)
-    expect(input.attributes('placeholder')).toBe('frrouting/frr:v8.4.1')
+    expect(wrapper.find('input[list="docker-image-options"]').exists()).toBe(false)
     expect(wrapper.find('datalist#docker-image-options').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Empty uses the template default (frrouting/frr:v8.4.1)')
+    expect(wrapper.get('[data-test="docker-image-value"]').text()).toBe('frrouting/frr:v8.4.1')
+    expect(wrapper.text()).toContain('Custom images require an administrator-created/configured template.')
     expect(wrapper.text()).not.toContain('Pulled images are offered')
+    expect(wrapper.emitted('update')).toBeUndefined()
   })
 
   it('falls back to a generic container placeholder without a template image', () => {
@@ -1031,6 +1032,56 @@ describe('ImagesView', () => {
     expect(wrapper.find('tbody tr').text()).toContain('base')
     expect(wrapper.find('tbody tr').text()).toContain('csr1000v')
     expect(api.images).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('hides absolute path rows from non-admins while keeping portable image details', async () => {
+    session.user = { username: 'editor', role: 'editor' }
+    api.images.mockResolvedValue({ data: [{
+      id: 'img1', name: 'base', reference: 'base.qcow2', kind: 'qemu', format: 'qcow2',
+      size: 1024, template: 'csr1000v', sha256: 'abcdef1234567890',
+      path: '/var/lib/teralab/images/qemu/base.qcow2',
+      backing_file: '/srv/images/backing.qcow2', created_at: 0
+    }] })
+    const wrapper = mount(ImagesView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="image-path"]').exists()).toBe(false)
+    expect(wrapper.find('tbody tr').text()).not.toContain('/var/lib/teralab')
+    await wrapper.findAll('tbody button').find((button) => button.text() === 'Details').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.find('[data-test="image-detail-path-label"]').exists()).toBe(false)
+    expect(dialog.find('[data-test="image-detail-backing-label"]').exists()).toBe(false)
+    expect(dialog.text()).not.toContain('/var/lib/teralab')
+    expect(dialog.text()).not.toContain('/srv/images')
+    expect(dialog.text()).toContain('base.qcow2')
+    expect(dialog.text()).toContain('csr1000v')
+    expect(dialog.text()).toContain('qcow2')
+    expect(dialog.text()).toContain('abcdef123456')
+    wrapper.unmount()
+  })
+
+  it('shows path and backing-file rows to admins', async () => {
+    session.user = { username: 'admin', role: 'admin' }
+    api.images.mockResolvedValue({ data: [{
+      id: 'img1', name: 'base', reference: 'base.qcow2', kind: 'qemu', format: 'qcow2',
+      size: 1024, template: 'csr1000v', sha256: 'abcdef1234567890',
+      path: '/var/lib/teralab/images/qemu/base.qcow2',
+      backing_file: '/srv/images/backing.qcow2', created_at: 0
+    }] })
+    const wrapper = mount(ImagesView)
+    await flushPromises()
+
+    expect(wrapper.get('[data-test="image-path"]').text()).toBe('/var/lib/teralab/images/qemu/base.qcow2')
+    await wrapper.findAll('tbody button').find((button) => button.text() === 'Details').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.get('[role="dialog"]')
+    expect(dialog.get('[data-test="image-detail-path"]').text()).toBe('/var/lib/teralab/images/qemu/base.qcow2')
+    expect(dialog.get('[data-test="image-detail-backing"]').text()).toBe('/srv/images/backing.qcow2')
+    expect(dialog.text()).toContain('base.qcow2')
     wrapper.unmount()
   })
 

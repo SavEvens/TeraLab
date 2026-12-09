@@ -276,6 +276,28 @@ final class AuthorizationApiTest extends TestCase
         self::assertSame(200, $this->request('PUT', '/api/v2/labs/' . $ownedID, ['name' => 'Owner Saved', 'revision' => 1], [], $xCookie, $xCsrf)->getStatusCode());
     }
 
+    public function testLocalLabAdminRetainsDeleteAuthorizationWithRuntimeReclamation(): void
+    {
+        [$editorCookie, $editorCsrf] = $this->login('editor-x', self::USER_PASSWORD);
+        $lab = $this->createLabAs($this->adminCookie, $this->adminCsrf, 'Local Admin Delete Lab');
+        $labID = (string) $lab['id'];
+        $this->grant($labID, 'editor-x', 'admin');
+
+        $wipesBefore = count(array_filter($this->calls, static fn (array $call): bool => $call['path'] === '/v1/node.wipe'));
+        $deleted = $this->request('DELETE', '/api/v2/labs/' . $labID, [], [], $editorCookie, $editorCsrf);
+        self::assertSame(200, $deleted->getStatusCode(), (string) $deleted->getBody());
+        $wipesAfter = array_filter($this->calls, static fn (array $call): bool => $call['path'] === '/v1/node.wipe');
+        self::assertGreaterThan($wipesBefore, count($wipesAfter), 'delete must reclaim even when authorized by a local lab role');
+        self::assertContains($labID, array_column($this->json($this->request('GET', '/api/v2/labs/trash', [], [], $editorCookie))['data'], 'id'));
+
+        // A different global editor without a permission row still cannot delete.
+        $other = $this->createLabAs($this->adminCookie, $this->adminCsrf, 'No Permission Lab');
+        self::assertSame(
+            403,
+            $this->request('DELETE', '/api/v2/labs/' . $other['id'], [], [], $editorCookie, $editorCsrf)->getStatusCode(),
+        );
+    }
+
     public function testBasenameCollisionCannotRedirectASave(): void
     {
         $first = $this->createLabAs($this->adminCookie, $this->adminCsrf, 'Core');

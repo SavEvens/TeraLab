@@ -293,6 +293,28 @@ final class DockerOptions
     }
 
     /**
+     * Validate a node-authored container reference with the same grammar as a
+     * template's `options.docker.image`.
+     *
+     * Authors may select a reference, but only an administrator may choose one
+     * that differs from the selected template (enforced by NodeTemplatePolicy).
+     * This method only decides whether the reference is syntactically valid.
+     *
+     * @throws HttpException 422 when the reference is not acceptable
+     */
+    public static function assertNodeImage(string $image): void
+    {
+        try {
+            self::assertImage($image);
+        } catch (HttpException) {
+            throw new HttpException(
+                422,
+                'Node container image must be a valid container image reference.',
+            );
+        }
+    }
+
+    /**
      * @throws HttpException 422 when the reference is not acceptable
      */
     private static function assertImage(string $image): void

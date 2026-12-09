@@ -12,7 +12,7 @@
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
-    <section v-show="active === 'Host'" class="system-grid">
+    <section v-if="canAdmin" v-show="active === 'Host'" class="system-grid">
       <article class="stat-card">
         <span>Load 1 / 5 / 15</span>
         <strong>{{ host?.load1 ?? '—' }} / {{ host?.load5 ?? '—' }} / {{ host?.load15 ?? '—' }}</strong>
@@ -206,7 +206,7 @@
       </div>
     </section>
 
-    <section v-show="active === 'Logs'" class="panel">
+    <section v-if="canAdmin" v-show="active === 'Logs'" class="panel">
       <div class="toolbar">
         <label>Source
           <select v-model="logSource" @change="loadLogs">
@@ -220,7 +220,7 @@
       <pre class="log-view">{{ logLines.join('\n') || 'No log lines yet.' }}</pre>
     </section>
 
-    <section v-show="active === 'Backup'" class="system-grid">
+    <section v-if="canAdmin" v-show="active === 'Backup'" class="system-grid">
       <article class="stat-card wide">
         <span>Backup</span>
         <p class="hint">Includes the SQLite database, labs, custom templates, settings, and image metadata.</p>
@@ -245,11 +245,12 @@
       <form class="token-form" @submit.prevent="createToken">
         <label>Name <input v-model="tokenName" placeholder="automation" required /></label>
         <label>Scope
-          <select v-model="tokenScope">
+          <select v-model="tokenScope" required aria-label="Token scope" @change="tokenScopeError = ''">
             <option value="read">read-only</option>
             <option value="write">read and write</option>
           </select>
         </label>
+        <p v-if="tokenScopeError" class="error" role="alert">{{ tokenScopeError }}</p>
         <label>Expires in days
           <input v-model.number="tokenDays" type="number" min="1" max="365" />
         </label>
@@ -275,7 +276,7 @@
       <p v-if="!tokens.length" class="empty">No API tokens.</p>
     </section>
 
-    <section v-show="active === 'Demo'" class="panel settings-panel demo-panel">
+    <section v-if="canAdmin" v-show="active === 'Demo'" class="panel settings-panel demo-panel">
       <form @submit.prevent="saveDemoSettings">
         <h2>Demo access</h2>
         <div class="field-grid">
@@ -476,7 +477,7 @@
       </section>
     </section>
 
-    <section v-show="active === 'Users'" class="panel users-panel">
+    <section v-if="canAdmin" v-show="active === 'Users'" class="panel users-panel">
       <div class="toolbar">
         <button @click="openAddUser">Add user</button>
         <button class="ghost" @click="refreshUsers">Refresh</button>
@@ -734,6 +735,7 @@ const logLines = ref([])
 const tokens = ref([])
 const tokenName = ref('')
 const tokenScope = ref('read')
+const tokenScopeError = ref('')
 const tokenDays = ref(90)
 const newToken = ref('')
 const restoreFile = ref(null)
@@ -1151,10 +1153,18 @@ async function restoreBackup() {
 }
 
 async function createToken() {
+  // An explicit empty scope list is invalid on the server too. Guard here so
+  // the form never submits a token that would silently become read/write.
+  const scopes = tokenScope.value === 'write' ? ['read', 'write'] : (tokenScope.value === 'read' ? ['read'] : [])
+  if (!scopes.length) {
+    tokenScopeError.value = 'At least one scope is required.'
+    return
+  }
+  tokenScopeError.value = ''
   try {
     const data = (await api.createToken({
       name: tokenName.value,
-      scopes: tokenScope.value === 'write' ? ['read', 'write'] : ['read'],
+      scopes,
       expires_in: tokenDays.value > 0 ? tokenDays.value * 86400 : null
     })).data
     newToken.value = data.token

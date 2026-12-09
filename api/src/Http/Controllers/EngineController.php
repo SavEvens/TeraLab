@@ -27,7 +27,26 @@ final class EngineController
 
     public function index(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
-        return Json::response($response, ['data' => $this->agent->engines()]);
+        // The Template picker only needs availability. Never forward the
+        // agent's absolute binary paths to any role, administrators included.
+        $engines = [];
+        foreach ($this->agent->engines() as $engine) {
+            $name = $engine['name'] ?? null;
+            if (!is_string($name) || $name === '') {
+                continue;
+            }
+            $row = [
+                'name' => $name,
+                'available' => (bool) ($engine['available'] ?? false),
+            ];
+            $version = $engine['version'] ?? null;
+            if (is_string($version) && $version !== '') {
+                $row['version'] = $version;
+            }
+            $engines[] = $row;
+        }
+
+        return Json::response($response, ['data' => $engines]);
     }
 
     public function dockerImages(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface

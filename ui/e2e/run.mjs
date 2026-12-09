@@ -349,7 +349,21 @@ try {
       title: button.getAttribute('title') || '',
       text: (button.textContent || '').trim()
     })))
-    const evidence = { layout, controlNames }
+    const longName = 'A deliberately long laboratory name for the phone top bar'
+    await page.locator('.lab-name').fill(longName)
+    const nameEvidence = await page.evaluate(() => {
+      const input = document.querySelector('.lab-name')
+      const topbar = document.querySelector('.ed-topbar')
+      return {
+        value: input?.value || '',
+        title: input?.title || '',
+        pageScrollWidth: document.documentElement.scrollWidth,
+        pageClientWidth: document.documentElement.clientWidth,
+        topbarScrollWidth: topbar?.scrollWidth || 0,
+        topbarClientWidth: topbar?.clientWidth || 0
+      }
+    })
+    const evidence = { layout, controlNames, nameEvidence }
     const issues = []
     if (!layout.topbar || !layout.inspector || layout.overlap) {
       issues.push(`chrome overlap: ${JSON.stringify(layout)}`)
@@ -357,6 +371,19 @@ try {
     if (controlNames.length < 4 || controlNames.some((name) => !name.ariaLabel && !name.title && !name.text)) {
       issues.push(`unnamed canvas controls: ${JSON.stringify(controlNames)}`)
     }
+    if (nameEvidence.value !== longName || nameEvidence.title !== longName) {
+      issues.push(`full lab name is not exposed at 390px: ${JSON.stringify(nameEvidence)}`)
+    }
+    if (nameEvidence.pageScrollWidth > nameEvidence.pageClientWidth
+      || nameEvidence.topbarScrollWidth > nameEvidence.topbarClientWidth + 1) {
+      issues.push(`phone editor overflows horizontally: ${JSON.stringify(nameEvidence)}`)
+    }
+    // Restore the shared mock lab name and leave the editor clean before the
+    // next full navigation, so beforeunload does not interrupt the suite.
+    await page.locator('.lab-name').fill('Editor Lab')
+    await page.evaluate(() => document.activeElement?.blur())
+    await page.keyboard.press('Control+s')
+    await page.waitForFunction(() => /^saved/i.test(document.querySelector('.save-state')?.textContent || ''), null, { timeout: 10000 })
     if (issues.length) throw new Error(`phone editor checks failed: ${issues.join('; ')}`)
     return evidence
   })
@@ -902,6 +929,28 @@ try {
   const conflictText = await page.locator('.modal').innerText()
   await page.getByRole('button', { name: 'Cancel' }).click()
 
+  // D-01 recovery: cancelling suppresses the PUT/409 loop but keeps the remote
+  // revision and a persistent control. Ctrl+S still retries on demand.
+  const putCountAfterCancel = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).labPutCount
+  await page.waitForTimeout(1600)
+  const putCountAfterDebounce = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).labPutCount
+  const conflictBannerText = await page.getByTestId('conflict-banner').innerText()
+  const resolveControlCount = await page.getByTestId('resolve-conflict').count()
+  const draftDirtyAfterCancel = /unsaved/i.test(await page.locator('.save-state').innerText())
+  await page.getByTestId('resolve-conflict').click()
+  const reopenedConflictText = (await page.locator('.modal').innerText()).replace(/\s+/g, ' ').trim()
+  await page.getByRole('button', { name: 'Cancel' }).click()
+  const putCountBeforeRetry = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).labPutCount
+  await page.keyboard.press('Control+s')
+  await page.waitForTimeout(1200)
+  const putCountAfterRetry = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()).labPutCount
+  const retriedModalCount = await page.locator('.modal').count()
+  const retriedConflictText = retriedModalCount
+    ? (await page.locator('.modal').innerText()).replace(/\s+/g, ' ').trim()
+    : ''
+  const retriedSaveLabel = (await page.locator('.save-state').innerText()).trim()
+  if (retriedModalCount) await page.getByRole('button', { name: 'Cancel' }).click()
+
   // Console tab over the mock WebSocket.
   await page.locator('.lab-node').first().click()
   const consoleStart = Date.now()
@@ -1037,6 +1086,30 @@ try {
   captureEvidence.hasDetails = /Internet Protocol/.test(await page.locator('.capture-detail').innerText())
   captureEvidence.hasHex = /45 00/.test(await page.locator('.hex-bytes').first().innerText())
   captureEvidence.hasCounters = /captured/i.test(await page.locator('.capture-toolbar').innerText())
+
+  // S-01 at phone width: the shared dock must still expose both tab controls,
+  // and reselecting the capture must restore its pane without a new capture.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForTimeout(150)
+  const phoneDock = await page.evaluate(() => {
+    const tabs = [...document.querySelectorAll('.console-dock .tabs [role="tab"]')]
+    const dock = document.querySelector('.console-dock .tabs')
+    const rect = dock?.getBoundingClientRect()
+    return {
+      visible: !!dock && rect.width > 0 && rect.height > 0,
+      insideViewport: !!rect && rect.left >= 0 && rect.right <= window.innerWidth + 1,
+      labels: tabs.map((tab) => (tab.textContent || '').trim()),
+      captureTabs: tabs.filter((tab) => tab.classList.contains('capture')).length,
+      consoleTabs: tabs.filter((tab) => !tab.classList.contains('capture')).length
+    }
+  })
+  await page.locator('.console-dock .tabs button.capture').click()
+  await page.waitForTimeout(100)
+  phoneDock.capturePaneVisible = await page.locator('.console-pane[data-capture="active"]').isVisible()
+  phoneDock.captureRows = await page.locator('[data-test="capture-rows"] tr').count()
+  captureEvidence.phoneDock = phoneDock
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.waitForTimeout(150)
 
   const downloadReady = page.waitForEvent('download')
   await page.getByRole('button', { name: 'Export pcapng' }).click()
@@ -1755,6 +1828,17 @@ try {
   const viewerHasLogsTab = await page.getByRole('tab', { name: 'Logs', exact: true }).count()
   const viewerHasBackupTab = await page.getByRole('tab', { name: 'Backup', exact: true }).count()
   const viewerTabNames = await page.getByRole('tab').allTextContents()
+  const viewerAdminPanelCounts = {
+    host: await page.locator('.system-grid').count(),
+    logs: await page.locator('.log-view').count(),
+    backup: await page.getByRole('button', { name: 'Download backup' }).count(),
+    demo: await page.locator('.demo-panel').count(),
+    users: await page.locator('.users-table').count(),
+    guestLimits: await page.getByLabel('Max guest sessions').count(),
+    allowedTemplates: await page.locator('[role="group"][aria-label="Allowed templates"]').count(),
+    turnstile: await page.getByLabel('Turnstile secret key').count(),
+    sweeper: await page.locator('[data-test="demo-status"]').count()
+  }
   const viewerSettingsFormCount = await page.locator('.settings-panel:not(.demo-panel) form').count()
   const viewerRetentionHeadingCount = await page.getByRole('heading', { name: 'Retention and limits' }).count()
   const viewerSessionTtlFields = await page.getByLabel('Session TTL (seconds)').count()
@@ -2100,6 +2184,17 @@ try {
     addedNodes,
     savedText,
     conflictText: conflictText.replace(/\s+/g, ' ').trim(),
+    conflictBannerText: conflictBannerText.replace(/\s+/g, ' ').trim(),
+    resolveControlCount,
+    draftDirtyAfterCancel,
+    putCountAfterCancel,
+    putCountAfterDebounce,
+    putCountBeforeRetry,
+    putCountAfterRetry,
+    reopenedConflictText,
+    retriedModalCount,
+    retriedConflictText,
+    retriedSaveLabel,
     consoleTab,
     nodeFields,
     imageRow: imageRow.replace(/\s+/g, ' ').trim(),
@@ -2189,6 +2284,7 @@ try {
     viewerHasDemoTab,
     viewerHasLogsTab,
     viewerHasBackupTab,
+    viewerAdminPanelCounts,
     viewerTabNames,
     viewerSettingsFormCount,
     viewerRetentionHeadingCount,
@@ -2467,6 +2563,32 @@ try {
   if (batchNode?.image !== 'base.qcow2') throw new Error(`saved batch node has the wrong image: ${batchNode?.image}`)
   if (iolNode?.image !== '') throw new Error(`unmapped template got an image: ${iolNode?.image}`)
   if (!/save conflict/i.test(conflictText)) throw new Error('conflict dialog missing')
+  if (putCountAfterDebounce !== putCountAfterCancel || resolveControlCount !== 1 || !draftDirtyAfterCancel) {
+    throw new Error(`cancelled conflict did not stay recoverable: ${JSON.stringify({
+      putCountAfterCancel, putCountAfterDebounce, resolveControlCount, draftDirtyAfterCancel
+    })}`)
+  }
+  const dismissedRevision = (conflictText.match(/remote revision (\d+)/) || [])[1]
+  if (!dismissedRevision || !new RegExp(`revision ${dismissedRevision}`).test(conflictBannerText)
+    || !new RegExp(`remote revision ${dismissedRevision}`).test(reopenedConflictText)) {
+    throw new Error(`Resolve did not reuse the dismissed revision: ${conflictBannerText}/${reopenedConflictText}`)
+  }
+  const retried = retriedModalCount === 1
+    && /save conflict/i.test(retriedConflictText) && /remote revision/i.test(retriedConflictText)
+  const retriedSuccessfully = retriedModalCount === 0 && /^saved/i.test(retriedSaveLabel)
+  if (putCountAfterRetry !== putCountBeforeRetry + 1 || (!retried && !retriedSuccessfully)) {
+    throw new Error(`Ctrl+S after Cancel did not surface a current result: ${JSON.stringify({
+      putCountBeforeRetry, putCountAfterRetry, retriedModalCount, retriedConflictText, retriedSaveLabel
+    })}`)
+  }
+  if (Object.values(viewerAdminPanelCounts).some((count) => count !== 0)) {
+    throw new Error(`admin panels leaked into the viewer DOM: ${JSON.stringify(viewerAdminPanelCounts)}`)
+  }
+  if (!captureEvidence.phoneDock?.visible || !captureEvidence.phoneDock.insideViewport
+    || captureEvidence.phoneDock.captureTabs !== 1 || captureEvidence.phoneDock.consoleTabs !== 1
+    || !captureEvidence.phoneDock.capturePaneVisible || captureEvidence.phoneDock.captureRows < 1) {
+    throw new Error(`phone capture/console tabs are not usable: ${JSON.stringify(captureEvidence.phoneDock)}`)
+  }
   if (!consoleTab.trim()) throw new Error('console tab missing')
   if (xtermCount < 1) throw new Error('xterm not mounted')
   if (tableRows < 5) throw new Error('table fallback missing nodes')

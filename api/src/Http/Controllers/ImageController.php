@@ -38,7 +38,13 @@ final class ImageController
 
     public function index(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
-        return Json::response($response, ['data' => $this->store->all()]);
+        $isAdmin = $this->access->isAdmin($this->access->user($request));
+        $rows = [];
+        foreach ($this->store->all() as $image) {
+            $rows[] = $this->present($image, $isAdmin);
+        }
+
+        return Json::response($response, ['data' => $rows]);
     }
 
     /**
@@ -50,8 +56,27 @@ final class ImageController
         if ($image === null) {
             throw new HttpException(404, 'Image not found.');
         }
+        $isAdmin = $this->access->isAdmin($this->access->user($request));
 
-        return Json::response($response, ['data' => $image]);
+        return Json::response($response, ['data' => $this->present($image, $isAdmin)]);
+    }
+
+    /**
+     * Image reads stay available to every authenticated user, but absolute
+     * store and backing-file paths are operational detail for administrators.
+     * The store itself and admin mutation responses are unchanged.
+     *
+     * @param array<string, mixed> $image
+     * @return array<string, mixed>
+     */
+    private function present(array $image, bool $isAdmin): array
+    {
+        if ($isAdmin) {
+            return $image;
+        }
+        unset($image['path'], $image['backing_file']);
+
+        return $image;
     }
 
     /**

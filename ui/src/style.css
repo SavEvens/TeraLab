@@ -254,6 +254,8 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
 .lab-name {
   min-width: 190px; max-width: 340px; background: transparent; border-color: transparent;
   font: 700 14px/1 var(--mono); letter-spacing: 0.05em; color: var(--text); padding: 7px 8px;
+  /* Keep a long lab name on one line; the input's title carries the full value. */
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .lab-name:hover { border-color: var(--line); }
 .lab-name:focus { border-color: var(--cyan); background: var(--bg-input); }

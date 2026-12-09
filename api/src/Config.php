@@ -6,13 +6,15 @@ declare(strict_types=1);
 
 namespace TeraLab\Api;
 
+use TeraLab\Api\Http\RequestIp;
+
 final class Config
 {
     public const COOKIE_NAME = 'teralab_session';
 
     /**
-     * @param list<string> $trustedProxies IPv4/IPv6 CIDRs allowed to set
-     *        X-Forwarded-For on behalf of the real client
+     * @param list<string> $trustedProxies IPv4/IPv6 addresses or CIDRs allowed
+     *        to set X-Forwarded-For/X-Forwarded-Proto on behalf of the client
      */
     public function __construct(
         public readonly string $root,
@@ -53,6 +55,14 @@ final class Config
             'TERALAB_DATA_DIR',
             self::stringValue($values, 'data_dir', '/var/lib/teralab'),
         );
+        // Parse once: cookieSecure auto-detection and the constructed config
+        // must use exactly the same trusted-peer list.
+        $trustedProxies = self::parseTrustedProxies(
+            self::env(
+                'TERALAB_TRUSTED_PROXIES',
+                self::listValue($values, 'trusted_proxies'),
+            ),
+        );
 
         return new self(
             root: $root,
@@ -67,7 +77,7 @@ final class Config
             ),
             cookieSecure: self::boolEnv(
                 'TERALAB_COOKIE_SECURE',
-                self::boolValue($values, 'cookie_secure', self::requestIsHttps()),
+                self::boolValue($values, 'cookie_secure', self::requestIsHttps([], $trustedProxies)),
             ),
             sessionTtl: self::intEnv(
                 'TERALAB_SESSION_TTL',
@@ -117,12 +127,7 @@ final class Config
                 'TERALAB_MAX_UPLOAD_BYTES',
                 self::intValue($values, 'max_upload_bytes', 34359738368),
             ),
-            trustedProxies: self::parseTrustedProxies(
-                self::env(
-                    'TERALAB_TRUSTED_PROXIES',
-                    self::listValue($values, 'trusted_proxies'),
-                ),
-            ),
+            trustedProxies: $trustedProxies,
             setupTokenFile: self::env(
                 'TERALAB_SETUP_TOKEN_FILE',
                 self::stringValue($values, 'setup_token_file', '/etc/teralab/setup.token'),
@@ -176,22 +181,29 @@ final class Config
 
     /**
      * Detect HTTPS from the web SAPI so first-run HTTP installs can log in.
+     * A direct HTTPS connection or port 443 is authoritative. A forwarded
+     * protocol is consulted only when the direct peer is a configured trusted
+     * proxy: any other client can spoof X-Forwarded-Proto.
      *
      * @param array<string, mixed> $server
+     * @param list<string> $trustedProxies
      */
-    public static function requestIsHttps(array $server = []): bool
+    public static function requestIsHttps(array $server = [], array $trustedProxies = []): bool
     {
         $server = $server !== [] ? $server : $_SERVER;
         $https = $server['HTTPS'] ?? '';
         if (is_string($https) && $https !== '' && strtolower($https) !== 'off') {
             return true;
         }
-        $proto = $server['HTTP_X_FORWARDED_PROTO'] ?? '';
-        if (is_string($proto) && strtolower(trim(explode(',', $proto)[0])) === 'https') {
+        if ((string) ($server['SERVER_PORT'] ?? '') === '443') {
             return true;
         }
+        if (!RequestIp::isTrustedPeer($server['REMOTE_ADDR'] ?? null, $trustedProxies)) {
+            return false;
+        }
+        $proto = $server['HTTP_X_FORWARDED_PROTO'] ?? '';
 
-        return (string) ($server['SERVER_PORT'] ?? '') === '443';
+        return is_string($proto) && strtolower(trim(explode(',', $proto)[0])) === 'https';
     }
 
     public function migrationsDir(): string

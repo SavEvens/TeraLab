@@ -523,22 +523,59 @@ EOS
 }
 
 p8_case_008() {
-	local code status version php time
+	local code status version time
 	code="$(http GET /api/v2/health)"
 	check_eq "200" "$code" "health status code"
 	status="$(json_get "$WORK/body" status)"
 	version="$(json_get "$WORK/body" version)"
-	php="$(json_get "$WORK/body" php)"
 	time="$(json_get "$WORK/body" time)"
 	check_eq "ok" "$status" "health status"
 	check_eq "$PRODUCT_VERSION" "$version" "health version"
-	check_contains "$php" "8.4" "health php version"
 	check_uint "$time" "health time"
 	[ "$time" -gt 0 ] || die 'health time is not positive'
+	# Public health keeps version/time/setup/demo/Turnstile but never the exact
+	# PHP version; /api/v2/system/status is where admins may see it.
+	python3 - "$WORK/body" <<'PY' || die 'public health contract (php must be absent, other fields present)'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    body = json.load(handle)
+if "php" in body:
+    raise SystemExit("public health still exposes php")
+for key in ("status", "version", "time", "setup", "demo", "turnstile"):
+    if key not in body:
+        raise SystemExit("public health is missing " + key)
+PY
+}
+
+check_root_redirect() {
+	local path="$1" code location body
+	code="$(http GET "$path")"
+	check_eq "302" "$code" "$path status code"
+	location="$(header_value location)"
+	# mod_alias absolutizes a relative Redirect target, so a correct same-origin
+	# answer may be either "/ui/" or "${API}/ui/". Normalise the absolute form
+	# before comparison; foreign hosts and other paths still fail the check.
+	case "$location" in
+		"${API%/}/ui/") location='/ui/' ;;
+	esac
+	check_eq "/ui/" "$location" "$path redirect target"
+	# Following the redirect reaches the SPA, never the Debian Apache page.
+	code="$(http GET /ui/)"
+	check_eq "200" "$code" "/ui/ after redirect"
+	body="$(cat "$WORK/body")"
+	check_contains "$body" '<div id="app">' "/ui/ SPA mount point"
+	check_contains "$body" '<title>TeraLab</title>' "/ui/ title"
+	if printf '%s' "$body" | grep -qi 'Apache2 Debian Default Page'; then
+		die "$path served the Apache default page"
+	fi
 }
 
 p8_case_009() {
 	local code body
+	check_root_redirect /
+	check_root_redirect /index.html
 	code="$(http GET /ui/)"
 	check_eq "200" "$code" "/ui/ status code"
 	check_contains "$(header_value content-type)" "text/html" "/ui/ content type"
@@ -620,6 +657,30 @@ p8_case_015() {
 	check_contains "$message" "already been completed" "setup replay message"
 }
 
+check_status_matrix() {
+	local code
+	code="$(http GET /api/v2/system/status)"
+	check_eq "200" "$code" "admin system status"
+	check_eq "ok" "$(json_get "$WORK/body" status)" "admin system status body"
+
+	code="$(curl -sS --max-time 60 -o "$WORK/status-body" -w '%{http_code}' \
+		"$API/api/v2/system/status")"
+	check_eq "401" "$code" "unauthenticated system status"
+
+	code="$(http POST /api/v2/users -H 'Content-Type: application/json' \
+		-H "X-CSRF-Token: $(csrf)" \
+		--data-binary '{"username":"p8-status-user","password":"Teralab-Status-2026!","role":"user"}')"
+	[ "$code" = "201" ] || die "status matrix user creation returned $code"
+	code="$(curl -sS --max-time 60 -o "$WORK/status-body" -c "$WORK/status-cookies" \
+		-X POST -H 'Content-Type: application/json' \
+		--data-binary '{"username":"p8-status-user","password":"Teralab-Status-2026!"}' \
+		-w '%{http_code}' "$API/api/v2/auth/login")"
+	[ "$code" = "200" ] || die "status matrix login returned $code"
+	code="$(curl -sS --max-time 60 -o "$WORK/status-body" -b "$WORK/status-cookies" \
+		-w '%{http_code}' "$API/api/v2/system/status")"
+	check_eq "403" "$code" "non-admin system status"
+}
+
 p8_case_016() {
 	local code
 	login_admin
@@ -627,6 +688,7 @@ p8_case_016() {
 	code="$(http GET /api/v2/auth/me)"
 	check_eq "200" "$code" "auth/me"
 	save_csrf
+	check_status_matrix
 }
 
 # ---------------------------------------------------------------------------

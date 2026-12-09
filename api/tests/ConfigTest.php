@@ -14,11 +14,17 @@ final class ConfigTest extends TestCase
     /** @var array<string, string|false> */
     private array $original = [];
 
+    /** @var array<string, mixed> */
+    private array $originalServer = [];
+
     protected function setUp(): void
     {
         foreach (['TERALAB_CONFIG', 'TERALAB_ROOT', 'TERALAB_DATA_DIR', 'TERALAB_DB', 'TERALAB_LABS', 'TERALAB_COOKIE_SECURE', 'TERALAB_SESSION_TTL', 'TERALAB_ENV', 'TERALAB_TRUSTED_PROXIES', 'TERALAB_SETUP_TOKEN_FILE'] as $key) {
             $this->original[$key] = getenv($key);
             putenv($key);
+        }
+        foreach (['HTTPS', 'SERVER_PORT', 'REMOTE_ADDR', 'HTTP_X_FORWARDED_PROTO'] as $key) {
+            $this->originalServer[$key] = $_SERVER[$key] ?? null;
         }
     }
 
@@ -29,6 +35,13 @@ final class ConfigTest extends TestCase
                 putenv($key);
             } else {
                 putenv($key . '=' . $value);
+            }
+        }
+        foreach ($this->originalServer as $key => $value) {
+            if ($value === null) {
+                unset($_SERVER[$key]);
+            } else {
+                $_SERVER[$key] = $value;
             }
         }
     }
@@ -46,15 +59,74 @@ final class ConfigTest extends TestCase
         self::assertSame($expected, Config::fromEnvironment()->version());
     }
 
-    public function testHttpsDetectionCoversDirectAndProxiedRequests(): void
+    public function testHttpsDetectionCoversDirectAndTrustedProxiedRequests(): void
     {
         self::assertFalse(Config::requestIsHttps([]));
         self::assertFalse(Config::requestIsHttps(['HTTPS' => 'off', 'SERVER_PORT' => '80']));
         self::assertTrue(Config::requestIsHttps(['HTTPS' => 'on']));
         self::assertTrue(Config::requestIsHttps(['SERVER_PORT' => '443']));
-        self::assertTrue(Config::requestIsHttps(['HTTP_X_FORWARDED_PROTO' => 'https']));
-        self::assertTrue(Config::requestIsHttps(['HTTP_X_FORWARDED_PROTO' => 'https, http']));
-        self::assertFalse(Config::requestIsHttps(['HTTP_X_FORWARDED_PROTO' => 'http']));
+        // Direct signals win even when the peer is not trusted.
+        self::assertTrue(Config::requestIsHttps(['HTTPS' => 'on', 'REMOTE_ADDR' => '203.0.113.7']));
+        self::assertTrue(Config::requestIsHttps(['SERVER_PORT' => '443', 'REMOTE_ADDR' => '203.0.113.7']));
+
+        // A spoofed forwarded protocol from an untrusted direct peer is ignored.
+        self::assertFalse(Config::requestIsHttps(['REMOTE_ADDR' => '203.0.113.7', 'HTTP_X_FORWARDED_PROTO' => 'https']));
+        self::assertFalse(Config::requestIsHttps([
+            'REMOTE_ADDR' => '203.0.113.7',
+            'HTTP_X_FORWARDED_PROTO' => 'https',
+        ], ['10.0.0.0/8']));
+
+        $trusted = ['10.0.0.0/8', '2001:db8::/32', '192.0.2.9'];
+        self::assertTrue(Config::requestIsHttps([
+            'REMOTE_ADDR' => '10.0.0.2',
+            'HTTP_X_FORWARDED_PROTO' => 'https',
+        ], $trusted));
+        self::assertTrue(Config::requestIsHttps([
+            'REMOTE_ADDR' => '2001:db8::2',
+            'HTTP_X_FORWARDED_PROTO' => 'https, http',
+        ], $trusted));
+        self::assertTrue(Config::requestIsHttps([
+            'REMOTE_ADDR' => '192.0.2.9',
+            'HTTP_X_FORWARDED_PROTO' => ' HTTPS ',
+        ], $trusted));
+        self::assertFalse(Config::requestIsHttps([
+            'REMOTE_ADDR' => '10.0.0.2',
+            'HTTP_X_FORWARDED_PROTO' => 'http',
+        ], $trusted));
+    }
+
+    public function testEnvironmentUsesOneTrustedProxyListForCookieSecure(): void
+    {
+        putenv('TERALAB_CONFIG=/nonexistent/teralab-config.php');
+        unset($_SERVER['HTTPS'], $_SERVER['HTTP_X_FORWARDED_PROTO']);
+        $_SERVER['SERVER_PORT'] = '80';
+        $_SERVER['REMOTE_ADDR'] = '10.0.0.2';
+        $_SERVER['HTTP_X_FORWARDED_PROTO'] = 'https';
+
+        putenv('TERALAB_TRUSTED_PROXIES=10.0.0.0/8');
+        $config = Config::fromEnvironment();
+        self::assertSame(['10.0.0.0/8'], $config->trustedProxies);
+        self::assertTrue($config->cookieSecure);
+
+        // The same parsed list is used by the constructed config and the
+        // auto-detection: changing the peer to an untrusted one flips both.
+        putenv('TERALAB_TRUSTED_PROXIES=192.0.2.0/24');
+        $untrusted = Config::fromEnvironment();
+        self::assertSame(['192.0.2.0/24'], $untrusted->trustedProxies);
+        self::assertFalse($untrusted->cookieSecure);
+
+        // An explicit override still wins over auto-detection.
+        putenv('TERALAB_COOKIE_SECURE=1');
+        self::assertTrue(Config::fromEnvironment()->cookieSecure);
+    }
+
+    public function testPlainHttpFirstRunWithoutProxyStaysNonSecure(): void
+    {
+        putenv('TERALAB_CONFIG=/nonexistent/teralab-config.php');
+        unset($_SERVER['HTTPS'], $_SERVER['HTTP_X_FORWARDED_PROTO']);
+        $_SERVER['SERVER_PORT'] = '80';
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+        self::assertFalse(Config::fromEnvironment()->cookieSecure);
     }
 
     public function testTrustedProxiesDefaultToEmpty(): void

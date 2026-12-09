@@ -12,13 +12,15 @@ session cookie and `X-CSRF-Token` (returned by setup, login, guest entry, and
 ## Health
 
 `GET /api/v2/health` is public. It answers 200 with `status`, `version`,
-`php`, `time`, and three flag blocks that the sign-in page reads:
+`time`, and three flag blocks that the sign-in page reads. The exact PHP and
+OS versions are deliberately absent: they are served only by the administrator
+endpoint `GET /api/v2/system/status` (see [Networks, engines,
+images](#networks-engines-images)).
 
 ```json
 {
   "status": "ok",
   "version": "1.6-dev",
-  "php": "8.4.x",
   "time": 1795000000,
   "setup": { "required": false },
   "demo": { "enabled": true, "landing": "demo", "templates": ["vpcs"] },
@@ -46,7 +48,12 @@ session cookie and `X-CSRF-Token` (returned by setup, login, guest entry, and
 - The Turnstile **secret** is never part of any response. Everything in this
   payload is public and needs no session.
 - When the database probe fails the endpoint answers 503 `Database
-  unavailable.`
+  unavailable.` The public product/version notice at `/api/v2/version` is
+  unchanged.
+- `GET /api/v2/system/status` is **administrator-only** (middleware and a
+  controller role check): it keeps `php`, `os`, user and lab counts for
+  administrators, and answers 403 for editors, users and guests. Unauthenticated
+  requests answer 401.
 
 ## First-run setup
 
@@ -119,6 +126,17 @@ to 5 per window of 15 minutes for one username and address, and answer 429
 clients do not turn every read into a SQLite write; idle expiry uses the stored
 value and is therefore accurate to that window.
 
+`GET /api/v2/auth/me` normally rotates the CSRF token and returns a fresh
+`csrf_token`. One browser exception exists: a request whose
+`Sec-Fetch-Site` header is exactly `cross-site` (case-insensitive, trimmed)
+returns 200 with the current `user` but **without** `csrf_token`, and leaves
+the stored CSRF hash untouched. This prevents a cross-site top-level GET from
+invalidating an open session's token. Requests without the header and
+`same-origin`, `same-site` or `none` keep the ordinary rotation and response
+shape, so the SPA's bootstrap and stale-token recovery are unchanged. All
+state-changing CSRF checks remain in force; this is an availability measure,
+not an exemption for mutations.
+
 ### Captcha on sign-in
 
 When `turnstile_enabled` is `1`, `POST /api/v2/auth/login` and, while
@@ -180,6 +198,14 @@ and the `remoteip` sent to Turnstile all use one resolved client address:
 Keep the list as narrow as possible: any address you list can choose the client
 address that rate limiting and audit records see. Never list a range that
 contains untrusted clients (`0.0.0.0/0` trusts everything).
+
+The same trusted-peer rule governs cookie transport: a direct HTTPS request or
+port 443 still marks the session cookie `Secure`, and `X-Forwarded-Proto:
+https` is honoured only when `REMOTE_ADDR` matches the trusted proxy list.
+A spoofed forwarding header from any other peer cannot turn a plain-HTTP
+login into a `Secure` cookie. The desktop capture exchange uses the same
+canonical matcher. Explicit `TERALAB_COOKIE_SECURE=1` /
+`'cookie_secure' => true` still overrides auto-detection.
 
 ## Demo guest entry
 
@@ -689,7 +715,7 @@ legacy hash.
 | POST | `/api/v2/labs` | Create a lab from a JSON topology |
 | GET | `/api/v2/labs/{id}` | Metadata and revision |
 | PUT | `/api/v2/labs/{id}` | Save; send `revision` for conflict detection |
-| DELETE | `/api/v2/labs/{id}` | Delete a stopped lab |
+| DELETE | `/api/v2/labs/{id}` | Wipe a stopped lab's runtime, then trash it |
 | POST | `/api/v2/labs/import` | Import a `.unl` or YAML lab (multipart `file`) |
 | POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing |
 | GET | `/api/v2/labs/{id}/export` | Export a `.unl` |
@@ -721,6 +747,67 @@ legacy hash.
 also deletes its snapshots; a restore from trash brings the lab file back but not
 its snapshots. The per-lab count and total XML byte caps are enforced when a
 snapshot is created (see [Per-lab demo limits](#per-lab-demo-limits)).
+
+Deleting a stopped lab now reclaims its per-lab runtime slots before anything
+durable changes: every engine node is stopped and wiped using the same sequence
+as `POST /api/v2/labs/{id}/wipe`. Only definitive agent 404s count as already
+clean; any other agent error aborts the delete **before** the file is moved to
+Trash, snapshots are deleted or trash metadata is written. If some nodes were
+already wiped, the `500` (or the agent's status) says how many of how many were
+cleaned and states that no rollback was attempted — topology/config remain
+live. A running lab is still refused with `409`; delete never kills a node and
+never invokes the global maintenance reconcile. `delete_labs=true` on user
+deletion inherits these semantics.
+
+Restoring from Trash returns the saved topology and startup configs with a
+fresh runtime: wiped nodes have no runtime record and must be started again;
+snapshots deleted at trash time are not restored. Stopping alone still
+preserves runtime state and its slot. Slots leaked by older builds or by labs
+already in Trash need one administrator reconcile after upgrade; the delete
+path does not migrate them automatically.
+
+### Docker image and template policy
+
+A node's `type` must match the `kind` of its selected `template`. A mismatch is
+`422` (`Template "…" does not match the node type "…".`) for every role,
+including administrators, at authoring and again at start. This applies to
+JSON create/save, `.unl` and YAML import, YAML apply, duplicate, snapshot
+restore, full-lab start and single-node start.
+
+For a `docker` node the container reference is validated when authored.
+Malformed references return `422`. Administrators may author any syntactically
+valid reference, including an alternate registry or tag. Every other caller —
+editor, user, guest, and anyone whose *lab-local* role is editor or admin —
+may use only an empty reference (which inherits the selected template's
+`options.docker.image`) or an **exact string match** of that image. There is no
+equivalent-tag normalisation and no alternate registry. A valid but
+unauthorised reference returns `403` with an instruction to select the
+template default or ask an administrator; the request is refused before any
+file write, network creation, UID allocation, image pull or agent start, and no
+agent call follows the rejection. The administrator status is taken from the
+authenticated global user through `AccessService`; no lab, XML or request field
+can confer it. Demo guests keep their stricter allowlist and RAM checks, whose
+messages still take precedence.
+
+The policy is re-resolved from the template catalogue at full-lab and
+single-node start: a template edited after save, or a lab authored before this
+policy, cannot bypass it. Existing labs are **not silently rewritten**. A
+legacy lab with a custom image or a stale kind remains readable and exportable;
+a non-admin save, import-style copy, or start of it fails with an actionable
+message requiring an administrator to select the template default or perform
+the operation. A kind mismatch refuses start for every role. The agent also
+receives `template_image` (the resolved template image) and
+`allow_image_override` (the authenticated global role) as defence-in-depth
+metadata; neither can be supplied by a lab or client field. A Docker node whose
+template resolves to no `options.docker.image` is refused with `422` at start
+instead of reaching the agent without the required metadata.
+
+Administrator-authored template registries and tags remain trusted. Where a
+stronger supply chain is required, pin a digest
+(`registry.example/team/image@sha256:…`) in the template rather than a mutable
+tag; no new registry allowlist is introduced by this change. FRR's shipped
+capabilities are unchanged: only an administrator may combine a custom image
+with the template's Docker block (for example `SYS_ADMIN`).
 
 `GET /api/v2/labs` rows carry both `owner` (the user id used for authorization)
 and the additive nullable `owner_username`, resolved in one batch from the
@@ -925,7 +1012,7 @@ Console responses return:
 {
   "kind": "telnet",
   "token": "<capability>",
-  "expires_in": 300,
+  "expires_in": 60,
   "ws_path": "/ws/console",
   "subprotocol": "teralab.console.<capability>"
 }
@@ -938,9 +1025,16 @@ logs, browser history or proxy logs. Open the socket with
 response carries `port` and uses `/ws/tcp`. The token is a short-lived
 capability and is never logged by the API.
 
+The console capability expires after **60 seconds** and is deliberately
+replayable within that TTL: a client may reconnect with the same token, for
+example after a dropped WebSocket, without issuing another console request.
+It remains bound to its user and node.
+
 Query-token transport is **not supported**: the API never emits `?token=…` in
-`ws_path` and the gateway rejects query tokens. Do not construct one. Node
-start re-checks the demo caps and the memory floor; stop and
+`ws_path` and the gateway rejects query tokens. Do not construct one. The
+gateway also rejects foreign or missing/null `Origin` headers on browser
+console sockets, so a token cannot be replayed from another origin. Node
+start re-checks the demo caps, the memory floor and the template policy; stop and
 wipe require the same lab role but are never blocked by an authoring cap, so a
 guest can always tear down its own lab.
 
@@ -1097,7 +1191,14 @@ metadata.
   `bridge` name answer 422. The agent allocates the bridge.
 - `POST /api/v2/labs/{id}/networks/cleanup` requires the same lab role and
   removes only that lab's bridges.
-- `GET /api/v2/engines` reports qemu/vpcs/dynamips/iol/docker availability.
+- `GET /api/v2/engines` reports `name`, `available` and, when the agent
+  supplies one, `version` for qemu/vpcs/dynamips/iol/docker. Engine `binary`
+  paths and other absolute host paths are **never** returned, to any role;
+  TemplatePicker availability is unchanged.
+- `GET /api/v2/system/status` is administrator-only (403 for editor/user/guest)
+  and reports `status`, product version, `php`, `os`, `database`, user and lab
+  counts. Unauthenticated requests answer 401. Public health and version
+  endpoints do not expose the PHP version.
 - `GET /api/v2/docker/images` is **admin-only** and lists already-pulled
   container image references for the node Inspector. The response is
   `[{"reference":"…"}]`; Docker-internal ids, sizes, timestamps, and host paths
@@ -1132,6 +1233,11 @@ metadata.
 - `GET|POST /api/v2/images`, `GET|DELETE /api/v2/images/{id}`, `PATCH` to rename.
   Reads (`GET`) stay available to every authenticated user; upload, rename,
   delete, template mapping, and legacy import require the `admin` role.
+  Non-admin list/show rows omit the absolute `path` and `backing_file` fields
+  (and never contain store-root paths); administrators retain both for
+  diagnostics. Portable `reference`, `sha256`, `format`, `size`, `template`,
+  `external` and catalogue reads are unchanged, and internal `ImageStore`
+  resolution and admin mutation responses keep their existing shape.
 - Template and image catalogue mutations require the `admin` role; editors,
   users, and demo guests are read-only. This prevents an editor from shadowing
   an allowlisted built-in template or replacing a shared image.
@@ -1206,6 +1312,23 @@ requires the `admin` role and answers `403 Insufficient permissions.` for
 every non-admin, guests included. The admin requirement is enforced in route
 middleware and again in the controllers. This prevents a guest from shadowing
 an allowlisted builtin with a custom template.
+
+Template authorship is not a general authoring privilege: only global
+administrators create or edit templates and Docker image references. Editors
+select an installed template and (for Docker) must use its exact default image;
+the template's `cap_add` block, including FRR's `SYS_ADMIN`, applies only with
+an administrator-authored template or an administrator's explicit override.
+Read-only catalogue access for other roles does not confer image-override or
+capability authority.
+
+The web root policy is separate: exact `/` and `/index.html` issue temporary
+(302) redirects to `/ui/`; `/ui/`, `/themes/default/`, API and image paths are
+not rewritten. Plain-HTTP installs cannot provide `Secure` cookies or HSTS;
+production deployments terminate TLS at the edge, list only that proxy in
+`TERALAB_TRUSTED_PROXIES` where forwarded protocol/address headers are used,
+and set HSTS at the TLS terminator. IOL ELF binaries remain an explicit
+administrator trust boundary: only admins may upload them and they execute
+under an unprivileged per-lab UID, not root.
 
 ## System settings
 
@@ -1323,6 +1446,15 @@ names the cap (or the guest rule). Minting is also limited to
 `RateLimiter::TOKEN_MAX_PER_WINDOW` (10) attempts per user and client address in
 15 minutes; the next attempt answers
 `429 Too many API token requests. Try again later.`
+
+`scopes` is optional. When omitted, the token is created with `["read",
+"write"]` for compatibility. When present it must be a non-empty JSON list of
+supported scopes (`read` and/or `write`); an explicit `[]`, a non-list object,
+or a list with no supported values returns `422 At least one scope is
+required.` and creates no token row. Validation happens before the cap and
+minting rate budget are consumed. Unsupported entries are filtered, and the
+resulting order is preserved; read-only tokens still reject every
+non-GET method.
 
 ## v1 compatibility
 

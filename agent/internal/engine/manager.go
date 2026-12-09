@@ -149,6 +149,13 @@ type Manager struct {
 	// production (the agent scans /proc) and replaceable in tests.
 	uidProbe func(uint32) bool
 
+	// startLocks serialise run-directory preparation and engine creation for
+	// one lab. The uid registry flock only guards the registry file; it does
+	// not cover the run-directory lifecycle, so a failing start must not race
+	// a sibling's allocation and process creation.
+	startLocksMu sync.Mutex
+	startLocks   map[string]*sync.Mutex
+
 	// captureHook is the composition-root cleanup hook. The engine stays
 	// unaware of the concrete capture package; see capture.go.
 	captureHook CaptureLifecycle
@@ -209,6 +216,13 @@ func (m *Manager) Start(spec Spec) (NodeInfo, error) {
 	}
 	m.mu.Unlock()
 
+	// Hold the lab's preparation lock through process creation and cleanup: a
+	// failed start must not release the shared identity while a sibling start
+	// has allocated it but has not created its engine yet.
+	startLock := m.labStartLock(spec)
+	startLock.Lock()
+	defer startLock.Unlock()
+
 	runDir, err := m.prepareRunDir(spec)
 	if err != nil {
 		return NodeInfo{}, err
@@ -240,6 +254,10 @@ func (m *Manager) Start(spec Spec) (NodeInfo, error) {
 		} else if _, statErr := os.Stat(m.statePathFor(spec.ID, spec.LabID)); statErr != nil {
 			_ = os.RemoveAll(runDir)
 		}
+		// The engine-specific cleanup above intentionally preserves a Docker
+		// state association. Reclaim the run root only when no run state is
+		// left, never as a substitute for that cleanup.
+		m.rollbackFailedStart(spec, runDir, nil)
 
 		return NodeInfo{}, err
 	}
@@ -252,6 +270,19 @@ func (m *Manager) prepareRunDir(spec Spec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	runDir, err := m.prepareRunDirAs(spec, identity)
+	if err != nil {
+		// Every failure here happens after allocation. Reclaim the node's own
+		// run directory and slot only when the run state is verifiably safe.
+		m.rollbackFailedStart(spec, runDir, err)
+	}
+
+	return runDir, err
+}
+
+// prepareRunDirAs builds the run tree with an already allocated identity. It
+// keeps the allocation step separate so callers can reason about rollback.
+func (m *Manager) prepareRunDirAs(spec Spec, identity labIdentity) (string, error) {
 	runDir, err := m.runDir(spec)
 	if err != nil {
 		return "", err
@@ -292,7 +323,7 @@ func (m *Manager) ensureRealRunDir(root, path string) error {
 	root = filepath.Clean(root)
 	path = filepath.Clean(path)
 	if !pathWithinRoot(root, path) {
-		return fmt.Errorf("run directory %q is outside %q", path, root)
+		return fmt.Errorf("%w: run directory %q is outside %q", errRunStateUnsafe, path, root)
 	}
 
 	info, err := os.Lstat(path)
@@ -306,19 +337,19 @@ func (m *Manager) ensureRealRunDir(root, path string) error {
 		return fmt.Errorf("stat run directory %q: %w", path, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return fmt.Errorf("run directory %q is not a real directory", path)
+		return fmt.Errorf("%w: run directory %q is not a real directory", errRunStateUnsafe, path)
 	}
 
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return fmt.Errorf("resolve run root %q: %w", root, err)
+		return fmt.Errorf("%w: resolve run root %q: %v", errRunStateUnsafe, root, err)
 	}
 	resolvedPath, err := filepath.EvalSymlinks(path)
 	if err != nil {
-		return fmt.Errorf("resolve run directory %q: %w", path, err)
+		return fmt.Errorf("%w: resolve run directory %q: %v", errRunStateUnsafe, path, err)
 	}
 	if resolvedPath != resolvedRoot && !pathWithinRoot(resolvedRoot, resolvedPath) {
-		return fmt.Errorf("run directory %q resolves outside %q", path, root)
+		return fmt.Errorf("%w: run directory %q resolves outside %q", errRunStateUnsafe, path, root)
 	}
 
 	return nil
@@ -919,7 +950,7 @@ func (m *Manager) runDir(spec Spec) (string, error) {
 	base := m.runRoot()
 	target := m.runDirFor(spec.ID, spec.LabID)
 	if target != base && !strings.HasPrefix(target, base+string(os.PathSeparator)) {
-		return "", errors.New("run directory escapes the run root")
+		return "", fmt.Errorf("%w: run directory escapes the run root", errRunStateUnsafe)
 	}
 
 	return target, nil

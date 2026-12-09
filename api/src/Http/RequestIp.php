@@ -27,6 +27,25 @@ final class RequestIp
     private const IPV4_MAPPED_PREFIX = "\0\0\0\0\0\0\0\0\0\0\xff\xff";
 
     /**
+     * Canonical trusted-peer matcher, shared by address resolution, cookie
+     * transport detection and the capture exchange. Exact addresses and CIDRs
+     * are both accepted and compared in binary form; IPv4-mapped IPv6 peers
+     * are normalised to IPv4 first. Invalid addresses and malformed CIDRs are
+     * never trusted.
+     *
+     * @param list<string> $cidrs
+     */
+    public static function isTrustedPeer(mixed $address, array $cidrs): bool
+    {
+        $normalised = self::normalise($address);
+        if ($normalised === null) {
+            return false;
+        }
+
+        return self::isTrusted($normalised, $cidrs);
+    }
+
+    /**
      * @param array<string, mixed> $server
      * @param list<string> $cidrs
      */

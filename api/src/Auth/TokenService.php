@@ -34,7 +34,10 @@ final class TokenService
         ) {
             throw new HttpException(422, 'Token name is required.');
         }
-        $scopes = array_values(array_intersect($scopes ?: ['read', 'write'], ['read', 'write']));
+        // No fallback here: an explicitly empty list is rejected and direct
+        // callers cannot silently obtain a write-capable token. The controller
+        // supplies ['read', 'write'] only when the caller omitted `scopes`.
+        $scopes = array_values(array_intersect($scopes, ['read', 'write']));
         if ($scopes === []) {
             throw new HttpException(422, 'At least one scope is required.');
         }

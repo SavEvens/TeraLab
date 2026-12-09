@@ -119,13 +119,14 @@ func dockerTestSpec(t *testing.T) Spec {
 	t.Helper()
 	bridge := network.BridgeName("lab-1", "net-1")
 	spec := Spec{
-		ID:       "node-1",
-		LabID:    "lab-1",
-		Name:     "R1",
-		Engine:   "docker",
-		Image:    "frrouting/frr:10.0.1",
-		Ethernet: 2,
-		Networks: []string{bridge, ""},
+		ID:            "node-1",
+		LabID:         "lab-1",
+		Name:          "R1",
+		Engine:        "docker",
+		Image:         "frrouting/frr:10.0.1",
+		TemplateImage: "frrouting/frr:10.0.1",
+		Ethernet:      2,
+		Networks:      []string{bridge, ""},
 		Docker: &DockerOptions{
 			ConsoleCommand: "/usr/bin/vtysh",
 			CapAdd:         []string{"NET_ADMIN"},
@@ -878,13 +879,14 @@ esac`
 func writeDockerStateFile(t *testing.T, manager *Manager, labID, nodeID, containerID string) string {
 	t.Helper()
 	spec := Spec{
-		ID:       nodeID,
-		LabID:    labID,
-		Name:     nodeID,
-		Engine:   "docker",
-		Image:    "alpine:3.20",
-		Ethernet: 0,
-		Docker:   &DockerOptions{Pull: boolPointer(false)},
+		ID:            nodeID,
+		LabID:         labID,
+		Name:          nodeID,
+		Engine:        "docker",
+		Image:         "alpine:3.20",
+		TemplateImage: "alpine:3.20",
+		Ethernet:      0,
+		Docker:        &DockerOptions{Pull: boolPointer(false)},
 	}
 	spec.Normalize()
 	runDir := manager.runDirFor(nodeID, labID)
@@ -1181,11 +1183,12 @@ func TestDockerIntegrationLifecycle(t *testing.T) {
 	}
 	manager := NewManager(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	spec := Spec{
-		ID:       "dockerint" + strconv.FormatInt(time.Now().UnixNano(), 10),
-		Name:     "Docker integration",
-		Engine:   "docker",
-		Image:    image,
-		Ethernet: 0,
+		ID:            "dockerint" + strconv.FormatInt(time.Now().UnixNano(), 10),
+		Name:          "Docker integration",
+		Engine:        "docker",
+		Image:         image,
+		TemplateImage: image,
+		Ethernet:      0,
 		Docker: &DockerOptions{
 			ConsoleCommand: "/bin/sh",
 			Pull:           boolPointer(false),
@@ -1230,13 +1233,15 @@ func TestDockerIntegrationLifecycle(t *testing.T) {
 
 func TestDockerSpecJSONShape(t *testing.T) {
 	spec := Spec{
-		ID:       "node-1",
-		LabID:    "lab-1",
-		Name:     "R1",
-		Engine:   "docker",
-		Image:    "frrouting/frr:10.0.1",
-		Ethernet: 1,
-		Networks: []string{""},
+		ID:                 "node-1",
+		LabID:              "lab-1",
+		Name:               "R1",
+		Engine:             "docker",
+		Image:              "frrouting/frr:10.0.1",
+		TemplateImage:      "frrouting/frr:10.0.1",
+		AllowImageOverride: true,
+		Ethernet:           1,
+		Networks:           []string{""},
 		Docker: &DockerOptions{
 			ConsoleCommand: "/usr/bin/vtysh",
 			CapAdd:         []string{"NET_ADMIN"},
@@ -1250,6 +1255,12 @@ func TestDockerSpecJSONShape(t *testing.T) {
 	var decoded map[string]any
 	if err := json.Unmarshal(payload, &decoded); err != nil {
 		t.Fatalf("decode spec: %v", err)
+	}
+	if decoded["template_image"] != "frrouting/frr:10.0.1" {
+		t.Fatalf("template_image is missing from the spec JSON: %s", payload)
+	}
+	if decoded["allow_image_override"] != true {
+		t.Fatalf("allow_image_override is missing from the spec JSON: %s", payload)
 	}
 	docker, ok := decoded["docker"].(map[string]any)
 	if !ok {

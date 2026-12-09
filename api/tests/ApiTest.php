@@ -68,7 +68,7 @@ final class ApiTest extends TestCase
         self::assertSame(true, $clean['setup']['required']);
         self::assertSame('ok', $clean['status']);
         self::assertSame('1.6-dev', $clean['version']);
-        self::assertSame(PHP_VERSION, $clean['php']);
+        self::assertArrayNotHasKey('php', $clean, 'the exact PHP version is admin-only metadata');
         self::assertIsInt($clean['time']);
         self::assertSame(['enabled', 'landing', 'templates'], array_keys($clean['demo']));
         self::assertSame(['enabled', 'site_key', 'test_keys'], array_keys($clean['turnstile']));

@@ -5,8 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
+// The Vue Flow selection is exposed to tests so bulk actions can be exercised
+// with more than one selected node without rendering a real canvas.
+const flowMocks = vi.hoisted(() => ({ selected: null }))
+
 vi.mock('@vue-flow/core', async () => {
   const { ref } = await import('vue')
+  const selected = ref([])
+  flowMocks.selected = selected
 
   return {
     VueFlow: {
@@ -25,7 +31,7 @@ vi.mock('@vue-flow/core', async () => {
       nodesDraggable: ref(true),
       nodesConnectable: ref(true),
       elementsSelectable: ref(true),
-      getSelectedNodes: ref([]),
+      getSelectedNodes: selected,
       getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
       setViewport: () => {},
       viewport: ref({ x: 0, y: 0, zoom: 1 })
@@ -56,6 +62,12 @@ vi.mock('../src/api', () => ({
     labNodes: vi.fn(),
     saveLab: vi.fn(),
     startLab: vi.fn(),
+    stopLab: vi.fn(),
+    wipeLab: vi.fn(),
+    labNodeStart: vi.fn(),
+    labNodeStop: vi.fn(),
+    labNodeWipe: vi.fn(),
+    job: vi.fn(),
     snapshots: vi.fn(),
     createSnapshot: vi.fn(),
     restoreSnapshot: vi.fn(),
@@ -159,6 +171,7 @@ const DIRECT_LAB = {
 
 beforeEach(() => {
   vi.resetAllMocks()
+  flowMocks.selected.value = []
   api.lab.mockResolvedValue({ data: LAB })
   api.labNodes.mockResolvedValue({ data: { nodes: [] } })
   api.templates.mockResolvedValue({ data: [] })
@@ -224,6 +237,17 @@ describe('Editor top bar and inspector', () => {
     const addNodeIndex = buttons.findIndex((button) => button.classes('add-node'))
     expect(addNodeIndex).toBe(2)
     expect(buttons[2].text()).toBe('+ Add node')
+    wrapper.unmount()
+  })
+
+  it('puts the full lab name on the editable input title', async () => {
+    const fullName = 'A deliberately long laboratory name that cannot fit a phone top bar'
+    api.lab.mockResolvedValue({ data: { ...LAB, name: fullName } })
+    const wrapper = await mountEditor()
+    const input = wrapper.get('.lab-name')
+
+    expect(input.element.value).toBe(fullName)
+    expect(input.attributes('title')).toBe(fullName)
     wrapper.unmount()
   })
 
@@ -533,6 +557,181 @@ describe('Editor stale revision conflict', () => {
   })
 })
 
+describe('Editor cancelled conflict recovery', () => {
+  async function triggerAndCancel(wrapper) {
+    const rejected = new Error('The lab was modified by another session.')
+    rejected.status = 409
+    rejected.details = { revision: 7 }
+    api.saveLab.mockRejectedValueOnce(rejected)
+    await wrapper.find('.lab-name').setValue('Conflict Draft')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(wrapper.get('[role="dialog"]').text()).toContain('remote revision 7')
+    await wrapper.get('[role="dialog"]').findAll('button').find((button) => button.text() === 'Cancel').trigger('click')
+    await flushPromises()
+  }
+
+  it('keeps the draft and a Resolve control after Cancel without a second automatic PUT', async () => {
+    vi.useFakeTimers()
+    try {
+      const { wrapper } = await mountEditorWithRouter()
+      await triggerAndCancel(wrapper)
+
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(wrapper.get('[data-test="conflict-banner"]').text()).toContain('revision 7')
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+      expect(wrapper.find('.ed-status').text()).toContain('conflict')
+      expect(wrapper.find('.lab-name').element.value).toBe('Conflict Draft')
+
+      await wrapper.find('.lab-name').setValue('Conflict Draft Edited')
+      await flushPromises()
+      vi.advanceTimersByTime(2500)
+      await flushPromises()
+
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-test="resolve-conflict"]').exists()).toBe(true)
+      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reuses the retained remote revision when Resolve reopens the dialog', async () => {
+    const { wrapper } = await mountEditorWithRouter()
+    await triggerAndCancel(wrapper)
+
+    await wrapper.get('[data-test="resolve-conflict"]').trigger('click')
+    await flushPromises()
+
+    const modal = wrapper.get('[role="dialog"]')
+    expect(modal.text()).toContain('Save conflict')
+    expect(modal.text()).toContain('remote revision 7')
+    expect(wrapper.find('[data-test="conflict-banner"]').exists()).toBe(false)
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+
+    await modal.findAll('button').find((button) => button.text() === 'Cancel').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="conflict-banner"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('clears the persistent conflict and re-baselines dirty on Reload remote', async () => {
+    vi.useFakeTimers()
+    try {
+      const { wrapper } = await mountEditorWithRouter()
+      api.lab.mockResolvedValueOnce({ data: { ...LAB, revision: 8 } })
+      await triggerAndCancel(wrapper)
+
+      await wrapper.get('[data-test="resolve-conflict"]').trigger('click')
+      await wrapper.get('[role="dialog"]').findAll('button').find((button) => button.text() === 'Reload remote').trigger('click')
+      await flushPromises()
+
+      expect(wrapper.find('[data-test="conflict-banner"]').exists()).toBe(false)
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+      expect(wrapper.find('.ed-status').text()).toContain('saved')
+      expect(wrapper.find('.lab-name').element.value).toBe('Chrome Lab')
+
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+      expect(api.saveLab).toHaveBeenCalledTimes(1)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the persistent conflict after a successful Overwrite', async () => {
+    vi.useFakeTimers()
+    try {
+      const { wrapper } = await mountEditorWithRouter()
+      api.lab.mockResolvedValueOnce({ data: { ...LAB, revision: 8 } })
+      await triggerAndCancel(wrapper)
+      api.saveLab.mockResolvedValueOnce({ data: { revision: 9 } })
+
+      await wrapper.get('[data-test="resolve-conflict"]').trigger('click')
+      await wrapper.get('[role="dialog"]').findAll('button').find((button) => button.text() === 'Overwrite with mine').trigger('click')
+      await flushPromises()
+
+      expect(api.saveLab).toHaveBeenCalledTimes(2)
+      expect(api.saveLab.mock.calls[1][1].name).toBe('Conflict Draft')
+      expect(wrapper.find('[data-test="conflict-banner"]').exists()).toBe(false)
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+
+      vi.advanceTimersByTime(1500)
+      await flushPromises()
+      expect(api.saveLab).toHaveBeenCalledTimes(2)
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries on Ctrl+S after Cancel and surfaces the current conflict', async () => {
+    const first = new Error('The lab was modified by another session.')
+    first.status = 409
+    first.details = { revision: 7 }
+    const second = new Error('The lab was modified by another session.')
+    second.status = 409
+    second.details = { revision: 12 }
+    api.saveLab.mockRejectedValueOnce(first).mockRejectedValueOnce(second)
+
+    const { wrapper } = await mountEditorWithRouter()
+    await wrapper.find('.lab-name').setValue('Stale Draft')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    await wrapper.get('[role="dialog"]').findAll('button').find((button) => button.text() === 'Cancel').trigger('click')
+    await flushPromises()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+
+    expect(api.saveLab).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('[role="dialog"]').text()).toContain('remote revision 12')
+    expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+    wrapper.unmount()
+  })
+
+  it('protects a dirty draft (including a dismissed conflict) from tab close but not a clean editor', async () => {
+    const { wrapper } = await mountEditorWithRouter()
+    try {
+    const clean = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(clean)
+    expect(clean.defaultPrevented).toBe(false)
+
+    await wrapper.find('.lab-name').setValue('Close Guard Draft')
+    await flushPromises()
+    const dirty = new Event('beforeunload', { cancelable: true })
+    // jsdom does not implement the legacy returnValue contract; capture the
+    // assignment the native guard makes instead of its normalized getter.
+    Object.defineProperty(dirty, 'returnValue', { configurable: true, writable: true, value: undefined })
+    window.dispatchEvent(dirty)
+    expect(dirty.defaultPrevented).toBe(true)
+    expect(dirty.returnValue).toBe('')
+
+    const rejected = new Error('The lab was modified by another session.')
+    rejected.status = 409
+    rejected.details = { revision: 7 }
+    api.saveLab.mockRejectedValueOnce(rejected)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    await wrapper.get('[role="dialog"]').findAll('button').find((button) => button.text() === 'Cancel').trigger('click')
+    await flushPromises()
+    const dismissed = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(dismissed)
+    expect(dismissed.defaultPrevented).toBe(true)
+    } finally {
+      wrapper.unmount()
+    }
+
+    const afterUnmount = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(afterUnmount)
+    expect(afterUnmount.defaultPrevented).toBe(false)
+  })
+})
+
 describe('Editor canonical dirty baseline', () => {
   it('ignores Vue Flow-only node bookkeeping after load', async () => {
     vi.useFakeTimers()
@@ -810,6 +1009,202 @@ describe('Editor node deletion confirmation', () => {
     await flushPromises()
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(flowOf(wrapper).props('nodes').some((candidate) => candidate.id === node.id)).toBe(false)
+    wrapper.unmount()
+  })
+})
+
+describe('Editor wipe confirmation', () => {
+  async function openNodeWipe(wrapper, node) {
+    flowOf(wrapper).vm.$emit('node-context-menu', {
+      node, event: { clientX: 100, clientY: 100, preventDefault() {} }
+    })
+    await flushPromises()
+    await wrapper.findAll('.context-menu .context-item').find((item) => item.text() === 'Wipe node').trigger('click')
+    await flushPromises()
+  }
+
+  const consequence = /stopped.*runtime state and disks.*topology and configuration/i
+
+  it('confirms a lab wipe before any save or API call and makes Cancel a no-op', async () => {
+    const wrapper = await mountEditor()
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+
+    await wrapper.findAll('.ed-actions button').find((button) => button.text() === 'Wipe lab').trigger('click')
+    await flushPromises()
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.mock.calls[0][0]).toContain('Chrome Lab')
+    expect(confirm.mock.calls[0][0]).toMatch(consequence)
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(api.wipeLab).not.toHaveBeenCalled()
+    expect(api.labNodes).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('saves before an accepted lab wipe and keeps the job/error/refresh behavior', async () => {
+    api.saveLab.mockResolvedValue({ data: { revision: 2 } })
+    api.wipeLab.mockResolvedValue({ data: {} })
+    const wrapper = await mountEditor()
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+
+    await wrapper.findAll('.ed-actions button').find((button) => button.text() === 'Wipe lab').trigger('click')
+    await flushPromises()
+
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(api.wipeLab).toHaveBeenCalledTimes(1)
+    expect(api.saveLab.mock.invocationCallOrder[0]).toBeLessThan(api.wipeLab.mock.invocationCallOrder[0])
+    expect(api.labNodes).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('confirms a single-node wipe and makes Cancel a complete no-op', async () => {
+    const wrapper = await mountEditor()
+    const node = flowOf(wrapper).props('nodes')[0]
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+
+    await openNodeWipe(wrapper, node)
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.mock.calls[0][0]).toContain('R1')
+    expect(confirm.mock.calls[0][0]).toMatch(consequence)
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(api.labNodeStart).not.toHaveBeenCalled()
+    expect(api.labNodeStop).not.toHaveBeenCalled()
+    expect(api.labNodeWipe).not.toHaveBeenCalled()
+    expect(api.labNodes).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('wipes only the confirmed node and refreshes its state on Accept', async () => {
+    api.labNodeWipe.mockResolvedValue({ data: {} })
+    const wrapper = await mountEditor()
+    const node = flowOf(wrapper).props('nodes')[0]
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+
+    await openNodeWipe(wrapper, node)
+
+    expect(api.labNodeWipe).toHaveBeenCalledTimes(1)
+    expect(api.labNodeWipe).toHaveBeenCalledWith('lab1', '1')
+    expect(api.labNodes).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+
+  it('confirms a bulk wipe with the selected count and makes Cancel a no-op', async () => {
+    const wrapper = await mountEditor()
+    const nodes = flowOf(wrapper).props('nodes').filter((node) => node.type === 'lab')
+    flowMocks.selected.value = nodes
+    await flushPromises()
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+
+    await wrapper.get('[data-test="wipe-selected"]').trigger('click')
+    await flushPromises()
+
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(confirm.mock.calls[0][0]).toMatch(/2 selected nodes/)
+    expect(confirm.mock.calls[0][0]).toMatch(consequence)
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(api.labNodeStop).not.toHaveBeenCalled()
+    expect(api.labNodeWipe).not.toHaveBeenCalled()
+    expect(api.labNodes).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('wipes every selected node on bulk Accept', async () => {
+    api.labNodeWipe.mockResolvedValue({ data: {} })
+    const wrapper = await mountEditor()
+    const nodes = flowOf(wrapper).props('nodes').filter((node) => node.type === 'lab')
+    flowMocks.selected.value = nodes
+    await flushPromises()
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
+
+    await wrapper.get('[data-test="wipe-selected"]').trigger('click')
+    await flushPromises()
+
+    expect(api.labNodeWipe).toHaveBeenCalledTimes(2)
+    expect(api.labNodeWipe.mock.calls.map((call) => call[1])).toEqual(['1', '2'])
+    expect(api.labNodes).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
+  })
+})
+
+describe('Editor Docker image policy', () => {
+  const dockerLab = {
+    name: 'Docker Lab',
+    revision: 1,
+    node_list: [{
+      id: '1', name: 'D1', type: 'docker', template: 'frr', left: 100, top: 100, image: '',
+      interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '' }]
+    }],
+    network_list: []
+  }
+  const dockerTemplates = [{
+    id: 'frr', name: 'FRR Router', kind: 'docker', options: { docker: { image: 'frrouting/frr:v8.4.1' } }
+  }]
+
+  async function mountDockerEditor() {
+    api.lab.mockResolvedValue({ data: dockerLab })
+    api.templates.mockResolvedValue({ data: dockerTemplates })
+    api.dockerImages.mockResolvedValue({ data: [{ reference: 'alpine:3.20' }] })
+    return mountEditor()
+  }
+
+  it('shows non-admins a read-only template image and never fetches suggestions', async () => {
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const wrapper = await mountDockerEditor()
+    await selectFirstNode(wrapper)
+
+    const inspector = wrapper.find('.floating-inspector:not(.network-inspector)')
+    expect(inspector.find('input[list="docker-image-options"]').exists()).toBe(false)
+    expect(inspector.find('datalist#docker-image-options').exists()).toBe(false)
+    expect(inspector.get('[data-test="docker-image-value"]').text()).toBe('frrouting/frr:v8.4.1')
+    expect(inspector.text()).toContain('Custom images require an administrator-created/configured template.')
+    expect(api.dockerImages).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps a legacy non-default image visible for non-admins', async () => {
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    api.lab.mockResolvedValue({ data: {
+      ...dockerLab,
+      node_list: [{ ...dockerLab.node_list[0], image: 'alpine:3.20' }]
+    } })
+    api.templates.mockResolvedValue({ data: dockerTemplates })
+    const wrapper = await mountEditor()
+    await selectFirstNode(wrapper)
+
+    expect(wrapper.get('[data-test="docker-image-value"]').text()).toBe('alpine:3.20')
+    expect(api.dockerImages).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps free-text and suggestions for administrators', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    const wrapper = await mountDockerEditor()
+    await selectFirstNode(wrapper)
+
+    const input = wrapper.find('.floating-inspector input[list="docker-image-options"]')
+    expect(input.exists()).toBe(true)
+    expect(input.element.value).toBe('')
+    expect(wrapper.findAll('datalist#docker-image-options option').map((option) => option.element.value))
+      .toEqual(['alpine:3.20'])
+    expect(api.dockerImages).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('surfaces an administrator-only image refusal in the existing error banner', async () => {
+    session.user = { id: 'user2', username: 'editor', role: 'editor' }
+    const refused = new ApiError(403, 'Custom Docker images require an administrator.')
+    api.saveLab.mockRejectedValue(refused)
+    const wrapper = await mountDockerEditor()
+    await wrapper.find('.lab-name').setValue('Blocked Image Draft')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+
+    expect(wrapper.get('.error.banner').text()).toContain('Custom Docker images require an administrator.')
+    expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
     wrapper.unmount()
   })
 })

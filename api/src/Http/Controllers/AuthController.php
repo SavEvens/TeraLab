@@ -220,10 +220,33 @@ final class AuthController
             throw new HttpException(401, 'Authentication required.');
         }
 
+        // A browser that declares a cross-site top-level GET must not rotate
+        // the token: rotation would invalidate the SPA's still-valid token
+        // without any user action. The response keeps the current user but
+        // deliberately omits csrf_token; sessions store only the hash, so no
+        // raw token is available to echo here. Same-origin, same-site, reload
+        // (none) and non-browser requests rotate exactly as before.
+        if ($this->declaredCrossSite($request)) {
+            return Json::response($response, ['user' => $user]);
+        }
+
         return Json::response($response, [
             'user' => $user,
             'csrf_token' => $this->auth->rotateCsrf($sessionId),
         ]);
+    }
+
+    private function declaredCrossSite(ServerRequestInterface $request): bool
+    {
+        // Exactly one header value, trimmed and case-insensitive. A list,
+        // empty value or any other fetch-site value does not opt out of the
+        // normal rotation behaviour.
+        $values = $request->getHeader('Sec-Fetch-Site');
+        if (count($values) !== 1) {
+            return false;
+        }
+
+        return strtolower(trim($values[0])) === 'cross-site';
     }
 
     /**
