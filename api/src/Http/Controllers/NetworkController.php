@@ -12,12 +12,14 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\Auth\AccessService;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\Json;
+use TeraLab\Api\Labs\NetworkUplinkPolicy;
 
 final class NetworkController
 {
     public function __construct(
         private readonly AgentClient $agent,
         private readonly AccessService $access,
+        private readonly NetworkUplinkPolicy $uplinks,
     ) {
     }
 
@@ -50,13 +52,18 @@ final class NetworkController
             if ($stored === null) {
                 throw new HttpException(422, 'Network id is not declared in this lab.');
             }
-            // Copy the stored definition: neither a client name nor a client
-            // binding may change what the agent creates.
-            $payload[] = $stored;
+            // Same canonical payload builder as LabService::start(): imported
+            // types run as bridges and only host networks carry an uplink.
+            // Neither a client name nor a client binding can change it.
+            $payload[] = $this->uplinks->agentSpec($stored);
         }
 
         $labID = (string) $lab['id'];
-        $result = $this->agent->ensureLab($labID, $payload);
+        try {
+            $result = $this->agent->ensureLab($labID, $payload);
+        } catch (HttpException $exception) {
+            throw $this->uplinks->ensureError($payload, $exception);
+        }
         $bridges = $result['bridges'] ?? [];
         $list = [];
         if (is_array($bridges)) {

@@ -869,7 +869,13 @@ role. Client-supplied `bridge` names were already rejected; `type` and `uplink`
 are now rejected too. The payload sent to the agent is built only from the
 stored `network_list`, as `{id, name, type, uplink}` (with `uplink` only for
 `host`). Legacy imported types are sent to the agent as `bridge` because they
-run as isolated bridges. `LabService::start()` uses the same stored values.
+run as isolated bridges; the network controller and start path use the same
+payload builder so they cannot disagree. `LabService::start()` uses the same
+stored values.
+
+A demo guest is refused at start with `422` when the lab contains a host
+network, even if that guest has an explicit edit grant on a non-guest lab.
+Administrators and non-guest editors are unaffected.
 
 Audit entries keep their existing `lab.save`, `lab.import`, `lab.apply`,
 `lab.duplicate`, `lab.restore` and `lab.snapshot.restore` actions and gain a

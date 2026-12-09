@@ -412,6 +412,7 @@ final class LabService
         bool $isAdmin = false,
     ): array {
         [$lab, $path] = $this->loadById($id);
+        $oldNetworks = $this->labNetworks($lab);
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
@@ -432,6 +433,10 @@ final class LabService
         );
         $this->demoGuard?->assertCanAuthor($userId, $nodes, (string) $lab['id']);
         $this->uplinkPolicy()->assertAdminOnly($networks, $isAdmin, 'yaml.apply');
+        // A host-free document must not let an editor delete an existing host
+        // binding by replacing the whole topology. The canvas save path already
+        // applies this diff check; apply is no exception.
+        $this->uplinkPolicy()->assertSave($oldNetworks, $networks, $isAdmin);
         $this->demoGuard?->assertNoHostNetworks(
             isset($lab['attributes']['owner']) && is_string($lab['attributes']['owner'])
                 ? $lab['attributes']['owner']
@@ -630,6 +635,9 @@ final class LabService
             $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($restored));
         }
         $this->uplinkPolicy()->assertAdminOnly($restoredNetworks, $isAdmin, 'snapshot.restore');
+        // Restoring a pre-host snapshot is a deletion of the binding for the
+        // same reason as a host-free YAML apply: editors may not do it.
+        $this->uplinkPolicy()->assertSave($this->labNetworks($lab), $restoredNetworks, $isAdmin);
         $this->demoGuard?->assertNoHostNetworks(
             isset($lab['attributes']['owner']) && is_string($lab['attributes']['owner'])
                 ? $lab['attributes']['owner']
@@ -998,6 +1006,10 @@ final class LabService
         // Validate stored RAM before locks, bridges or any agent call so a
         // malformed file cannot reach the agent as a truncated value.
         $this->validateEngineRam($lab);
+        // A guest with an edit grant on a non-guest lab must not get L2 access
+        // through an administrator's host binding. The check uses the actor and
+        // runs before the generic demo caps so the boundary is unambiguous.
+        $this->demoGuard?->assertNoHostNetworks($userId, $this->labNetworks($lab));
         $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($lab));
         $this->demoGuard?->assertMemoryFloor($userId);
         // Re-resolve the selected templates at start: a template edit after
@@ -1210,6 +1222,10 @@ final class LabService
     {
         [$lab] = $this->loadById($id);
         $this->validateEngineRam($lab);
+        // A guest with an edit grant on a non-guest lab must not get L2 access
+        // through an administrator's host binding. The check uses the actor and
+        // runs before the generic demo caps so the boundary is unambiguous.
+        $this->demoGuard?->assertNoHostNetworks($userId, $this->labNetworks($lab));
         $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($lab));
         $this->demoGuard?->assertMemoryFloor($userId);
         $this->assertNodeTemplatePolicyForStart($this->labNodes($lab), $isAdmin);
@@ -1995,25 +2011,13 @@ final class LabService
     private function ensureNetworks(array $lab): array
     {
         $specs = [];
-        $hostNetworks = [];
         foreach (($lab['network_list'] ?? []) as $network) {
             if (!is_array($network) || !isset($network['id']) || !is_string($network['id'])) {
                 continue;
             }
-            $this->uplinkPolicy()->assertNetwork($network);
-            $type = strtolower(trim((string) ($network['type'] ?? 'bridge')));
-            $spec = ['id' => $network['id']];
-            if (($network['name'] ?? '') !== '') {
-                $spec['name'] = (string) $network['name'];
-            }
-            // Imported cloud/NAT/pnet/internal types stay in the lab file but
-            // run as isolated bridges; the agent only knows these three types.
-            $spec['type'] = in_array($type, ['bridge', 'ovs', 'host'], true) ? $type : 'bridge';
-            if ($type === 'host') {
-                $spec['uplink'] = (string) ($network['uplink'] ?? '');
-                $hostNetworks[] = $spec;
-            }
-            $specs[] = $spec;
+            // One authority builds the agent payload for both this start path
+            // and NetworkController::ensure: imported types run as bridges.
+            $specs[] = $this->uplinkPolicy()->agentSpec($network);
         }
         if ($specs === []) {
             return [];
@@ -2023,16 +2027,7 @@ final class LabService
         } catch (HttpException $exception) {
             // A stale or unavailable binding must read as an authored error,
             // not as an opaque agent failure. Transport failures keep 503.
-            if ($hostNetworks !== [] && $exception->status < 500) {
-                $host = $hostNetworks[0];
-                throw new HttpException(
-                    422,
-                    'Network "' . (string) ($host['name'] ?? $host['id']) . '" of type "host" cannot use uplink "'
-                        . (string) $host['uplink'] . '": ' . $exception->getMessage()
-                        . ' Ask an administrator to re-bind or remove it.',
-                );
-            }
-            throw $exception;
+            throw $this->uplinkPolicy()->ensureError($specs, $exception);
         }
         $bridges = $result['bridges'] ?? [];
         $map = [];

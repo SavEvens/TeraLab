@@ -58,6 +58,14 @@ dedicated bridge or VLAN and treat lab guests as untrusted on that segment.
   warning comment, and rejects labs with more than ten host networks (`422`).
   Re-import restores the binding for an admin; an EVE-NG re-save drops it and
   becomes an isolated `pnetN`.
+- Pre-deploy review hardening: YAML apply and snapshot restore now apply the
+  same binding-diff check as canvas save, so an editor cannot delete an
+  administrator's host network with a host-free document or a pre-host snapshot.
+  The network controller and start path share one payload builder, so imported
+  types run as bridges in both. A typed agent 422 for a stale/unallowlisted
+  uplink stays 422 with an actionable message (503 remains for an unreachable
+  agent), and demo guests are refused at start even with an edit grant on a
+  lab that has a host network.
 - Known limits: Linux host bridges only (OVS host bridges are rejected), allowlist
   changes require an agent restart, there is no VLAN tagging on the uplink in
   this release, and the legacy HTML UI can display but not author host networks.

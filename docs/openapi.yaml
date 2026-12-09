@@ -1411,7 +1411,7 @@ paths:
       responses:
         '202': { description: Started with job_id }
         '409': { description: "Guest start at capacity: The demo is at capacity right now; try again shortly." }
-        '422': { description: "Guest demo limit (node count, template, RAM), or a host uplink that is missing/not allowlisted on the agent" }
+        '422': { description: "Guest demo limit (node count, template, RAM), a demo guest acting on a lab with a host network, or a host uplink that is missing/not allowlisted on the agent" }
   /api/v2/labs/{id}/networks:
     post:
       tags: [labs]
@@ -1420,8 +1420,10 @@ paths:
         Requires the effective editor role on the canonical lab. Every id must
         be declared in the stored `network_list`. The agent payload is built
         entirely from the stored definitions: client-supplied `bridge`, `type`
-        or `uplink` fields are rejected with 422. Editors may ensure an
-        administrator-provided host network; they cannot change its binding.
+        or `uplink` fields are rejected with 422. Imported cloud/NAT/pnet/internal
+        types are sent as `bridge`, exactly as on the start path. Editors may
+        ensure an administrator-provided host network; they cannot change its
+        binding.
         `GET /api/v2/labs/{id}` and `POST /api/v2/labs/{id}/start` use the same
         stored `type`/`uplink` values.
       parameters:

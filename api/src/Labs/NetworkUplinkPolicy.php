@@ -158,6 +158,60 @@ final class NetworkUplinkPolicy
     }
 
     /**
+     * Build the single canonical `lab.ensure` entry from a stored network.
+     * Both the start path and the network controller use this so an imported
+     * type can never reach the agent as an unsupported type. The agent only
+     * knows bridge/ovs/host: everything else runs as an isolated bridge.
+     *
+     * @param array<string, mixed> $network
+     * @return array{id: string, name?: string, type: string, uplink?: string}
+     */
+    public function agentSpec(array $network): array
+    {
+        $this->assertNetwork($network);
+        $spec = ['id' => (string) ($network['id'] ?? '')];
+        $name = (string) ($network['name'] ?? '');
+        if ($name !== '') {
+            $spec['name'] = $name;
+        }
+        $type = strtolower(trim((string) ($network['type'] ?? 'bridge')));
+        $spec['type'] = in_array($type, ['bridge', 'ovs', 'host'], true) ? $type : 'bridge';
+        if ($type === 'host' && is_string($network['uplink'] ?? null) && (string) $network['uplink'] !== '') {
+            $spec['uplink'] = (string) $network['uplink'];
+        }
+
+        return $spec;
+    }
+
+    /**
+     * Translate an agent rejection of a host binding into the API's actionable
+     * 422. A typed 422 from the agent keeps status 422; transport/other 5xx
+     * failures keep their own status and message.
+     *
+     * @param list<array<string, mixed>> $specs Agent network specs
+     */
+    public function ensureError(array $specs, HttpException $exception): HttpException
+    {
+        foreach ($specs as $spec) {
+            if (($spec['type'] ?? '') !== 'host') {
+                continue;
+            }
+            if ($exception->status >= 500) {
+                break;
+            }
+
+            return new HttpException(
+                422,
+                'Network "' . (string) ($spec['name'] ?? $spec['id']) . '" of type "host" cannot use uplink "'
+                    . (string) ($spec['uplink'] ?? '') . '": ' . $exception->getMessage()
+                    . ' Ask an administrator to re-bind or remove it.',
+            );
+        }
+
+        return $exception;
+    }
+
+    /**
      * @param array<string, mixed> $network
      */
     public function isHost(array $network): bool

@@ -38,6 +38,9 @@ final class NetworkControllerTest extends TestCase
     /** @var list<array{method: string, path: string, payload: array<string, mixed>}> */
     private array $calls = [];
 
+    /** @var list<string> Uplinks the fake agent rejects at lab.ensure with 422. */
+    private array $failingEnsureUplinks = [];
+
     protected function setUp(): void
     {
         $this->root = sys_get_temp_dir() . '/teralab-network-ctrl-' . bin2hex(random_bytes(6));
@@ -60,6 +63,13 @@ final class NetworkControllerTest extends TestCase
                 ], JSON_THROW_ON_ERROR)];
             }
             if ($path === '/v1/lab.ensure') {
+                foreach ($payload['networks'] ?? [] as $network) {
+                    if (is_array($network)
+                        && in_array((string) ($network['uplink'] ?? ''), $this->failingEnsureUplinks, true)
+                    ) {
+                        return [422, '{"ok":false,"error":{"code":"host_uplink_unavailable","message":"host uplink is not configured on the agent"}}'];
+                    }
+                }
                 $bridges = [];
                 foreach ($payload['networks'] ?? [] as $network) {
                     if (is_array($network) && isset($network['id'])) {
@@ -173,6 +183,76 @@ final class NetworkControllerTest extends TestCase
         ]);
         $data = $this->json($ensured)['data'];
         self::assertSame([['id' => '0', 'bridge' => 'tl-test-0']], $data['bridges']);
+    }
+
+    public function testEnsureMapsImportedTypesToBridgeAndKeepsTheHostBinding(): void
+    {
+        $created = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Imported Types',
+            'networks' => [
+                ['id' => '0', 'name' => 'Cloud', 'type' => 'pnet0'],
+                ['id' => '1', 'name' => 'NAT', 'type' => 'nat0'],
+                ['id' => '2', 'name' => 'Uplink', 'type' => 'host', 'uplink' => 'br0'],
+            ],
+        ]);
+        self::assertSame(201, $created->getStatusCode(), (string) $created->getBody());
+        $labID = (string) $this->json($created)['data']['id'];
+        $this->grantEdit($labID);
+
+        $ensured = $this->request(
+            'POST',
+            '/api/v2/labs/' . $labID . '/networks',
+            ['networks' => [['id' => '0'], ['id' => '1'], ['id' => '2', 'name' => 'Spoofed']]],
+            [],
+            $this->editorCookie,
+            $this->editorCsrf,
+        );
+        self::assertSame(200, $ensured->getStatusCode(), (string) $ensured->getBody());
+        $ensureCalls = array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['path'] === '/v1/lab.ensure',
+        ));
+        $specs = $ensureCalls[array_key_last($ensureCalls)]['payload']['networks'];
+        self::assertSame([
+            '0' => ['id' => '0', 'name' => 'Cloud', 'type' => 'bridge'],
+            '1' => ['id' => '1', 'name' => 'NAT', 'type' => 'bridge'],
+            '2' => ['id' => '2', 'name' => 'Uplink', 'type' => 'host', 'uplink' => 'br0'],
+        ], array_combine(array_column($specs, 'id'), $specs));
+    }
+
+    public function testStaleHostUplinkFromAgentIsAnActionable422(): void
+    {
+        $created = $this->request('POST', '/api/v2/labs', [
+            'name' => 'Stale Uplink',
+            'networks' => [['id' => '0', 'name' => 'Uplink', 'type' => 'host', 'uplink' => 'br0']],
+        ]);
+        self::assertSame(201, $created->getStatusCode(), (string) $created->getBody());
+        $labID = (string) $this->json($created)['data']['id'];
+        $this->grantEdit($labID);
+        $this->failingEnsureUplinks[] = 'br0';
+
+        $ensured = $this->request(
+            'POST',
+            '/api/v2/labs/' . $labID . '/networks',
+            ['networks' => [['id' => '0']]],
+            [],
+            $this->editorCookie,
+            $this->editorCsrf,
+        );
+        self::assertSame(422, $ensured->getStatusCode(), (string) $ensured->getBody());
+        $message = (string) $this->json($ensured)['message'];
+        self::assertStringContainsString('uplink "br0"', $message);
+        self::assertStringContainsString('host uplink is not configured on the agent', $message);
+        self::assertStringContainsString('Ask an administrator to re-bind or remove it.', $message);
+    }
+
+    private function grantEdit(string $labID): void
+    {
+        $granted = $this->request('POST', '/api/v2/labs/' . $labID . '/permissions', [
+            'username' => 'editor-1',
+            'role' => 'editor',
+        ]);
+        self::assertSame(200, $granted->getStatusCode(), (string) $granted->getBody());
     }
 
     /**

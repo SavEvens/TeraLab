@@ -2916,6 +2916,108 @@ final class LabServiceTest extends TestCase
         self::assertSame('br1', $rebound['network_list'][0]['uplink']);
     }
 
+    public function testEditorCannotDeleteHostBindingViaSnapshotRestoreOrHostFreeYamlApply(): void
+    {
+        $this->insertUser('admin-id', 'admin', 0, time() + 3600);
+        $this->insertUser('editor-id', 'editor', 0, time() + 3600);
+        $this->hostUplinks = ['br0'];
+        $this->template('vpcs', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/vpcs.yaml'));
+        $service = $this->service(null, new SnapshotRepository($this->pdo));
+        $lab = $service->create([
+            'name' => 'Binding Deletion Lab',
+            'networks' => [['id' => '1', 'name' => 'Net-1']],
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [1])],
+        ], 'admin', 'admin-id', null, true);
+        $labID = (string) $lab['id'];
+        $snapshot = $service->createSnapshot($labID, 'before-host', 'admin-id');
+        $snapshotID = (string) $snapshot['id'];
+
+        $addHost = static fn (int $revision): array => [
+            'revision' => $revision,
+            'networks' => [['id' => '1', 'name' => 'Net-1', 'type' => 'host', 'uplink' => 'br0']],
+        ];
+        $expectHost = function () use ($lab): void {
+            $stored = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+            self::assertSame('host', $stored['network_list'][0]['type']);
+            self::assertSame('br0', $stored['network_list'][0]['uplink']);
+        };
+
+        $service->save($labID, $addHost(1), 1, 'admin-id', true);
+        $expectHost();
+
+        // A snapshot authored before the binding deletes it on restore.
+        try {
+            $service->restoreSnapshot($labID, $snapshotID, 'editor-id', false);
+            self::fail('an editor must not delete a host binding by restoring a pre-host snapshot');
+        } catch (HttpException $exception) {
+            self::assertSame(403, $exception->status);
+            self::assertSame('Only an administrator may add or change a host network.', $exception->getMessage());
+        }
+        $expectHost();
+        self::assertSame(2, $this->parser->parse($this->config->labsDir . '/' . $lab['path'])['revision']);
+
+        $restored = $service->restoreSnapshot($labID, $snapshotID, 'admin-id', true);
+        self::assertSame('bridge', $restored['network_list'][0]['type']);
+        $service->save($labID, $addHost(3), 3, 'admin-id', true);
+        $expectHost();
+
+        $hostFreeYaml = <<<'YAML'
+        schema: 1
+        name: No Host
+        defaults: {template: vpcs}
+        networks:
+          lan: {}
+        nodes:
+          A:
+            links: {e0: lan}
+          B:
+            links: {e0: lan}
+        YAML;
+        try {
+            $service->applyYaml($labID, $hostFreeYaml, 'nohost.yaml', 4, 'editor-id', false);
+            self::fail('an editor must not delete a host binding with a host-free YAML apply');
+        } catch (HttpException $exception) {
+            self::assertSame(403, $exception->status);
+            self::assertSame('Only an administrator may add or change a host network.', $exception->getMessage());
+        }
+        $expectHost();
+        self::assertSame(4, $this->parser->parse($this->config->labsDir . '/' . $lab['path'])['revision']);
+
+        $applied = $service->applyYaml($labID, $hostFreeYaml, 'nohost.yaml', 4, 'admin-id', true);
+        self::assertSame('bridge', $applied['network_list'][0]['type']);
+        self::assertArrayNotHasKey('uplink', $applied['network_list'][0]);
+    }
+
+    public function testGuestCannotStartALabWithAHostNetworkEvenWithAnEditGrant(): void
+    {
+        $guest = $this->insertUser('guest-host-start', 'editor', 1, time() + 600);
+        $admin = $this->insertUser('admin-host-start', 'admin', 0, -1);
+        $this->hostUplinks = ['br0'];
+        $service = $this->service($this->demoGuard());
+        $lab = $service->create([
+            'name' => 'Guest Start Host',
+            'networks' => [['id' => '1', 'name' => 'Uplink', 'type' => 'host', 'uplink' => 'br0']],
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [1])],
+        ], 'admin', 'admin', null, true);
+        $labID = (string) $lab['id'];
+
+        foreach (['start' => fn () => $service->start($labID, $guest, false), 'node start' => fn () => $service->startNode($labID, '1', $guest, false)] as $operation => $call) {
+            try {
+                $call();
+                self::fail('a guest must not ' . $operation . ' a lab with a host network');
+            } catch (HttpException $exception) {
+                self::assertSame(422, $exception->status, $operation);
+                self::assertSame('The demo does not allow host networks.', $exception->getMessage());
+            }
+        }
+        self::assertSame([], $this->nodeCalls('/v1/lab.ensure'), 'the rejected start must not reach the agent');
+
+        $result = $service->start($labID, $admin, false);
+        self::assertCount(1, $result['nodes']);
+        $ensures = $this->nodeCalls('/v1/lab.ensure');
+        self::assertSame('br0', $ensures[0]['payload']['networks'][0]['uplink']);
+    }
+
     /**
      * @param list<int> $networks
      * @return array<string, mixed>
@@ -2968,7 +3070,9 @@ final class LabServiceTest extends TestCase
                     if (is_array($network)
                         && in_array((string) ($network['uplink'] ?? ''), $this->failingEnsureUplinks, true)
                     ) {
-                        return [400, '{"ok":false,"error":{"code":"network_failed","message":"uplink is not allowlisted"}}'];
+                        // The agent returns a typed 422 for a host uplink that
+                        // is missing, not a bridge, or not allowlisted.
+                        return [422, '{"ok":false,"error":{"code":"host_uplink_unavailable","message":"host uplink is not configured on the agent"}}'];
                     }
                 }
 

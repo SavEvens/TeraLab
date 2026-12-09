@@ -37,6 +37,10 @@ final class AuthorizationApiTest extends TestCase
     private AgentClient $agent;
     /** @var list<array{method: string, path: string, payload: array<string, mixed>}> */
     private array $calls = [];
+
+    /** @var list<string> Uplinks the fake agent rejects at lab.ensure with 422. */
+    private array $failingEnsureUplinks = [];
+
     private string $adminCookie = '';
     private string $adminCsrf = '';
 
@@ -84,18 +88,7 @@ final class AuthorizationApiTest extends TestCase
                 $path === '/v1/node.stop' => [200, '{"ok":true,"result":{"state":"stopped"}}'],
                 $path === '/v1/node.wipe' => [200, '{"ok":true,"result":{"state":"wiped"}}'],
                 $path === '/v1/console.open' => [200, '{"ok":true,"result":{"kind":"telnet","token":"token1","expires_in":300}}'],
-                $path === '/v1/lab.ensure' => [200, json_encode([
-                    'ok' => true,
-                    'result' => [
-                        'bridges' => array_fill_keys(
-                            array_map(
-                                static fn (array $network): string => (string) ($network['id'] ?? ''),
-                                is_array($payload['networks'] ?? null) ? $payload['networks'] : [],
-                            ),
-                            'tl-test-bridge',
-                        ),
-                    ],
-                ], JSON_THROW_ON_ERROR)],
+                $path === '/v1/lab.ensure' => $this->ensureResponse($payload),
                 $path === '/v1/lab.cleanup' => [200, '{"ok":true,"result":{"state":"ok"}}'],
                 $path === '/v1/docker/images' => [200, json_encode([
                     'ok' => true,
@@ -517,6 +510,45 @@ final class AuthorizationApiTest extends TestCase
         );
     }
 
+    public function testStaleHostUplinkFailsEnsureAndStartWithAnActionable422(): void
+    {
+        [$bCookie, $bCsrf] = $this->login('editor-b', self::USER_PASSWORD);
+        $lab = $this->createNetworkLabAs($bCookie, $bCsrf, 'Stale Uplink Lab');
+        $labID = (string) $lab['id'];
+        $saved = $this->request('PUT', '/api/v2/labs/' . $labID, [
+            'revision' => 1,
+            'networks' => [['id' => '0', 'name' => 'Net-1', 'type' => 'host', 'uplink' => 'br0']],
+        ]);
+        self::assertSame(200, $saved->getStatusCode(), (string) $saved->getBody());
+
+        $this->failingEnsureUplinks[] = 'br0';
+        foreach ([
+            'ensure' => fn (): ResponseInterface => $this->request(
+                'POST',
+                '/api/v2/labs/' . $labID . '/networks',
+                ['networks' => [['id' => '0']]],
+                [],
+                $bCookie,
+                $bCsrf,
+            ),
+            'start' => fn (): ResponseInterface => $this->request(
+                'POST',
+                '/api/v2/labs/' . $labID . '/start',
+                [],
+                [],
+                $bCookie,
+                $bCsrf,
+            ),
+        ] as $operation => $call) {
+            $response = $call();
+            self::assertSame(422, $response->getStatusCode(), $operation . ': ' . (string) $response->getBody());
+            $message = (string) $this->json($response)['message'];
+            self::assertStringContainsString('uplink "br0"', $message);
+            self::assertStringContainsString('host uplink is not configured on the agent', $message);
+            self::assertStringContainsString('Ask an administrator to re-bind or remove it.', $message);
+        }
+    }
+
     public function testJobsAreFilteredToTheCreatorAndAdminsSeeAll(): void
     {
         [$aCookie, $aCsrf] = $this->login('editor-a', self::USER_PASSWORD);
@@ -707,6 +739,34 @@ final class AuthorizationApiTest extends TestCase
             ':expiration' => time() + 3600,
             ':now' => time(),
         ]);
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array{0: int, 1: string}
+     */
+    private function ensureResponse(array $payload): array
+    {
+        foreach ($payload['networks'] ?? [] as $network) {
+            if (is_array($network)
+                && in_array((string) ($network['uplink'] ?? ''), $this->failingEnsureUplinks, true)
+            ) {
+                return [422, '{"ok":false,"error":{"code":"host_uplink_unavailable","message":"host uplink is not configured on the agent"}}'];
+            }
+        }
+
+        return [200, json_encode([
+            'ok' => true,
+            'result' => [
+                'bridges' => array_fill_keys(
+                    array_map(
+                        static fn (array $network): string => (string) ($network['id'] ?? ''),
+                        is_array($payload['networks'] ?? null) ? $payload['networks'] : [],
+                    ),
+                    'tl-test-bridge',
+                ),
+            ],
+        ], JSON_THROW_ON_ERROR)];
     }
 
     /**
