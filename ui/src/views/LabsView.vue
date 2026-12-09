@@ -547,7 +547,8 @@ async function move(lab) {
 }
 
 async function remove(lab) {
-  if (!window.confirm(`Delete “${lab.name}”?`)) return
+  const message = `Delete “${lab.name}”? Stopped runtime is wiped first, then the saved topology and configuration move to Trash for the retention window. Runtime state is not restored if the lab is restored from Trash.`
+  if (!window.confirm(message)) return
   try {
     await api.deleteLab(lab.id)
     notify('success', 'Lab deleted')

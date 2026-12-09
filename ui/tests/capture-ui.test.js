@@ -39,6 +39,7 @@ vi.mock('../src/api', () => ({
   },
   setCsrf: vi.fn(),
   captureSubprotocol: (token) => `teralab.capture.${token}`,
+  consoleSubprotocol: (token) => `teralab.console.${token}`,
   captureWsPath: (path) => path,
   wsUrl: (path) => path,
   ApiError: class ApiError extends Error {
@@ -69,6 +70,7 @@ import CaptureStartDialog from '../src/components/CaptureStartDialog.vue'
 import CaptureView from '../src/captures/CaptureView.vue'
 import ConsoleDock from '../src/components/ConsoleDock.vue'
 import { captureFilename, captureState } from '../src/stores/captures'
+import { consoleState } from '../src/stores/consoles'
 import { launchDesktopCapture } from '../src/desktopCapture'
 
 const LAB = {
@@ -90,6 +92,12 @@ const LAB = {
   network_list: [{ id: '0', name: 'Net-1', type: 'bridge', left: 210, top: 100 }]
 }
 
+class ResizeObserverStub {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 class FakeSocket {
   constructor(url, protocols) {
     this.url = url
@@ -106,8 +114,18 @@ beforeEach(() => {
   vi.clearAllMocks()
   captureState.tabs.splice(0, captureState.tabs.length)
   captureState.active = null
+  consoleState.tabs.splice(0, consoleState.tabs.length)
+  consoleState.active = null
   FakeSocket.instances.length = 0
   vi.stubGlobal('WebSocket', FakeSocket)
+  vi.stubGlobal('ResizeObserver', ResizeObserverStub)
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {}
+  }))
   api.lab.mockResolvedValue({ data: LAB })
   api.labNodes.mockResolvedValue({ data: { nodes: [{ node_id: '1', state: 'running' }, { node_id: '2', state: 'stopped' }] } })
   api.templates.mockResolvedValue({ data: [] })
@@ -361,6 +379,53 @@ describe('Shared dock', () => {
     expect(tabs[0].attributes('data-capture')).toBe('active')
     expect(wrapper.find('.console-pane[data-capture="active"]').exists()).toBe(true)
     expect(wrapper.findComponent(CaptureView).exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps a live capture and a newly opened console as separate tabs and panes', async () => {
+    const record = tab({ id: 7, name: 'R1 · e0/0' })
+    captureState.tabs.push(record)
+    captureState.active = 7
+    const consoleTab = {
+      id: 42, labId: 'lab1', nodeId: '2', name: 'R2', kind: 'telnet',
+      token: 'mock-console-token', wsPath: '/ws/console', password: '',
+      generation: 1, refreshing: false, refreshError: ''
+    }
+    consoleState.tabs.push(consoleTab)
+    consoleState.active = 42
+
+    const wrapper = mount(ConsoleDock)
+    await flushPromises()
+
+    const tabs = wrapper.findAll('.tabs [role="tab"]')
+    expect(tabs).toHaveLength(2)
+    expect(tabs.map((item) => item.text()).some((text) => text.includes('R1 · e0/0'))).toBe(true)
+    expect(tabs.map((item) => item.text()).some((text) => text.includes('R2'))).toBe(true)
+    expect(consoleState.tabs.some((item) => item.id === 42 && item.name === 'R2')).toBe(true)
+    expect(captureState.tabs.some((item) => item.id === 7 && item.name === 'R1 · e0/0')).toBe(true)
+
+    // Opening the console activates only its pane; the capture tab, rows and
+    // results stay mounted in capture state and in the dock.
+    expect(tabs[0].attributes('aria-selected')).toBe('true')
+    expect(tabs[1].attributes('aria-selected')).toBe('false')
+    expect(captureState.active).toBe(7)
+    const panes = wrapper.findAll('.console-pane')
+    expect(panes).toHaveLength(2)
+    expect(panes[0].element.style.display).not.toBe('none')
+    expect(panes[1].element.style.display).toBe('none')
+    expect(panes[1].attributes('data-capture')).toBe('inactive')
+    expect(wrapper.findAll('[data-test="capture-rows"] tr')).toHaveLength(1)
+    expect(wrapper.get('[data-test="capture-retained"]').text()).toBe('showing last 1 of 3')
+
+    await tabs[1].trigger('click')
+    await flushPromises()
+
+    expect(captureState.active).toBe(7)
+    expect(api.createCapture).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.console-pane')[0].element.style.display).toBe('none')
+    expect(wrapper.findAll('.console-pane')[1].element.style.display).not.toBe('none')
+    expect(wrapper.find('.console-pane[data-capture="active"]').exists()).toBe(true)
+    expect(wrapper.findAll('[data-test="capture-rows"] tr')).toHaveLength(1)
     wrapper.unmount()
   })
 })

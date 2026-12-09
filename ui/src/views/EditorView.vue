@@ -120,11 +120,18 @@
 
       <div v-if="error" class="error banner" role="alert">{{ error }}</div>
 
+      <!-- Cancelling the save-conflict dialog keeps the remote revision so the
+           dismissed conflict stays recoverable without an autosave/PUT loop. -->
+      <div v-if="editorReady && conflict && !conflictOpen" class="conflict-banner" role="status" data-test="conflict-banner">
+        <span>Unresolved save conflict with remote revision {{ conflict.revision }}.</span>
+        <button data-test="resolve-conflict" @click="openConflict">Resolve conflict</button>
+      </div>
+
       <template v-if="!presentation">
         <div class="ed-topbar">
           <router-link to="/labs" class="ed-back">← Labs</router-link>
           <div class="ed-title">
-            <input v-model="labName" class="lab-name" aria-label="Lab name" @input="dirty = true" />
+            <input v-model="labName" class="lab-name" aria-label="Lab name" :title="labName" @input="dirty = true" />
             <span class="badge">rev {{ revision }}</span>
             <span :class="['save-state', { dirty }]">{{ saveLabel }}</span>
           </div>
@@ -144,7 +151,7 @@
             >YAML</button>
             <button class="ghost" @click="run('start')">▶ Start lab</button>
             <button class="ghost" @click="run('stop')">■ Stop lab</button>
-            <button class="danger" @click="run('wipe')">Wipe lab</button>
+            <button class="danger" @click="confirmLabWipe">Wipe lab</button>
           </div>
         </div>
 
@@ -155,6 +162,7 @@
           :templates="templates"
           :images="images"
           :docker-images="dockerImages"
+          :docker-image-editable="canAdmin"
           :docker-image-suggestions="canListDockerImages"
           :ram-error="ramError"
           @update="updateNode"
@@ -182,6 +190,12 @@
           <button class="ghost" :class="{ active: showGrid }" @click="showGrid = !showGrid">Grid</button>
           <button class="ghost" @click="showTable = !showTable">{{ showTable ? 'Canvas' : 'Table' }}</button>
           <button class="ghost" :class="{ active: showMinimap }" @click="showMinimap = !showMinimap">Map</button>
+          <button
+            class="ghost bulk-wipe"
+            data-test="wipe-selected"
+            :disabled="!selectionCount"
+            @click="confirmBulkWipe"
+          >Wipe selected</button>
           <button class="ghost" @click="presentation = true">Presentation</button>
         </div>
 
@@ -299,7 +313,7 @@
       @close="yamlPanelOpen = false"
     />
 
-    <div v-if="editorReady && conflict" class="modal-backdrop">
+    <div v-if="editorReady && conflict && conflictOpen" class="modal-backdrop">
       <div class="modal" role="dialog" aria-modal="true">
         <h2>Save conflict</h2>
         <p>The lab was changed elsewhere (remote revision {{ conflict.revision }}).</p>
@@ -383,7 +397,11 @@ const error = ref('')
 // deleting that node or replacing the graph discards the draft and its block.
 const ramError = ref('')
 const ramInvalidNodeId = ref('')
+// Conflict data and dialog visibility are deliberately separate: Cancel hides
+// the dialog but keeps the last remote revision for the persistent Resolve
+// control. Only Reload or a successful Overwrite clears `conflict` itself.
 const conflict = ref(null)
+const conflictOpen = ref(false)
 const autosavePaused = ref(false)
 const presentation = ref(false)
 const templatePickerOpen = ref(false)
@@ -419,9 +437,11 @@ function toggleInteractive() { setInteractive(!interactive.value) }
 const consoleOpen = computed(() => consoleState.tabs.length > 0 || captureState.tabs.length > 0)
 const editorReady = computed(() => loadState.value === 'ready')
 const isGuest = computed(() => session.user?.guest === true)
-// GET /docker/images is administrator-only. Editors still edit the container
-// reference, but the picker must not request an endpoint that would 403.
-const canListDockerImages = computed(() => session.user?.role === 'admin')
+const canAdmin = computed(() => session.user?.role === 'admin')
+// GET /docker/images is administrator-only. Non-admins neither request the
+// suggestion list nor offer a free-text override; they inherit the image the
+// administrator configured on the selected template.
+const canListDockerImages = canAdmin
 const selectionCount = computed(() => getSelectedNodes.value.length || (selected.value ? 1 : 0))
 const canUndo = computed(() => history.value.length > 0)
 const canRedo = computed(() => future.value.length > 0)
@@ -476,10 +496,10 @@ function record() {
 // resets its visible value from the node whenever the selection or node data
 // changes, so clearing the error here cannot leave a stale field behind.
 function scheduleAutosave() {
-  if (!editorReady.value || suppressWatch || conflict.value || autosavePaused.value || saving.value) return
+  if (!editorReady.value || suppressWatch || conflict.value || conflictOpen.value || autosavePaused.value || saving.value) return
   window.clearTimeout(autosaveTimer)
   autosaveTimer = window.setTimeout(() => {
-    if (dirty.value && !conflict.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
+    if (dirty.value && !conflict.value && !conflictOpen.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
   }, 1000)
 }
 
@@ -681,6 +701,7 @@ function resetLoad() {
   dirty.value = false
   cleanBaseline = ''
   conflict.value = null
+  conflictOpen.value = false
   autosavePaused.value = false
   saving.value = false
   savedAt.value = null
@@ -1356,31 +1377,62 @@ async function deleteSnapshot(snapshot) {
   }
 }
 
-async function runBulk() {
+async function runBulk(action = bulkAction.value) {
   if (!editorReady.value) return
   const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
     .filter((node) => node.type === 'lab')
   if (!candidates.length) return
-  const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)])[bulkAction.value])
+  const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)])[action])
   if (!nodesToRun.length) {
-    notify('info', 'No matching nodes to ' + bulkAction.value)
+    notify('info', 'No matching nodes to ' + action)
     return
   }
   try {
     for (const node of nodesToRun) {
       try {
-        if (bulkAction.value === 'start') await api.labNodeStart(props.id, node.data.id)
-        if (bulkAction.value === 'stop') await api.labNodeStop(props.id, node.data.id)
-        if (bulkAction.value === 'wipe') await api.labNodeWipe(props.id, node.data.id)
+        if (action === 'start') await api.labNodeStart(props.id, node.data.id)
+        if (action === 'stop') await api.labNodeStop(props.id, node.data.id)
+        if (action === 'wipe') await api.labNodeWipe(props.id, node.data.id)
       } catch (exception) {
         notify('error', `${node.data.name}: ${exception.message}`)
         return
       }
     }
-    notify('success', `${bulkAction.value} requested for ${nodesToRun.length} node(s)`)
+    notify('success', `${action} requested for ${nodesToRun.length} node(s)`)
   } finally {
     await loadNodeStates()
   }
+}
+
+// Every wipe scope is confirmed before any save or runtime request. Cancel is
+// a complete no-op: no save, no stop, no wipe and no state refresh.
+const WIPE_CONSEQUENCE = 'Running nodes are stopped and their runtime state and disks are cleared; saved topology and configuration remain.'
+
+function confirmLabWipe() {
+  if (!editorReady.value) return
+  if (!window.confirm(`Wipe lab “${labName.value}”? ${WIPE_CONSEQUENCE}`)) return
+  void run('wipe')
+}
+
+async function confirmNodeWipe(node) {
+  if (!editorReady.value) return
+  const name = node?.data?.name || node?.id || 'node'
+  if (!window.confirm(`Wipe node “${name}”? ${WIPE_CONSEQUENCE}`)) return
+  await nodeControl('wipe', node)
+}
+
+async function confirmBulkWipe() {
+  if (!editorReady.value) return
+  const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
+    .filter((node) => node.type === 'lab')
+  const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)]).wipe).length
+  if (!nodesToRun) {
+    notify('info', 'No matching nodes to wipe')
+    return
+  }
+  const count = nodesToRun === 1 ? '1 selected node' : `${nodesToRun} selected nodes`
+  if (!window.confirm(`Wipe ${count}? ${WIPE_CONSEQUENCE}`)) return
+  await runBulk('wipe')
 }
 
 function menuPosition(event) {
@@ -1472,7 +1524,7 @@ function openNodeMenu(payload) {
     items.push({ label: 'Open console', action: () => openNodeConsole(node) })
     if (controls.start) items.push({ label: 'Start node', action: () => nodeControl('start', node) })
     if (controls.stop) items.push({ label: 'Stop node', action: () => nodeControl('stop', node) })
-    if (controls.wipe) items.push({ label: 'Wipe node', action: () => nodeControl('wipe', node) })
+    if (controls.wipe) items.push({ label: 'Wipe node', action: () => confirmNodeWipe(node) })
     if (nodeStates.value[String(node.data.id)] === 'running') {
       const hasZeroNetwork = networkNodes.value.some((network) => String(network.data.id) === '0')
       const children = (node.data.interfaces || []).map((iface, index) => {
@@ -1615,6 +1667,7 @@ async function save({ silent = false } = {}) {
       // conflict modal visible until the user reloads or overwrites.
       autosavePaused.value = true
       conflict.value = { revision: exception.details?.revision ?? '?' }
+      conflictOpen.value = true
       return false
     } else {
       error.value = exception.message
@@ -1638,7 +1691,9 @@ async function save({ silent = false } = {}) {
 async function reload() {
   if (!editorReady.value) return
   conflict.value = null
+  conflictOpen.value = false
   autosavePaused.value = false
+  // load() re-baselines from the canonical server payload in its finally block.
   await load()
 }
 
@@ -1648,24 +1703,35 @@ async function onYamlApplied() {
   if (!editorReady.value) return
   yamlPanelOpen.value = false
   conflict.value = null
+  conflictOpen.value = false
   autosavePaused.value = false
   dirty.value = false
   window.clearTimeout(autosaveTimer)
   await load()
 }
 
+// Cancel only dismisses the dialog. The remote revision and the autosave pause
+// survive, and the persistent banner offers a way back until Reload or a
+// successful Overwrite resolves the conflict.
 function cancelConflict() {
-  conflict.value = null
+  conflictOpen.value = false
   autosavePaused.value = true
+}
+
+function openConflict() {
+  if (!conflict.value) return
+  conflictOpen.value = true
 }
 
 async function overwrite() {
   if (!editorReady.value) return
-  conflict.value = null
   try {
     const remote = (await api.lab(props.id)).data
     revision.value = remote.revision
     if (!(await save())) return
+    // save() clears the pause and re-baselines dirty from the bytes it sent.
+    conflict.value = null
+    conflictOpen.value = false
   } catch (exception) {
     error.value = exception.message
   }
@@ -1849,6 +1915,22 @@ watch(
   { deep: true }
 )
 
+// A draft dismissed from the conflict dialog is still dirty, so the native
+// tab-close guard follows `dirty` rather than dialog visibility. It never
+// replays a mutation; it only asks the browser to confirm the loss.
+function beforeUnload(event) {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+function syncUnloadGuard() {
+  if (dirty.value) window.addEventListener('beforeunload', beforeUnload)
+  else window.removeEventListener('beforeunload', beforeUnload)
+}
+
+watch(dirty, syncUnloadGuard)
+
 onMounted(() => {
   load()
   loadTemplateAllowlist()
@@ -1870,6 +1952,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', keydown)
   window.removeEventListener('click', closeContextMenu)
   window.removeEventListener('blur', closeContextMenu)
+  window.removeEventListener('beforeunload', beforeUnload)
   window.clearTimeout(autosaveTimer)
 })
 </script>
@@ -1895,4 +1978,14 @@ onBeforeUnmount(() => {
 .editor-failed .error {
   color: var(--err, #ff5d7a);
 }
+
+.conflict-banner {
+  position: absolute; z-index: 13; top: 64px; right: 12px;
+  display: flex; align-items: center; gap: 10px;
+  padding: 6px 10px; border: 1px solid var(--amber, #ffb454); border-radius: 6px;
+  background: rgba(24, 16, 4, 0.92); color: var(--amber, #ffb454);
+  font: 500 11px/1.3 var(--mono);
+}
+.conflict-banner button { font-size: 10px; }
+.bulk-wipe { color: var(--err, #ff5d7a); }
 </style>

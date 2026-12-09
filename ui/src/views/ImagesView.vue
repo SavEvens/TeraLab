@@ -50,7 +50,7 @@
           <td>
             {{ image.name }}
             <span v-if="image.external" class="badge linked" title="linked from the legacy addons tree; no copy in the store">linked</span>
-            <small>{{ image.path }}</small>
+            <small v-if="canAdmin" data-test="image-path">{{ image.path }}</small>
           </td>
           <td><code>{{ image.reference || '—' }}</code></td>
           <td>{{ image.kind }}</td>
@@ -83,11 +83,15 @@
         <dl class="template-preview">
           <dt>kind</dt><dd>{{ details.kind }}</dd>
           <dt>reference</dt><dd class="mono">{{ details.reference || '—' }}</dd>
-          <dt>path</dt><dd>{{ details.path }}</dd>
+          <template v-if="canAdmin">
+            <dt data-test="image-detail-path-label">path</dt><dd data-test="image-detail-path">{{ details.path }}</dd>
+          </template>
           <dt>format</dt><dd>{{ details.format || '—' }}</dd>
           <dt>size</dt><dd>{{ bytes(details.size) }}</dd>
           <dt>virtual size</dt><dd>{{ bytes(details.virtual_size) }}</dd>
-          <dt>backing file</dt><dd>{{ details.backing_file || '—' }}</dd>
+          <template v-if="canAdmin">
+            <dt data-test="image-detail-backing-label">backing file</dt><dd data-test="image-detail-backing">{{ details.backing_file || '—' }}</dd>
+          </template>
           <dt>template</dt><dd>{{ details.template || '—' }}</dd>
           <dt>sha256</dt><dd class="mono">{{ details.sha256 }}</dd>
         </dl>

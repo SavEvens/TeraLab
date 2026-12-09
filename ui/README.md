@@ -50,12 +50,15 @@ console dock. No external UI kit or web fonts are used.
   local.
 - Session expiry (`401`) redirects to login with the current route in `next`.
   A dirty editor warns before the redirect discards its in-memory draft, and
-  Cancel keeps the draft in the tab.
+  Cancel keeps the draft in the tab. A native tab-close warning also protects a
+  dirty draft (including a cancelled conflict); it is removed once the editor is
+  clean or unmounted.
 - Lab list with the current owner's username (searched as well as displayed;
   unknown owners show `—`), running status, format badge, conditional stop,
   create, drag-and-drop/import (legacy, UNetLab, EVE-NG and TeraLab v2), export,
-  duplicate, move, delete, and a 30-day trash with restore. Owner actions still
-  use the raw owner id, never the display name.
+  duplicate, move, delete, and a 30-day trash with restore. Deleting a stopped
+  lab wipes its runtime first; Trash restores topology/configuration, not
+  runtime. Owner actions still use the raw owner id, never the display name.
 - Portable lab files: EVE-NG-compatible saves with named image references,
   decoded base64 configs and an import report (see `docs/LAB-FORMAT.md`).
 - Template library: YAML import/export, duplicate, custom editing.
@@ -75,11 +78,27 @@ console dock. No external UI kit or web fonts are used.
   message names the node, states that its interfaces are detached, declared
   networks remain, and runtime state is stopped/wiped when the save lands.
   Cancelling is a no-op; keyboard/multi-delete keeps its undo-based workflow.
+  Lab wipe, single-node wipe and bulk **Wipe selected** share the same
+  before-the-fact confirmation: running nodes stop, runtime/disks are cleared,
+  and saved topology/configuration remain. Cancel issues no save and no runtime
+  request.
 - Table view has a State column using the API's node states (`running`,
   `stopped`, or `unknown` when state is unavailable). It never infers `running`
   from an icon or readiness. Each device row has one State cell under one State
   header, with Ports kept under Ports.
-- Autosave with revision conflict detection and reload/overwrite.
+- Autosave with revision conflict detection, reload/overwrite, and a persistent
+  **Resolve conflict** control after Cancel. Cancelling pauses automatic PUTs
+  but keeps the remote revision and the dirty draft; Resolve reopens the dialog
+  and Ctrl+S still retries. Reload and a successful Overwrite clear the banner
+  and recompute dirty state from the canonical baseline.
+- Global administrators keep free-text Docker image overrides and pulled-image
+  suggestions. Other roles see the selected template's configured image as a
+  read-only value and never request the administrator-only suggestion list.
+  Absolute image paths and backing files are only rendered for administrators;
+  reference, hash, format, size, template and catalogue access stay available.
+  Administrator-only System panels (Host, Logs, Backup, Demo, Users) are absent
+  from the DOM for other roles. Token creation validates that at least one scope
+  is selected before calling the API.
 - Validation surface for duplicate names, missing images, and port limits.
 - xterm.js telnet and noVNC VNC console tabs that survive route changes.
   **Reconnect** asks the API for a fresh short-lived capability instead of

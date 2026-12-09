@@ -25,6 +25,7 @@ vi.mock('../src/api', () => ({
     settings: vi.fn(),
     logs: vi.fn(),
     tokens: vi.fn(),
+    createToken: vi.fn(),
     users: vi.fn(),
     images: vi.fn(),
     dockerImages: vi.fn(),
@@ -367,6 +368,43 @@ describe('LabsView create-project dialog', () => {
     wrapper.unmount()
   })
 
+  it('names the trash/runtime consequences of Delete and keeps permanent deletion separate', async () => {
+    api.labs.mockResolvedValue({ data: [
+      { id: 'doomed', name: 'Doomed Lab', owner: 'user1', path: 'doomed.unl', revision: 1, nodes: 0, running: false, lock: null, format: 'legacy' }
+    ] })
+    api.trash.mockResolvedValue({ data: [
+      {
+        id: 'doomed', name: 'Doomed Lab', original_path: 'doomed.unl', deleted_at: 1,
+        expires_at: 2592001, trash_token: 'token-doomed'
+      }
+    ] })
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    const { wrapper } = await mountLabs()
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
+
+    await wrapper.findAll('tbody button').find((button) => button.text() === 'Delete').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    const deleteMessage = confirm.mock.calls[0][0]
+    expect(deleteMessage).toContain('Doomed Lab')
+    expect(deleteMessage).toMatch(/stopped runtime is wiped/i)
+    expect(deleteMessage).toMatch(/topology and configuration move to Trash/i)
+    expect(deleteMessage).toMatch(/runtime state is not restored/i)
+    expect(api.deleteLab).not.toHaveBeenCalled()
+
+    await wrapper.findAll('button').find((button) => button.text().startsWith('Trash')).trigger('click')
+    await flushPromises()
+    await wrapper.findAll('tbody button').find((button) => button.text() === 'Delete forever').trigger('click')
+    await flushPromises()
+    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(confirm.mock.calls[1][0]).toMatch(/permanently delete/i)
+    expect(confirm.mock.calls[1][0]).not.toMatch(/move to Trash/i)
+    expect(api.purgeLab).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
   it('only offers Delete to global admins and the lab owner', async () => {
     const labs = [
       { id: 'own', name: 'Own lab', owner: 'user2', path: 'own.unl', revision: 1, nodes: 0, running: false, lock: null, format: 'legacy' },
@@ -564,6 +602,70 @@ describe('SystemView About tab', () => {
     expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
     expect(api.host).not.toHaveBeenCalled()
     expect(api.logs).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps every admin-only panel out of the DOM for editor, user and guest roles', async () => {
+    for (const user of [
+      { id: 'user2', username: 'editor', role: 'editor' },
+      { id: 'user3', username: 'viewer', role: 'user' },
+      { id: 'guest1', username: 'guest', role: 'user', guest: true }
+    ]) {
+      session.user = user
+      const { wrapper } = await mountAt(SystemView, '/system?tab=Host')
+      const absent = {
+        host: wrapper.find('.system-grid').exists(),
+        logs: wrapper.find('.log-view').exists(),
+        backup: wrapper.findAll('button').some((button) => button.text() === 'Download backup'),
+        demo: wrapper.find('.demo-panel').exists(),
+        users: wrapper.find('.users-table').exists(),
+        guestLimits: wrapper.findAll('label').some((label) => label.text().includes('Max guest sessions')),
+        allowedTemplates: wrapper.find('[role="group"][aria-label="Allowed templates"]').exists(),
+        turnstile: wrapper.findAll('label').some((label) => label.text().includes('Turnstile')),
+        sweeper: wrapper.find('[data-test="demo-status"]').exists()
+      }
+      expect([user.role, user.guest === true ? 'guest' : 'named', absent]).toEqual([
+        user.role, user.guest === true ? 'guest' : 'named',
+        { host: false, logs: false, backup: false, demo: false, users: false, guestLimits: false, allowedTemplates: false, turnstile: false, sweeper: false }
+      ])
+      expect(wrapper.find('.settings-panel:not(.demo-panel) .account-block').exists()).toBe(true)
+      expect(wrapper.find('.token-form').exists()).toBe(true)
+      expect(wrapper.find('.about-view').exists()).toBe(true)
+      expect(api.host).not.toHaveBeenCalled()
+      expect(api.logs).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps every operational panel mounted for admins', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    const { wrapper } = await mountAt(SystemView, '/system')
+    expect(wrapper.find('.system-grid').exists()).toBe(true)
+    expect(wrapper.find('.log-view').exists()).toBe(true)
+    expect(wrapper.findAll('button').some((button) => button.text() === 'Download backup')).toBe(true)
+    expect(wrapper.find('.demo-panel').exists()).toBe(true)
+    expect(wrapper.find('.users-table').exists()).toBe(true)
+    expect(wrapper.find('[data-test="demo-status"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('rejects a token form with no scope before calling the API', async () => {
+    session.user = { id: 'user1', username: 'admin', role: 'admin' }
+    api.createToken.mockResolvedValue({ data: { token: 'tok' } })
+    const { wrapper } = await mountAt(SystemView, '/system?tab=Tokens')
+    const select = wrapper.get('select[aria-label="Token scope"]')
+    await select.setValue('')
+    await wrapper.get('.token-form').trigger('submit')
+    await flushPromises()
+
+    expect(api.createToken).not.toHaveBeenCalled()
+    expect(wrapper.get('.token-form .error[role="alert"]').text()).toBe('At least one scope is required.')
+
+    await select.setValue('write')
+    await wrapper.get('.token-form').trigger('submit')
+    await flushPromises()
+    expect(api.createToken).toHaveBeenCalledTimes(1)
+    expect(api.createToken.mock.calls[0][0].scopes).toEqual(['read', 'write'])
     wrapper.unmount()
   })
 
