@@ -10,6 +10,10 @@
  * @license https://opensource.org/licenses/BSD-3-Clause
  * @link http://www.unetlab.com/
  * @version 20160719
+ *
+ * Modified by TeraLab contributors, 2026-12-09.
+ * The modifications are licensed under AGPL-3.0-or-later; the
+ * original UNetLab code above remains BSD-3-Clause.
  */
 
 
@@ -45,7 +49,7 @@ function addMessage(severity, message, notFromLabviewport) {
             // Add the frame container if not exists
             $('body').append('<div id="alert_container"><b><i class="fa fa-bell-o"></i> Notifications</b><div class="inner"></div></div>');
         }
-        var msgalert = $('<div class="alert alert-' + severity.toLowerCase() + ' fade in">').append($('<button type="button" class="close" data-dismiss="alert">').append("&times;")).append(message);
+        var msgalert = $('<div class="alert alert-' + escapeHtml(severity.toLowerCase()) + ' fade in">').append($('<button type="button" class="close" data-dismiss="alert">').append("&times;")).append(document.createTextNode(message));
 
         // Add the alert div to top (prepend()) or to bottom (append())
         $('#alert_container .inner').prepend(msgalert);
@@ -59,7 +63,7 @@ function addMessage(severity, message, notFromLabviewport) {
 
         //if (severity == "danger" )
         if (severity != "") {
-            var notification_alert = $('<div class="alert alert-' + severity.toLowerCase() + ' fade in">').append($('<button type="button" class="close" data-dismiss="alert">').append("&times;")).append(message);
+            var notification_alert = $('<div class="alert alert-' + escapeHtml(severity.toLowerCase()) + ' fade in">').append($('<button type="button" class="close" data-dismiss="alert">').append("&times;")).append(document.createTextNode(message));
 
             $('#notification_container').prepend(notification_alert);
             if (timeout) {
@@ -73,7 +77,7 @@ function addMessage(severity, message, notFromLabviewport) {
 
 // Add Modal
 function addModal(title, body, footer, prop) {
-    var html = '<div aria-hidden="false" style="display: block;z-index: 10000;" class="modal ' + ' ' + prop + ' fade in" tabindex="-1" role="dialog"><div class="modal-dialog"><div class="modal-content"><div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-hidden="true">&times;</button><h4 class="modal-title">' + title + '</h4></div><div class="modal-body">' + body + '</div><div class="modal-footer">' + footer + '</div></div></div></div>';
+    var html = '<div aria-hidden="false" style="display: block;z-index: 10000;" class="modal ' + ' ' + escapeHtml(prop) + ' fade in" tabindex="-1" role="dialog"><div class="modal-dialog"><div class="modal-content"><div class="modal-header"><button type="button" class="close" data-dismiss="modal" aria-hidden="true">&times;</button><h4 class="modal-title">' + escapeHtml(title) + '</h4></div><div class="modal-body">' + body + '</div><div class="modal-footer">' + footer + '</div></div></div></div>';
     $('body').append(html);
     $('body > .modal').modal('show');
 }
@@ -96,7 +100,7 @@ function addModalWide(title, body, footer, property) {
         title.toUpperCase() == "STATUS" || title.toUpperCase() == "PICTURES") {
         addittionalHeaderBtns = '<i title="Make transparent" class="glyphicon glyphicon-certificate pull-right action-changeopacity"></i>'
     }
-    var html = '<div aria-hidden="false" style="display: block;" class="modal modal-wide ' + prop + ' fade in" tabindex="-1" role="dialog"><div class="modal-dialog"><div class="modal-content"><div class="modal-header"></i><button type="button" class="close" data-dismiss="modal" aria-hidden="true">&times;</button>' + addittionalHeaderBtns + '<h4 class="modal-title">' + title + '</h4></div><div class="modal-body">' + body + '</div><div class="modal-footer">' + footer + '</div></div></div></div>';
+    var html = '<div aria-hidden="false" style="display: block;" class="modal modal-wide ' + escapeHtml(prop) + ' fade in" tabindex="-1" role="dialog"><div class="modal-dialog"><div class="modal-content"><div class="modal-header"></i><button type="button" class="close" data-dismiss="modal" aria-hidden="true">&times;</button>' + addittionalHeaderBtns + '<h4 class="modal-title">' + escapeHtml(title) + '</h4></div><div class="modal-body">' + body + '</div><div class="modal-footer">' + footer + '</div></div></div></div>';
     $('body').append(html);
     $('body > .modal').modal('show');
 }
@@ -1408,7 +1412,7 @@ function setNodeData(id){
                 if (data['status'] == 'success') {
                     logger(1, 'DEBUG: node "' + form_data['name'] + '" saved.');
                     // Close the modal
-                    $("#node" + id + " .node_name").html('<i class="node' + id + '_status glyphicon glyphicon-stop"></i>' + form_data['name'])
+                    $("#node" + id + " .node_name").html('<i class="node' + id + '_status glyphicon glyphicon-stop"></i>' + escapeHtml(form_data['name']))
                     $("#node" + id + " a img").attr("src", "/images/icons/" + form_data['icon'])
                     addMessage(data['status'], data['message']);
                 } else {
@@ -1691,7 +1695,7 @@ function wipe(node_id) {
 // Context menu
 function printContextMenu(title, body, pageX, pageY, addToBody) {
     var menu = '<div id="context-menu" class="collapse clearfix dropdown">';
-    menu += '<ul class="dropdown-menu" role="menu"><li role="presentation" class="dropdown-header">' + title + '</li>' + body + '</ul></div>';
+    menu += '<ul class="dropdown-menu" role="menu"><li role="presentation" class="dropdown-header">' + escapeHtml(title) + '</li>' + body + '</ul></div>';
 
     if(addToBody){
         $('body').append(menu);
@@ -1892,32 +1896,32 @@ function printFormNode(action, values) {
                 $.when(getTemplates(template), getNodes(id)).done(function (template_values, node_values) {
                     // TODO: this event is called twice
                     id = (id == null) ? '' : id;
-                    var html_data = '<input name="node[type]" value="' + template_values['type'] + '" type="hidden"/>';
+                    var html_data = '<input name="node[type]" value="' + escapeHtml(template_values['type']) + '" type="hidden"/>';
                     if (action == 'add') {
                         // If action == add -> print the nework count input
                         html_data += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[113] + '</label><div class="col-md-5"><input class="form-control" name="node[count]" value="1" type="text"/></div></div>';
                     } else {
                         // If action == edit -> print the network ID
-                        html_data += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[92] + '</label><div class="col-md-5"><input class="form-control" disabled name="node[id]" value="' + id + '" type="text"/></div></div>';
+                        html_data += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[92] + '</label><div class="col-md-5"><input class="form-control" disabled name="node[id]" value="' + escapeHtml(id) + '" type="text"/></div></div>';
                     }
                     $.each(template_values['options'], function (key, value) {
                         // Print all options from template
                         var value_set = (node_values != null && node_values[key] != null) ? node_values[key] : value['value'];
                         if (value['type'] == 'list') {
                             // Option is a list
-                            html_data += '<div class="form-group"><label class="col-md-3 control-label">' + value['name'] + '</label><div class="col-md-5"><select class="selectpicker form-control" name="node[' + key + ']" data-style="selectpicker-button">';
+                            html_data += '<div class="form-group"><label class="col-md-3 control-label">' + escapeHtml(value['name']) + '</label><div class="col-md-5"><select class="selectpicker form-control" name="node[' + escapeHtml(key) + ']" data-style="selectpicker-button">';
                             $.each(value['list'], function (list_key, list_value) {
                                 var selected = (list_key == value_set) ? 'selected ' : '';
-                                html_data += '<option ' + selected + 'value="' + list_key + '">' + list_value + '</option>';
+                                html_data += '<option ' + selected + 'value="' + escapeHtml(list_key) + '">' + escapeHtml(list_value) + '</option>';
                             });
                             html_data += '</select></div>';
                             html_data += '</div>';
                         } else {
                             // Option is standard
-                            html_data += '<div class="form-group"><label class="col-md-3 control-label">' + value['name'] + '</label><div class="col-md-5"><input class="form-control' + ((key == 'name') ? ' autofocus' : '') + '" name="node[' + key + ']" value="' + value_set + '" type="text"/></div></div>';
+                            html_data += '<div class="form-group"><label class="col-md-3 control-label">' + escapeHtml(value['name']) + '</label><div class="col-md-5"><input class="form-control' + ((key == 'name') ? ' autofocus' : '') + '" name="node[' + escapeHtml(key) + ']" value="' + escapeHtml(value_set) + '" type="text"/></div></div>';
                         }
                     });
-                    html_data += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[93] + '</label><div class="col-md-5"><input class="form-control" name="node[left]" value="' + left + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[94] + '</label><div class="col-md-5"><input class="form-control" name="node[top]" value="' + top + '" type="text"/></div></div>';
+                    html_data += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[93] + '</label><div class="col-md-5"><input class="form-control" name="node[left]" value="' + escapeHtml(left) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[94] + '</label><div class="col-md-5"><input class="form-control" name="node[top]" value="' + escapeHtml(top) + '" type="text"/></div></div>';
 
                     // Show the buttons
                     $('#form-node-buttons').html('<div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div>');
@@ -2227,15 +2231,15 @@ function printPictureInForm(id) {
         // Read privileges and set specific actions/elements
         var body = '<div id="lab_picture">' +
             '<img usemap="#picture_map" ' +
-            'src="' + picture_url + '" ' +
-            'alt="' + picture['name'] + '" ' +
-            'title="' + picture['name'] + '" ' +
-            'width="' + picture['width'] + '" ' +
-            'height="' + picture['height'] + '"/>' +
+            'src="' + escapeHtml(picture_url) + '" ' +
+            'alt="' + escapeHtml(picture['name']) + '" ' +
+            'title="' + escapeHtml(picture['name']) + '" ' +
+            'width="' + escapeHtml(picture['width']) + '" ' +
+            'height="' + escapeHtml(picture['height']) + '"/>' +
             '<map name="picture_map">' + picture_map + '</map>' +
             '</div>';
         if (ROLE == 'admin' || ROLE == 'editor') {
-            var footer = '<button type="button" class="btn btn-aqua action-pictureedit" data-path="' + picture_id + '">Edit</button>';
+            var footer = '<button type="button" class="btn btn-aqua action-pictureedit" data-path="' + escapeHtml(picture_id) + '">Edit</button>';
         } else {
             var footer = '';
         }
@@ -2294,15 +2298,15 @@ function displayPictureForm(picture_id) {
                         picture_map = '';
                     }
                     // Header
-                    form += '<div class="modal fade" id="modal-' + action + '" tabindex="-1" role="dialog"><div class="modal-dialog" style="width: 100%;"><div class="modal-content"><div class="modal-header"><button type="button" class="close" data-dismiss="modal">&times;</button><h4 class="modal-title">' + title + '</h4></div><div class="modal-body"><form id="form-' + action + '" class="form-horizontal form-picture">';
+                    form += '<div class="modal fade" id="modal-' + action + '" tabindex="-1" role="dialog"><div class="modal-dialog" style="width: 100%;"><div class="modal-content"><div class="modal-header"><button type="button" class="close" data-dismiss="modal">&times;</button><h4 class="modal-title">' + escapeHtml(title) + '</h4></div><div class="modal-body"><form id="form-' + action + '" class="form-horizontal form-picture">';
                     // Name
-                    form += '<div class="form-group"><label class="col-md-3 control-label">Name</label><div class="col-md-5"><input type="text" class="form-control" name="picture[name]" value="' + picture_name + '"/></div></div>';
+                    form += '<div class="form-group"><label class="col-md-3 control-label">Name</label><div class="col-md-5"><input type="text" class="form-control" name="picture[name]" value="' + escapeHtml(picture_name) + '"/></div></div>';
                     // Picure
-                    form += '<img id="lab_picture" src="/api/labs' + lab_file + '/pictures/' + picture_id + '/data">'
+                    form += '<img id="lab_picture" src="/api/labs' + escapeHtml(lab_file) + '/pictures/' + escapeHtml(picture_id) + '/data">'
                     // MAP
-                    form += '<div class="form-group"><label class="col-md-3 control-label">Map</label><div class="col-md-5"><textarea type="textarea" name="picture[map]">' + picture_map + '</textarea></div></div>';
+                    form += '<div class="form-group"><label class="col-md-3 control-label">Map</label><div class="col-md-5"><textarea type="textarea" name="picture[map]">' + escapeHtml(picture_map) + '</textarea></div></div>';
                     // Footer
-                    form += '<input type="hidden" name="picture[id]" value="' + picture_id + '"/>';
+                    form += '<input type="hidden" name="picture[id]" value="' + escapeHtml(picture_id) + '"/>';
                     form += '<div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-success">' + button + '</button> <button type="button" class="btn btn-danger" data-dismiss="modal">Cancel</button></div></div></form></div></div></div></div>';
                     // Add the form to the HTML page
                     $('#form_frame').html(form);
@@ -2321,9 +2325,9 @@ function displayPictureForm(picture_id) {
                         picture_map = '';
                     }
                     // Header
-                    form += '<div class="modal fade" id="modal-' + action + '" tabindex="-1" role="dialog"><div class="modal-dialog" style="width: 100%;"><div class="modal-content"><div class="modal-header"><button type="button" class="close" data-dismiss="modal">&times;</button><h4 class="modal-title">' + title + '</h4></div><div class="modal-body">';
+                    form += '<div class="modal fade" id="modal-' + action + '" tabindex="-1" role="dialog"><div class="modal-dialog" style="width: 100%;"><div class="modal-content"><div class="modal-header"><button type="button" class="close" data-dismiss="modal">&times;</button><h4 class="modal-title">' + escapeHtml(title) + '</h4></div><div class="modal-body">';
                     // Picure
-                    form += '<img id="lab_picture" src="/api/labs' + lab_file + '/pictures/' + picture_id + '/data" usemap="#picture_map">';
+                    form += '<img id="lab_picture" src="/api/labs' + escapeHtml(lab_file) + '/pictures/' + escapeHtml(picture_id) + '/data" usemap="#picture_map">';
                     // Map
                     form += '<map name="picture_map">' + translateMap(picture_map) + '</map>';
                     // Footer
@@ -2418,18 +2422,18 @@ function printFormUser(action, values) {
 // Print lab preview section
 function printLabPreview(lab_filename) {
     $.when(getLabInfo(lab_filename)).done(function (lab) {
-        var html = '<h1>' + lab['name'] + ' v' + lab['version'] + '</h1>';
+        var html = '<h1>' + escapeHtml(lab['name']) + ' v' + escapeHtml(lab['version']) + '</h1>';
         if (lab['author'] != null) {
-            html += '<h2>by ' + lab['author'] + '</h2>';
+            html += '<h2>by ' + escapeHtml(lab['author']) + '</h2>';
         }
-        html += '<p><code>' + lab['id'] + '</code></p>';
+        html += '<p><code>' + escapeHtml(lab['id']) + '</code></p>';
         if (lab['description'] != null) {
-            html += '<p>' + lab['description'] + '</p>';
+            html += '<p>' + escapeHtml(lab['description']) + '</p>';
         }
-        html += '<button class="action-labopen btn btn-aqua" type="button" data-path="' + lab_filename + '">' + MESSAGES[22] + '</button> ';
+        html += '<button class="action-labopen btn btn-aqua" type="button" data-path="' + escapeHtml(lab_filename) + '">' + MESSAGES[22] + '</button> ';
         if (ROLE != "user")
-            html += '<button class="action-labedit-inline btn btn-aqua" type="button" data-path="' + lab_filename + '">Edit</button>';
-        $('#list-title-info span').html(lab['filename'].replace(/\\/g, '/').replace(/.*\//, ''));
+            html += '<button class="action-labedit-inline btn btn-aqua" type="button" data-path="' + escapeHtml(lab_filename) + '">Edit</button>';
+        $('#list-title-info span').text(lab['filename'].replace(/\\/g, '/').replace(/.*\//, ''));
         $('#list-info').html(html);
     }).fail(function (message) {
         addModalError(message);
@@ -3199,7 +3203,7 @@ function printPageLabList(folder) {
 
 // Print lab open page
 function printPageLabOpen(lab) {
-    var html = '<div id="lab-sidebar"><ul></ul></div><div id="lab-viewport" data-path="' + lab + '"></div>';
+    var html = '<div id="lab-sidebar"><ul></ul></div><div id="lab-viewport" data-path="' + escapeHtml(lab) + '"></div>';
 
     $('#body').html(html);
 
