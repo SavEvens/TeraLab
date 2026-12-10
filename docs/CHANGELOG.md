@@ -22,6 +22,10 @@ final v1.6.0 release.
   helper and each addressed site.
 - Caller-built HTML in the legacy theme is unchanged; only dynamic values
   interpolated into it at the addressed sites are escaped.
+- Remove the per-lab cap of 64 nodes: labs with more than 64 nodes
+  (for example 100 nodes) are now accepted on JSON create/save, YAML
+  import/apply and `.unl` import. The 64-network and 16-interface
+  per-node caps are unchanged.
 
 ### Vendored libraries and licensing
 
@@ -51,7 +55,9 @@ final v1.6.0 release.
 
 - Debian package `1.6.0~rc2-1`; API version `1.6.0-rc2`.
 - No new API route, database migration, `.unl` format change or
-  installer-behaviour change since v1.6.0-rc1. The v1.6.0-rc1 migrations
-  since v1.5.8 still apply when upgrading from v1.5.8.
+  installer-behaviour change since v1.6.0-rc1. The one API behaviour
+  change is the removed 64-node-per-lab cap described above. The
+  v1.6.0-rc1 migrations since v1.5.8 still apply when upgrading from
+  v1.5.8.
 - Stop running labs and back up `/etc/teralab` and `/var/lib/teralab`
   before upgrading; see the [upgrade guide](UPGRADE.md).

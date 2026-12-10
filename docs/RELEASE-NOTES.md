@@ -36,9 +36,9 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 
 v1.6.0-rc2 is a security-and-maintenance update to the v1.6.0 release-candidate
 line. It escapes dynamic values at addressed legacy-UI DOM-XSS sinks, updates
-the vendored Bootstrap copy, repairs two vendored legacy files, and records the
-vendored MIT licences. See the [changelog](CHANGELOG.md) for the short
-rc1-to-rc2 summary.
+the vendored Bootstrap copy, repairs two vendored legacy files, records the
+vendored MIT licences, and removes the per-lab cap of 64 nodes. See the
+[changelog](CHANGELOG.md) for the short rc1-to-rc2 summary.
 
 ## Security: legacy-UI escaping
 
@@ -52,6 +52,10 @@ rc1-to-rc2 summary.
   body/footer, context-menu body, picture image-map markup) is intentionally
   left as HTML; only the dynamic values interpolated into it at those sites are
   escaped, with regression tests for the helper and each site.
+- The per-lab cap of 64 nodes is removed: labs with more than 64 nodes
+  (for example 100 nodes) are now accepted on JSON create/save, YAML
+  import/apply and `.unl` import. The 64-network and 16-interface
+  per-node caps are unchanged.
 
 ## Vendored libraries and licensing
 
@@ -89,9 +93,10 @@ rc1-to-rc2 summary.
   Debian 13 amd64). API version: `1.6.0-rc2`.
 - Since v1.6.0-rc1 there is **no new API route, database migration, `.unl`
   format change or installer-behaviour change** (verified over the complete
-  rc1-to-rc2 range). The two migrations introduced in v1.6.0-rc1 since v1.5.8
-  still apply when upgrading from v1.5.8; see the
-  [upgrade guide](UPGRADE.md).
+  rc1-to-rc2 range). The one API behaviour change is validation: the
+  64-node-per-lab cap is removed, as described above. The two migrations
+  introduced in v1.6.0-rc1 since v1.5.8 still apply when upgrading from
+  v1.5.8; see the [upgrade guide](UPGRADE.md).
 - Before upgrading, stop running labs and back up `/etc/teralab` and
   `/var/lib/teralab`, as described in the [upgrade guide](UPGRADE.md).
 

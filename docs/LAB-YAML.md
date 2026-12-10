@@ -364,7 +364,7 @@ and type are unchanged. Demo guest labs reject host networks for every role.
 |---|---|---|
 | YAML document (input) | 10 MB | Hard error above the cap. |
 | Compiled `.unl` (import/apply) | 10 MB | Hard error before writing; separate from the YAML input cap. |
-| Nodes | 64 | Hard error. |
+| Nodes | No fixed cap | Subject to the 10 MB caps above. |
 | Declared networks | 64 | Hard error. |
 | Declared + generated networks | 64 | Hard error. |
 | Interfaces per node | 16 | Hard error for `ports` or a linked index above the limit. |
@@ -415,7 +415,6 @@ network, link, or port wherever one is involved.
 | Too many declared networks | `At most 64 declared networks are allowed.` |
 | Too many networks in total | `At most 64 networks are allowed (declared networks plus generated link networks).` |
 | Missing `nodes` | `nodes is required.` / `nodes must be a mapping of node keys.` |
-| Too many nodes | `At most 64 nodes are allowed.` |
 | Bad node key | `Node keys must be non-empty text without control characters.` / `Duplicate node key "A".` |
 | Unknown node field | `Node "R1": unknown field "bogus".` |
 | Missing template | `Node "R1": template is required (set "template" on the node or in "defaults").` |

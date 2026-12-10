@@ -917,7 +917,7 @@ input is echoed. The same caps apply to JSON create/save, YAML import/apply and
 
 | Field | Cap |
 |---|---|
-| Nodes per lab | 64 |
+| Nodes per lab | No fixed cap |
 | Networks per lab | 64 |
 | Interfaces per node | 16 |
 | Node RAM | 64–131072 MiB (Dynamips 64–8192 MiB); omitted/null defaults to 512 MiB |

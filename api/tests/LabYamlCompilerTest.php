@@ -538,13 +538,14 @@ final class LabYamlCompilerTest extends TestCase
         self::assertStringContainsString('aliases', $this->compileError($yaml));
     }
 
-    public function testAliasExpansionIsBoundedByTheNodeCap(): void
+    public function testYamlWithMoreThan64NodesCompiles(): void
     {
         $yaml = "schema: 1\nname: Alias bomb\ndefaults:\n  template: vpcs\nnodes:\n  A: &node\n    template: vpcs\n";
-        for ($index = 0; $index < 64; $index++) {
+        for ($index = 0; $index < 99; $index++) {
             $yaml .= '  N' . $index . ": *node\n";
         }
-        self::assertStringContainsString('At most 64 nodes', $this->compileError($yaml));
+        $compiled = $this->compiler->compile($yaml);
+        self::assertCount(100, $this->nodes($compiled['payload']));
     }
 
     public function testYamlNestingDepthIsBounded(): void
