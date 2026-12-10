@@ -10,10 +10,13 @@ UNetLab-derived code:
   Commit: 8ef51974b448318697e5dd18a4e10496f2f56b39
   Licence: BSD-3-Clause (see LICENSES/BSD-3-Clause.txt)
   The BSD-3 copyright, conditions and disclaimer are retained.
-  Exception (2026-11-30): html/favicon.ico and
+  Exception (2026-11-30; artwork refreshed 2026-12-08): html/favicon.ico and
   html/themes/default/images/favicon.ico were replaced with TeraLab original
-  artwork (copyright TeraLab contributors) licensed AGPL-3.0-or-later. The
-  upstream BSD-3 originals remain retrievable at commit
+  artwork (copyright TeraLab contributors) licensed AGPL-3.0-or-later. That
+  artwork was refreshed on 2026-12-08 from the owner-original
+  ~/teralab-favicon.svg under the same AGPL-3.0-or-later terms; the preceding
+  TeraLab artwork remains retrievable at commit 71e38f2. The upstream BSD-3
+  originals remain retrievable at commit
   8ef51974b448318697e5dd18a4e10496f2f56b39; see PROVENANCE.md.
 
 Separate engine components (not vendored by this baseline):

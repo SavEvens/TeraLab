@@ -61,6 +61,23 @@ The new icon assets (`html/themes/default/images/favicon.svg`,
 `apple-touch-icon.png`) are TeraLab original artwork under
 AGPL-3.0-or-later.
 
+## 2026-12-08 favicon artwork refresh
+
+On 2026-12-08 the favicon artwork was refreshed in place from
+`~/teralab-favicon.svg`. This is original TeraLab artwork by the project
+owner, licensed AGPL-3.0-or-later, copyright TeraLab contributors. Only the
+title was renamed to `TeraLab` and the unused `xmlns:xlink` declaration was
+removed; geometry, palette, the `0 0 32 32` viewBox and the artwork's
+transparent regions are unchanged. The ICO rasters and the 180 x 180
+apple-touch icon were regenerated from that SVG, and the copies at
+`html/favicon.ico` and `ui/public/favicon.ico` remain byte-identical to the
+theme `favicon.ico`.
+
+The previous 2026-11-30 TeraLab artwork remains retrievable at commit
+`71e38f2`. The earlier upstream BSD-3-Clause originals remain retrievable at
+commit `8ef51974b448318697e5dd18a4e10496f2f56b39`; no upstream notice or
+licence is changed by this refresh.
+
 ## External references
 
 External reference deployments are used only as behavioural/UX references.

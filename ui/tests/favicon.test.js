@@ -266,6 +266,14 @@ describe('favicon binary assets', () => {
     expect(svg).toContain('<title>TeraLab</title>')
     expect(svg.trimEnd().endsWith('</svg>')).toBe(true)
   })
+
+  it('favicon.svg uses the owner-original TeraLab palette without xlink', () => {
+    const svg = readFileSync(path.join(IMAGES, 'favicon.svg'), 'utf8')
+    expect(svg).toContain('fill:#d4145a')
+    expect(svg).toContain('fill:#662d91')
+    expect(svg).toContain('fill:#29abe2')
+    expect(svg).not.toContain('xmlns:xlink')
+  })
 })
 
 describe('UI-owned favicon asset', () => {
@@ -298,5 +306,14 @@ describe('UI-owned favicon asset', () => {
     expect(existsSync(emitted), `build did not emit ${emitted}`).toBe(true)
     expect(readFileSync(emitted).equals(readFileSync(path.join(HTML_ROOT, 'favicon.ico')))).toBe(true)
     expect(readFileSync(path.join(buildDir, 'index.html'), 'utf8')).toContain('href="/ui/favicon.ico"')
+  })
+})
+
+describe('Apache docroot favicon alias', () => {
+  it('aliases /favicon.ico to the committed docroot asset', () => {
+    const conf = readFileSync(
+      path.join(REPO_ROOT, 'packaging', 'teralab', 'teralab.apache.conf'), 'utf8'
+    )
+    expect(conf.split('\n')).toContain('Alias /favicon.ico "@ROOT@/html/favicon.ico"')
   })
 })
