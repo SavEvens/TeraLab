@@ -10,6 +10,10 @@
  * @license https://opensource.org/licenses/BSD-3-Clause
  * @link http://www.unetlab.com/
  * @version 20160719
+ *
+ * Modified by TeraLab contributors, 2026-12-09.
+ * The modifications are licensed under AGPL-3.0-or-later; the
+ * original UNetLab code above remains BSD-3-Clause.
  */
 
 var KEY_CODES = {
@@ -287,7 +291,7 @@ $(document).on('contextmenu', '.context-menu', function (e) {
         $.when(getNodeInterfaces(node_id)).done(function (values) {
             var interfaces = '';
             $.each(values['ethernet'], function (id, object) {
-                interfaces += '<li><a class="action-nodecapture context-collapsible menu-interface" href="capture://' + window.location.hostname + '/vunl' + TENANT + '_' + node_id + '_' + id + '" style="display: none;"><i class="glyphicon glyphicon-search"></i> ' + object['name'] + '</a></li>';
+                interfaces += '<li><a class="action-nodecapture context-collapsible menu-interface" href="capture://' + escapeHtml(window.location.hostname) + '/vunl' + escapeHtml(TENANT) + '_' + escapeHtml(node_id) + '_' + escapeHtml(id) + '" style="display: none;"><i class="glyphicon glyphicon-search"></i> ' + escapeHtml(object['name']) + '</a></li>';
             });
 
             $(interfaces).insertAfter('#menu-node-interfaces');
@@ -2037,7 +2041,7 @@ $(document).on('submit', '#form-node-add, #form-node-edit', function (e) {
                     $(".modal .node" + form_data['id'] + " td:nth-child(10)").text(form_data["serial"]);
                     $(".modal .node" + form_data['id'] + " td:nth-child(11)").text(form_data["console"]);
 
-                    $("#node" + form_data['id'] + " .node_name").html('<i class="node' + form_data['id'] + '_status glyphicon glyphicon-stop"></i>' + form_data['name'])
+                    $("#node" + form_data['id'] + " .node_name").html('<i class="node' + escapeHtml(form_data['id']) + '_status glyphicon glyphicon-stop"></i>' + escapeHtml(form_data['name']))
                     $("#node" + form_data['id'] + " a img").attr("src", "/images/icons/" + form_data['icon'])
 
                     $("#form-node-edit-table input[name='node[name]'][data-path='" + form_data['id'] + "']").val(form_data["name"])
@@ -2304,7 +2308,7 @@ $('body').on('submit', '.custom-shape-form', function (e) {
     shape_options['shape_left_coordinate'] = $('.custom-shape-form .left-coordinate').val();
     shape_options['shape_top_coordinate'] = $('.custom-shape-form .top-coordinate').val();
 
-    coordinates = 'position:absolute;left:' + shape_options['shape_left_coordinate'] + 'px;top:' + shape_options['shape_top_coordinate'] + 'px;';
+    coordinates = 'position:absolute;left:' + escapeHtml(shape_options['shape_left_coordinate']) + 'px;top:' + escapeHtml(shape_options['shape_top_coordinate']) + 'px;';
 
     if (shape_options['shape_border_type'] == 'dashed') {
         dashed = ' stroke-dasharray = "' + dash_line_length + ',' + dash_spase_length + '" '
@@ -2314,15 +2318,15 @@ $('body').on('submit', '.custom-shape-form', function (e) {
 
     if (shape_options['shape_type'] == 'square') {
         shape_html =
-            '<div id="customShape' + shape_options['id'] + '" class="customShape context-menu" data-path="' + customShape_id + '" ' +
+            '<div id="customShape' + escapeHtml(shape_options['id']) + '" class="customShape context-menu" data-path="' + customShape_id + '" ' +
             'style="display:inline;z-index:' + z_index + ';' + coordinates + '" ' +
             'width="' + shape_options['shape_width/height'] + 'px" height="' + shape_options['shape_width/height'] + 'px" >' +
             '<svg width="' + shape_options['shape_width/height'] + '" height="' + shape_options['shape_width/height'] + '">' +
             '<rect width="' + shape_options['shape_width/height'] + '" ' +
             'height="' + shape_options['shape_width/height'] + '" ' +
-            'fill ="' + shape_options['shape_background_color'] + '" ' +
-            'stroke-width ="' + shape_options['shape_border_width'] + '" ' +
-            'stroke ="' + shape_options['shape_border_color'] + '" ' + dashed +
+            'fill ="' + escapeHtml(shape_options['shape_background_color']) + '" ' +
+            'stroke-width ="' + escapeHtml(shape_options['shape_border_width']) + '" ' +
+            'stroke ="' + escapeHtml(shape_options['shape_border_color']) + '" ' + dashed +
             '"/>' +
             'Sorry, your browser does not support inline SVG.' +
             '</svg>' +
@@ -2331,7 +2335,7 @@ $('body').on('submit', '.custom-shape-form', function (e) {
         radius = shape_options['shape_width/height'] / 2 - shape_options['shape_border_width'] / 2;
 
         shape_html =
-            '<div id="customShape' + shape_options['id'] + '" class="customShape context-menu" data-path="' + customShape_id + '" ' +
+            '<div id="customShape' + escapeHtml(shape_options['id']) + '" class="customShape context-menu" data-path="' + customShape_id + '" ' +
             'style="display:inline;z-index:' + z_index + ';' + coordinates + '"' +
             'width="' + shape_options['shape_width/height'] + 'px" height="' + shape_options['shape_width/height'] + 'px" >' +
             '<svg width="' + shape_options['shape_width/height'] + '" height="' + shape_options['shape_width/height'] + '">' +
@@ -2339,9 +2343,9 @@ $('body').on('submit', '.custom-shape-form', function (e) {
             'cy="' + (radius + shape_options['shape_border_width'] / 2 ) + '" ' +
             'rx="' + radius + '" ' +
             'ry="' + radius + '" ' +
-            'stroke ="' + shape_options['shape_border_color'] + '" ' +
-            'stroke-width="' + shape_options['shape_border_width'] / 2 + '" ' + dashed +
-            'fill ="' + shape_options['shape_background_color'] + '" ' +
+            'stroke ="' + escapeHtml(shape_options['shape_border_color']) + '" ' +
+            'stroke-width="' + escapeHtml(shape_options['shape_border_width'] / 2) + '" ' + dashed +
+            'fill ="' + escapeHtml(shape_options['shape_background_color']) + '" ' +
             '/>' +
             'Sorry, your browser does not support inline SVG.' +
             '</svg>' +
@@ -2422,7 +2426,7 @@ $('body').on('submit', '.add-text-form', function (e) {
     text_options['id'] = new Date().getTime();
     text_options['text_left_coordinate'] = $('.add-text-form .left-coordinate').val();
     text_options['text_top_coordinate'] = $('.add-text-form .top-coordinate').val();
-    text_options['text'] = $('.add-text-form .main-text').val().replace(/\n/g, '<br>');
+    text_options['text'] = escapeHtml($('.add-text-form .main-text').val()).replace(/\n/g, '<br>');
     text_options['alignment'] = 'center';
     text_options['vertical-alignment'] = 'top';
     text_options['color'] = $('.add-text-form .text_font_color').val();
@@ -2440,16 +2444,16 @@ $('body').on('submit', '.add-text-form', function (e) {
         text_style = '';
     }
 
-    coordinates = 'position:absolute;left:' + text_options['text_left_coordinate'] + 'px;top:' + text_options['text_top_coordinate'] + 'px;';
+    coordinates = 'position:absolute;left:' + escapeHtml(text_options['text_left_coordinate']) + 'px;top:' + escapeHtml(text_options['text_top_coordinate']) + 'px;';
 
     text_html =
-        '<div id="customText' + text_options['id'] + '" class="customShape customText context-menu" data-path="' + customShape_id + '" ' +
+        '<div id="customText' + escapeHtml(text_options['id']) + '" class="customShape customText context-menu" data-path="' + customShape_id + '" ' +
         'style="display:inline;' + coordinates + ' cursor:move; ;z-index:' + z_index + ';" >' +
-        '<p align="' + text_options['alignment'] + '" style="' +
-        'vertical-align:' + text_options['vertical-alignment'] + ';' +
-        'color:' + text_options['color'] + ';' +
-        'background-color:' + text_options['background-color'] + ';' +
-        'font-size:' + text_options['text-size'] + 'px;' +
+        '<p align="' + escapeHtml(text_options['alignment']) + '" style="' +
+        'vertical-align:' + escapeHtml(text_options['vertical-alignment']) + ';' +
+        'color:' + escapeHtml(text_options['color']) + ';' +
+        'background-color:' + escapeHtml(text_options['background-color']) + ';' +
+        'font-size:' + escapeHtml(text_options['text-size']) + 'px;' +
         text_style + '">' +
         text_options['text'] +
         '</p>' +

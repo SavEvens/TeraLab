@@ -104,7 +104,7 @@ for file in "${files[@]}"; do
 	case "$file" in
 		html/*|scripts/*|etc/*|LICENSES/*|api/*|ui/*|agent/*|helper/*|packaging/*|tests/*|docs/*|.github/*)
 			;;
-		LICENSE|NOTICE|PROVENANCE.md|README|VERSION|TERALAB_VERSION|.gitignore)
+		LICENSE|NOTICE|PROVENANCE.md|README.md|VERSION|TERALAB_VERSION|.gitignore)
 			;;
 		*)
 			printf 'unexpected repository path: %s\n' "$file" >&2

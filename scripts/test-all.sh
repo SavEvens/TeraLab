@@ -97,6 +97,8 @@ ui/build                 (cd ui) npm run build (output in a temp dir)
 ui/e2e                   (cd ui) npm run e2e (artifacts in a temp dir)
 shellcheck               shellcheck <project scripts>
 tests/workflow-tools     bash tests/ci/workflow-tools.sh
+tests/legacy-ui          node --test tests/legacy-ui/escape-html.test.mjs tests/legacy-ui/xss-sites.test.mjs
+tests/artifact-policy    bash tests/ci/artifact-policy-test.sh
 tests/evidence-module    python3 -m unittest tests/ci/live_evidence_test.py
 tests/vendored-libs      node --test tests/ci/vendored-libs.test.mjs
 tests/phase-0            bash tests/ci/run-all.sh --phase 0
@@ -372,6 +374,8 @@ else
 fi
 
 run_argv "tests/workflow-tools" "Workflow tool unit tests" . bash tests/ci/workflow-tools.sh
+run_argv "tests/legacy-ui" "Legacy UI HTML-escaping unit tests" . node --test tests/legacy-ui/escape-html.test.mjs tests/legacy-ui/xss-sites.test.mjs
+run_argv "tests/artifact-policy" "Artifact policy root allowlist regression tests" . bash tests/ci/artifact-policy-test.sh
 run_argv "tests/evidence-module" "Shared evidence module unit tests" . \
 	python3 -m unittest tests/ci/live_evidence_test.py
 run_argv "tests/vendored-libs" "Vendored legacy-UI library tests" . node --test tests/ci/vendored-libs.test.mjs
