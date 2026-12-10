@@ -79,6 +79,9 @@ test('functions.js:100 addModalWide escapes title and prop', () => {
 test('functions.js:1411 setNodeData escapes the edited node name', () => {
   const fn = sliceBetween(functionsJs, 'function setNodeData(id)', 'function setNodeInterface(')
   assertContains(fn, "escapeHtml(form_data['name'])", 'setNodeData node name')
+  assertContains(fn, `'<i class="node' + escapeHtml(id) + '_status glyphicon glyphicon-stop"></i>'`, 'setNodeData status icon class')
+  assertNotContains(fn, `'<i class="node' + id + '_status`, 'setNodeData raw id in class')
+  assertContains(fn, `$("#node" + id + " .node_name")`, 'setNodeData selector unchanged')
 })
 
 test('functions.js:1697,1699 printContextMenu escapes the menu title', () => {
@@ -172,6 +175,12 @@ test('actions.js:2040 edited node name is escaped (not double-escaped via .text)
     'actions node_name .html() sink'
   )
   assert.equal(actionsJs.match(/escapeHtml\(form_data\['name'\]\)/g)?.length, 1)
+  assertContains(
+    actionsJs,
+    `'<i class="node' + escapeHtml(form_data['id']) + '_status glyphicon glyphicon-stop"></i>'`,
+    'actions status icon class'
+  )
+  assertNotContains(actionsJs, `'<i class="node' + form_data['id'] + '_status`, 'actions raw id in class')
 })
 
 test('actions.js:2362 custom-shape HTML escapes form-derived attributes', () => {

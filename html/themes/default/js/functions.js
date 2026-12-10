@@ -1412,7 +1412,7 @@ function setNodeData(id){
                 if (data['status'] == 'success') {
                     logger(1, 'DEBUG: node "' + form_data['name'] + '" saved.');
                     // Close the modal
-                    $("#node" + id + " .node_name").html('<i class="node' + id + '_status glyphicon glyphicon-stop"></i>' + escapeHtml(form_data['name']))
+                    $("#node" + id + " .node_name").html('<i class="node' + escapeHtml(id) + '_status glyphicon glyphicon-stop"></i>' + escapeHtml(form_data['name']))
                     $("#node" + id + " a img").attr("src", "/images/icons/" + form_data['icon'])
                     addMessage(data['status'], data['message']);
                 } else {
