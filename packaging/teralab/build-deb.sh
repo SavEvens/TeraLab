@@ -34,8 +34,8 @@ Options:
   -h, --help          Show this help
 
 The version is mapped to Debian syntax: a leading "v" is stripped, the first
-"-" becomes "~", and "-1" is appended as the revision, so 1.6-dev becomes
-1.6~dev-1 and 1.6.0 becomes 1.6.0-1.
+"-" becomes "~", and "-1" is appended as the revision, so 1.6.0-rc1 becomes
+1.6.0~rc1-1 and 1.6.0 becomes 1.6.0-1.
 
 Build dependencies: php, composer, go, node/npm, rsync, dpkg-deb, sha256sum,
 curl, tar, gzip. nfpm is downloaded into dist/.tools with a pinned version and

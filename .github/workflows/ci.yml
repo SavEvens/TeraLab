@@ -7,6 +7,7 @@ on:
     branches:
       - main
       - "v1.6-dev"
+      - "release/**"
       - "feat/**"
       - "fix/**"
       - "security/**"
@@ -441,12 +442,19 @@ jobs:
           set -Eeuo pipefail
           tag="${GITHUB_REF_NAME}"
           version="$(tr -d '[:space:]' < TERALAB_VERSION)"
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
-            || { echo "release tag must be vMAJOR.MINOR.PATCH: $tag" >&2; exit 1; }
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]] \
+            || { echo "release tag must be vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN: $tag" >&2; exit 1; }
           [ "$tag" = "v$version" ] \
             || { echo "tag $tag does not match TERALAB_VERSION $version" >&2; exit 1; }
           [ "$(git cat-file -t "refs/tags/$tag")" = "tag" ] \
             || { echo "release tag must be annotated" >&2; exit 1; }
+          # Keep this mapping in sync with packaging/teralab/build-deb.sh and
+          # scripts/deploy-local.sh: strip v, first "-" becomes "~", append -1.
+          deb_version="${version#v}"
+          case "$deb_version" in
+            *-*) deb_version="${deb_version%%-*}~${deb_version#*-}-1" ;;
+            *) deb_version="${deb_version}-1" ;;
+          esac
           cd dist
           shopt -s nullglob
           debs=(teralab_*_amd64.deb)
@@ -455,7 +463,7 @@ jobs:
           [ "${#checksums[@]}" -eq 1 ] || { echo "expected one checksum file" >&2; exit 1; }
           sha256sum -c "${checksums[0]}"
           [ "$(dpkg-deb -f "${debs[0]}" Package)" = "teralab" ]
-          [ "$(dpkg-deb -f "${debs[0]}" Version)" = "${version}-1" ]
+          [ "$(dpkg-deb -f "${debs[0]}" Version)" = "$deb_version" ]
           [ "$(dpkg-deb -f "${debs[0]}" Architecture)" = "amd64" ]
       - name: Attach the package to the GitHub Release
         env:
@@ -467,7 +475,12 @@ jobs:
             gh release upload "$tag" --repo "$GITHUB_REPOSITORY" --clobber \
               dist/teralab_*_amd64.deb dist/teralab_*_amd64.deb.sha256
           else
+            prerelease_args=()
+            if [[ "$tag" == *-rc* ]]; then
+              prerelease_args=(--prerelease)
+            fi
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              "${prerelease_args[@]}" \
               --title "TeraLab $tag" \
               --notes "Automated package build for $tag at $GITHUB_SHA. See docs/RELEASE-NOTES.md." \
               dist/teralab_*_amd64.deb dist/teralab_*_amd64.deb.sha256
