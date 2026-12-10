@@ -131,8 +131,13 @@ p7_build_fixture() {
 	chmod 0755 "$dest/repo/tests/ci/workflow-tools.sh"
 	cp "$P7_STUB" "$dest/repo/tests/ci/run-all.sh"
 	chmod 0755 "$dest/repo/tests/ci/run-all.sh"
+	cp "$P7_STUB" "$dest/repo/tests/ci/artifact-policy-test.sh"
+	chmod 0755 "$dest/repo/tests/ci/artifact-policy-test.sh"
 	: >"$dest/repo/tests/ci/live_evidence_test.py"
 	: >"$dest/repo/tests/ci/live-mjs.test.mjs"
+	mkdir -p "$dest/repo/tests/legacy-ui"
+	: >"$dest/repo/tests/legacy-ui/escape-html.test.mjs"
+	: >"$dest/repo/tests/legacy-ui/xss-sites.test.mjs"
 
 	return 0
 }
