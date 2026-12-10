@@ -62,6 +62,12 @@ Third-party libraries in the legacy UI (html/themes/default/):
   bootstrap-select 1.7.5 - MIT (Copyright (c) 2013-2015 bootstrap-select)
     Files: html/themes/default/bootstrap/js/bootstrap-select.min.js,
       html/themes/default/bootstrap/css/bootstrap-select.min.css
+    Replaced 2026-12-09: the previously vendored
+      bootstrap/css/bootstrap-select.min.css was a saved GitHub HTML
+      page, not CSS. It was replaced with the genuine upstream v1.7.5
+      dist/css/bootstrap-select.min.css (SHA-256
+      1822b0890c319a18f98007d303dded1b823d838c8a7f52d762830a88a25e1f28);
+      see PROVENANCE.md.
 
   EJS (Embedded JavaScript) - MIT (Copyright (c) 2007 Edward Benson)
     File: html/themes/default/js/ejs.js

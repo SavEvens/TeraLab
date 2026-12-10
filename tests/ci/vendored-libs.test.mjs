@@ -92,6 +92,24 @@ test('jQuery satisfies the Bootstrap 3.4.1 version requirement', async () => {
   )
 })
 
+test('bootstrap-select.min.css is v1.7.5 CSS, not saved HTML', async () => {
+  const contents = await readThemeFile('bootstrap/css/bootstrap-select.min.css')
+  const trimmed = contents.trimStart()
+  assert.equal(
+    trimmed.toLowerCase().startsWith('<!doctype html'),
+    false,
+    'bootstrap-select.min.css should be CSS, not a saved HTML page'
+  )
+  assert.ok(trimmed.startsWith('/*!'), 'stylesheet should start with its licence banner')
+  assert.ok(contents.includes('Bootstrap-select v1.7.5'), 'should carry the v1.7.5 header')
+  assert.ok(
+    contents.includes('Copyright 2013-2015 bootstrap-select'),
+    'should keep the bootstrap-select copyright line'
+  )
+  assert.ok(contents.includes('Licensed under MIT'), 'should keep its MIT header')
+  assert.ok(contents.includes('.bootstrap-select'), 'should contain bootstrap-select CSS rules')
+})
+
 test('EJS escapes every dot in a multi-dot extension', async () => {
   const EJS = await loadEjs()
   const instance = ejsWithExt(EJS, '.tar.ejs')

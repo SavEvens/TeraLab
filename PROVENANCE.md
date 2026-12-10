@@ -107,6 +107,22 @@ Bootstrap 3.4.1 requires jQuery >= 1.9.1 and < 4, which vendored jQuery
 1.11.3 satisfies, and bootstrap-select 1.7.5 targets the Bootstrap 3
 plugin/layout APIs that 3.4.1 retains.
 
+bootstrap-select 1.7.5 CSS fix (2026-12-09): the previously vendored
+`bootstrap/css/bootstrap-select.min.css` was a saved GitHub HTML page
+(56,390 bytes, SHA-256
+`80205fad673639f5e6512bb97002e710631c4c68938c180ac3bded28013e69fd`),
+not CSS. It was replaced with
+`dist/css/bootstrap-select.min.css` from the official
+<https://github.com/silviomoreto/bootstrap-select> (now
+snapshot/bootstrap-select) v1.7.5 tag, fetched from
+`https://raw.githubusercontent.com/silviomoreto/bootstrap-select/v1.7.5/dist/css/bootstrap-select.min.css`
+(5,887 bytes, SHA-256
+`1822b0890c319a18f98007d303dded1b823d838c8a7f52d762830a88a25e1f28`;
+MIT header retained). The matching upstream
+`dist/js/bootstrap-select.min.js` is byte-identical to the vendored JS
+(SHA-256 `9d4f1f85125e49dea84f389d273bd568ee7126b5a9441f44a209c5a0e39ab69e`),
+confirming both files are the same v1.7.5 release.
+
 EJS provenance evidence: the vendored `js/ejs.js` carries no licence
 header. Before the modification below it was byte-identical (SHA-256
 `a727c42eef9f8344f01c42ce3c0dcdb283a689a1bde90290ee78d48d0fe3d0b3`,

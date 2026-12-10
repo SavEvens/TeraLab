@@ -50,7 +50,9 @@ headers are retained, and the MIT texts are collected in
 
   bootstrap-select 1.7.5 - MIT (Copyright (c) 2013-2015 bootstrap-select)
     bootstrap/js/bootstrap-select.min.js,
-    bootstrap/css/bootstrap-select.min.css
+    bootstrap/css/bootstrap-select.min.css (genuine upstream v1.7.5 dist
+    CSS, replaced 2026-12-09; the previous vendored copy was a saved
+    HTML page, not CSS - see /opt/teralab/PROVENANCE.md)
 
   EJS (Embedded JavaScript) - MIT (Copyright (c) 2007 Edward Benson)
     js/ejs.js, an unversioned snapshot byte-identical before the
