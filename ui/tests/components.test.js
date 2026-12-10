@@ -721,6 +721,37 @@ describe('Inspector', () => {
     expect(imageSelect.findAll('option').map((option) => option.element.value)).toEqual(['', 'base.qcow2', 'other.qcow2'])
   })
 
+  it('renders the ISO select for an ISO-bearing node without crashing (regression: undefined hasReference)', () => {
+    const node = {
+      id: '1',
+      position: { x: 0, y: 0 },
+      data: { name: 'VNC1', template: 'linux', kind: 'qemu', image: '', iso: 'seed.iso', console: 'vnc', cpu: 1, ram: 512, serial: 0, interfaces: [{ id: 0 }] }
+    }
+    const images = [
+      { id: 'img1', kind: 'qemu', name: 'Base', reference: 'base.qcow2', format: 'qcow2', template: 'linux' },
+      { id: 'iso1', kind: 'iso', name: 'Seed', reference: 'seed.iso', format: 'iso' }
+    ]
+    const wrapper = mount(Inspector, { props: { node, templates: [], images } })
+    const isoSelect = wrapper.findAll('label').find((label) => label.text().includes('ISO')).find('select')
+    expect(isoSelect.findAll('option').map((option) => option.element.value)).toEqual(['', 'seed.iso'])
+    expect(isoSelect.text()).not.toContain('unmapped')
+  })
+
+  it('warns when the node ISO matches no iso image', () => {
+    const node = {
+      id: '1',
+      position: { x: 0, y: 0 },
+      data: { name: 'VNC1', template: 'linux', kind: 'qemu', image: '', iso: 'missing.iso', console: 'vnc', cpu: 1, ram: 512, serial: 0, interfaces: [{ id: 0 }] }
+    }
+    const images = [
+      { id: 'iso1', kind: 'iso', name: 'Other', reference: 'other.iso', format: 'iso' }
+    ]
+    const wrapper = mount(Inspector, { props: { node, templates: [], images } })
+    const isoSelect = wrapper.findAll('label').find((label) => label.text().includes('ISO')).find('select')
+    expect(isoSelect.findAll('option').map((option) => option.element.value)).toEqual(['', 'missing.iso', 'other.iso'])
+    expect(isoSelect.text()).toContain('⚠ missing.iso (unmapped)')
+  })
+
   it('marks an unmapped image and emits nvram', async () => {
     const node = { id: '1', position: { x: 0, y: 0 }, data: { name: 'R1', template: 'iol', kind: 'iol', image: 'missing.bin', console: 'telnet', cpu: 1, ram: 512, serial: 0, nvram: 0, interfaces: [{ id: 0 }] } }
     const wrapper = mount(Inspector, { props: { node, templates: [], images: [] } })

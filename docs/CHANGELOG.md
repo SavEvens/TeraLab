@@ -26,6 +26,11 @@ final v1.6.0 release.
   (for example 100 nodes) are now accepted on JSON create/save, YAML
   import/apply and `.unl` import. The 64-network and 16-interface
   per-node caps are unchanged.
+- Fix an editor crash: selecting a node with an ISO attached crashed
+  the Inspector (an undefined helper in its ISO warning branch), so
+  the inspector and its image picker never rendered for such nodes.
+  The helper is restored; the unmapped-ISO warning now appears only
+  when the stored ISO matches no ISO image.
 
 ### Vendored libraries and licensing
 
