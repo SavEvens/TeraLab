@@ -133,6 +133,7 @@ p7_build_fixture() {
 	chmod 0755 "$dest/repo/tests/ci/run-all.sh"
 	: >"$dest/repo/tests/ci/live_evidence_test.py"
 	: >"$dest/repo/tests/ci/live-mjs.test.mjs"
+	: >"$dest/repo/tests/ci/vendored-libs.test.mjs"
 
 	return 0
 }
