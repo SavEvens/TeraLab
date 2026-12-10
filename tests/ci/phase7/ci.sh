@@ -195,9 +195,15 @@ for job in artifact-policy licence php-lint api agent capture-helper \
 	grep -qxF "$job" "$jobs_out" || missing_jobs="$missing_jobs $job"
 done
 missing_content=""
+# shellcheck disable=SC2016 # needles are literal workflow text, never expanded.
 for needle in './packaging/teralab/build-deb.sh --output dist' \
 	'uses: actions/upload-artifact@' 'uses: actions/download-artifact@' \
-	'gh release create' 'gh release upload' '- "v*"' 'contents: write'; do
+	'gh release create' 'gh release upload' '- "v*"' '- "release/**"' \
+	'contents: write' \
+	'^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' \
+	'deb_version="${version#v}"' \
+	'deb_version="${deb_version%%-*}~${deb_version#*-}-1"' \
+	'if [[ "$tag" == *-rc* ]]; then' '--prerelease'; do
 	grep -Fq -- "$needle" "$WORKFLOW" || missing_content="$missing_content $needle"
 done
 if [ "$jobs_rc" -eq 0 ] && [ -z "$missing_jobs" ] && [ -z "$missing_content" ] &&

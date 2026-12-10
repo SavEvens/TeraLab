@@ -3,7 +3,7 @@
 
 # TeraLab UI
 
-Vue 3 single-page application for TeraLab v1.6-dev.
+Vue 3 single-page application for TeraLab v1.6.0-rc1.
 
 ## Design
 

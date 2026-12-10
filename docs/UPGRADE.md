@@ -3,12 +3,13 @@
 
 # Upgrading TeraLab
 
-## v1.6-dev: security and runtime reclamation
+## v1.6.0-rc1: security and runtime reclamation
 
-This section applies to the v1.6-dev remediation line. There is no database
-migration and no `.unl` format change; existing labs remain readable and
-exportable. Review the behaviour changes before upgrading a shared or demo
-installation.
+This section applies to the v1.6.0-rc1 release candidate line. Two forward-only
+database migrations are new since v1.5.8 (see *Database migrations in
+v1.6.0-rc1* below); the `.unl` format is unchanged and existing labs remain
+readable and exportable. Review the behaviour changes before upgrading a shared
+or demo installation.
 
 - **Docker image policy (P0).** A node's `type` must match its selected
   template's `kind` (422 when it does not) and the Docker image reference is
@@ -57,9 +58,32 @@ installation.
   ASAv clone/licence reboot leaves the node stopped rather than rebooting it.
   See `INSTALL.md` for details.
 
-## v1.6-dev: network objects and network icons
+### Database migrations in v1.6.0-rc1
 
-No database or `.unl` migration is required. Existing labs render their declared
+Two migrations are new since v1.5.8 and run forward-only on the first API
+request after the upgrade; there is no manual migration step:
+
+- `009_guest_users.sql` adds `users.guest` (`INTEGER NOT NULL DEFAULT 0`) and
+  the `users_guest` index used to find demo guests and sweep expired ones.
+- `010_user_role_default.php` changes the default role for new accounts from
+  `admin` to `user`; fresh installs get the same default from the updated
+  `001_initial.sql`. Existing users keep their stored role. SQLite cannot
+  alter a column default in place, so 010 rebuilds the `users` table. Before
+  rebuilding it writes a `VACUUM INTO` backup to
+  `<data_dir>/backups/users-role-default-<UTC>-<rand>.sdb` (mode `0600`);
+  keep that backup until the upgrade is confirmed. The migration runs outside
+  the framework's wrapping transaction so foreign keys can be suspended,
+  verifies `PRAGMA foreign_key_check` before recording the version, and is a
+  no-op when the default is already `user` with no violations.
+
+Stop the services and take the operator backup below before upgrading. Do not
+run older code against the migrated database: for a rollback, restore
+`/etc/teralab` and `/var/lib/teralab` from the backup instead.
+
+## v1.6.0-rc1: network objects and network icons
+
+No `.unl` format migration is needed and the two database migrations described
+above run automatically at API startup. Existing labs render their declared
 networks and start after the updated icon assets are installed; the shipped LAN
 and cloud icons now live in `html/images/icons/` (`lan.png`, `lan-segment.png`,
 `cloud.png`), so a source install or package upgrade provides them. Declared
@@ -70,7 +94,7 @@ exactly two attached interfaces on different devices now render as direct
 device-to-device links; attach a third interface to show the network node
 again. Saved network metadata and the `.unl` format are unchanged.
 
-## v1.6-dev security release: service identities and file modes
+## v1.6.0-rc1 security release: service identities and file modes
 
 This release changes who runs the API and how the runtime state is owned. Plan
 a maintenance window: **stop the agent and the web tier before upgrading**.
@@ -333,7 +357,7 @@ For source installs, continue with the steps below.
 
 ```sh
 git fetch --tags
-git checkout v1.5.8
+git checkout v1.6.0-rc1
 sudo packaging/teralab/install.sh
 ```
 
