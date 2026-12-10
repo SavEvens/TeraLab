@@ -133,6 +133,7 @@ try {
 
   const vnc = await createLab(`Apache VNC ${stamp}`, [
     node(1, 'VNC1', 'qemu', {
+      template: 'linux',
       iso,
       console: 'vnc'
     })
