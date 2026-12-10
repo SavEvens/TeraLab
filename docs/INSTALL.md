@@ -58,7 +58,75 @@ needed on the target host.
 > days). An annotated `v<version>` tag that matches `TERALAB_VERSION` attaches
 > the same files to a draft GitHub Release for the owner to review and publish.
 > A prerelease tag such as `v1.6.0-rc1` is accepted by the same flow and is
-> attached to a **draft prerelease** (not the Latest release).
+> attached to a **draft prerelease** (not the Latest release). After review,
+> the owner publishes the release by running the **Publish release**
+> workflow (Actions → Publish release → Run workflow, with the `tag`
+> input); it un-drafts the release and triggers the APT repository publish
+> in `SavEvens/teralab-apt`. The workflow is idempotent, and the manual
+> fallback (un-draft in the web UI, then publish in `SavEvens/teralab-apt`)
+> remains valid. See [Publishing a release](#publishing-a-release).
+
+### Install from the APT repository
+
+The official APT repository at
+<https://savevens.github.io/teralab-apt/> serves the same `teralab`
+package for Debian 13 amd64, signed with the TeraLab APT signing key. The
+keyring is installed to `/etc/apt/keyrings/teralab-archive-keyring.gpg`
+(mode `0644`) and its fingerprint
+`FBB86301EAC64BA4F362EE89260AB317ED144E2B` can be verified as shown. The
+command block below is the canonical installation sequence from the
+`SavEvens/teralab-apt` README:
+
+```bash
+# 1. Install the signing keyring
+sudo install -D -m 0644 <(curl -fsSL https://savevens.github.io/teralab-apt/teralab-archive-keyring.gpg) \
+  /etc/apt/keyrings/teralab-archive-keyring.gpg
+
+# Optionally verify the key fingerprint:
+gpg --show-keys /etc/apt/keyrings/teralab-archive-keyring.gpg
+# Expected: FBB86301EAC64BA4F362EE89260AB317ED144E2B
+
+# 2a. Prerelease suite (v1.6.0-rc1 today)
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/teralab-archive-keyring.gpg] https://savevens.github.io/teralab-apt/ trixie-prerelease main" \
+  | sudo tee /etc/apt/sources.list.d/teralab.list
+
+# 2b. Stable suite (once v1.6.0 final ships) — use this instead of 2a:
+# echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/teralab-archive-keyring.gpg] https://savevens.github.io/teralab-apt/ trixie main" \
+#   | sudo tee /etc/apt/sources.list.d/teralab.list
+
+# 3. Install
+sudo apt-get update
+sudo apt-get install teralab
+```
+
+The prerelease suite (`trixie-prerelease`) currently offers
+`teralab 1.6.0~rc1-1`. The stable suite (`trixie`) receives final
+releases; for the 1.6 line it is populated when v1.6.0 final ships —
+until then, use the prerelease suite for 1.6.0-rc1.
+
+> **Before upgrading to the rc:** stop running labs and back up
+> `/etc/teralab` and `/var/lib/teralab`. See the “Before upgrading”
+> section of [`docs/UPGRADE.md`](UPGRADE.md).
+
+To switch from the prerelease suite to the stable suite once the final
+release ships, replace `trixie-prerelease` with `trixie` in
+`/etc/apt/sources.list.d/teralab.list`, then run `apt-get update` and
+install `teralab` again. Enabling both suites at once is also safe:
+`~rc1` sorts before the final version, so APT prefers the final release.
+
+To remove the repository, delete the sources line and the keyring
+(`/etc/apt/sources.list.d/teralab.list` and
+`/etc/apt/keyrings/teralab-archive-keyring.gpg`), then run
+`apt-get update`. That removes only the repository configuration; see
+[Uninstall](#uninstall) to purge the `teralab` package itself.
+
+Repository home: <https://savevens.github.io/teralab-apt/>. The canonical
+instructions live in the
+[`SavEvens/teralab-apt`](https://github.com/SavEvens/teralab-apt) README.
+Everything after this subsection — package layout, dependencies,
+postinst, first run — applies unchanged to APT installs. Installing from
+a local `.deb` file, as described next, remains the offline/manual
+alternative.
 
 The package owns `/opt/teralab`; do not place files there. Every update,
 including a reinstall, is the same command with the new artifact:
@@ -1555,6 +1623,45 @@ too, so a new advisory fails CI rather than only appearing in a report.
 by CI. The `dependency-audit` CI job runs the same commands on every push and
 pull request, and a weekly scheduled workflow repeats them so advisories
 published between releases are noticed.
+
+## Publishing a release
+
+Maintainers publish a release and its APT repository update as follows:
+
+1. Push an annotated tag matching `TERALAB_VERSION`:
+   `vMAJOR.MINOR.PATCH` for a final release, or
+   `vMAJOR.MINOR.PATCH-rcN` for a prerelease. CI attaches
+   `teralab_<version>_amd64.deb` and its `.sha256` to a draft GitHub
+   Release (a draft prerelease for `-rcN` tags).
+2. Review the draft release and its assets.
+3. Run the **Publish release** workflow (Actions → Publish release → Run
+   workflow) with the tag as the `tag` input. The workflow validates the
+   tag grammar, checks the release carries exactly one `.deb` and one
+   `.sha256`, un-drafts the release, and dispatches
+   `teralab-release-published` to `SavEvens/teralab-apt`. The APT
+   publisher re-derives the suite from the release's prerelease flag
+   (`-rcN` tags go to `trixie-prerelease`, final tags to `trixie`) and
+   fails closed on drafts or tag/flag mismatches.
+4. Verify the release is public and the APT publish run succeeded in
+   `SavEvens/teralab-apt` Actions (usually about a minute).
+
+Re-running the workflow is safe and idempotent: an already-published
+release skips the undraft step and only the dispatch is retried. If the
+undraft succeeded but the dispatch failed (for example an expired or
+mis-scoped token), the release is public and the APT repository is stale:
+re-run this workflow, or dispatch the tag manually in
+`SavEvens/teralab-apt` (run its **Publish TeraLab APT Repository**
+workflow with the tag, or send the `repository_dispatch` by hand). The
+workflow never tries to un-publish a release automatically.
+
+Token runbook: the dispatch uses the `APT_REPO_DISPATCH_TOKEN` secret in
+`SavEvens/TeraLab`. It holds a fine-grained personal access token scoped
+to `SavEvens/teralab-apt` only, with the **Actions: write** permission
+and an expiry of at most 366 days. To rotate it, create a replacement
+PAT with the same scope and replace the secret value under the same
+name; no workflow change is needed. The manual fallback remains valid:
+un-draft the release in the web UI and publish the tag in
+`SavEvens/teralab-apt` as above.
 
 ## Uninstall
 

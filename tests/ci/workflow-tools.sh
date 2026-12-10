@@ -402,4 +402,112 @@ expect_failure "deploy-local refuses a missing version" "TERALAB_VERSION" \
 	bash "$DEPLOY" "${deploy_args[@]}" \
 	--expected-commit "$(git -C "$TMP_REPO" rev-parse HEAD)"
 
+# 10. Publish release workflow contract (.github/workflows/publish-release.yml):
+# it parses, declares the dispatch job, passes the tag through env only, uses
+# no checkout or third-party actions, and carries the exact APT dispatch
+# contract. The extracted run blocks must be valid, shellcheck-clean shell.
+publish_workflow="$REPO/.github/workflows/publish-release.yml"
+[ -f "$publish_workflow" ] || fail "publish-release workflow is missing"
+publish_jobs="$(python3 "$REPO/tests/ci/phase7/ci_parse.py" jobs "$publish_workflow")" \
+	|| fail "publish-release workflow does not parse"
+case "$publish_jobs" in
+	publish) ;;
+	*) fail "publish-release workflow jobs: $publish_jobs" ;;
+esac
+pass "publish-release workflow parses with a publish job"
+
+# shellcheck disable=SC2016 # needles are literal workflow text, never expanded.
+for needle in \
+	'name: Publish release' \
+	'workflow_dispatch:' \
+	'contents: read' \
+	'contents: write' \
+	'group: publish-release-${{ inputs.tag }}' \
+	'cancel-in-progress: false' \
+	'timeout-minutes: 5' \
+	'TAG: ${{ inputs.tag }}' \
+	'^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$' \
+	'gh release view "$TAG" --repo SavEvens/TeraLab --json tagName,isDraft,isPrerelease,assets,url' \
+	'gh release edit "$TAG" --repo SavEvens/TeraLab --draft=false' \
+	'secrets.APT_REPO_DISPATCH_TOKEN' \
+	'gh api --method POST /repos/SavEvens/teralab-apt/dispatches' \
+	'-f event_type=teralab-release-published' \
+	'-F client_payload[tag]="$TAG"' \
+	'$GITHUB_STEP_SUMMARY'; do
+	if ! grep -Fq -- "$needle" "$publish_workflow"; then
+		fail "publish-release workflow is missing: $needle"
+	fi
+done
+pass "publish-release workflow dispatch contract needles"
+
+if grep -Eq '^[[:space:]]*- uses:' "$publish_workflow"; then
+	fail "publish-release workflow must not use third-party actions"
+fi
+pass "publish-release workflow uses no actions"
+
+# Tag grammar: accept stable and rc tags, reject everything else. The
+# pattern literal is the one asserted present above.
+tag_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
+for good_tag in v1.6.0 v1.6.0-rc1 v9.9.9; do
+	if ! [[ "$good_tag" =~ $tag_pattern ]]; then
+		fail "tag grammar rejects a valid tag: $good_tag"
+	fi
+done
+for bad_tag in foo v1.6 v1.6.0-rc v1.6.0-alpha1; do
+	if [[ "$bad_tag" =~ $tag_pattern ]]; then
+		fail "tag grammar accepts an invalid tag: $bad_tag"
+	fi
+done
+pass "publish-release tag grammar accepts and rejects correctly"
+
+# Extract every run block, syntax-check it with bash, and shellcheck it
+# when shellcheck is available (CI installs it before this suite).
+publish_blocks="$WORK/publish-blocks"
+mkdir -p "$publish_blocks"
+python3 - "$publish_workflow" "$publish_blocks" <<'PY'
+import os
+import re
+import sys
+
+source, outdir = sys.argv[1:3]
+lines = open(source, encoding="utf-8").read().splitlines()
+blocks = []
+index = 0
+while index < len(lines):
+    match = re.match(r"^(\s*)run:\s*(.*)$", lines[index])
+    if not match:
+        index += 1
+        continue
+    indent = len(match.group(1))
+    rest = match.group(2).strip()
+    body = []
+    index += 1
+    if rest in ("|", "|-", ">", ">-"):
+        while index < len(lines):
+            line = lines[index]
+            if line.strip() and (len(line) - len(line.lstrip())) <= indent:
+                break
+            body.append(line)
+            index += 1
+    else:
+        body.append(rest)
+    indents = [len(line) - len(line.lstrip()) for line in body if line.strip()]
+    cut = min(indents) if indents else 0
+    blocks.append("\n".join(line[cut:] for line in body))
+if len(blocks) != 5:
+    raise SystemExit("expected 5 run blocks, got %d" % len(blocks))
+for number, block in enumerate(blocks, 1):
+    target = os.path.join(outdir, "block%d.sh" % number)
+    with open(target, "w", encoding="utf-8") as handle:
+        handle.write(block + "\n")
+PY
+for block in "$publish_blocks"/*.sh; do
+	bash -n "$block" || fail "publish-release run block has a syntax error: $block"
+	if command -v shellcheck >/dev/null 2>&1; then
+		shellcheck --shell=bash "$block" \
+			|| fail "publish-release run block is not shellcheck-clean: $block"
+	fi
+done
+pass "publish-release run blocks are valid shell"
+
 printf 'workflow tool tests: PASS\n'

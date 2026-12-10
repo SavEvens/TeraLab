@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 TeraLab contributors
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published TeraLab release tag (e.g. v1.6.0 or v1.6.0-rc1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish release and dispatch APT publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Validate tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -Eeuo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]]; then
+            echo "invalid tag: $TAG" >&2
+            echo "expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN (e.g. v1.6.0 or v1.6.0-rc1)" >&2
+            exit 1
+          fi
+          echo "publishing release tag: $TAG"
+
+      - name: Inspect release
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          release_json="$(gh release view "$TAG" --repo SavEvens/TeraLab --json tagName,isDraft,isPrerelease,assets,url)"
+          release_tag="$(jq -r '.tagName' <<<"$release_json")"
+          if [[ "$release_tag" != "$TAG" ]]; then
+            echo "release tag mismatch: expected $TAG, got $release_tag" >&2
+            exit 1
+          fi
+          deb_count="$(jq '[.assets[].name | select(test("^teralab_.*_amd64\\.deb$"))] | length' <<<"$release_json")"
+          checksum_count="$(jq '[.assets[].name | select(test("^teralab_.*_amd64\\.deb\\.sha256$"))] | length' <<<"$release_json")"
+          if [[ "$deb_count" != "1" || "$checksum_count" != "1" ]]; then
+            echo "expected exactly one teralab_*_amd64.deb and one .sha256 asset, got $deb_count deb(s) and $checksum_count checksum(s)" >&2
+            exit 1
+          fi
+          echo "IS_DRAFT=$(jq -r '.isDraft' <<<"$release_json")" >>"$GITHUB_ENV"
+          echo "RELEASE_URL=$(jq -r '.url' <<<"$release_json")" >>"$GITHUB_ENV"
+          echo "release $TAG inspected: deb assets=$deb_count checksum assets=$checksum_count"
+
+      - name: Publish release (undraft)
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          if [[ "${IS_DRAFT:-}" == "true" ]]; then
+            echo "release $TAG is a draft; publishing it"
+            gh release edit "$TAG" --repo SavEvens/TeraLab --draft=false
+          else
+            echo "release $TAG is already published; skipping undraft"
+          fi
+          published="false"
+          for attempt in 1 2 3 4 5; do
+            current_draft="$(gh release view "$TAG" --repo SavEvens/TeraLab --json isDraft --jq '.isDraft')"
+            if [[ "$current_draft" == "false" ]]; then
+              published="true"
+              break
+            fi
+            if [[ "$attempt" -lt 5 ]]; then
+              sleep 2
+            fi
+          done
+          if [[ "$published" != "true" ]]; then
+            echo "release $TAG is still a draft after publishing; refusing to dispatch a draft" >&2
+            exit 1
+          fi
+          echo "release $TAG is published"
+
+      - name: Dispatch APT repository publish
+        env:
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ secrets.APT_REPO_DISPATCH_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "APT_REPO_DISPATCH_TOKEN secret is not set in SavEvens/TeraLab" >&2
+            echo "create a fine-grained PAT scoped to SavEvens/teralab-apt with Actions: write, store it as APT_REPO_DISPATCH_TOKEN, then re-run this workflow" >&2
+            exit 1
+          fi
+          if ! gh api --method POST /repos/SavEvens/teralab-apt/dispatches -f event_type=teralab-release-published -F client_payload[tag]="$TAG"; then
+            echo "dispatch to SavEvens/teralab-apt failed for $TAG" >&2
+            echo "the release is public but the APT repository is stale; re-run this workflow (undraft is skipped, dispatch is retried) or dispatch the tag manually in SavEvens/teralab-apt" >&2
+            {
+              echo "## APT dispatch failed for $TAG"
+              echo ""
+              echo "The release is public but the APT repository is stale. Re-run this"
+              echo "workflow (the undraft is skipped and the dispatch is retried), or"
+              echo "dispatch the tag manually in SavEvens/teralab-apt. Automatic"
+              echo "un-publishing is deliberately not attempted."
+            } >>"$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "dispatched teralab-release-published for $TAG to SavEvens/teralab-apt"
+
+      - name: Summarise published release
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -Eeuo pipefail
+          {
+            echo "## TeraLab $TAG published"
+            echo ""
+            echo "- Release: ${RELEASE_URL:-https://github.com/SavEvens/TeraLab/releases/tag/$TAG}"
+            echo "- APT publisher runs: https://github.com/SavEvens/teralab-apt/actions"
+            echo "- The APT publish run is idempotent (an already-published version is"
+            echo "  skipped unchanged) and usually takes about a minute. The dispatches"
+            echo "  API returns no APT run ID, so this workflow does not poll the other"
+            echo "  repository. If the dispatch step above failed, the release is"
+            echo "  public but the APT repository is stale: re-run this workflow or"
+            echo "  dispatch the tag manually in SavEvens/teralab-apt."
+          } >>"$GITHUB_STEP_SUMMARY"
