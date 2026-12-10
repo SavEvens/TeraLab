@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TeraLab contributors -->
 
-# TeraLab v1.6-dev software bill of materials
+# TeraLab v1.6.0-rc1 software bill of materials
 
 This inventory covers distributed TeraLab code and its direct dependencies.
 QEMU, Dynamips, IOL/IOUtools, VPCS, Open vSwitch, Docker, and the kernel are
@@ -36,21 +36,22 @@ Exact versions and hashes: `api/composer.lock`.
 
 | Module | Licence | Use |
 |---|---|---|
-| github.com/creack/pty | MIT | PTY consoles |
-| github.com/gorilla/websocket | BSD-2-Clause | Console gateway (pinned to the GO-2026-6278 fix commit) |
-| golang.org/x/net | BSD-3-Clause | HTTP proxy dialer used by the fixed gorilla/websocket |
-| golang.org/x/sys | BSD-3-Clause | TUN/TAP ioctls |
+| github.com/creack/pty v1.1.24 | MIT | PTY consoles |
+| github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4 | BSD-2-Clause | Console gateway; upgraded from v1.5.3 and pinned to the GO-2026-6278 fix commit |
+| golang.org/x/net v0.63.0 | BSD-3-Clause | Indirect dependency added by the pinned gorilla/websocket (HTTP proxy dialer) |
+| golang.org/x/sys v0.50.0 | BSD-3-Clause | TUN/TAP ioctls |
 
 ## Capture helper dependencies (`helper/go.mod`, separate module)
 
-The optional per-user desktop helper is a separate Go module with **no third-party
-Go dependencies** (standard library only). It is not part of the server package
+The optional per-user desktop helper is a separate Go module
+(`github.com/SavEvens/TeraLab/helper`, Go 1.27) with **no third-party Go
+dependencies** (standard library only). It is not part of the server package
 and never links into the AGPL agent.
 
 | Component | Licence | Use |
 |---|---|---|
 | TeraLab Capture Helper (`helper/`) | AGPL-3.0-or-later | Optional unprivileged desktop application |
-| Go standard library (build/runtime) | BSD-3-Clause | Stdlib only; no module dependencies pinned in `helper/go.mod` |
+| Go standard library (build/runtime) | BSD-3-Clause | Stdlib only; `helper/go.mod` has no `require` entries |
 
 Helper packaging is metadata/scripts only under `packaging/helper/`. Generated
 binaries and installers go to the ignored `helper/build/` directory and are not
@@ -68,9 +69,11 @@ bundled with the helper, and no Wireshark artwork or logo is imported.
 | @vue-flow/core, background, controls, minimap | MIT | Topology canvas |
 | @xterm/xterm, @xterm/addon-fit | MIT | Telnet console |
 | @novnc/novnc | MPL-2.0 | VNC console client (unmodified, source available upstream) |
-| vite, @vitejs/plugin-vue, vitest, jsdom, @vue/test-utils | MIT | Build/test tooling |
+| vite, @vitejs/plugin-vue, jsdom, @vue/test-utils | MIT | Build/test tooling |
+| vitest 5.1.2 (upgraded from 3.2.0) | MIT | Unit test runner (dev/test only) |
 | playwright-core | Apache-2.0 | Browser E2E (dev/test only) |
 | ws | MIT | Mock WebSocket in E2E (dev/test only) |
+| js-beautify 2.0.3 (transitive, dev/test) with `editorconfig` 4.0.1, `glob` 14.0.6 and `minimatch` 11.0.10 overrides | MIT | Patched transitive test-tool graph for GHSA-3924-r96c-gp9w; not shipped |
 
 ## Build tooling (not distributed)
 

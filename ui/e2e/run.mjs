@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium, selectors } from 'playwright-core'
+import { expectedVersion } from './live-utils.mjs'
 import { startMockServer } from './mock-server.mjs'
 
 // The UI uses data-test for stable, distributable test hooks.
@@ -16,6 +17,13 @@ const uiPort = 5173
 const mockPort = 8099
 const outDir = process.env.TERALAB_E2E_OUT || path.join(os.tmpdir(), 'teralab-ui-e2e')
 mkdirSync(outDir, { recursive: true })
+
+// The rail footer renders the product version; derive it from TERALAB_VERSION
+// (or TERALAB_EXPECT_VERSION) instead of pinning a literal in this test.
+const expectedVersionPattern = new RegExp(
+  expectedVersion(process.env).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+  'i'
+)
 
 // Generic, distributable YAML: template ids and a store reference only.
 const yamlDocument = (name, { nodes = 2, networks = 1, image = false } = {}) => {
@@ -2543,9 +2551,9 @@ try {
   }
   if (topbarVersionBadges !== 0 || versionBadges !== 0) throw new Error(`version badge still rendered outside the rail footer: ${topbarVersionBadges}/${versionBadges}`)
   if (workspaceNames !== 0) throw new Error('workspace name chrome is still rendered')
-  if (!/1\.6-dev/i.test(railFooter)) throw new Error(`rail footer is missing the version: ${railFooter}`)
+  if (!expectedVersionPattern.test(railFooter)) throw new Error(`rail footer is missing the version: ${railFooter}`)
   if (!narrowRailVisible || !narrowFooterVisible) throw new Error('collapsed rail hides its footer')
-  if (!/1\.6-dev/i.test(narrowFooterText)) throw new Error(`collapsed rail footer is missing the version: ${narrowFooterText}`)
+  if (!expectedVersionPattern.test(narrowFooterText)) throw new Error(`collapsed rail footer is missing the version: ${narrowFooterText}`)
   if (/system online/i.test(narrowFooterText)) throw new Error(`collapsed rail footer still shows the status words: ${narrowFooterText}`)
   if (templatesTabSelected !== 'true' || templatesOwnHead !== 0) throw new Error(`/templates redirect did not select the embedded Templates tab: ${templatesTabSelected}/${templatesOwnHead}`)
   if (imagesOwnHeading !== 0) throw new Error('embedded Images view still renders its own heading')

@@ -25,13 +25,23 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 - Source installs are unchanged: `packaging/teralab/install.sh` still produces
   the same layout and remains the upgrade path for existing checkouts.
 
-# TeraLab v1.6-dev remediation notes (unreleased candidate)
+# TeraLab v1.6.0-rc1 release notes
 
-These notes cover the current unreleased v1.6-dev candidate only. No released
-section above or below is rewritten, and no `v1.6.x` tag or release artifact is
-claimed here.
+- Release date: 2026-12-09
+- Previous release: v1.5.8
+- Status: release candidate — annotated tag `v1.6.0-rc1`, attached to a draft
+  prerelease for owner review; this is not the final `v1.6.0` release
+- Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause
 
-## Host network (uplink) — unreleased candidate
+v1.6 adds host network uplinks, a Docker image/template policy, live packet
+capture, YAML lab authoring, standalone network objects with direct-link
+rendering, demo guests, service-identity hardening and a Debian package. It
+also changes runtime deletion and reclamation, token/metadata contracts, and
+the editor, session and console workflows. Existing labs remain readable and
+exportable and the `.unl` format is unchanged. Two database migrations are new
+since v1.5.8 — see [Upgrade and migration](#upgrade-and-migration).
+
+## Host network uplink
 
 A lab network can now use `type: host` with a top-level `uplink` binding to an
 operator-owned Linux bridge on the agent host (`TERALAB_HOST_UPLINKS`). This is
@@ -58,23 +68,20 @@ dedicated bridge or VLAN and treat lab guests as untrusted on that segment.
   warning comment, and rejects labs with more than ten host networks (`422`).
   Re-import restores the binding for an admin; an EVE-NG re-save drops it and
   becomes an isolated `pnetN`.
-- Pre-deploy review hardening: YAML apply and snapshot restore now apply the
-  same binding-diff check as canvas save, so an editor cannot delete an
-  administrator's host network with a host-free document or a pre-host snapshot.
-  The network controller and start path share one payload builder, so imported
-  types run as bridges in both. A typed agent 422 for a stale/unallowlisted
-  uplink stays 422 with an actionable message (503 remains for an unreachable
-  agent), and demo guests are refused at start even with an edit grant on a
-  lab that has a host network.
-- Known limits: Linux host bridges only (OVS host bridges are rejected), allowlist
-  changes require an agent restart, there is no VLAN tagging on the uplink in
-  this release, and the legacy HTML UI can display but not author host networks.
+- YAML apply and snapshot restore apply the same binding-diff check as canvas
+  save, so an editor cannot delete an administrator's host network with a
+  host-free document or a pre-host snapshot. The network controller and start
+  path share one payload builder, so imported types run as bridges in both. A
+  typed agent 422 for a stale/unallowlisted uplink stays 422 with an
+  actionable message (503 remains for an unreachable agent), and demo guests
+  are refused at start even with an edit grant on a lab that has a host
+  network.
+- Known limits: Linux host bridges only (OVS host bridges are rejected),
+  allowlist changes require an agent restart, there is no VLAN tagging on the
+  uplink in this release, and the legacy HTML UI can display but not author
+  host networks.
 
-This is an unreleased candidate section. It does **not** declare a v1.7.0
-release or tag: `TERALAB_VERSION` and upstream `VERSION` are unchanged, and
-version/tag approval remains a separate gate.
-
-## Docker image and template policy (S1, release-blocking)
+## Docker image and template policy
 
 - A node's `type` must now match its selected template's `kind`; mismatches
   return 422 for every role at authoring and at start. Docker image references
@@ -98,7 +105,7 @@ version/tag approval remains a separate gate.
   template where immutable image references are needed; no new registry
   allowlist is introduced.
 
-## Runtime reclamation, deletion and confirmation (B2B)
+## Runtime reclamation, deletion and confirmation
 
 - Deleting a stopped lab now stops and wipes every engine node before the file
   is moved to Trash, snapshots are deleted or trash metadata is written. Only
@@ -108,8 +115,8 @@ version/tag approval remains a separate gate.
   maintenance reconcile. `delete_labs=true` on user deletion inherits the
   same semantics; restored labs start from saved topology/config with fresh
   runtime, and snapshots deleted on trash stay deleted.
-- Stopping still preserves per-lab runtime state and its slot. Failed starts in
-  the Go agent release only identities that no longer have run state. The
+- Stopping still preserves per-lab runtime state and its slot. Failed starts
+  in the Go agent release only identities that no longer have run state. The
   default 64-slot pool is unchanged. Slots leaked by older builds or already
   trashed labs need one administrator maintenance reconcile after upgrade;
   there is no automatic migration claim.
@@ -117,13 +124,21 @@ version/tag approval remains a separate gate.
   save or API call, and keeps a cancelled topology conflict recoverable via a
   persistent Resolve control. These are UI-only changes with no API contract
   change.
+- Saving a lab after deleting an engine node stops and wipes only that node's
+  runtime state after the new revision is written and XML-validated.
+  Surviving nodes (including renamed ones) stay running and declared networks
+  and their remaining attachments are kept. Agent 404s are tolerated. If
+  cleanup fails after the write, the API returns an explicit 500 saying the
+  new revision was saved and naming the node; it is not a rollback. The
+  operator can stop/wipe that node or reconcile run state from maintenance.
 
-## Metadata, scopes and transport (S2–S6)
+## Metadata, scopes and transport
 
-- Public health no longer reports the exact PHP version; `/system/status` is
-  administrator-only. Engine listings drop binary paths for every role, and
-  non-admin image list/show responses omit `path` and `backing_file` while
-  keeping portable reference/hash/format/size/template/catalogue access.
+- Public health no longer reports the exact PHP version, and now reports
+  `setup.required`; `/system/status` is administrator-only. Engine listings
+  drop binary paths for every role, and non-admin image list/show responses
+  omit `path` and `backing_file` while keeping portable reference/hash/format/
+  size/template/catalogue access.
 - An explicitly empty token scope list now returns 422 and creates no token
   row; omitted scopes still default to `read,write`.
 - A declared cross-site `GET /api/v2/auth/me` returns the current user without
@@ -137,86 +152,98 @@ version/tag approval remains a separate gate.
 - Console examples now use the implemented 60-second `expires_in`; the bearer
   is intentionally replayable within its TTL for reconnects, while query
   tokens and foreign/null `Origin` consoles are rejected.
-- Documentation only: the stock FRR image's missing `vtysh.conf` and
-  `processing failure 11` lines are benign for those exact messages, but other
-  errors still need investigation. QEMU keeps `-no-reboot`, so an ASAv
-  clone/licence reboot leaves the node stopped rather than rebooting it.
+- The System menu shows Host, Logs, Backup, Users and Demo only to
+  administrators. Editors, users and demo guests see Settings, Tokens and
+  About; a deep link to a hidden tab falls back to Settings. The Settings tab
+  shows only the Account block for those roles. `GET /api/v2/system/settings`
+  returns the full map only to administrators; other roles get the same map
+  without `turnstile_secret_key` and the eleven administrator-only operational
+  limits (`session_ttl`, `max_upload_bytes`, `retention_*`,
+  `maintenance_interval_seconds`, `backup_max_*`). Writes remain admin-only.
+- FRR's stock image can print a missing `vtysh.conf` and `processing failure
+  11` line even when the submitted config applied; only those exact messages
+  are benign. QEMU keeps `-no-reboot`, so an ASAv clone/licence reboot leaves
+  the node stopped rather than rebooting it.
 
-# TeraLab v1.6-dev release notes
+## Standalone networks and direct links
 
-- Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause
+- A declared network is kept with zero, one or many attached interfaces until
+  it is explicitly deleted. Standalone networks survive create, save, import
+  and apply. Deleting a node detaches only that node's interfaces; deleting an
+  ordinary spoke edge detaches only that interface; deleting a network detaches
+  every interface that used it. A node interface belongs to at most one
+  network; attaching or moving it replaces its previous attachment.
+- Imported `pnet*`, `nat0`, `internal` and `cloud` networks are preserved and
+  rendered, and still run as isolated bridges. The Add network dialog offers
+  only `bridge` and `ovs`; `visibility` is preserved metadata, never a way to
+  hide a network in the editor.
+- `counts.networks` and the lab `network_list` describe every declared network;
+  standalone networks are no longer pruned. The `.unl` format is unchanged;
+  only `network_id` references to networks the lab does not declare are
+  cleared.
 
-v1.6 adds standalone network objects to the editor and fixes the network icon
-regression that stopped YAML labs such as `lan-a` from saving. IOL nodes also
-start again under the hardened agent unit: the unit now grants `CAP_FOWNER` so
-`secureIOSocketDir` can set mode `0770` on the per-lab `/tmp/netio<uid>` and
-`/tmp/netl1<uid>` directories after their chown. There is no database migration
-and no `.unl` format change.
+### Two-endpoint direct links
 
-## Navigation, first-run setup and assets
+- A `bridge` or `ovs` network with exactly two attached interfaces on two
+  different devices renders as one direct device-to-device edge with both port
+  labels, and its network node is hidden. This applies to declared networks
+  and to networks generated from `links`.
+- The network stays in the lab payload and in the Table; no `visibility` or
+  other network metadata changes. Attaching a third interface makes the
+  network node visible again with one spoke per interface. Zero- and
+  one-attachment networks, two interfaces on the same device, and imported
+  types stay visible.
+- Deleting the direct link detaches both interfaces and removes the now-empty
+  network object. Deleting a connected device detaches only that device; the
+  peer stays attached and the network becomes visible with one attachment.
 
-- Opening a lab that no longer exists returns to Labs instead of showing an
-  enabled editor with revision 1. A transient load failure shows Retry and Back
-  to Labs; authoring controls, dialogs and editing shortcuts are active only
-  after the complete lab load succeeds.
-- Unknown application URLs now render a 404 page with a link back to Labs
-  inside the normal authenticated shell; known routes and login redirects are
-  unchanged.
-- The Add node dialog closes with Escape from its focused search field as well
-  as its close button and backdrop.
-- Administrator timezone options always include UTC and any stored value the
-  browser does not enumerate (for example `Etc/UTC`), so saving settings no
-  longer blanks a valid stored timezone.
-- Public health now reports `setup.required`. The sign-in page shows the
-  first-run administrator link only while that flag is true; no setup token or
-  user information is exposed.
-- The Vue application declares and serves its own `favicon.ico` at
-  `/ui/favicon.ico`, copied unchanged from the existing project asset.
-- Browser and Apple touch favicons now use refreshed TeraLab original artwork:
-  transparent-background ICO rasters and a white-backed 180 x 180 apple-touch
-  icon. `/ui/favicon.ico` remains byte-identical to `/favicon.ico`.
+### Editor network workflow
 
-## Editor data, validation and removed-node cleanup
+- **+ Add network** in the top bar and **Add network** on the canvas context
+  menu open a picker with an optional name, a count and the `bridge`/`ovs`
+  type. The picker enforces the 64-network cap and warns that OVS runs as an
+  isolated Linux bridge.
+- **Attach to network…** on a node and **Attach node…** on a network open the
+  same dialog, defaulting to a free interface. An already-attached interface
+  can be moved to another network.
+- Network nodes are selectable, draggable, undoable, and included in fit,
+  presentation and the minimap. Each attached interface is drawn as a spoke
+  edge with its port tag beside the device, except a two-endpoint `bridge`/`ovs`
+  network, which is drawn as one direct device-to-device link (see
+  [Two-endpoint direct links](#two-endpoint-direct-links)).
+- The network inspector edits the name and type (an imported type stays
+  visible and preserved), shows the attachment count, and deletes the
+  network. Deleting a device no longer deletes its networks. Adding a link
+  between two devices is unchanged: zero attached ends create a network at the
+  midpoint, one end attaches the peer, and two different networks merge the
+  target into the source. Attachment is dialog-first; there are no
+  per-interface drag handles.
 
-- Lab lists now show the current owner's username in an additive nullable
-  `owner_username` field alongside the unchanged `owner` user id. The username
-  is resolved in batches from the users table; a missing or deleted account
-  shows no username. Imported `author` text is never used for ownership or its
-  display label, and owner actions still follow the id.
-- Saving a lab after deleting an engine node now stops and wipes only that
-  node's runtime state after the new revision is written and XML-validated.
-  Surviving nodes (including renamed ones) are left running, and declared
-  networks and their remaining attachments are kept. Agent 404s are tolerated.
-  If cleanup fails after the write, the API returns an explicit 500 saying the
-  new revision was saved and naming the node; it is not a rollback. Operators
-  can stop/wipe that node or reconcile run state from maintenance.
-- RAM is now validated by one shared policy for direct API nodes, `.unl`
-  imports and YAML: 64–131072 MiB, 8192 MiB for Dynamips, with omission/null
-  defaulting to 512 MiB. Integers and integer-form strings are accepted;
-  booleans, fractions, non-numeric values, explicit zero, negatives and
-  over-max values return a field/node-specific 422. Silent clamping is gone:
-  direct API and import clients that relied on it now receive 422 instead of a
-  different stored value. The Go agent's checks and the separate demo RAM cap
-  are unchanged.
-- Re-importing the same `.unl` file now adds the selected numeric filename
-  suffix to the display name as best-effort collision clarity (for example
-  `smoke-iol-qemu-2`). First imports, lab ids and Create's intentional
-  duplicate names are unchanged; this is not a global uniqueness guarantee.
+### Network icon assets
 
-## Live packet capture
+The shipped LAN and cloud images are now copied into `html/images/icons/` as
+`lan.png`, `lan-segment.png` and `cloud.png`. Network icons use the same
+`IconPolicy` allowlist as node and template icons, so the compiler's default
+network icon (`lan.png`) is accepted when a parsed lab is saved again. The
+legacy HTML UI keeps using `/images/lan.png` and `/images/cloud.png`; the
+editor renders the same assets from `/images/icons/<name>`.
+
+## Live packet capture and the desktop helper
 
 - A write-authorized API client or a browser editor can capture one connected
   interface on one running node and receive Wireshark-compatible pcapng with
   bounded packet/byte/time limits. The capability is single-use, short-lived
-  and travels in a header or WebSocket subprotocol, never in a URL.
+  and travels in a header or WebSocket subprotocol, never in a URL. Creation
+  requires the effective lab editor role; read-only users and tokens cannot
+  create or stop captures.
 - The browser analyzer shows live dissected rows, details, hex, counters and a
   pcapng export; statistics come from a server-side, unprivileged TShark
   process. No JavaScript dissector or server capture archive is added.
 - An optional per-user TeraLab Capture Helper launches a locally installed
-  Wireshark through a one-shot, authenticated loopback relay. It is not a
-  browser extension, needs no elevation, and never receives the session cookie,
-  CSRF token, API token or raw capability. Browser capture remains available
-  without it.
+  Wireshark through a one-shot, authenticated loopback relay with PKCE. It is
+  not a browser extension, needs no elevation, and never receives the session
+  cookie, CSRF token, API token or raw capability. Browser capture remains
+  available without it.
 - Packaging: the server `.deb` now depends on `tshark` and `wireshark-common`
   (12 runtime dependencies). Apache proxies `/ws/capture` and
   `/capture/stream` to the loopback agent; the stream proxy disables connection
@@ -230,116 +257,29 @@ and no `.unl` format change.
   package copyright record this and the helper's separate build/runtime
   dependencies. No Wireshark source, executable, artwork or logo is included.
 
-## Session and mutation recovery
+## Editor, session and console changes
 
-- A valid session whose CSRF token went stale (for example after another tab
-  opened or reloaded the UI) now refreshes the token from `GET /auth/me` and
-  replays the rejected mutation once. The refresh is shared by concurrent
-  requests, and only the exact `403 Invalid CSRF token.` rejection triggers it,
-  so permission errors and failed logins are unchanged.
-- An expired session (`401`) now redirects to login with the current route in
-  `next`. A dirty editor warns before the redirect discards its in-memory draft;
-  Cancel keeps the draft in the tab. The failed mutation is never reported as
-  saved and is not retried automatically after expiry.
-- With stale CSRF no longer masking the request, a stale lab revision reaches
-  the existing revision-conflict dialog, which still offers Reload remote and
-  Overwrite with mine without silent overwrite.
+### Editor data, validation and removed-node cleanup
 
-## Starting labs and recovering consoles
+- Lab lists now show the current owner's username in an additive nullable
+  `owner_username` field alongside the unchanged `owner` user id. The username
+  is resolved in batches from the users table; a missing or deleted account
+  shows no username. Imported `author` text is never used for ownership or its
+  display label, and owner actions still follow the id.
+- RAM is now validated by one shared policy for direct API nodes, `.unl`
+  imports and YAML: 64–131072 MiB, 8192 MiB for Dynamips, with omission/null
+  defaulting to 512 MiB. Integers and integer-form strings are accepted;
+  booleans, fractions, non-numeric values, explicit zero, negatives and
+  over-max values return a field/node-specific 422. Silent clamping is gone:
+  direct API and import clients that relied on it now receive 422 instead of
+  a different stored value. The Go agent's checks and the separate demo RAM
+  cap are unchanged.
+- Re-importing the same `.unl` file now adds the selected numeric filename
+  suffix to the display name as best-effort collision clarity (for example
+  `smoke-iol-qemu-2`). First imports, lab ids and Create's intentional
+  duplicate names are unchanged; this is not a global uniqueness guarantee.
 
-- **Start lab** repairs a mixed lab: nodes that are already running are left
-  alone and only stopped nodes are started. A healthy node is never restarted
-  or rolled back because a peer was already running.
-- Opening the console of a node that has never been started now reports that the
-  node is not running and asks you to start the lab, instead of leaking the
-  agent's internal “node not found”. A node that is not part of the lab keeps
-  the existing lab-node not-found response.
-- **Reconnect** in a telnet or VNC console now requests a fresh short-lived
-  capability through the existing node-console endpoint instead of retrying the
-  expired or revoked one. The new token is applied together with its WebSocket
-  path, console kind and VNC password, so the tab keeps its identity and never
-  combines a new capability with stale connection settings.
-- The Reconnect button is disabled and relabelled while the request is in
-  flight. A failed request leaves the tab visibly disconnected and recoverable;
-  the button becomes usable again for a later retry.
-- Activating an existing console tab no longer allocates and discards another
-  capability, so it does not consume the five-pending-token limit per node. An
-  unexpected network close keeps retrying the still-valid capability with
-  backoff; a rejected handshake stops that loop and points at Reconnect.
-- IOL readiness now recognises a prompt as it arrives in the boot console stream
-  and retries after a missed prompt, so later console logging no longer hides an
-  observed prompt. Readiness still requires a usable prompt and resets when the
-  node stops.
-- The obsolete “close and reopen the console” instruction is replaced by
-  “Reconnect for a new token; verify the allowed origin if a refreshed handshake
-  is still rejected.” No console token is ever placed in a WebSocket URL or a
-  log.
-
-## Network icons are part of the static set
-
-The shipped LAN and cloud images are now copied into `html/images/icons/` as
-`lan.png`, `lan-segment.png` and `cloud.png`. Network icons use the same
-`IconPolicy` allowlist as node and template icons, so the compiler's default
-network icon (`lan.png`) is accepted when a parsed lab is saved again. A lab
-whose network uses `lan.png` or `cloud.png` saves normally, and the editor's
-Start button can save before starting it.
-
-The legacy HTML UI keeps using `/images/lan.png` and `/images/cloud.png`; the
-editor renders the same assets from `/images/icons/<name>`.
-
-## Standalone network objects
-
-- A declared network is kept with zero, one or many attached interfaces until it
-  is explicitly deleted. Standalone networks survive create, save, import and
-  apply.
-- Deleting a node detaches only that node's interfaces. Deleting an ordinary
-  spoke edge detaches only that interface. Deleting a network detaches every
-  interface that used it.
-- A node interface belongs to at most one network; attaching or moving it
-  replaces its previous attachment.
-- Imported `pnet*`, `nat0`, `internal` and `cloud` networks are preserved and
-  rendered, and still run as isolated bridges. The Add network dialog offers
-  only `bridge` and `ovs`.
-- `visibility` is preserved metadata; it never hides a network in the editor.
-
-### Two-endpoint direct links
-
-- A `bridge` or `ovs` network with exactly two attached interfaces on two
-  different devices renders as one direct device-to-device edge with both port
-  labels, and its network node is hidden. This applies to declared networks and
-  to networks generated from `links`.
-- The network stays in the lab payload and in the Table; no `visibility` or
-  other network metadata changes.
-- Attaching a third interface makes the network node visible again with one
-  spoke per interface. Zero- and one-attachment networks, two interfaces on the
-  same device, and imported types stay visible.
-- Deleting the direct link detaches both interfaces and removes the now-empty
-  network object. Deleting a connected device detaches only that device; the
-  peer stays attached and the network becomes visible with one attachment.
-
-## Editor network workflow
-
-- **+ Add network** in the top bar and **Add network** on the canvas context
-  menu open a picker with an optional name, a count and the `bridge`/`ovs` type.
-  The picker enforces the 64-network cap and warns that OVS runs as an isolated
-  Linux bridge.
-- **Attach to network…** on a node and **Attach node…** on a network open the
-  same dialog, defaulting to a free interface. An already-attached interface can
-  be moved to another network.
-- Network nodes are selectable, draggable, undoable, and included in fit,
-  presentation and the minimap. Each attached interface is drawn as a spoke edge
-  with its port tag beside the device, except a two-endpoint `bridge`/`ovs`
-  network, which is drawn as one direct device-to-device link (see
-  [Two-endpoint direct links](#two-endpoint-direct-links)).
-- The network inspector edits the name and type (an imported type stays visible
-  and preserved), shows the attachment count, and deletes the network.
-- Deleting a device no longer deletes its networks.
-- Adding a link between two devices is unchanged: zero attached ends create a
-  network at the midpoint, one end attaches the peer, and two different networks
-  merge the target into the source.
-- Attachment is dialog-first; there are no per-interface drag handles.
-
-## Editor refinements
+### Editor refinements
 
 - Undo and Redo lead the top-bar action group, before **+ Add node**, and keep
   their `Ctrl+Z`/`Ctrl+Y` tooltips and disabled states.
@@ -347,45 +287,220 @@ editor renders the same assets from `/images/icons/<name>`.
   available and shows the selected device, the selected network, or the
   “Select a node” hint when nothing is selected.
 - Hovering a device icon reveals a link badge. Drag it onto another device to
-  open the device-to-device link dialog with both ends selected, or drop it on a
-  network to open **Attach to network** with the network and device selected.
-  The drag is available in every lab.
-- The badge uses an inline SVG chain-link glyph, so no Nerd Font or web font is
-  required.
+  open the device-to-device link dialog with both ends selected, or drop it on
+  a network to open **Attach to network** with the network and device selected.
+  The drag is available in every lab and uses an inline SVG chain-link glyph,
+  so no Nerd Font or web font is required.
 
-## API and format
+### Session and mutation recovery
 
-- `counts.networks` and the lab `network_list` describe every declared network;
-  standalone networks are no longer pruned.
-- The `.unl` format is unchanged. Only `network_id` references to networks the
-  lab does not declare are cleared.
+- A valid session whose CSRF token went stale (for example after another tab
+  opened or reloaded the UI) now refreshes the token from `GET /auth/me` and
+  replays the rejected mutation once. The refresh is shared by concurrent
+  requests, and only the exact `403 Invalid CSRF token.` rejection triggers
+  it, so permission errors and failed logins are unchanged.
+- An expired session (`401`) now redirects to login with the current route in
+  `next`. A dirty editor warns before the redirect discards its in-memory
+  draft; Cancel keeps the draft in the tab. The failed mutation is never
+  reported as saved and is not retried automatically after expiry.
+- With stale CSRF no longer masking the request, a stale lab revision reaches
+  the existing revision-conflict dialog, which still offers Reload remote and
+  Overwrite with mine without silent overwrite.
 
-## Non-admin System surface
+### Starting labs and recovering consoles
 
-- The System menu shows Host, Logs, Backup, Users and Demo only to
-  administrators. Editors, users and demo guests see Settings, Tokens and
-  About; a deep link to a hidden tab falls back to Settings.
-- For those roles the Settings tab shows only the Account block. The timezone,
-  console default, session TTL, upload size, retention and backup limits
-  controls are no longer displayed.
-- `GET /api/v2/system/settings` returns the full map only to administrators.
-  Every other role receives the same map without `turnstile_secret_key` and
-  the eleven administrator-only operational limits (`session_ttl`,
-  `max_upload_bytes`, `retention_*`, `maintenance_interval_seconds`,
-  `backup_max_*`). Writes remain admin-only.
+- **Start lab** repairs a mixed lab: nodes that are already running are left
+  alone and only stopped nodes are started. A healthy node is never restarted
+  or rolled back because a peer was already running.
+- Opening the console of a node that has never been started now reports that
+  the node is not running and asks you to start the lab, instead of leaking the
+  agent's internal “node not found”. A node that is not part of the lab keeps
+  the existing lab-node not-found response.
+- **Reconnect** in a telnet or VNC console now requests a fresh short-lived
+  capability through the existing node-console endpoint instead of retrying
+  the expired or revoked one. The new token is applied together with its
+  WebSocket path, console kind and VNC password, so the tab keeps its identity
+  and never combines a new capability with stale connection settings.
+- The Reconnect button is disabled and relabelled while the request is in
+  flight. A failed request leaves the tab visibly disconnected and recoverable.
+  Activating an existing console tab no longer allocates and discards another
+  capability, so it does not consume the five-pending-token limit per node. An
+  unexpected network close keeps retrying the still-valid capability with
+  backoff; a rejected handshake stops that loop and points at Reconnect.
+- IOL readiness now recognises a prompt as it arrives in the boot console
+  stream and retries after a missed prompt, so later console logging no longer
+  hides an observed prompt. Readiness still requires a usable prompt and
+  resets when the node stops. The obsolete “close and reopen the console”
+  instruction is replaced by “Reconnect for a new token; verify the allowed
+  origin if a refreshed handshake is still rejected.” No console token is
+  ever placed in a WebSocket URL or a log.
 
-## Documentation
+### Navigation, first-run setup and assets
 
-- The Inspector's config field is now engine-aware: IOL reads "applied on first
-  boot", other non-Docker engines read "not applied by this engine", and the
-  action is named **Download config**. Stored text and engine behaviour are
-  unchanged. `docs/LAB-YAML.md`, `docs/API.md` and `docs/openapi.yaml` add the
-  per-engine startup-config matrix and spell out that QEMU `ready` means console
-  output, not a usable prompt (IOL/VPCS use the prompt probe; Docker uses its
-  declared probe or the running container).
+- Opening a lab that no longer exists returns to Labs instead of showing an
+  enabled editor with revision 1. A transient load failure shows Retry and Back
+  to Labs; authoring controls, dialogs and editing shortcuts are active only
+  after the complete lab load succeeds.
+- Unknown application URLs now render a 404 page with a link back to Labs
+  inside the normal authenticated shell; known routes and login redirects are
+  unchanged. The Add node dialog closes with Escape from its focused search
+  field as well as its close button and backdrop.
+- Administrator timezone options always include UTC and any stored value the
+  browser does not enumerate (for example `Etc/UTC`), so saving settings no
+  longer blanks a valid stored timezone.
+- The Vue application declares and serves its own `favicon.ico` at
+  `/ui/favicon.ico`, copied unchanged from the existing project asset. Browser
+  and Apple touch favicons now use refreshed TeraLab original artwork:
+  transparent-background ICO rasters and a white-backed 180 x 180 apple-touch
+  icon. `/ui/favicon.ico` remains byte-identical to `/favicon.ico`.
+
+### Documentation
+
+- The Inspector's config field is now engine-aware: IOL reads “applied on
+  first boot”, other non-Docker engines read “not applied by this engine”,
+  and the action is named **Download config**. Stored text and engine
+  behaviour are unchanged. `docs/LAB-YAML.md`, `docs/API.md` and
+  `docs/openapi.yaml` add the per-engine startup-config matrix and spell out
+  that QEMU `ready` means console output, not a usable prompt (IOL/VPCS use
+  the prompt probe; Docker uses its declared probe or the running container).
 - `docs/INSTALL.md` notes that ASAv images may reboot once on clone detection
   and that a persistently rebooting image needs vendor identity/licence
   re-provisioning outside TeraLab; no vendor-specific code was added.
+
+## Service identities, demo guests and platform changes
+
+- The API now runs as a dedicated `teralab-api` system user under a PHP-FPM
+  pool, not as `www-data`; the agent secret, configuration and data tree have
+  a documented ownership/mode matrix. First-run setup is operator-gated by a
+  one-time `/etc/teralab/setup.token` (`root:teralab 0640`) with rate limits,
+  and packaged Apache configuration sends browser security headers and CSP.
+  The Debian package owns `/opt/teralab`; see `INSTALL.md` and `UPGRADE.md`.
+- Demo guest entry is available with optional Turnstile verification, with
+  per-lab guest quotas, a capacity floor and an idle sweeper. Guest identities
+  are ordinary `users` rows with `guest = 1` (migration 009). User lifecycle
+  management and
+  self-service password change are available in the System → Users tab.
+- YAML labs can be imported and authored in the editor; Docker nodes and
+  FRR daemon/config template options are supported. The agent runs IOL with
+  `CAP_FOWNER` so its per-lab socket directories can be chmodded after chown,
+  which restores IOL starts under the hardened unit. KSM memory deduplication
+  is available as an opt-in installer flag.
+- The Debian package is published as `teralab_1.6.0~rc1-1_amd64.deb` for this
+  release candidate; source installs keep using `packaging/teralab/install.sh`.
+
+## API changes
+
+Compared with v1.5.8, the public v2 surface gains these routes and fields;
+`docs/API.md` and `docs/openapi.yaml` are the authoritative contract:
+
+- New live capture routes: `POST`/`DELETE
+  /api/v2/labs/{id}/nodes/{id}/interfaces/{index}/captures`,
+  `POST /api/v2/capture/desktop/exchange`, plus `/capture/stream` and
+  `/ws/capture` proxies. Responses carry a single-use capability, an
+  `expires_in` of 60 seconds and a pcapng stream contract.
+- New demo guest entry and Turnstile flow, `GET /api/v2/system/demo/status`,
+  `POST /api/v2/system/demo/sweep`, YAML compile/import/apply routes, and the
+  administrative user lifecycle endpoints.
+- `GET /api/v2/health` drops the exact PHP version and adds `setup.required`.
+  `GET /api/v2/system/status` is administrator-only. Engine listings drop
+  `binary`; non-admin image list/show responses omit `path` and
+  `backing_file`. `GET /api/v2/system/settings` is filtered for non-admins.
+- Lab lists add the nullable `owner_username` field. `counts.networks` and
+  `network_list` now include zero-attachment networks. Lab/interface payloads
+  accept the host network `type`/`uplink` fields (authorization is from the
+  authenticated role, not the request). RAM violations now return a specific
+  422 instead of being silently clamped.
+- `scopes: []` on token creation is rejected (422); omitted scopes still
+  default to `read,write`. Console capabilities are returned as a body field
+  with a 60-second expiry instead of appearing in a WebSocket URL.
+- The `.unl` format and the v1/v2 request/response shapes are otherwise
+  unchanged; there is no removed endpoint. Strict semver parsers may need to
+  accept the prerelease version string `1.6.0-rc1` from `/api/v2/version` and
+  `/api/v2/health`.
+
+## Upgrade and migration
+
+- Two migrations are new since v1.5.8 and run forward-only at API startup:
+  `009_guest_users.sql` adds `users.guest` (INTEGER NOT NULL DEFAULT 0) and the
+  `users_guest` index; `010_user_role_default.php` changes the `users.role`
+  default from `'admin'` to `'user'`. Existing users keep their stored role;
+  only newly created accounts are affected, and fresh installs get the
+  `user` default from the updated `001_initial.sql`.
+- SQLite cannot alter a column default in place, so 010 performs the documented
+  table rebuild: it first writes a `VACUUM INTO` backup to
+  `<data_dir>/backups/users-role-default-<UTC>-<rand>.sdb` (mode `0600`), then
+  copies every row into a replacement table, drops and renames it, and
+  verifies `PRAGMA foreign_key_check` outside the migrator's wrapping
+  transaction so foreign keys are not cascaded. Keep that backup until the
+  upgrade is confirmed. If `users.role` already defaults to `'user'` and the
+  database passes the foreign-key check, the migration is a no-op.
+- No `.unl` lab-format change is involved. Stop the agent and the web tier,
+  back up `/etc/teralab` and `/var/lib/teralab`, install `1.6.0~rc1-1` (or
+  check out `v1.6.0-rc1` for a source install) and start the agent; see
+  `UPGRADE.md`. Do not run older code against the migrated database — restore
+  the backup for a rollback. One administrator maintenance reconcile is needed
+  to reclaim runtime slots leaked by older builds; deletion does not invoke
+  global reconcile.
+
+## Known limitations
+
+- Host uplinks are Linux host bridges only: OVS host bridges are rejected,
+  allowlist changes need an agent restart, there is no VLAN tagging on the
+  uplink, and the legacy HTML UI can display but not author host networks.
+  EVE-NG re-save drops the binding and leaves an isolated `pnetN`. LabsView's
+  Duplicate action is not client-gated for host labs (the summary has no host
+  indicator); the API refuses it with 403.
+- Docker image overrides are exact-string matches only, with no
+  equivalent-tag or registry normalisation. Legacy labs are not rewritten;
+  non-admin authoring/start of a legacy override fails with an actionable
+  error. RAM values that were previously clamped now return 422.
+- Capture capabilities are single-use and expire after 60 seconds; an
+  interrupted stream cannot be replayed. The desktop helper needs a
+  user-installed Wireshark, is not part of the server package, and signing or
+  notarisation of its installers needs release-environment credentials that
+  are never committed.
+- The 010 table rebuild writes a database backup before changing the schema;
+  a rollback requires restoring that or the operator backup. Runtime slots
+  leaked by older builds are not migrated automatically.
+- Standalone networks and direct-link rendering are editor/API presentation
+  changes; imported network metadata is preserved but no new VLAN or routing
+  behaviour is added. KSM is optional and needs a compatible kernel/systemd.
+- This is a release candidate: the annotated tag `v1.6.0-rc1` is attached to a
+  draft prerelease. Live-lab validation and the deployment/live merge gate are
+  not asserted by this note (see Validation).
+
+## Licensing and provenance
+
+Licence is AGPL-3.0-or-later; UNetLab-derived files keep their BSD-3-Clause
+notices with modification dates and AGPL notices where modified. `LICENSE`,
+`NOTICE`, `PROVENANCE.md`, `LICENSES/README.md` and `docs/SBOM.md` are current
+for this release. Dependency changes in this line are pinned: `gorilla/websocket`
+`v1.5.4-0.20240701034025-d67f41855da4` with `golang.org/x/net v0.63.0`
+(indirect), Vitest 5.1.2 with a patched `minimatch` 11.0.10 override, and a
+separate stdlib-only helper Go module. Wireshark/TShark/dumpcap
+(GPL-2.0-or-later) and libpcap (BSD-3-Clause) remain separate
+packages/processes, as do QEMU, Dynamips, IOL, VPCS, Open vSwitch, Docker and
+the kernel. No vendor image, firmware, Wireshark artwork or logo is bundled.
+Owner approval for prerelease tags (`vMAJOR.MINOR.PATCH-rcN`) is recorded in
+the v1.6.0-rc1 plan; the tag is annotated and never moved.
+
+## Validation
+
+Results actually run on the final rc1 validation tree:
+
+- API: `composer test` — 791 tests, 6975 assertions; PHPStan reports no errors.
+- UI: 468 unit tests pass, the production build succeeds, and the mock E2E run
+  is green with the final `1.6.0-rc1` version assertion in place.
+- Favicon suite: 14 tests pass, including the palette/no-xlink and Apache
+  alias assertions.
+- CI harness: evidence module 18 tests; phase0 41 cases; phase1 100 cases;
+  phase7 62 cases; workflow-tools PASS; shellcheck PASS.
+- OpenAPI contract test: `cd api && vendor/bin/phpunit tests/OpenApiTest.php`
+  — OK, 7 tests, 420 assertions.
+- Release gate: `./scripts/teralab-project-init.sh --check` — OK (`release
+  checks OK`, exit 0).
+
+No deploy, live-check or live-lab result is claimed in these notes.
 
 # TeraLab v1.5.8 release notes
 

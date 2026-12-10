@@ -115,7 +115,7 @@ git -C "$TMP_REPO" init -q
 git -C "$TMP_REPO" config user.email "test@example.invalid"
 git -C "$TMP_REPO" config user.name "TeraLab workflow test"
 git -C "$TMP_REPO" checkout -q -b test-branch
-printf '1.6-dev\n' >"$TMP_REPO/TERALAB_VERSION"
+printf '1.6.0-rc1\n' >"$TMP_REPO/TERALAB_VERSION"
 printf 'fixture\n' >"$TMP_REPO/tracked.txt"
 cp "$REPO/scripts/live-check.sh" "$TMP_REPO/scripts/live-check.sh"
 cp "$REPO/scripts/deploy-local.sh" "$TMP_REPO/scripts/deploy-local.sh"
@@ -177,7 +177,7 @@ document = {
     "commit": commit,
     "branch": branch,
     "version": version,
-    "installedVersion": "1.6~dev-1",
+    "installedVersion": "1.6.0~rc1-1",
     "deployedAt": deployed_at,
     "artifact": "/tmp/teralab.deb",
     "artifactSha256": "0" * 64,

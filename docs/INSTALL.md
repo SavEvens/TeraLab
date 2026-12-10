@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TeraLab contributors -->
 
-# Installing TeraLab v1.6-dev
+# Installing TeraLab v1.6.0-rc1
 
 TeraLab targets Debian 13 with PHP 8.4 and QEMU 10. QEMU, Dynamips, IOL, and
 the kernel remain separate components with their own licences.
@@ -57,6 +57,8 @@ needed on the target host.
 > `teralab-deb-<commit>` workflow artifact under Actions → CI (retained for 14
 > days). An annotated `v<version>` tag that matches `TERALAB_VERSION` attaches
 > the same files to a draft GitHub Release for the owner to review and publish.
+> A prerelease tag such as `v1.6.0-rc1` is accepted by the same flow and is
+> attached to a **draft prerelease** (not the Latest release).
 
 The package owns `/opt/teralab`; do not place files there. Every update,
 including a reinstall, is the same command with the new artifact:
@@ -70,8 +72,10 @@ a tree that once came from a source checkout converges to the packaged
 inventory. Configuration and data live in `/etc/teralab` and
 `/var/lib/teralab` and are never pruned.
 
-Development builds keep the Debian version `1.6~dev-1`; reinstall a new build
-of the same version with `sudo apt-get install --reinstall ./teralab_<version>_amd64.deb`.
+Release-candidate builds keep the Debian version `1.6.0~rc1-1`, so the artifact
+is `teralab_1.6.0~rc1-1_amd64.deb`. Quote the filename in shell examples so the
+`~` is passed through literally; reinstall a new build of the same version with
+`sudo apt-get install --reinstall './teralab_1.6.0~rc1-1_amd64.deb'`.
 
 `apt-get install ./file.deb` resolves the dependencies: `acl`, `apache2`,
 `php8.4-fpm`, `php8.4-cli`, `php8.4-sqlite3`, `php8.4-mbstring`,
