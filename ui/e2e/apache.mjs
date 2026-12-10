@@ -247,6 +247,36 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /Template mapped/i.test(toast.textContent || '')), null, { timeout: 10000 })
   const imageRow = await uploadedRow().innerText()
 
+  // ISO fixture: upload through the same Images UI (kind=iso) so the VNC
+  // node's iso reference exists in the image store at lab start. The
+  // upload may return a pre-existing row (checksum match) instead of a
+  // new one; only a newly created image is registered for cleanup.
+  const beforeIsoIds = new Set((await call('GET', '/images')).data.map((image) => image.id))
+  const expectedIsoReference = path.basename(iso).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '')
+  await page.getByLabel('Image kind').selectOption('iso')
+  await page.locator('.images-view input[type=file]').setInputFiles(iso)
+  await page.getByRole('button', { name: 'Upload' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /uploaded/i.test(toast.textContent || '')), null, { timeout: 30000 })
+  let uploadedIso = null
+  for (let attempt = 0; attempt < 60 && !uploadedIso; attempt++) {
+    const allImages = (await call('GET', '/images')).data
+    uploadedIso = allImages.find((image) => !beforeIsoIds.has(image.id) && image.kind === 'iso')
+      || allImages.find((image) => image.kind === 'iso' && image.reference === expectedIsoReference)
+    if (!uploadedIso) await sleep(500)
+  }
+  if (!uploadedIso) throw new Error('uploaded iso image not found')
+  if (!beforeIsoIds.has(uploadedIso.id)) created.images.push(uploadedIso.id)
+  if (uploadedIso.reference) {
+    const vncLab = (await call('GET', `/labs/${vnc.id}`)).data
+    const vncNode = (vncLab.node_list || []).find((node) => node.id === '1')
+    if (vncNode && vncNode.iso !== uploadedIso.reference) {
+      await call('PUT', `/labs/${vnc.id}`, {
+        revision: vncLab.revision,
+        nodes: (vncLab.node_list || []).map((node) => node.id === '1' ? { ...node, iso: uploadedIso.reference } : node)
+      })
+    }
+  }
+
   // VNC console on a real QEMU node through Apache /ws/vnc.
   await page.getByRole('link', { name: 'Labs', exact: true }).click()
   await page.waitForURL('**/ui/labs')
