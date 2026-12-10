@@ -1720,7 +1720,7 @@ describe('SystemView users', () => {
     api.logs.mockResolvedValue({ data: { lines: [] } })
     api.tokens.mockResolvedValue({ data: [] })
     api.users.mockResolvedValue({ data: usersFixture() })
-    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc1', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc2', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
   })
 
   it('hides the Users and Demo tabs from non-admins', async () => {
@@ -1951,7 +1951,7 @@ describe('SystemView demo', () => {
     api.tokens.mockResolvedValue({ data: [] })
     api.users.mockResolvedValue({ data: usersFixture() })
     api.health.mockResolvedValue({ turnstile: { enabled: false, site_key: '', test_keys: false } })
-    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc1', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc2', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
     api.templates.mockResolvedValue({
       data: [
         { id: 'vpcs', name: 'VPCS', kind: 'vpcs' },
@@ -2379,7 +2379,7 @@ describe('SystemView account settings', () => {
     api.logs.mockResolvedValue({ data: { lines: [] } })
     api.tokens.mockResolvedValue({ data: [] })
     api.users.mockResolvedValue({ data: usersFixture() })
-    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc1', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc2', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
   })
 
   it('offers the password dialog from Settings to non-admins', async () => {

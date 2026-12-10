@@ -52,7 +52,7 @@ final class ConfigTest extends TestCase
         $file = $root . '/TERALAB_VERSION';
         self::assertFileExists($file);
         $expected = trim((string) file_get_contents($file));
-        self::assertSame('1.6.0-rc1', $expected);
+        self::assertSame('1.6.0-rc2', $expected);
 
         putenv('TERALAB_ROOT=' . $root);
         putenv('TERALAB_CONFIG=/nonexistent/teralab-config.php');

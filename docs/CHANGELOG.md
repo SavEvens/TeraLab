@@ -1,0 +1,57 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 TeraLab contributors -->
+
+# TeraLab changelog
+
+Short, cumulative record of changes between releases. For the full
+v1.5.8-to-v1.6.0-rc1 feature list, see [Release notes](RELEASE-NOTES.md).
+
+## v1.6.0-rc2 — 2026-12-10
+
+Previous release: v1.6.0-rc1
+
+Second v1.6.0 release candidate; supersedes v1.6.0-rc1 and is not the
+final v1.6.0 release.
+
+### Security
+
+- Escape dynamic server/form values at the addressed legacy-UI DOM-XSS
+  sinks with a shared `escapeHtml()` helper, including modal titles and
+  properties, node names, the node form, picture attributes, lab-preview
+  fields and the node-id status-icon class. Regression tests cover the
+  helper and each addressed site.
+- Caller-built HTML in the legacy theme is unchanged; only dynamic values
+  interpolated into it at the addressed sites are escaped.
+
+### Vendored libraries and licensing
+
+- Update vendored Bootstrap from 3.3.5 to the official 3.4.1 files,
+  addressing CVE-2018-14040, CVE-2018-14041, CVE-2018-14042,
+  CVE-2018-20677 and CVE-2019-8331 in the vendored copy. jQuery remains
+  at 1.11.3.
+- Replace the saved-HTML bootstrap-select CSS with the genuine upstream
+  v1.7.5 file.
+- Fix EJS template-extension matching by regex-escaping the complete
+  extension.
+- Collect the vendored MIT texts in `LICENSES/MIT.txt` and record
+  provenance in `NOTICE`, `PROVENANCE.md` and the Debian copyright file;
+  add vendored-library regression tests. Vendored files remain
+  MIT-licensed.
+
+### Project and release infrastructure
+
+- Add the **Publish release** workflow that un-drafts a reviewed GitHub
+  release and dispatches the APT repository publish, with
+  workflow-contract tests and maintainer documentation in `INSTALL.md`.
+- Rewrite the top-level README for v1.6.0 and move it to `README.md`.
+- Wire the legacy-UI and vendored-library tests into the gate and CI
+  fixture checkouts.
+
+### Upgrade and compatibility
+
+- Debian package `1.6.0~rc2-1`; API version `1.6.0-rc2`.
+- No new API route, database migration, `.unl` format change or
+  installer-behaviour change since v1.6.0-rc1. The v1.6.0-rc1 migrations
+  since v1.5.8 still apply when upgrading from v1.5.8.
+- Stop running labs and back up `/etc/teralab` and `/var/lib/teralab`
+  before upgrading; see the [upgrade guide](UPGRADE.md).

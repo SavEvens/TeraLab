@@ -3,13 +3,13 @@
 
 # Upgrading TeraLab
 
-## v1.6.0-rc1: security and runtime reclamation
+## v1.6.0 release-candidate line: security and runtime reclamation
 
-This section applies to the v1.6.0-rc1 release candidate line. Two forward-only
-database migrations are new since v1.5.8 (see *Database migrations in
-v1.6.0-rc1* below); the `.unl` format is unchanged and existing labs remain
-readable and exportable. Review the behaviour changes before upgrading a shared
-or demo installation.
+This section applies to the whole v1.6.0 release-candidate line. Two forward-only
+database migrations were new in v1.6.0-rc1 since v1.5.8 (see *Database migrations
+in the v1.6.0 release-candidate line* below); v1.6.0-rc2 adds no new migration.
+The `.unl` format is unchanged and existing labs remain readable and exportable.
+Review the behaviour changes before upgrading a shared or demo installation.
 
 - **Docker image policy (P0).** A node's `type` must match its selected
   template's `kind` (422 when it does not) and the Docker image reference is
@@ -58,9 +58,10 @@ or demo installation.
   ASAv clone/licence reboot leaves the node stopped rather than rebooting it.
   See `INSTALL.md` for details.
 
-### Database migrations in v1.6.0-rc1
+### Database migrations in the v1.6.0 release-candidate line
 
-Two migrations are new since v1.5.8 and run forward-only on the first API
+Two migrations are new since v1.5.8 (introduced in v1.6.0-rc1; v1.6.0-rc2 adds
+none) and run forward-only on the first API
 request after the upgrade; there is no manual migration step:
 
 - `009_guest_users.sql` adds `users.guest` (`INTEGER NOT NULL DEFAULT 0`) and
@@ -80,7 +81,7 @@ Stop the services and take the operator backup below before upgrading. Do not
 run older code against the migrated database: for a rollback, restore
 `/etc/teralab` and `/var/lib/teralab` from the backup instead.
 
-## v1.6.0-rc1: network objects and network icons
+## v1.6.0 release-candidate line: network objects and network icons
 
 No `.unl` format migration is needed and the two database migrations described
 above run automatically at API startup. Existing labs render their declared
@@ -94,7 +95,7 @@ exactly two attached interfaces on different devices now render as direct
 device-to-device links; attach a third interface to show the network node
 again. Saved network metadata and the `.unl` format are unchanged.
 
-## v1.6.0-rc1 security release: service identities and file modes
+## v1.6.0 release-candidate line: service identities and file modes
 
 This release changes who runs the API and how the runtime state is owned. Plan
 a maintenance window: **stop the agent and the web tier before upgrading**.
@@ -357,7 +358,7 @@ For source installs, continue with the steps below.
 
 ```sh
 git fetch --tags
-git checkout v1.6.0-rc1
+git checkout v1.6.0-rc2
 sudo packaging/teralab/install.sh
 ```
 
