@@ -1,89 +1,80 @@
 # TeraLab
 
-TeraLab is a self-hosted network lab platform. It designs, runs and saves
-topologies built from QEMU, Cisco IOL, Dynamips and VPCS nodes, with a Vue
-web UI, a PHP API and a Go agent that owns the engine processes.
+**Build, run, and troubleshoot network labs on infrastructure you control.**
 
-TeraLab is derived from UNetLab 1.0.2-2 and is licensed AGPL-3.0-or-later.
-See `PROVENANCE.md`, `NOTICE` and `LICENSES/` for the lineage and the
-third-party licences.
+TeraLab is a self-hosted, open-source network lab platform for engineers, educators, and operations teams. Build virtual network topologies in your browser using virtual machines, containers, router images, and lightweight endpoints—all from one editor.
 
-## Requirements
+Connect devices, start labs, open consoles, and inspect live network traffic without leaving your browser. Prefer automation? Create and manage labs using YAML or import existing EVE-NG-compatible `.unl` projects.
 
-- Debian 13 (trixie) with Apache 2.4 and PHP 8.4 (`pdo_sqlite`, `mbstring`)
-- Go 1.27+ to build the agent (and the optional separate helper module)
-- Node 20+ to build the web UI
-- QEMU/KVM (`qemu-system-x86_64`, `qemu-img`)
-- `tshark` and `wireshark-common` for live capture (`dumpcap`, `tshark`); separate
-  GPL-2.0 programs, never linked into TeraLab
+Your labs, images, and data stay on your own server. TeraLab has no telemetry or phone-home service.
 
-Cisco IOL and Dynamips are separate programs: TeraLab never redistributes
-vendor images, IOS files or IOU/`iourc` credentials. Users supply those.
+## Features
 
-## Install
+### Build flexible network topologies
 
-```sh
-sudo packaging/teralab/install.sh
-```
+Run different types of devices together in a single lab:
 
-The installer is idempotent, keeps `/etc/teralab` and `/var/lib/teralab`,
-and is the supported upgrade path. See `docs/INSTALL.md` and
-`docs/UPGRADE.md`.
+| Engine | Supported devices |
+| --- | --- |
+| **QEMU** | Virtual machines and network appliances |
+| **Docker** | Containers and network tools |
+| **Cisco IOL** | IOS on Linux routers and switches |
+| **Dynamips** | Classic Cisco IOS appliances |
+| **VPCS** | Lightweight PC endpoints |
+| **FRRouting** | Preconfigured FRR routing environments |
 
-## Layout
+TeraLab provides the orchestration. You supply any proprietary images and the licenses required to use them.
 
-| Path | Purpose |
-|---|---|
-| `api/` | PHP 8.4 Slim API (v2 plus the v1 compatibility adapter) |
-| `agent/` | Go agent: engines, port mapping, console/capture gateway |
-| `ui/` | Vue 3 + Vite web UI with the browser capture analyzer |
-| `helper/` | Optional per-user capture helper (separate Go module) |
-| `html/` | Document root: Vue build, templates, icons and the About page |
-| `packaging/` | Installer, Dynamips package and separate helper packaging metadata |
-| `scripts/` | CI, release and development gates |
-| `tests/` | Shared CI configuration |
-| `docs/` | Published user documentation |
+### Visual topology editor
 
-## Live capture
+Design and manage labs using an interactive browser-based canvas.
 
-A write-authorized client or a browser user can capture one connected interface
-on a running node and stream Wireshark-compatible pcapng. API clients pipe the
-raw stream to `wireshark -k -i -`; the browser shows live dissected packets,
-details, hex and a pcapng export. An optional, separate **Open in desktop
-Wireshark** action uses the per-user helper in `helper/` to relay the
-authenticated stream to a local Wireshark over loopback — it is not a browser
-extension, and no session credential is handed to the helper. See
-`docs/INSTALL.md` for server requirements and the client-helper section, and
-`docs/API.md` for the API contract.
+- Add devices, networks, text, and images.
+- Connect devices with drag-to-link workflows.
+- Configure devices and interfaces through the Inspector.
+- Use undo/redo, zoom, minimap, and autosave.
+- Save snapshots and reopen resizable device consoles.
+- Work with Linux bridges and Open vSwitch networks.
 
-## Tests
+### Labs as code
 
-```sh
-cd api && composer test && composer stan
-cd agent && go test ./... && go test -race ./...
-cd ui && npm test && npm run build
-cd helper && go vet ./... && go test ./... && go test -race ./...
-sh packaging/helper/build.sh
-```
+Build labs visually or define them in YAML for repeatable deployments and automation.
 
-Release gates:
+- Import and export portable `.unl` projects.
+- Create labs from YAML files or pasted configurations.
+- Define devices, networks, links, startup configurations, and layouts.
+- Apply YAML changes to existing stopped labs.
+- Start with included OSPF, eBGP, and mixed-device examples.
 
-```sh
-./scripts/teralab-project-init.sh --check
-./scripts/check-artifact-policy.sh
-./scripts/check-licence-headers.sh
-./scripts/check-secrets.sh
-```
+YAML-created labs remain fully compatible with the visual editor, snapshots, and exports.
 
-## Documentation
+Migrating from another platform? TeraLab can adopt supported UNetLab, EVE-NG, and PNetLab image layouts without copying your entire image library.
 
-- `docs/INSTALL.md` — installation and first-run setup
-- `docs/API.md` — API quick reference; `docs/openapi.yaml` — OpenAPI draft
-- `docs/LAB-FORMAT.md` — the portable `.unl` lab format and EVE-NG import
-- `docs/SBOM.md` — dependency inventory
+### Live packet analysis
 
-## Licence
+Troubleshoot network traffic without leaving your lab.
 
-TeraLab code is AGPL-3.0-or-later. Files derived from UNetLab 1.0.2-2 remain
-BSD-3-Clause with their original notices. QEMU, Dynamips, IOUtools and the
-Linux kernel are separate GPLv2 components and are not linked into this work.
+- Capture traffic from connected interfaces on running devices.
+- Inspect live packet dissections, headers, details, and hex data.
+- Monitor capture statistics and timestamps.
+- Export captures as pcapng files.
+- Stream captures directly to Wireshark.
+
+The optional **TeraLab Capture Helper** lets you open authenticated captures in your locally installed Wireshark. It supports Windows, macOS, and Linux and does not require administrator privileges.
+
+### Flexible networking
+
+Connect devices and build networks ranging from isolated lab segments to controlled integrations with external infrastructure.
+
+- Linux bridge and Open vSwitch networking.
+- LACP support for EtherChannel labs.
+- Imported network objects, including NAT and cloud networks.
+- Optional connections to administrator-managed host bridges.
+
+Host uplinks are explicitly configured by the server administrator. TeraLab does not automatically change host networking, firewall rules, or physical interfaces.
+
+### Shared servers and user management
+
+TeraLab supports both personal installations and multi-user lab servers.
+
+Administrators can manage users, roles, lab permissions, account expiry, backups, and resource limits. API tokens and a documented API are also available for automation and integrations
