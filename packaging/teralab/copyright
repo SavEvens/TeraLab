@@ -35,14 +35,20 @@ Vendored MIT libraries in the legacy UI
 ---------------------------------------
 
 The legacy UI vendors the following MIT-licensed components under
-html/themes/default/. Their original copyright notices and MIT source
-headers are retained, and the MIT texts are collected in
-/opt/teralab/LICENSES/MIT.txt (see also /opt/teralab/NOTICE and
-/opt/teralab/PROVENANCE.md for upstream sources and evidence).
+html/themes/default/. Where the upstream files carry them, their
+original copyright notices and MIT source headers are retained
+(Bootstrap CSS/JS, bootstrap-select JS/CSS, and the jQuery banner); the
+Bootstrap fonts and npm.js carry none. EJS is the exception: ejs.js has
+no upstream header, so its MIT text is in /opt/teralab/LICENSES/MIT.txt
+and the in-file TeraLab comment names Edward Benson and the MIT
+licence. See also /opt/teralab/NOTICE and
+/opt/teralab/PROVENANCE.md for upstream sources and evidence.
 
   Bootstrap 3.4.1 - MIT (Copyright (c) 2011-2019 Twitter, Inc.)
-    bootstrap/css/bootstrap*.css and maps, bootstrap-theme*, js/bootstrap*.js,
-    js/npm.js, fonts/glyphicons-halflings-regular.* (updated 2026-12-09
+    bootstrap/css/bootstrap.css, bootstrap.min.css and maps,
+    bootstrap-theme.css, bootstrap-theme.min.css and maps,
+    bootstrap/js/bootstrap.js, bootstrap.min.js, js/npm.js,
+    fonts/glyphicons-halflings-regular.* (updated 2026-12-09
     from 3.3.5 using the official twbs/bootstrap v3.4.1 dist zip)
 
   jQuery 1.11.3 - MIT (jQuery Foundation and other contributors)

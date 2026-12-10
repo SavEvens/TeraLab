@@ -51,7 +51,8 @@ Third-party libraries in the legacy UI (html/themes/default/):
     Updated 2026-12-09 from 3.3.5 to the official 3.4.1 dist zip
     (bootstrap-3.4.1-dist.zip, SHA-256
     d49793cf773cbd393ac2cf340c3b4ddab5365fa7c292098ac07e12eab3efd92e).
-    The MIT source headers are retained. jQuery 1.11.3 satisfies
+    MIT headers are retained on the Bootstrap CSS/JS files that carry
+    them (the fonts and npm.js carry none). jQuery 1.11.3 satisfies
     Bootstrap 3.4.1's requirement (jQuery >= 1.9.1 and < 4), and
     bootstrap-select 1.7.5 uses the Bootstrap 3 plugin/layout APIs
     unchanged in 3.4.1.

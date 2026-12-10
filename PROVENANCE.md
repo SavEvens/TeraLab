@@ -82,9 +82,12 @@ licence is changed by this refresh.
 
 The legacy UI under `html/themes/default/` vendors a small number of
 third-party libraries alongside the UNetLab-derived code. Their original
-licences apply and their source headers are retained; they are not
-relicensed. The MIT texts for the components below are collected in
-`LICENSES/MIT.txt`.
+licences apply; they are not relicensed. Where the upstream files carry
+a source header, it is retained (Bootstrap CSS/JS, bootstrap-select
+JS/CSS, and the jQuery banner); the Bootstrap fonts and `npm.js` carry
+none. EJS is the exception: `ejs.js` has no upstream header, so its MIT
+text is collected in `LICENSES/MIT.txt` below and the in-file TeraLab
+comment names Edward Benson and the MIT licence.
 
 | Component | Version / snapshot | Licence | Vendored paths |
 |-----------|--------------------|---------|----------------|
@@ -114,7 +117,7 @@ bootstrap-select 1.7.5 CSS fix (2026-12-09): the previously vendored
 not CSS. It was replaced with
 `dist/css/bootstrap-select.min.css` from the official
 <https://github.com/silviomoreto/bootstrap-select> (now
-snapshot/bootstrap-select) v1.7.5 tag, fetched from
+snapappointments/bootstrap-select) v1.7.5 tag, fetched from
 `https://raw.githubusercontent.com/silviomoreto/bootstrap-select/v1.7.5/dist/css/bootstrap-select.min.css`
 (5,887 bytes, SHA-256
 `1822b0890c319a18f98007d303dded1b823d838c8a7f52d762830a88a25e1f28`;

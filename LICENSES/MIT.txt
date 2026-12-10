@@ -1,13 +1,21 @@
 MIT licence texts for vendored legacy-UI components
 
 This file collects the MIT licence texts for the MIT-licensed components
-vendored under html/themes/default/. Each component retains its own
-copyright notice in its source header and below; see NOTICE and
-PROVENANCE.md for component versions, paths and upstream sources.
+vendored under html/themes/default/. Where the upstream files carry a
+source header, that header (with its copyright notice) is retained in
+the vendored files (Bootstrap CSS/JS, bootstrap-select JS/CSS, and the
+jQuery banner). EJS is the exception: ejs.js has no upstream header, so
+its MIT text appears in this file and the in-file TeraLab comment names
+Edward Benson and the MIT licence. The Bootstrap fonts and npm.js
+likewise carry no header. See NOTICE and PROVENANCE.md for component
+versions, paths and upstream sources.
 
-Bootstrap 3.4.1 (html/themes/default/bootstrap/css/bootstrap*.css,
-html/themes/default/bootstrap/js/bootstrap*.js, fonts)
---------------------------------------------------------
+Bootstrap 3.4.1 (html/themes/default/bootstrap/css/bootstrap.css,
+bootstrap.min.css and maps, bootstrap-theme.css,
+bootstrap-theme.min.css and maps,
+html/themes/default/bootstrap/js/bootstrap.js, bootstrap.min.js, npm.js,
+fonts/glyphicons-halflings-regular.*)
+------------------------------------------------------------------------
 
 The MIT License (MIT)
 
