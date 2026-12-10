@@ -131,7 +131,14 @@ EJS.prototype = {
 		this.text = options.text || null;
 		this.name =  options.name || null;
 		this.ext = options.ext || EJS.ext;
-		this.extMatch = new RegExp(this.ext.replace(/\./, '\.'));
+		// Modified by TeraLab contributors, 2026-12-09: regex-escape the
+		// whole template extension before building extMatch. The previous
+		// .replace(/\./, '\.') was a no-op ('\.' is just '.') and left
+		// other metacharacters unescaped. This modification is licensed
+		// under AGPL-3.0-or-later; the surrounding vendored EJS code
+		// remains under the MIT licence (Copyright (c) 2007 Edward
+		// Benson) - see NOTICE and PROVENANCE.md.
+		this.extMatch = new RegExp(this.ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 	}
 };
 EJS.endExt = function(path, match){

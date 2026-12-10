@@ -36,8 +36,46 @@ Separate live-capture components (not vendored or linked):
   Capture Helper is AGPL-3.0-or-later and is distributed separately from the
   server package; it uses only the Go standard library.
 
-Third-party libraries:
+Third-party libraries in the legacy UI (html/themes/default/):
   Their original licences apply; see the package manifests and source headers.
+  The MIT licence texts for the components below are collected in
+  LICENSES/MIT.txt; see PROVENANCE.md for upstream evidence.
+
+  Bootstrap 3.4.1 - MIT (Copyright (c) 2011-2019 Twitter, Inc.)
+    Upstream: https://github.com/twbs/bootstrap/releases/tag/v3.4.1
+    Files: html/themes/default/bootstrap/css/bootstrap.css,
+      bootstrap.min.css and their maps, bootstrap-theme.css,
+      bootstrap-theme.min.css and their maps,
+      html/themes/default/bootstrap/js/bootstrap.js, bootstrap.min.js,
+      npm.js, and fonts/glyphicons-halflings-regular.*
+    Updated 2026-12-09 from 3.3.5 to the official 3.4.1 dist zip
+    (bootstrap-3.4.1-dist.zip, SHA-256
+    d49793cf773cbd393ac2cf340c3b4ddab5365fa7c292098ac07e12eab3efd92e).
+    The MIT source headers are retained. jQuery 1.11.3 satisfies
+    Bootstrap 3.4.1's requirement (jQuery >= 1.9.1 and < 4), and
+    bootstrap-select 1.7.5 uses the Bootstrap 3 plugin/layout APIs
+    unchanged in 3.4.1.
+
+  jQuery 1.11.3 - MIT (jQuery Foundation and other contributors)
+    File: html/themes/default/bootstrap/js/jquery-1.11.3.min.js
+
+  bootstrap-select 1.7.5 - MIT (Copyright (c) 2013-2015 bootstrap-select)
+    Files: html/themes/default/bootstrap/js/bootstrap-select.min.js,
+      html/themes/default/bootstrap/css/bootstrap-select.min.css
+
+  EJS (Embedded JavaScript) - MIT (Copyright (c) 2007 Edward Benson)
+    File: html/themes/default/js/ejs.js
+    Unversioned snapshot: before the 2026-12-09 fix below, this file was
+    byte-identical (SHA-256
+    a727c42eef9f8344f01c42ce3c0dcdb283a689a1bde90290ee78d48d0fe3d0b3)
+    to src/ejs.js in CodeOfficer/embeddedjs at commit
+    5a5903c5b007ac976ec9b983a69a0be474fb88ff (2009-10-28; the file was
+    unchanged through commit 23793433adf1034ef2a14b1e5b3215bae8ae582a).
+    That repository's license.txt at those commits is the MIT text
+    reproduced in LICENSES/MIT.txt. This is the original client-side
+    EJS, not the later tj/mde Node.js EJS. Modified by TeraLab
+    contributors on 2026-12-09 (regex-escape fix only, AGPL-3.0-or-later;
+    see the comment at the fix in ejs.js).
 
 TeraLab is an independent UNetLab-derived fork. It is not endorsed by UNetLab
 or its contributors.

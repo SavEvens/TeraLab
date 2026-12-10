@@ -78,6 +78,54 @@ The previous 2026-11-30 TeraLab artwork remains retrievable at commit
 commit `8ef51974b448318697e5dd18a4e10496f2f56b39`; no upstream notice or
 licence is changed by this refresh.
 
+## Vendored third-party libraries in the legacy UI
+
+The legacy UI under `html/themes/default/` vendors a small number of
+third-party libraries alongside the UNetLab-derived code. Their original
+licences apply and their source headers are retained; they are not
+relicensed. The MIT texts for the components below are collected in
+`LICENSES/MIT.txt`.
+
+| Component | Version / snapshot | Licence | Vendored paths |
+|-----------|--------------------|---------|----------------|
+| Bootstrap | 3.4.1 (updated 2026-12-09 from 3.3.5) | MIT, Copyright (c) 2011-2019 Twitter, Inc. | `bootstrap/css/bootstrap.css`, `bootstrap.min.css` (+ maps), `bootstrap-theme.css`, `bootstrap-theme.min.css` (+ maps), `bootstrap/js/bootstrap.js`, `bootstrap.min.js`, `npm.js`, `bootstrap/fonts/glyphicons-halflings-regular.*` under `html/themes/default/` |
+| jQuery | 1.11.3 | MIT, jQuery Foundation and other contributors | `bootstrap/js/jquery-1.11.3.min.js` |
+| bootstrap-select | 1.7.5 | MIT, Copyright (c) 2013-2015 bootstrap-select | `bootstrap/js/bootstrap-select.min.js`, `bootstrap/css/bootstrap-select.min.css` |
+| EJS (Embedded JavaScript) | Unversioned snapshot (see evidence below) | MIT, Copyright (c) 2007 Edward Benson | `js/ejs.js` |
+
+Bootstrap 3.4.1 was taken from the official upstream release zip
+`https://github.com/twbs/bootstrap/releases/download/v3.4.1/bootstrap-3.4.1-dist.zip`
+(SHA-256
+`d49793cf773cbd393ac2cf340c3b4ddab5365fa7c292098ac07e12eab3efd92e`),
+extracted outside the repository and copied into place. The 3.4.1
+`bootstrap.min.css` / `bootstrap-theme.min.css` files reference
+`bootstrap.min.css.map` / `bootstrap-theme.min.css.map` via
+`sourceMappingURL`, so those two maps were added alongside the existing
+maps. The glyphicons fonts and `npm.js` are byte-identical between
+3.3.5 and the 3.4.1 dist zip. Compatibility was checked briefly:
+Bootstrap 3.4.1 requires jQuery >= 1.9.1 and < 4, which vendored jQuery
+1.11.3 satisfies, and bootstrap-select 1.7.5 targets the Bootstrap 3
+plugin/layout APIs that 3.4.1 retains.
+
+EJS provenance evidence: the vendored `js/ejs.js` carries no licence
+header. Before the modification below it was byte-identical (SHA-256
+`a727c42eef9f8344f01c42ce3c0dcdb283a689a1bde90290ee78d48d0fe3d0b3`,
+13,277 bytes) to `src/ejs.js` in
+<https://github.com/CodeOfficer/embeddedjs> at commit
+`5a5903c5b007ac976ec9b983a69a0be474fb88ff` (2009-10-28, "new, faster
+version, extracted from JMVC"); the file is unchanged at
+`a377bf2d1c18b2e8194e8c458d36d8c57cf09b32` and
+`23793433adf1034ef2a14b1e5b3215bae8ae582a` in that repository. Its
+`license.txt` at those commits reads "EJS - Embedded JavaScript /
+Copyright (c) 2007 Edward Benson" followed by the MIT permission text
+(reproduced in `LICENSES/MIT.txt`). This is Edward Benson's original
+client-side EJS, not the later tj/mde Node.js EJS. On 2026-12-09
+TeraLab contributors modified only the extension matcher in
+`set_options` to regex-escape the whole template extension (the
+previous `.replace(/\./, '\.')` was a no-op); that modification is
+licensed AGPL-3.0-or-later and is noted at the fix in the file. The
+surrounding vendored code remains MIT-licensed as above.
+
 ## External references
 
 External reference deployments are used only as behavioural/UX references.

@@ -98,6 +98,7 @@ ui/e2e                   (cd ui) npm run e2e (artifacts in a temp dir)
 shellcheck               shellcheck <project scripts>
 tests/workflow-tools     bash tests/ci/workflow-tools.sh
 tests/evidence-module    python3 -m unittest tests/ci/live_evidence_test.py
+tests/vendored-libs      node --test tests/ci/vendored-libs.test.mjs
 tests/phase-0            bash tests/ci/run-all.sh --phase 0
 install/perms            ./scripts/check-install-perms.sh (skipped when unprivileged)
 EOF
@@ -373,6 +374,7 @@ fi
 run_argv "tests/workflow-tools" "Workflow tool unit tests" . bash tests/ci/workflow-tools.sh
 run_argv "tests/evidence-module" "Shared evidence module unit tests" . \
 	python3 -m unittest tests/ci/live_evidence_test.py
+run_argv "tests/vendored-libs" "Vendored legacy-UI library tests" . node --test tests/ci/vendored-libs.test.mjs
 run_argv "tests/phase-0" "Stability Phase 0 harness" . \
 	bash tests/ci/run-all.sh --phase 0
 

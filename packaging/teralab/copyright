@@ -31,6 +31,34 @@ not relicensed. Modifications made by the TeraLab project carry a modification
 notice and are offered under AGPL-3.0-or-later. See /opt/teralab/PROVENANCE.md
 for the file-level provenance.
 
+Vendored MIT libraries in the legacy UI
+---------------------------------------
+
+The legacy UI vendors the following MIT-licensed components under
+html/themes/default/. Their original copyright notices and MIT source
+headers are retained, and the MIT texts are collected in
+/opt/teralab/LICENSES/MIT.txt (see also /opt/teralab/NOTICE and
+/opt/teralab/PROVENANCE.md for upstream sources and evidence).
+
+  Bootstrap 3.4.1 - MIT (Copyright (c) 2011-2019 Twitter, Inc.)
+    bootstrap/css/bootstrap*.css and maps, bootstrap-theme*, js/bootstrap*.js,
+    js/npm.js, fonts/glyphicons-halflings-regular.* (updated 2026-12-09
+    from 3.3.5 using the official twbs/bootstrap v3.4.1 dist zip)
+
+  jQuery 1.11.3 - MIT (jQuery Foundation and other contributors)
+    bootstrap/js/jquery-1.11.3.min.js
+
+  bootstrap-select 1.7.5 - MIT (Copyright (c) 2013-2015 bootstrap-select)
+    bootstrap/js/bootstrap-select.min.js,
+    bootstrap/css/bootstrap-select.min.css
+
+  EJS (Embedded JavaScript) - MIT (Copyright (c) 2007 Edward Benson)
+    js/ejs.js, an unversioned snapshot byte-identical before the
+    2026-12-09 TeraLab regex-escape fix to src/ejs.js in
+    CodeOfficer/embeddedjs at commit 5a5903c5b007ac976ec9b983a69a0be474fb88ff.
+    That fix only is AGPL-3.0-or-later (see the comment in ejs.js); the
+    surrounding vendored code remains MIT-licensed.
+
 Separate GPLv2 components
 -------------------------
 
