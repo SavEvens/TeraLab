@@ -440,7 +440,7 @@ for needle in \
 done
 pass "publish-release workflow dispatch contract needles"
 
-if grep -Eq '^[[:space:]]*- uses:' "$publish_workflow"; then
+if grep -Eq '^[[:space:]]*-?[[:space:]]*uses:' "$publish_workflow"; then
 	fail "publish-release workflow must not use third-party actions"
 fi
 pass "publish-release workflow uses no actions"
