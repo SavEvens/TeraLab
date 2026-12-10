@@ -294,7 +294,8 @@ jobs:
         working-directory: ui
         run: npm ci --no-fund
       - name: Stability fast layer
-        run: bash tests/ci/run-all.sh --fast
+        # Phase 0 ran in the step above; exclude it so it runs only once.
+        run: bash tests/ci/run-all.sh --phase 1,2,4,6,7
       - name: Stability mock layer
         run: node --test tests/ci/live-mjs.test.mjs
 

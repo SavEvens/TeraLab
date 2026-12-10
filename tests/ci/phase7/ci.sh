@@ -249,7 +249,7 @@ ui/e2e|yes|npm run e2e
 tests/workflow-tools|yes|bash tests/ci/workflow-tools.sh
 tests/phase-0|yes|bash tests/ci/run-all.sh --phase 0
 tests/evidence-module|yes|python3 -m unittest tests/ci/live_evidence_test.py
-tests/stability-fast|no|bash tests/ci/run-all.sh --fast
+tests/stability-fast|no|bash tests/ci/run-all.sh --phase 1,2,4,6,7
 tests/stability-mock|no|node --test tests/ci/live-mjs.test.mjs
 TABLE
 if [ -z "$missing_parity" ]; then

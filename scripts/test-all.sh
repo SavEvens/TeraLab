@@ -386,8 +386,10 @@ if [ "$MODE" = fast ]; then
 	skip_suite "tests/stability-fast" "Stability fast layer" "--fast (CI runs it)"
 	skip_suite "tests/stability-mock" "Stability mock layer" "--fast (CI runs it)"
 else
-	run_argv "tests/stability-fast" "Stability fast layer (phases 0,1,2,4,6,7)" . \
-		bash tests/ci/run-all.sh --fast
+	# Phase 0 already ran above as tests/phase-0; exclude it here so each
+	# fast phase runs exactly once per full gate.
+	run_argv "tests/stability-fast" "Stability fast layer (phases 1,2,4,6,7)" . \
+		bash tests/ci/run-all.sh --phase 1,2,4,6,7
 	run_argv "tests/stability-mock" "Stability mock layer (live harness)" . \
 		env PATH="$HOME/.local/node/bin:/usr/local/bin:/usr/bin:/bin:$PATH" \
 		node --test tests/ci/live-mjs.test.mjs

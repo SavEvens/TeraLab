@@ -222,7 +222,8 @@ layers. `--fast` skips the latter two because the `workflow-tools` CI job
 already runs them.
 
 The `workflow-tools` CI job runs Phase 0, shellchecks every `tests/ci/*.sh`,
-runs `run-all.sh --fast` (phases 0, 1, 2, 4, 6, 7), and runs the Phase 5 mock
+runs the remaining fast phases with `run-all.sh --phase 1,2,4,6,7` (phase 0 is
+not repeated), and runs the Phase 5 mock
 suite with `node --test`. Phase 3 and Phase 8 are host/VM layers: run them
 before a merge, not on every push. CI publishes a per-phase count because
 `run-all.sh` prints one line per phase and fails any phase below its floor.
