@@ -242,3 +242,112 @@ test('batch A: ERROR modals escape the server message (alert #48)', () => {
   assertNotContains(functionsJs, `'<p>' + message + '</p>'`, 'functions raw message')
   assertNotContains(functionsJs, `'<p>' + data + '</p>'`, 'functions raw data')
 })
+
+test('batch B: form builders escape values interpolated into form HTML', () => {
+  const folder = sliceBetween(functionsJs, 'function printFormFolder(', 'function printFormImport(')
+  for (const needle of [
+    `value="' + escapeHtml(path) + '"`,
+    `value="' + escapeHtml(name) + '"`,
+    `value="' + escapeHtml(original) + '"`
+  ]) assertContains(folder, needle, 'printFormFolder')
+
+  const importForm = sliceBetween(functionsJs, 'function printFormImport(', 'function printFormLab(')
+  assertContains(importForm, `value="' + escapeHtml(path) + '"`, 'printFormImport path')
+
+  const lab = sliceBetween(functionsJs, 'function printFormLab(', 'function printFormNetwork(')
+  for (const needle of [
+    `value="' + escapeHtml(path) + '"`,
+    `value="' + escapeHtml(name) + '"`,
+    `value="' + escapeHtml(version) + '"`,
+    `value="' + escapeHtml(author) + '"`,
+    `>' + escapeHtml(description) + '</textarea>`,
+    `>' + escapeHtml(body) + '</textarea>`,
+    `value="' + escapeHtml(scripttimeout) + '"`
+  ]) assertContains(lab, needle, 'printFormLab')
+  assertNotContains(lab, `>' + description + '</textarea>`, 'printFormLab raw description')
+  assertNotContains(lab, `>' + body + '</textarea>`, 'printFormLab raw body')
+
+  const network = sliceBetween(functionsJs, 'function printFormNetwork(', 'function printFormNode(')
+  for (const needle of [
+    `value="' + escapeHtml(id) + '"`,
+    `value="' + escapeHtml(name) + '"`,
+    `value="' + escapeHtml(left) + '"`,
+    `value="' + escapeHtml(top) + '"`,
+    `value="' + escapeHtml(key) + '">' + escapeHtml(value) + '</option>'`
+  ]) assertContains(network, needle, 'printFormNetwork')
+
+  const nodeForm = sliceBetween(functionsJs, 'function printFormNode(', 'function printFormNodeConfigs(')
+  assertContains(nodeForm, `'<option value="' + escapeHtml(key) + '">' + escapeHtml(value) + '</option>'`, 'printFormNode template option')
+
+  const nodeLinks = sliceBetween(functionsJs, 'function printFormNodeInterfaces(', 'function printPictureInForm(')
+  assertContains(nodeLinks, `value="' + escapeHtml(values['node_id']) + '"`, 'node interfaces node_id')
+  assert.equal(countOccurrences(nodeLinks, `escapeHtml(interfc['name'])`), 4)
+  assert.equal(countOccurrences(nodeLinks, `name="interfc[' + escapeHtml(interfc_id) + ']"`), 4)
+  assert.equal(countOccurrences(nodeLinks, `escapeHtml(link_id)`), 4)
+  assert.equal(countOccurrences(nodeLinks, `escapeHtml(link)`), 4)
+  assertContains(nodeLinks, `escapeHtml(node_id) + ':' + escapeHtml(link_id)`, 'serial link option value')
+  assertNotContains(nodeLinks, `">' + link + '</option>'`, 'raw link label')
+
+  const picture = sliceBetween(functionsJs, 'function printFormPicture(', 'function printFormUser(')
+  assert.equal(countOccurrences(picture, `value="' + escapeHtml(name) + '"`), 2)
+  assert.equal(countOccurrences(picture, `>' + escapeHtml(map) + '</textarea>`), 2)
+  assertContains(picture, `data-path="' + escapeHtml(values['id']) + '"`, 'picture id attr quoted+escaped')
+  assertContains(picture, `alt="' + escapeHtml(values['name']) + '"`, 'picture alt')
+  assertContains(picture, `width="' + escapeHtml(values['width']) + '"`, 'picture width')
+  assertContains(picture, `height="' + escapeHtml(values['height']) + '"`, 'picture height')
+  assertContains(picture, `escapeHtml($('#lab-viewport').attr('data-path'))`, 'picture src lab path')
+  assertNotContains(picture, `data-path=' + values['id'] + '>`, 'picture unquoted id attr')
+
+  const user = sliceBetween(functionsJs, 'function printFormUser(', 'function printLabPreview(')
+  for (const needle of [
+    `value="' + escapeHtml(username) + '"`,
+    `value="' + escapeHtml(name) + '"`,
+    `value="' + escapeHtml(email) + '"`,
+    `value="' + escapeHtml(expiration) + '"`,
+    `value="' + escapeHtml(pod) + '"`,
+    `value="' + escapeHtml(pexpiration) + '"`,
+    `value="' + escapeHtml(key) + '">' + escapeHtml(value) + '</option>'`
+  ]) assertContains(user, needle, 'printFormUser')
+})
+
+test('batch B: createNodeListRow escapes every node/template value', () => {
+  const fn = sliceBetween(functionsJs, 'function createNodeListRow(', 'function printListNodes(')
+  for (const needle of [
+    `escapeHtml(template_values['type'])`,
+    `escapeHtml(node_values['left'])`,
+    `escapeHtml(node_values['top'])`,
+    `escapeHtml(value_name)`,
+    `escapeHtml(template)`,
+    `escapeHtml(value_cpu)`,
+    `escapeHtml(value_idlepc)`,
+    `escapeHtml(value_nvram)`,
+    `escapeHtml(value_ram)`,
+    `escapeHtml(value_ethernet)`,
+    `escapeHtml(value_serial)`,
+    `escapeHtml(value_console)`
+  ]) assertContains(fn, needle, 'createNodeListRow value')
+  assert.equal(countOccurrences(fn, `escapeHtml(list_key)`), 4)
+  assert.equal(countOccurrences(fn, `escapeHtml(list_value)`), 4)
+  assert.equal(countOccurrences(fn, `escapeHtml(checkTemplateValue(template_values['options'],'name'))`), 7)
+  assert.ok(countOccurrences(fn, `escapeHtml(id)`) >= 20, 'createNodeListRow escapes id at every site')
+  assertNotContains(fn, `value="' + value_name + '"`, 'raw node name value')
+  assertNotContains(fn, `value="' + template + '"`, 'raw template value')
+})
+
+test('batch B: adjacent sink printFormNodeConfigs escapes config data in <pre>', () => {
+  // Adjacent to the alerted sinks (direct .html() write): node startup
+  // config text is user-authored lab content and must render as text.
+  const fn = sliceBetween(functionsJs, 'function printFormNodeConfigs(', 'function printFormCustomShape(')
+  assertContains(fn, `value="' + escapeHtml(values['id']) + '"`, 'config id')
+  assertContains(fn, `<pre>' + escapeHtml(values['data']) + '</pre>`, 'config data pre')
+  assertNotContains(fn, `<pre>' + values['data'] + '</pre>`, 'raw config data')
+})
+
+test('batch B: shape/text forms escape coordinate values (defence in depth)', () => {
+  const shape = sliceBetween(functionsJs, 'function printFormCustomShape(', 'function printFormText(')
+  assertContains(shape, `value="' + escapeHtml(left) + '"`, 'shape left')
+  assertContains(shape, `value="' + escapeHtml(top) + '"`, 'shape top')
+  const text = sliceBetween(functionsJs, 'function printFormText(', 'function printNodesMap(')
+  assertContains(text, `value="' + escapeHtml(left) + '"`, 'text left')
+  assertContains(text, `value="' + escapeHtml(top) + '"`, 'text top')
+})
