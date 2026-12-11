@@ -351,3 +351,43 @@ test('batch B: shape/text forms escape coordinate values (defence in depth)', ()
   assertContains(text, `value="' + escapeHtml(left) + '"`, 'text left')
   assertContains(text, `value="' + escapeHtml(top) + '"`, 'text top')
 })
+
+test('batch C: lab-info, config and picture lists escape server names (alert #49)', () => {
+  const labBody = sliceBetween(actionsJs, "'.action-labbodyget'", '// Edit/print lab network')
+  for (const needle of [
+    `escapeHtml(info['name'])`,
+    `escapeHtml(info['description'])`,
+    `escapeHtml(info['id'])`
+  ]) assertContains(labBody, needle, 'labbodyget info')
+  assertNotContains(labBody, `'<h1>' + info['name'] + '</h1>'`, 'raw lab name')
+
+  const configs = sliceBetween(actionsJs, "'.action-configsget'", '// Change opacity')
+  assertContains(configs, `data-path="' + escapeHtml(key) + '"`, 'config key')
+  assertContains(configs, `escapeHtml(config['name'])`, 'config name')
+  assertNotContains(configs, `">' + config['name']`, 'raw config name')
+
+  const pictures = sliceBetween(actionsJs, "'.action-picturesget', function", '// Get picture list old')
+  assert.equal(countOccurrences(pictures, `escapeHtml(key)`), 2)
+  assertContains(pictures, `title="' + escapeHtml(title) + '"`, 'picture title attr')
+  assertContains(pictures, `escapeHtml(picture['name'].split(' ')[0])`, 'picture name text')
+  assertNotContains(pictures, `">' + picture['name'].split(' ')[0] + '</a>`, 'raw picture name')
+})
+
+test('batch C: network/text-object list tables escape row values (alert #49)', () => {
+  const networks = sliceBetween(functionsJs, 'function printListNetworks(', 'function checkTemplateValue(')
+  assert.equal(countOccurrences(networks, `escapeHtml(value['id'])`), 4)
+  assert.equal(countOccurrences(networks, `escapeHtml(value['name'])`), 3)
+  assertContains(networks, `escapeHtml(value['type'])`, 'network type')
+  assertContains(networks, `escapeHtml(value['count'])`, 'network count')
+  assertNotContains(networks, `<td>' + value['name'] + '</td>`, 'raw network name cell')
+
+  const texts = sliceBetween(functionsJs, 'function printListTextobjects(', 'function printPageAuthentication(')
+  assert.equal(countOccurrences(texts, `escapeHtml(value['id'])`), 3)
+  assert.equal(countOccurrences(texts, `escapeHtml(value['name'])`), 2)
+  assertContains(texts, `escapeHtml(value['type'])`, 'text object type')
+  assertNotContains(texts, `<td>' + value['name'] + '</td>`, 'raw text object name cell')
+  // The text column is the rendered custom-text markup, escaped at
+  // render time in actions.js (escapeHtml(...).replace(/\n/g, '<br>'));
+  // it is re-emitted as HTML by design and must stay that way.
+  assertContains(texts, `'<td>' + text + '</td>'`, 'pre-escaped text markup column')
+})

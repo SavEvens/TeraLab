@@ -2814,7 +2814,7 @@ function printListNetworks(networks) {
     logger(1, 'DEBUG: printing network list');
     var body = '<div class="table-responsive"><table class="table"><thead><tr><th>' + MESSAGES[92] + '</th><th>' + MESSAGES[19] + '</th><th>' + MESSAGES[95] + '</th><th>' + MESSAGES[97] + '</th><th>' + MESSAGES[99] + '</th></tr></thead><tbody>';
     $.each(networks, function (key, value) {
-        body += '<tr class="network' + value['id'] + '"><td>' + value['id'] + '</td><td>' + value['name'] + '</td><td>' + value['type'] + '</td><td>' + value['count'] + '</td><td><a class="action-networkedit" data-path="' + value['id'] + '" data-name="' + value['name'] + '" href="javascript:void(0)" title="' + MESSAGES[71] + '"><i class="glyphicon glyphicon-edit"></i></a><a class="action-networkdelete" data-path="' + value['id'] + '" data-name="' + value['name'] + '" href="javascript:void(0)" title="' + MESSAGES[65] + '"><i class="glyphicon glyphicon-trash"></i></a></td></tr>';
+        body += '<tr class="network' + escapeHtml(value['id']) + '"><td>' + escapeHtml(value['id']) + '</td><td>' + escapeHtml(value['name']) + '</td><td>' + escapeHtml(value['type']) + '</td><td>' + escapeHtml(value['count']) + '</td><td><a class="action-networkedit" data-path="' + escapeHtml(value['id']) + '" data-name="' + escapeHtml(value['name']) + '" href="javascript:void(0)" title="' + MESSAGES[71] + '"><i class="glyphicon glyphicon-edit"></i></a><a class="action-networkdelete" data-path="' + escapeHtml(value['id']) + '" data-name="' + escapeHtml(value['name']) + '" href="javascript:void(0)" title="' + MESSAGES[65] + '"><i class="glyphicon glyphicon-trash"></i></a></td></tr>';
     });
     body += '</tbody></table></div>';
 
@@ -3045,14 +3045,14 @@ function printListTextobjects(textobjects) {
         }
 
         body +=
-            '<tr class="textObject' + value['id'] + '">' +
-            '<td>' + value['id'] + '</td>' +
-            '<td>' + value['name'] + '</td>' +
-            '<td>' + value['type'] + '</td>' +
+            '<tr class="textObject' + escapeHtml(value['id']) + '">' +
+            '<td>' + escapeHtml(value['id']) + '</td>' +
+            '<td>' + escapeHtml(value['name']) + '</td>' +
+            '<td>' + escapeHtml(value['type']) + '</td>' +
             '<td>' + text + '</td>' +
             '<td>';
         if (ROLE != "user") {
-             body += '<a class="action-textobjectdelete" data-path="' + value['id'] + '" data-name="' + value['name'] + '" href="javascript:void(0)" title="' + MESSAGES[65] + '">' +
+             body += '<a class="action-textobjectdelete" data-path="' + escapeHtml(value['id']) + '" data-name="' + escapeHtml(value['name']) + '" href="javascript:void(0)" title="' + MESSAGES[65] + '">' +
                 '<i class="glyphicon glyphicon-trash" style="margin-left:20px;"></i>' +
                 '</a>'
         }

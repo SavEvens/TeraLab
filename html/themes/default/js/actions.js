@@ -438,7 +438,7 @@ $(document).on('click', '.action-configsget', function (e) {
         var body = '<div class="row"><div class="config-list col-md-2 col-lg-2"><ul>';
         $.each(configs, function (key, config) {
             var title = (config['config'] == 0) ? MESSAGES[122] : MESSAGES[121];
-            body += '<li><a class="action-configget" data-path="' + key + '" href="javascript:void(0)" title="' + title + '">' + config['name'];
+            body += '<li><a class="action-configget" data-path="' + escapeHtml(key) + '" href="javascript:void(0)" title="' + title + '">' + escapeHtml(config['name']);
             if (config['config'] == 1) {
                 body += ' <i class="glyphicon glyphicon-floppy-saved"></i>';
             }
@@ -518,7 +518,7 @@ $(document).on('click', '.action-labadd', function (e) {
 $(document).on('click', '.action-labbodyget', function (e) {
     logger(1, 'DEBUG: action = labbodyget');
     $.when(getLabInfo($('#lab-viewport').attr('data-path')), getLabBody()).done(function (info, body) {
-        addModalWide(MESSAGES[64], '<h1>' + info['name'] + '</h1><p>' + info['description'] + '</p><p><code>ID: ' + info['id'] + '</code></p>' + body, '')
+        addModalWide(MESSAGES[64], '<h1>' + escapeHtml(info['name']) + '</h1><p>' + escapeHtml(info['description']) + '</p><p><code>ID: ' + escapeHtml(info['id']) + '</code></p>' + body, '')
     }).fail(function (message1, message2) {
         if (message1 != null) {
             addModalError(message1);
@@ -1022,8 +1022,8 @@ $(document).on('click', '.action-picturesget', function (e) {
                 var title = picture['name'] || "pic name";
                 body += '<li>';
                 if (ROLE != "user")
-                    body += '<a class="delete-picture" href="javascript:void(0)" data-path="' + key + '"><i class="glyphicon glyphicon-trash delete-picture" title="Delete"></i> ';
-                body += '<a class="action-pictureget" data-path="' + key + '" href="javascript:void(0)" title="' + title + '">' + picture['name'].split(' ')[0] + '</a>';
+                    body += '<a class="delete-picture" href="javascript:void(0)" data-path="' + escapeHtml(key) + '"><i class="glyphicon glyphicon-trash delete-picture" title="Delete"></i> ';
+                body += '<a class="action-pictureget" data-path="' + escapeHtml(key) + '" href="javascript:void(0)" title="' + escapeHtml(title) + '">' + escapeHtml(picture['name'].split(' ')[0]) + '</a>';
                 body += '</a></li>';
             });
             body += '</ul></div><div id="config-data" class="col-md-11 col-lg-11"></div></div>';
