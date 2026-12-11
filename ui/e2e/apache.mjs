@@ -138,7 +138,7 @@ try {
       console: 'vnc'
     })
   ])
-  const consoleLab = await createLab(`Apache Console ${stamp}`, [node(1, 'PC1', 'vpcs')])
+  const consoleLab = await createLab(`Apache Console ${stamp}`, [node(1, 'PC1', 'vpcs'), node(2, 'PC2', 'vpcs')])
   const nodes = Array.from({ length: 100 }, (_, index) => ({
     id: String(index + 1),
     name: `N${index + 1}`,
@@ -301,8 +301,12 @@ try {
   const vncError = await page.locator('.vnc-wrap .error').count()
   await page.screenshot({ path: `${outDir}/apache-vnc.png`, fullPage: true })
 
-  // Telnet WebSocket through Apache /ws/console on a real VPCS node. The
-  // capability travels in Sec-WebSocket-Protocol, never in the URL.
+  // Telnet WebSockets through Apache /ws/console on the two VPCS nodes.
+  // The capability travels in Sec-WebSocket-Protocol, never in the URL.
+  // Both nodes are addressed here (the smoke capture flow's mechanism:
+  // ui/e2e/lib/live-capture.mjs) so the capture below has a proven
+  // traffic source — PC2 pings PC1 once the capture dock is open. An
+  // idle, unaddressed VPCS node emits no capturable frames.
   await call('POST', `/labs/${consoleLab.id}/start`)
   const consoleInfo = (await call('POST', `/labs/${consoleLab.id}/nodes/1/console`)).data
   if (!consoleInfo.token) throw new Error('console response is missing the capability token')
@@ -311,15 +315,53 @@ try {
   consoleWs.protocol = consoleWs.protocol === 'https:' ? 'wss:' : 'ws:'
   const ws = new WebSocket(consoleWs, [`teralab.console.${consoleInfo.token}`], { origin: new URL(base).origin })
   let consoleText = ''
+  let consoleError = null
+  ws.on('error', (error) => { consoleError = error })
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('telnet console timeout')), 15000)
     ws.on('message', (data) => {
       consoleText += data.toString()
       if (consoleText.includes('VPCS')) { clearTimeout(timer); resolve() }
     })
-    ws.on('error', reject)
+    ws.on('error', (error) => { clearTimeout(timer); reject(error) })
   })
-  ws.close()
+  const promptAfter = (text, needle) => {
+    const at = text.indexOf(needle)
+    return at >= 0 && text.indexOf('>', at) >= 0
+  }
+  const waitForConsole = async (predicate, label) => {
+    const deadline = Date.now() + 15000
+    while (!predicate()) {
+      if (consoleError) throw consoleError
+      if (Date.now() > deadline) throw new Error(`console wait timeout: ${label}`)
+      await sleep(100)
+    }
+  }
+  await waitForConsole(() => consoleText.includes('>'), 'PC1 prompt')
+  ws.send('ip 10.10.10.1\r')
+  await waitForConsole(() => promptAfter(consoleText, 'ip 10.10.10.1'), 'PC1 addressing')
+
+  const pc2Info = (await call('POST', `/labs/${consoleLab.id}/nodes/2/console`)).data
+  if (!pc2Info.token) throw new Error('PC2 console response is missing the capability token')
+  const pc2WsUrl = new URL(pc2Info.ws_path, base)
+  pc2WsUrl.searchParams.delete('token')
+  pc2WsUrl.protocol = pc2WsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+  const pc2Ws = new WebSocket(pc2WsUrl, [`teralab.console.${pc2Info.token}`], { origin: new URL(base).origin })
+  let pc2Text = ''
+  let pc2Error = null
+  pc2Ws.on('message', (data) => { pc2Text += data.toString() })
+  pc2Ws.on('error', (error) => { pc2Error = error })
+  const waitForPc2 = async (predicate, label) => {
+    const deadline = Date.now() + 15000
+    while (!predicate()) {
+      if (pc2Error) throw pc2Error
+      if (Date.now() > deadline) throw new Error(`PC2 console wait timeout: ${label}`)
+      await sleep(100)
+    }
+  }
+  await waitForPc2(() => /VPCS/i.test(pc2Text) && pc2Text.includes('>'), 'PC2 prompt')
+  pc2Ws.send('ip 10.10.10.2\r')
+  await waitForPc2(() => promptAfter(pc2Text, 'ip 10.10.10.2'), 'PC2 addressing')
 
   // Browser capture analyzer through the real Apache /ws/capture proxy: open
   // the node's Capture submenu, start a browser capture, inspect live rows,
@@ -342,10 +384,17 @@ try {
   await browserAction.waitFor({ state: 'visible', timeout: 15000 })
   await browserAction.click()
 
+  // Capture start is async: the store awaits the create-capture API
+  // response before pushing the dock tab, so wait for the dock to
+  // render instead of probing for it immediately after the click.
+  await page.waitForSelector('[data-capture="active"]', { timeout: 20000 })
+  pc2Ws.send('ping 10.10.10.1\rping 10.10.10.1\rping 10.10.10.1\r')
+
   const captureDock = await firstVisible(page, [
     '[data-capture="active"]', '.capture-view', '.capture-tab'
   ])
   await captureDock.waitFor({ state: 'visible', timeout: 20000 })
+  await page.waitForSelector('[data-capture="active"] .capture-row', { timeout: 30000 })
   const packetRow = await firstVisible(page, [
     '[data-capture="active"] .capture-row',
     '.capture-view tbody tr', '.packet-row'
@@ -373,6 +422,8 @@ try {
   if (!captureName.endsWith('.pcapng')) throw new Error(`capture export filename invalid: ${captureName}`)
   const captureValid = isPcapng(await captureDownload.path())
   if (!captureValid) throw new Error('exported capture is not pcapng')
+  try { ws.close() } catch {}
+  try { pc2Ws.close() } catch {}
 
   await page.getByRole('button', { name: /^Stop/i }).click()
   await page.waitForFunction(() => {
