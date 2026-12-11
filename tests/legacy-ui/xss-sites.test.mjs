@@ -391,3 +391,45 @@ test('batch C: network/text-object list tables escape row values (alert #49)', (
   // it is re-emitted as HTML by design and must stay that way.
   assertContains(texts, `'<td>' + text + '</td>'`, 'pre-escaped text markup column')
 })
+
+test('batch D: object context menus escape DOM-read names/ids in body attrs (alerts #53/#54)', () => {
+  // Node menu: title is the DOM data-name (node name) + id; every
+  // menu item repeats data-path/data-name with both values.
+  assert.equal(countOccurrences(actionsJs, `data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '"`), 7)
+  // Network menu: same pattern twice on one line.
+  assert.equal(countOccurrences(actionsJs, `data-path="' + escapeHtml(network_id) + '" data-name="' + escapeHtml(title) + '"`), 2)
+  // Text-object menu items.
+  assert.equal(countOccurrences(actionsJs, `data-path="' + escapeHtml(textObject_id) + '"`), 5)
+  assertNotContains(actionsJs, `data-name="' + title + '"`, 'raw title in menu data-name')
+  assertNotContains(actionsJs, `data-path="' + node_id + '" data-name="`, 'raw node_id in menu data-path')
+})
+
+test('batch D: nodeClicked interface menu escapes network/node/interface names (alerts #53/#54)', () => {
+  // contextMenuInterfaces() delegates node clicks to nodeClicked().
+  const fn = sliceBetween(actionsJs, 'function nodeClicked(', 'function networkClicked(')
+  assertContains(fn, `escapeHtml(networks[object['network_id']].name)`, 'connected network name')
+  assertContains(fn, `escapeHtml(nodes[object['remote_id']].name)`, 'remote node name')
+  assertContains(fn, `escapeHtml(object['remote_if_name'])`, 'remote interface name')
+  assert.equal(countOccurrences(fn, `escapeHtml(object['network_id'])`), 2)
+  assert.equal(countOccurrences(fn, `escapeHtml(object['name'])`), 6)
+  assert.equal(countOccurrences(fn, `escapeHtml(node_id)`), 3)
+  assert.equal(countOccurrences(fn, `escapeHtml(object.id)`), 2)
+  assert.equal(countOccurrences(fn, `escapeHtml(networkId)`), 2)
+  assertNotContains(fn, `+ object['name'] +`, 'raw interface name interpolation')
+  assertNotContains(fn, `+ networks[object['network_id']].name`, 'raw network name interpolation')
+})
+
+test('batch D: stopped-node and old picture menus escape names (alerts #53/#54)', () => {
+  const stopped = sliceBetween(actionsJs, '//show context menu when node is off', "addMessage('danger', message)")
+  assert.equal(countOccurrences(stopped, `escapeHtml(node.name)`), 2)
+  assert.equal(countOccurrences(stopped, `escapeHtml(node_id)`), 2)
+  assertNotContains(stopped, `data-name="' + node.name + '"`, 'raw node name attr')
+
+  const oldPictures = sliceBetween(actionsJs, "'.action-picturesget-stop'", '//Detele picture')
+  assertContains(oldPictures, `data-path="' + escapeHtml(key) + '"`, 'old picture key')
+  assert.equal(countOccurrences(oldPictures, `escapeHtml(picture['name'])`), 2)
+  assertNotContains(oldPictures, `title="' + picture['name'] + '"`, 'raw picture name title')
+
+  const delPicture = sliceBetween(actionsJs, "'.delete-picture'", 'addModal(title, body')
+  assertContains(delPicture, `data-path="' + escapeHtml(picture_id) + '"`, 'delete picture id')
+})
