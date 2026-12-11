@@ -691,7 +691,7 @@ describe('EditorView YAML entry point', () => {
     wrapper.unmount()
   })
 
-  it('adds only the remaining networks for an oversized count and announces the truncation', async () => {
+  it('adds every requested network beyond the former 64-network cap', async () => {
     api.lab.mockResolvedValue({
       data: {
         name: 'Two networks',
@@ -709,9 +709,9 @@ describe('EditorView YAML entry point', () => {
     await wrapper.vm.addNetworks({ count: 63 })
     await flushPromises()
 
-    expect(wrapper.find('.ed-status').text()).toContain('64 networks')
+    expect(wrapper.find('.ed-status').text()).toContain('65 networks')
     expect(toasts.some((toast) => toast.kind === 'info'
-      && /Only 62 more networks could be added/.test(toast.message))).toBe(true)
+      && /networks could be added/.test(toast.message))).toBe(false)
     wrapper.unmount()
   })
 

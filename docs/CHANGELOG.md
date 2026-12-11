@@ -6,6 +6,38 @@
 Short, cumulative record of changes between releases. For the full
 v1.5.8-to-v1.6.0-rc1 feature list, see [Release notes](RELEASE-NOTES.md).
 
+## v1.6.0-rc3 — 2026-12-10
+
+Previous release: v1.6.0-rc2
+
+Third v1.6.0 release candidate; supersedes v1.6.0-rc2 and is not the
+final v1.6.0 release.
+
+### Behaviour changes
+
+- Remove the per-lab cap of 64 networks and the per-node cap of 16
+  interfaces: labs with more than 64 networks and nodes with more than
+  16 interfaces are now accepted on JSON create/save, YAML
+  import/apply and `.unl` import (imported nodes are no longer
+  truncated, and the `port_limit` import warning is gone). Topology
+  size remains bounded by the existing field/body/YAML byte limits.
+  The editor network picker and the Inspector Ethernet field no
+  longer clamp counts to the removed caps.
+- Fix the web GUI shell layout: the sidebar and its "System online"
+  footer now stay pinned to the viewport while only the main pane
+  scrolls, so a long lab/appliance list no longer pushes the footer
+  below the fold. The page background gradients are anchored to the
+  viewport and no longer repeat when a view is taller than the
+  window.
+
+### Upgrade and compatibility
+
+- No new API route, database migration, `.unl` format change or
+  installer-behaviour change since v1.6.0-rc2. The API behaviour
+  changes are the removed network/interface caps described above.
+- Stop running labs and back up `/etc/teralab` and `/var/lib/teralab`
+  before upgrading; see the [upgrade guide](UPGRADE.md).
+
 ## v1.6.0-rc2 — 2026-12-10
 
 Previous release: v1.6.0-rc1

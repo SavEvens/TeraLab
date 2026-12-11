@@ -19,6 +19,16 @@ import (
 	"github.com/SavEvens/TeraLab/agent/internal/network"
 )
 
+// maxGeneratedInterfaces bounds interface generation from the integer
+// Ethernet count alone. Start requests are limited to 1 MiB
+// (handlers.maxRequestBody) and the smallest serialized per-interface
+// network entry is 3 bytes (`""` plus a comma), so an explicit Networks
+// list can carry at most this many entries. The bound keeps the integer
+// shortcut proportional to that byte budget instead of letting one small
+// request force unbounded slice growth in Normalize; it is not a
+// topology cap any authored lab can reach.
+const maxGeneratedInterfaces = (1 << 20) / 3
+
 var (
 	idPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 	// machinePattern accepts the generic aliases, the versioned pc/q35 aliases
@@ -299,11 +309,11 @@ func (s *Spec) Normalize() {
 	if s.UUID == "" {
 		s.UUID = randomUUID()
 	}
-	for len(s.Networks) < s.Ethernet {
+	for len(s.Networks) < s.Ethernet && len(s.Networks) < maxGeneratedInterfaces {
 		s.Networks = append(s.Networks, "")
 	}
 	if s.Engine == "dynamips" && len(s.Slots) == 0 {
-		for index := 0; index < s.Ethernet; index++ {
+		for index := 0; index < s.Ethernet && index < maxGeneratedInterfaces; index++ {
 			s.Slots = append(s.Slots, "0:"+strconv.Itoa(index)+":tap")
 		}
 	}
@@ -328,8 +338,8 @@ func (s Spec) Validate(imageRoots []string) error {
 	if s.RAM < 64 || s.RAM > 131072 {
 		return errors.New("ram must be between 64 and 131072 MiB")
 	}
-	if s.Ethernet < 0 || s.Ethernet > 16 {
-		return errors.New("ethernet must be between 0 and 16")
+	if s.Ethernet < 0 || s.Ethernet > maxGeneratedInterfaces {
+		return errors.New("ethernet is out of range")
 	}
 	if len(s.Networks) != s.Ethernet {
 		return errors.New("networks length must match ethernet")

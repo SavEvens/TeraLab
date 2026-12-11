@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,6 +52,30 @@ func TestSpecNormalizeAndValidate(t *testing.T) {
 	}
 	if !strings.HasPrefix(spec.MAC(0), "52:54:") {
 		t.Fatalf("invalid MAC: %s", spec.MAC(0))
+	}
+}
+
+func TestSpecAcceptsMoreThan16Interfaces(t *testing.T) {
+	spec, images := testSpec(t)
+	spec.Ethernet = 20
+	spec.Networks = nil
+	for index := 0; index < 20; index++ {
+		spec.Networks = append(spec.Networks, network.BridgeName("lab-1", strconv.Itoa(index)))
+	}
+	spec.Normalize()
+	if err := spec.Validate([]string{images}); err != nil {
+		t.Fatalf("spec with 20 interfaces should validate: %v", err)
+	}
+}
+
+func TestSpecRejectsAbsurdEthernetCountWithoutGeneratingIt(t *testing.T) {
+	spec := Spec{ID: "node-1", Name: "R1", Ethernet: 1_000_000_000}
+	spec.Normalize()
+	if len(spec.Networks) > maxGeneratedInterfaces {
+		t.Fatalf("Normalize generated %d networks from the integer count alone", len(spec.Networks))
+	}
+	if err := spec.Validate(nil); err == nil || !strings.Contains(err.Error(), "ethernet") {
+		t.Fatalf("expected ethernet range rejection, got %v", err)
 	}
 }
 

@@ -361,15 +361,6 @@ final class LabYamlCompilerTest extends TestCase
             links: {foo: lan}
         YAML));
 
-        self::assertStringContainsString('16-port limit', $this->compileError(<<<'YAML'
-        schema: 1
-        name: Too high
-        defaults: {template: iol}
-        networks: {lan: {}}
-        nodes:
-          A:
-            links: {e4/0: lan}
-        YAML));
     }
 
     public function testUnknownNetworkAndNodeReferencesAreRejected(): void
@@ -459,7 +450,6 @@ final class LabYamlCompilerTest extends TestCase
             "schema: 1\nname: X\nnetworks: {lan: {visibility: 9}}\nnodes: {A: {template: vpcs}}\n" => 'visibility',
             "schema: 1\nname: X\ntags: nope\nnodes: {A: {template: vpcs}}\n" => 'tags must be a list',
             "schema: 1\nname: X\nlinks: nope\nnodes: {A: {template: vpcs}}\n" => 'links must be a list',
-            "schema: 1\nname: X\ndefaults: {template: vpcs}\nnodes: {A: {ports: 17}}\n" => '16 ports',
         ];
         foreach ($cases as $yaml => $needle) {
             self::assertStringContainsString($needle, $this->compileError($yaml), $yaml);
@@ -485,14 +475,72 @@ final class LabYamlCompilerTest extends TestCase
         self::assertStringContainsString('UTF-8', $this->compileError($yaml));
     }
 
-    public function testNetworkCapIsEnforced(): void
+    public function testMoreThan64NetworksAnd16PortsAreAccepted(): void
     {
         $yaml = "schema: 1\nname: Many networks\ndefaults: {template: vpcs}\nnetworks:\n";
-        for ($index = 0; $index < 65; $index++) {
+        for ($index = 0; $index < 100; $index++) {
             $yaml .= '  n' . $index . ": {}\n";
         }
-        $yaml .= "nodes: {A: {}}\n";
-        self::assertStringContainsString('At most 64 declared networks', $this->compileError($yaml));
+        $yaml .= "nodes:\n  A: {ports: 20, links: {eth19: n99}}\n";
+        $compiled = $this->compiler->compile($yaml, 'many-networks.yaml');
+
+        self::assertSame(100, $compiled['counts']['networks']);
+        $nodes = $this->nodes($compiled['payload']);
+        self::assertCount(20, $this->interfaces($nodes[0]));
+    }
+
+    public function testAstronomicalPortsAndLinkedIndexesAreRejectedBeforeGeneration(): void
+    {
+        self::assertStringContainsString('too many interfaces to generate', $this->compileError(<<<'YAML'
+        schema: 1
+        name: Huge ports
+        defaults: {template: vpcs}
+        nodes: {A: {ports: 999999999}}
+        YAML));
+
+        // Plain linked indexes are grammar-bounded (each numeric component
+        // at most 255), so an astronomical index is unparseable rather than
+        // a generation vector.
+        self::assertStringContainsString('cannot be parsed', $this->compileError(<<<'YAML'
+        schema: 1
+        name: Huge linked index
+        defaults: {template: vpcs}
+        networks: {lan: {}}
+        nodes:
+          A:
+            links: {eth999999999: lan}
+        YAML));
+    }
+
+    public function testLabTotalGeneratedInterfacesBeyondTheBoundAreRejected(): void
+    {
+        // Each node is individually under the generation bound (262144);
+        // together they exceed the lab-total bound.
+        self::assertStringContainsString('too many interfaces to generate', $this->compileError(<<<'YAML'
+        schema: 1
+        name: Aggregate ports
+        defaults: {template: vpcs}
+        nodes: {A: {ports: 131073}, B: {ports: 131073}}
+        YAML));
+    }
+
+    public function testIolPortBeyondTheFormer16PortCapIsAccepted(): void
+    {
+        $compiled = $this->compiler->compile(<<<'YAML'
+        schema: 1
+        name: Wide IOL
+        defaults: {template: iol}
+        networks: {lan: {}}
+        nodes:
+          A:
+            ports: 20
+            links: {e4/0: lan}
+        YAML, 'wide-iol.yaml');
+
+        $nodes = $this->nodes($compiled['payload']);
+        $interfaces = $this->interfaces($nodes[0]);
+        self::assertCount(20, $interfaces);
+        self::assertSame('1', (string) $interfaces[16]['network_id']);
     }
 
     public function testXmlUnsafeTextIsRejected(): void

@@ -7,6 +7,7 @@ declare(strict_types=1);
 namespace TeraLab\Api\Tests;
 
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 use TeraLab\Api\Labs\UnlParser;
 use TeraLab\Api\Labs\UnlWriter;
 
@@ -40,6 +41,58 @@ final class UnlParserTest extends TestCase
         self::assertSame(['0', '', '0'], array_column($node['interfaces'], 'network_id'));
         self::assertSame("hostname R1\n!", $node['config']);
         self::assertSame('/var/lib/teralab/images/iol/abc/x86_64.bin', $node['image']);
+    }
+
+    public function testNodeWithMoreThan16InterfacesIsNotTruncated(): void
+    {
+        $interfaces = '';
+        for ($index = 0; $index < 20; $index++) {
+            $interfaces .= '<interface id="' . $index . '" name="eth' . $index
+                . '" type="ethernet" network_id="0"/>';
+        }
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Wide Lab" id="wide-lab" version="1" author="TeraLab"><topology><nodes>'
+            . '<node id="1" name="R1" type="qemu" template="linux" image="alpine" ethernet="20">'
+            . $interfaces
+            . '</node></nodes><networks><network id="0" type="bridge" name="Net-0"/></networks>'
+            . '</topology></lab>';
+
+        $lab = (new UnlParser())->parseXml($xml);
+
+        $node = $lab['node_list'][0];
+        self::assertCount(20, $node['interfaces']);
+        self::assertSame('eth19', $node['interfaces'][19]['name']);
+        self::assertNotContains('port_limit', array_column($lab['warnings'] ?? [], 'type'));
+    }
+
+    public function testAstronomicalDeclaredEthernetCountIsRejectedBeforeGeneration(): void
+    {
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Huge Lab" id="huge-lab" version="1" author="TeraLab"><topology><nodes>'
+            . '<node id="1" name="R1" type="qemu" template="linux" image="alpine" ethernet="999999999">'
+            . '</node></nodes><networks><network id="0" type="bridge" name="Net-0"/></networks>'
+            . '</topology></lab>';
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('too many interfaces to generate');
+        (new UnlParser())->parseXml($xml);
+    }
+
+    public function testLabTotalDeclaredInterfacesBeyondTheBoundAreRejected(): void
+    {
+        // Each node declares 131073 interfaces (individually under the
+        // 262144 lab-total generation bound); together they exceed it.
+        $node = static fn (string $id, string $name): string => '<node id="' . $id . '" name="' . $name
+            . '" type="qemu" template="linux" image="alpine" ethernet="131073"></node>';
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Aggregate Lab" id="aggregate-lab" version="1" author="TeraLab"><topology><nodes>'
+            . $node('1', 'R1') . $node('2', 'R2')
+            . '</nodes><networks><network id="0" type="bridge" name="Net-0"/></networks>'
+            . '</topology></lab>';
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('too many interfaces to generate');
+        (new UnlParser())->parseXml($xml);
     }
 
     public function testParsesEveNgDialect(): void

@@ -28,9 +28,7 @@ final class LabService
     private const TRASH_TTL = 2592000; // 30 days
     private const MAX_UNL_BYTES = 10485760;
 
-    /** Public aliases so callers and tests can assert the documented caps. */
-    public const MAX_NETWORKS = LabLimits::MAX_NETWORKS;
-    public const MAX_INTERFACES = LabLimits::MAX_INTERFACES;
+    /** Public aliases so callers and tests can assert the documented bounds. */
     public const MAX_NAME_BYTES = LabLimits::MAX_NAME_BYTES;
     public const MAX_DESCRIPTION_BYTES = LabLimits::MAX_DESCRIPTION_BYTES;
     public const MAX_BODY_BYTES = LabLimits::MAX_BODY_BYTES;
@@ -1679,7 +1677,7 @@ final class LabService
 
     /**
      * Validate the shape of a lab parsed from an uploaded .unl without
-     * rewriting it. Legacy fields are preserved; only the caps that protect
+     * rewriting it. Legacy fields are preserved; only the bounds that protect
      * the compiler, the writer and the agent are enforced.
      *
      * @param array<string, mixed> $lab
@@ -1691,9 +1689,6 @@ final class LabService
         $this->text($lab['body'] ?? '', 'body', LabLimits::MAX_BODY_BYTES);
 
         $networks = $this->labNetworks($lab);
-        if (count($networks) > LabLimits::MAX_NETWORKS) {
-            throw new HttpException(422, 'At most ' . LabLimits::MAX_NETWORKS . ' networks are allowed per lab.');
-        }
         $networkIDs = [];
         foreach ($networks as $network) {
             $id = (string) ($network['id'] ?? '');
@@ -1726,12 +1721,6 @@ final class LabService
             $this->text($node['config'] ?? '', $context . ' config', LabLimits::MAX_CONFIG_BYTES);
 
             $interfaces = is_array($node['interfaces'] ?? null) ? $node['interfaces'] : [];
-            if (count($interfaces) > LabLimits::MAX_INTERFACES) {
-                throw new HttpException(
-                    422,
-                    $context . ' has more than ' . LabLimits::MAX_INTERFACES . ' interfaces.',
-                );
-            }
             foreach ($interfaces as $interface) {
                 if (!is_array($interface)) {
                     continue;
@@ -2865,12 +2854,6 @@ final class LabService
             if (!is_array($rawInterfaces)) {
                 throw new HttpException(422, $context . ' interfaces must be a list.');
             }
-            if (count($rawInterfaces) > LabLimits::MAX_INTERFACES) {
-                throw new HttpException(
-                    422,
-                    $context . ' has more than ' . LabLimits::MAX_INTERFACES . ' interfaces.',
-                );
-            }
             $interfaces = [];
             foreach ($rawInterfaces as $interface) {
                 if (!is_array($interface)) {
@@ -2951,9 +2934,6 @@ final class LabService
     {
         if (!is_array($input)) {
             throw new HttpException(422, 'networks must be a list.');
-        }
-        if (count($input) > LabLimits::MAX_NETWORKS) {
-            throw new HttpException(422, 'At most ' . LabLimits::MAX_NETWORKS . ' networks are allowed per lab.');
         }
         $networks = [];
         $seen = [];

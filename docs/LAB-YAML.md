@@ -138,7 +138,7 @@ editor.
 | `image` | no | Image-store reference by name. For a `kind: docker` template this is a container reference and is stored verbatim. An unknown image-store reference (non-docker) is a warning, not an error. |
 | `cpu` | no | Virtual CPUs. Clamped to at least 1. |
 | `ram` | no | RAM in MiB. Clamped to at least 64. |
-| `ports` | no | Number of interfaces (0–16). This is an interface count, never an IOL adapter count. |
+| `ports` | no | Number of interfaces (0 or more). This is an interface count, never an IOL adapter count. |
 | `console` | no | Console kind, normally `telnet` or `vnc`. Defaults to `telnet`. |
 | `serial` | no | Serial port count; clamped to 0–8. |
 | `nvram` | no | NVRAM size; clamped to 0–4096. |
@@ -313,8 +313,8 @@ are not linked remain present and unconnected (`network_id="0"` in the `.unl`).
 
 Limits and rules:
 
-- At most 16 interfaces per node. Index 15 is the highest allowed, which the
-  canonical IOL naming calls `e3/3`; `e4/0` (index 16) is rejected.
+- There is no per-node interface cap; the highest index is bounded only by
+  the `ports` count and the linked indices.
 - Ports are interfaces, not adapters. Do not pre-divide by four for IOL; write
   the interface count you want.
 - Different spellings that resolve to the same index (for example `e0` and
@@ -334,7 +334,7 @@ node detaches only that node's interfaces; the network object remains. Only
 A point-to-point `links` entry is sugar for a two-endpoint network: it still
 creates a network with exactly the two endpoints named in the entry. A node
 interface can be attached to only one network; moving an interface to another
-network replaces its attachment. The 64-network and 16-port caps are unchanged.
+network replaces its attachment. There is no per-lab network cap.
 
 In the editor, a `bridge` or `ovs` network with exactly two attached interfaces
 on two different devices is presented as a direct device-to-device link with
@@ -365,9 +365,9 @@ and type are unchanged. Demo guest labs reject host networks for every role.
 | YAML document (input) | 10 MB | Hard error above the cap. |
 | Compiled `.unl` (import/apply) | 10 MB | Hard error before writing; separate from the YAML input cap. |
 | Nodes | No fixed cap | Subject to the 10 MB caps above. |
-| Declared networks | 64 | Hard error. |
-| Declared + generated networks | 64 | Hard error. |
-| Interfaces per node | 16 | Hard error for `ports` or a linked index above the limit. |
+| Declared networks | No fixed cap | Subject to the 10 MB caps above. |
+| Declared + generated networks | No fixed cap | Subject to the 10 MB caps above. |
+| Interfaces per node | No fixed cap | Integer-generated counts (from `ports` or a linked index) must stay within the lab-total input-size-derived generation bound; hard error above it. Explicit entries are bounded by the input caps. |
 | Inline config | 64 KiB | Hard error; must be UTF-8. |
 | Node/network key | 64 bytes | Hard error. |
 | Lab name | 128 bytes | Hard error. |
@@ -412,19 +412,16 @@ network, link, or port wherever one is involved.
 | Invalid host uplink | `Network "wan" has an invalid host uplink.` |
 | Stray uplink | `Network "lan" may not set an uplink unless its type is "host".` |
 | Editor authoring a host network | `Only an administrator may add or change a host network.` (403) |
-| Too many declared networks | `At most 64 declared networks are allowed.` |
-| Too many networks in total | `At most 64 networks are allowed (declared networks plus generated link networks).` |
 | Missing `nodes` | `nodes is required.` / `nodes must be a mapping of node keys.` |
 | Bad node key | `Node keys must be non-empty text without control characters.` / `Duplicate node key "A".` |
 | Unknown node field | `Node "R1": unknown field "bogus".` |
 | Missing template | `Node "R1": template is required (set "template" on the node or in "defaults").` |
 | Unknown template | `Node "R1": template "does-not-exist" was not found.` |
-| Bad port count | `Node "A": ports must be 0 or more.` / `Node "A": at most 16 ports are allowed.` |
+| Bad port count | `Node "A": ports must be 0 or more.` |
 | Bad config | `Node "A": config is larger than 64 KiB.` / `Node "A": config must be UTF-8 text.` |
 | Malformed node links | `Node "A": links must map interface names to network keys.` |
 | Unknown network reference | `Node "A": network "missing" is not declared.` |
 | Unparseable interface | `Node "A": interface "foo" cannot be parsed.` |
-| Interface over the port cap | `Node "A": interface "e4/0" exceeds the 16-port limit.` |
 | Interface linked twice | `Node "A": interface "e0" is linked more than once.` |
 | Bad p2p list length | `Link 1: a point-to-point link needs exactly two endpoints.` |
 | Bad p2p endpoint string | `Link 1: endpoint "R1" must be written as "node.interface".` |

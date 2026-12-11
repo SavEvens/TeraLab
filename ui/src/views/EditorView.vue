@@ -287,7 +287,6 @@
 
     <NetworkPicker
       v-if="editorReady && networkPickerOpen"
-      :existing="networkNodes.length"
       :can-admin="canAdmin"
       :uplinks="hostUplinks"
       :host-state="hostState"
@@ -857,7 +856,7 @@ function appendTemplate(template, position = null, image = '') {
     return
   }
   const defaults = template.defaults || {}
-  const ethernet = Math.min(16, Math.max(0, defaults.ethernet ?? (template.kind === 'vpcs' ? 1 : 4)))
+  const ethernet = Math.max(0, defaults.ethernet ?? (template.kind === 'vpcs' ? 1 : 4))
   const interfaces = Array.from({ length: ethernet }, (_, index) => ({
     id: index,
     name: defaultPortName(template.kind, index),
@@ -963,25 +962,16 @@ function closeNetworkPicker() {
   networkPickerPosition.value = null
 }
 
-// Add one or more network objects at the click point or viewport centre. The
-// picker caps the count at what the 64-network format limit still allows.
+// Add one or more network objects at the click point or viewport centre.
 function addNetworks({ name = '', count = 1, type = 'bridge', uplink = '' } = {}) {
   if (!editorReady.value) return
   if (type === 'host' && !canAdmin.value) {
     notify('error', HOST_ADMIN_CHANGE_MESSAGE)
     return
   }
-  const remaining = Math.max(0, 64 - networkNodes.value.length)
-  if (remaining === 0) {
-    notify('info', 'This lab already has 64 networks')
-    return
-  }
   const requested = Math.max(1, Math.trunc(Number(count) || 1))
   // Every host network needs its own binding, so a host add is always one node.
-  const total = type === 'host' ? Math.min(remaining, 1) : Math.min(remaining, requested)
-  if (total < requested) {
-    notify('info', `Only ${total} more network${total === 1 ? '' : 's'} could be added (64 max).`)
-  }
+  const total = type === 'host' ? 1 : requested
   const base = networkPickerPosition.value || viewportCenter()
   const baseName = String(name || '').trim()
   if (total > 0) record()

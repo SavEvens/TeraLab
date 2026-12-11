@@ -25,6 +25,34 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 - Source installs are unchanged: `packaging/teralab/install.sh` still produces
   the same layout and remains the upgrade path for existing checkouts.
 
+# TeraLab v1.6.0-rc3 release notes
+
+- Release date: 2026-12-10
+- Previous release: v1.6.0-rc2
+- Status: release candidate — the third v1.6.0 release candidate, superseding
+  v1.6.0-rc2; this is not the final `v1.6.0` release
+- Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause;
+  vendored legacy-UI libraries remain MIT-licensed (see v1.6.0-rc2 below)
+
+v1.6.0-rc3 removes the remaining authored-topology caps and fixes the web
+GUI shell layout. See the [changelog](CHANGELOG.md) for the short
+rc2-to-rc3 summary.
+
+- The per-lab cap of 64 networks and the per-node cap of 16 interfaces are
+  removed: labs with more than 64 networks and nodes with more than 16
+  interfaces are now accepted on JSON create/save, YAML import/apply and
+  `.unl` import. Imported nodes are no longer truncated to 16 interfaces,
+  and the `port_limit` import warning is gone. Topology size remains
+  bounded by the existing field/body/YAML byte limits. The editor network
+  picker and Inspector Ethernet field no longer clamp counts to the
+  removed caps.
+- The sidebar and its "System online" footer now stay pinned to the
+  viewport while only the main pane scrolls, so a long lab/appliance list
+  no longer pushes the footer below the fold. The page background
+  gradients are anchored to the viewport (`background-attachment: fixed`,
+  no repeat), so they no longer tile when a view is taller than the
+  window.
+
 # TeraLab v1.6.0-rc2 release notes
 
 - Release date: 2026-12-10

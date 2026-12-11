@@ -7,20 +7,41 @@ declare(strict_types=1);
 namespace TeraLab\Api\Labs;
 
 /**
- * Compile-time caps for authored lab topology and metadata.
+ * Compile-time bounds for authored lab topology and metadata.
  *
- * These are deliberately generous for real topologies (64 networks, 16 ports
- * per node) but small enough that a malformed request is rejected before it
- * can be written, compiled into XML, or echoed back. The agent enforces the
- * same 16-port and 64 KiB config limits again. There is no per-lab cap on
- * the number of nodes; lab size is bounded by the field, body and YAML byte
- * limits and by the network/interface caps below.
+ * There is no per-lab cap on the number of nodes or networks, and no cap on
+ * interfaces per node; topology size is bounded by the field, body and YAML
+ * byte limits below (every explicitly authored network/interface entry
+ * costs payload bytes, so counts stay proportional to the input). Integer
+ * shortcuts that generate interfaces without per-entry bytes (YAML
+ * `ports`/linked indexes, a `.unl` `ethernet` attribute) are bounded
+ * separately by maxGeneratedInterfaces() so a few input bytes cannot force
+ * unbounded generation. The agent enforces the 64 KiB config limit again
+ * at start time.
  */
 final class LabLimits
 {
-    public const MAX_NETWORKS = 64;
+    /**
+     * Minimum serialized bytes one interface occupies in a lab payload
+     * (for example `<interface id="0" name="e0" network_id="0"/>` in the
+     * saved .unl). Used only to derive generation bounds; see
+     * maxGeneratedInterfaces().
+     */
+    public const MIN_SERIALIZED_INTERFACE_BYTES = 40;
 
-    public const MAX_INTERFACES = 16;
+    /**
+     * Most interfaces integer counts/indexes may generate across a whole
+     * lab from an input of at most $inputBudgetBytes: the budget divided
+     * by the minimum serialized size of one interface. Explicit per-entry
+     * lists need no such check because their size is already paid for in
+     * input bytes; this lab-total bound only stops integer amplification
+     * (a tiny input naming astronomical counts, on one node or spread
+     * across many) before any generation loop runs.
+     */
+    public static function maxGeneratedInterfaces(int $inputBudgetBytes): int
+    {
+        return intdiv(max(0, $inputBudgetBytes), self::MIN_SERIALIZED_INTERFACE_BYTES);
+    }
 
     /** Lab, node and network labels. */
     public const MAX_NAME_BYTES = 128;

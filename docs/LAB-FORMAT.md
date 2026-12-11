@@ -166,8 +166,8 @@ What is preserved but not emulated:
 
 Limits:
 
-- TeraLab supports up to 16 interfaces per node; larger imported nodes are
-  truncated with an import warning.
+- There is no per-node interface cap; imported nodes keep every declared
+  interface.
 - Text objects import as plain text with a best-effort position; original
   HTML styling is not preserved.
 
@@ -182,7 +182,6 @@ Limits:
 | `network_unsupported` | Cloud/NAT/OVS network; it will run as an isolated bridge |
 | `node_unsupported` | Ethernet-switch or cloud node (a type the agent cannot run); it will not start |
 | `interface_gap` | Unconnected EVE-NG ports were reconstructed from the port layout |
-| `port_limit` | The node exceeded 16 interfaces |
 | `extensions_invalid` | A malformed TeraLab extension block was ignored |
 
 ## Migration

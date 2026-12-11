@@ -56,7 +56,7 @@
           </select>
         </label>
         <label>Ethernet
-          <input type="number" min="0" max="16" :value="node.data.interfaces.length" @change="updatePorts(Number($event.target.value))" />
+          <input type="number" min="0" :value="node.data.interfaces.length" @change="updatePorts(Number($event.target.value))" />
         </label>
         <label v-if="!isDocker">Serial ports
           <input type="number" min="0" max="8" :value="node.data.serial || 0" @input="update('serial', Number($event.target.value))" />
@@ -281,7 +281,7 @@ function update(key, value) {
 }
 
 function updatePorts(count) {
-  emit('ports', Math.max(0, Math.min(16, count)))
+  emit('ports', Math.max(0, count))
 }
 </script>
 

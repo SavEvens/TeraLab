@@ -171,41 +171,25 @@ final class LabServiceTest extends TestCase
         self::assertSame(100, $lab['nodes']);
     }
 
-    public function testNetworkAndInterfaceCapsAreEnforcedAtMaxAndMaxPlusOne(): void
+    public function testLabWithMoreThan64NetworksAnd16InterfacesPerNodeIsAccepted(): void
     {
         $service = $this->service();
 
+        // Past both former caps (64 networks, 16 interfaces per node): every
+        // network is attached to its own interface so none is pruned away.
         $networks = [];
-        for ($index = 0; $index < LabService::MAX_NETWORKS; $index++) {
-            $networks[] = ['id' => (string) $index, 'name' => 'Net-' . $index];
-        }
-        // Empty networks are pruned, but the request itself is accepted.
-        $service->create(['name' => 'Max networks', 'networks' => $networks, 'nodes' => []]);
-        $networks[] = ['id' => (string) LabService::MAX_NETWORKS, 'name' => 'Net-over'];
-        try {
-            $service->create(['name' => 'Too many networks', 'networks' => $networks, 'nodes' => []]);
-            self::fail('max+1 networks must be rejected');
-        } catch (HttpException $exception) {
-            self::assertSame(422, $exception->status);
-            self::assertStringContainsString('At most 64 networks', $exception->getMessage());
-        }
-
         $interfaces = [];
-        for ($index = 0; $index < LabService::MAX_INTERFACES; $index++) {
-            $interfaces[] = ['id' => $index, 'name' => 'eth' . $index, 'network_id' => ''];
+        for ($index = 0; $index < 100; $index++) {
+            $networks[] = ['id' => (string) $index, 'name' => 'Net-' . $index];
+            $interfaces[] = ['id' => $index, 'name' => 'eth' . $index, 'network_id' => (string) $index];
         }
         $node = $this->node('1', 'PC1', 'vpcs', '', []);
         $node['interfaces'] = $interfaces;
-        $service->create(['name' => 'Max interfaces', 'nodes' => [$node]]);
-        $interfaces[] = ['id' => LabService::MAX_INTERFACES, 'name' => 'eth-over', 'network_id' => ''];
-        $node['interfaces'] = $interfaces;
-        try {
-            $service->create(['name' => 'Too many interfaces', 'nodes' => [$node]]);
-            self::fail('max+1 interfaces must be rejected');
-        } catch (HttpException $exception) {
-            self::assertSame(422, $exception->status);
-            self::assertStringContainsString('more than 16 interfaces', $exception->getMessage());
-        }
+        $lab = $service->create(['name' => 'Oversized topology', 'networks' => $networks, 'nodes' => [$node]]);
+
+        self::assertCount(100, $lab['network_list']);
+        self::assertCount(100, $lab['node_list'][0]['interfaces']);
+        self::assertSame(100, $lab['node_list'][0]['ethernet']);
     }
 
     public function testLabelsAndTextFieldsAreBoundedAndControlFree(): void

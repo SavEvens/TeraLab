@@ -26,8 +26,6 @@ final class LabYamlCompiler
 {
     public const MAX_YAML_BYTES = 10485760;
     public const MAX_CONFIG_BYTES = LabLimits::MAX_CONFIG_BYTES;
-    public const MAX_NETWORKS = LabLimits::MAX_NETWORKS;
-    public const MAX_PORTS = LabLimits::MAX_INTERFACES;
 
     /** Bounds for anchors/aliases and nesting in authored YAML. */
     public const MAX_YAML_DEPTH = 32;
@@ -119,13 +117,6 @@ final class LabYamlCompiler
 
         $links = $this->linkEntries($document['links'] ?? null, $nodeSpecs);
 
-        $totalNetworks = count($declared) + count($links);
-        if ($totalNetworks > self::MAX_NETWORKS) {
-            throw new HttpException(
-                422,
-                'At most ' . self::MAX_NETWORKS . ' networks are allowed (declared networks plus generated link networks).'
-            );
-        }
         if ($layout['root'] !== null && !isset($nodeSpecs[$layout['root']])) {
             throw new HttpException(422, 'The layout root "' . $layout['root'] . '" is not a declared node.');
         }
@@ -147,11 +138,23 @@ final class LabYamlCompiler
 
         $nodes = [];
         $linkCount = 0;
+        $generatedTotal = 0;
+        $generatedBound = LabLimits::maxGeneratedInterfaces(self::MAX_YAML_BYTES);
         foreach ($nodeSpecs as $key => $spec) {
             $ports = $attachments[$key] ?? [];
             $linkCount += count($ports);
             $highest = $ports === [] ? -1 : max(array_keys($ports));
             $count = max($spec['ports'], $highest + 1);
+            // `ports` and linked indexes are integer shortcuts: a few input
+            // bytes could otherwise name an astronomical interface count and
+            // force unbounded generation below. Bound the lab-total
+            // generated count (per node and cumulative, overflow-safe) by
+            // the YAML input budget before the loop runs; many nodes each
+            // under the per-node bound must not amplify in aggregate.
+            if ($count > $generatedBound || $count > $generatedBound - $generatedTotal) {
+                throw new HttpException(422, 'Node "' . $key . '": too many interfaces to generate from ports/links.');
+            }
+            $generatedTotal += (int) $count;
             $interfaces = [];
             for ($index = 0; $index < $count; $index++) {
                 $interfaces[] = [
@@ -390,10 +393,6 @@ final class LabYamlCompiler
             $this->assertXmlSafe($key, 'Network name');
             $networks[$key] = $this->networkOptions($key, $body);
         }
-        if (count($networks) > self::MAX_NETWORKS) {
-            throw new HttpException(422, 'At most ' . self::MAX_NETWORKS . ' declared networks are allowed.');
-        }
-
         return $networks;
     }
 
@@ -601,9 +600,6 @@ final class LabYamlCompiler
         ], 0);
         if ($ports < 0) {
             throw new HttpException(422, $context . ': ports must be 0 or more.');
-        }
-        if ($ports > self::MAX_PORTS) {
-            throw new HttpException(422, $context . ': at most ' . self::MAX_PORTS . ' ports are allowed.');
         }
 
         $image = $this->stringChain('image', [
@@ -872,14 +868,6 @@ final class LabYamlCompiler
                 'Node "' . $nodeKey . '": interface "' . $portName . '" cannot be parsed.'
             );
         }
-        if ($index >= self::MAX_PORTS) {
-            throw new HttpException(
-                422,
-                'Node "' . $nodeKey . '": interface "' . $portName . '" exceeds the '
-                    . self::MAX_PORTS . '-port limit.'
-            );
-        }
-
         return $index;
     }
 

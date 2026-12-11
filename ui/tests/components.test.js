@@ -302,7 +302,7 @@ describe('NetworkNode media', () => {
 })
 
 describe('NetworkPicker', () => {
-  const mountPicker = (existing = 0) => mount(NetworkPicker, { props: { existing } })
+  const mountPicker = () => mount(NetworkPicker)
 
   it('emits the optional name, count and type', async () => {
     const wrapper = mountPicker()
@@ -323,35 +323,16 @@ describe('NetworkPicker', () => {
     expect(wrapper.emitted('add')[0][0]).toEqual({ name: '', count: 1, type: 'bridge' })
   })
 
-  it('stops at the 64-network cap', () => {
-    const wrapper = mountPicker(64)
+  it('passes a count beyond the former 64-network cap through unclamped and without a warning', async () => {
+    const wrapper = mountPicker()
+    await wrapper.find('input[aria-label="Network count"]').setValue('200')
 
-    expect(wrapper.find('.network-warning').text()).toContain('maximum of 64 networks')
-    expect(wrapper.find('.add-network-confirm').element.disabled).toBe(true)
-    expect(wrapper.find('input[aria-label="Network name"]').element.disabled).toBe(true)
-  })
-
-  it('announces the truncated count and emits only the remaining slots', async () => {
-    const wrapper = mountPicker(2)
-    await wrapper.find('input[aria-label="Network count"]').setValue('63')
-
-    const notice = wrapper.find('.network-count-warning')
-    expect(notice.attributes('role')).toBe('status')
-    expect(notice.text()).toBe('Only 62 more networks can be added (64 total).')
-    expect(wrapper.find('input[aria-label="Network count"]').element.value).toBe('63')
-    expect(wrapper.find('.add-network-confirm').attributes('aria-describedby')).toBe('network-count-notice')
+    expect(wrapper.find('.network-count-warning').exists()).toBe(false)
+    expect(wrapper.find('.add-network-confirm').element.disabled).toBe(false)
+    expect(wrapper.find('input[aria-label="Network name"]').element.disabled).toBe(false)
 
     await wrapper.find('.add-network-confirm').trigger('click')
-    expect(wrapper.emitted('add')[0][0].count).toBe(62)
-  })
-
-  it('uses the singular notice when a single slot remains', async () => {
-    const wrapper = mountPicker(63)
-    await wrapper.find('input[aria-label="Network count"]').setValue('5')
-
-    expect(wrapper.find('.network-count-warning').text()).toBe('Only 1 more network can be added (64 total).')
-    await wrapper.find('.add-network-confirm').trigger('click')
-    expect(wrapper.emitted('add')[0][0].count).toBe(1)
+    expect(wrapper.emitted('add')[0][0]).toEqual({ name: '', count: 200, type: 'bridge' })
   })
 
   it('does not offer imported network types', () => {
@@ -684,6 +665,17 @@ describe('Inspector', () => {
     const select = wrapper.findAll('select').find((candidate) => candidate.findAll('option').some((option) => option.text().includes('Base')))
     expect(select.findAll('option').map((option) => option.element.value)).toContain('base.qcow2')
     expect(wrapper.text()).not.toContain('unmapped')
+  })
+
+  it('allows more than the former 16-interface cap from the Ethernet field', async () => {
+    const node = { id: '1', position: { x: 0, y: 0 }, data: { name: 'R1', template: 'linux', kind: 'qemu', image: 'base.qcow2', console: 'telnet', cpu: 1, ram: 512, serial: 0, interfaces: [{ id: 0 }] } }
+    const wrapper = mount(Inspector, { props: { node, templates: [], images: [] } })
+    const ethernet = wrapper.findAll('label').find((label) => label.text().includes('Ethernet')).find('input')
+
+    expect(ethernet.attributes('max')).toBeUndefined()
+    await ethernet.setValue('20')
+
+    expect(wrapper.emitted('ports')).toEqual([[20]])
   })
 
   it('lists only the template-mapped images and keeps a stale value visible', () => {

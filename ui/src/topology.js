@@ -514,8 +514,9 @@ export function nextFreePositions(base, graphNodes, count, options = {}) {
     ...occupied.map((node) => node.width + margin))
   const stepY = Math.max(PLACEMENT_STEP_Y, planned.height + margin,
     ...occupied.map((node) => node.height + margin))
-  // The lab format caps a lab at 64 objects. Bound the scan by that cap and
-  // the requested batch so a dense or arbitrarily positioned canvas terminates.
+  // Bound the scan by a floor of PLACEMENT_MAX_SLOTS and the requested batch
+  // so a dense or arbitrarily positioned canvas terminates (the limit grows
+  // with the occupied canvas; it is not a cap on lab size).
   const limit = Math.trunc(positiveNumber(options.limit, Math.max(PLACEMENT_MAX_SLOTS, occupied.length + wanted)))
   const positions = []
   for (let index = 0; index < limit && positions.length < wanted; index += 1) {

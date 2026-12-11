@@ -181,6 +181,28 @@ describe('App mobile navigation drawer', () => {
     expect(openRail).toContain('visibility: visible')
   })
 
+  it('locks the non-bare shell to the viewport so only main scrolls and the rail footer stays pinned', () => {
+    const lockedShell = /\.app-shell:not\(\.bare\)\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
+    const topbar = /\.topbar\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
+    const rail = /\.rail\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
+    const footer = /\.rail-footer\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
+
+    expect(lockedShell).toContain('height: 100dvh')
+    expect(topbar).toContain('flex: 0 0 auto')
+    expect(rail).toContain('min-height: 0')
+    expect(rail).toContain('overflow-y: auto')
+    // margin-top:auto only pins the footer when the rail's height is bounded
+    // by the locked shell instead of growing with page content.
+    expect(footer).toContain('margin-top: auto')
+  })
+
+  it('anchors the page background to the viewport without tiling', () => {
+    const body = /^body\s*\{([^}]*)\}/m.exec(shellStyles)?.[1] || ''
+
+    expect(body).toContain('background-repeat: no-repeat')
+    expect(body).toContain('background-attachment: fixed')
+  })
+
   it('closes the drawer on Escape and returns focus to the toggle', async () => {
     const { wrapper } = await mountShell()
     await openDrawer(wrapper)

@@ -23,7 +23,6 @@ final class UnlParser
 {
     private const MAX_BYTES = 10485760;
     private const MAX_CONFIG_BYTES = 1048576;
-    private const MAX_PORTS = 16;
 
     private const ROOT_MANAGED = ['id', 'name', 'author', 'version', 'revision', 'format'];
     private const NODE_MANAGED = [
@@ -148,8 +147,9 @@ final class UnlParser
                 }
                 $networks[] = $entry;
             }
+            $generatedInterfaces = 0;
             foreach ($topology->getElementsByTagName('node') as $node) {
-                $nodes[] = $this->parseNode($node, $format, $configs, $networkIds, $warnings);
+                $nodes[] = $this->parseNode($node, $format, $configs, $networkIds, $warnings, $generatedInterfaces);
             }
         }
 
@@ -300,6 +300,7 @@ final class UnlParser
         array $configs,
         array $networkIds,
         array &$warnings,
+        int &$generatedInterfaces,
     ): array {
         $type = $node->getAttribute('type') !== '' ? $node->getAttribute('type') : 'qemu';
         $id = trim($node->getAttribute('id'));
@@ -337,7 +338,7 @@ final class UnlParser
         // the original value and reject it before any file is written.
         $ram = $rawRam === '' ? 512
             : (preg_match('/^[+-]?[0-9]+$/D', $rawRam) === 1 ? (int) $rawRam : $rawRam);
-        $interfaces = $this->normaliseInterfaces($type, $rawInterfaces, $declared, $format, $networkIds, $warnings, (string) $node->getAttribute('name'));
+        $interfaces = $this->normaliseInterfaces($type, $rawInterfaces, $declared, $format, $networkIds, $warnings, $generatedInterfaces);
 
         return [
             'id' => $id,
@@ -404,7 +405,7 @@ final class UnlParser
         string $format,
         array $networkIds,
         array &$warnings,
-        string $nodeName = '',
+        int &$generatedInterfaces,
     ): array {
         $placed = [];
         $ordinal = 0;
@@ -428,15 +429,17 @@ final class UnlParser
         if ($type === 'iol' && $format === 'legacy' && $declared > $count) {
             $count = $declared;
         }
-        if ($count > self::MAX_PORTS) {
-            $warnings[] = [
-                'type' => 'port_limit',
-                'message' => 'Node "' . ($nodeName !== '' ? $nodeName : 'unnamed') . '" was limited to '
-                    . self::MAX_PORTS . ' interfaces.',
-            ];
-            $count = self::MAX_PORTS;
+        // The declared `ethernet` attribute (and sparse placed indexes) can
+        // name far more interfaces than the file contains elements for.
+        // Bound lab-total generation (per node and cumulative across the
+        // lab, overflow-safe) by the input byte budget before the loop
+        // below materializes interfaces; an overflowing count compares
+        // greater than the bound.
+        $generatedBound = LabLimits::maxGeneratedInterfaces(self::MAX_BYTES);
+        if ($count > $generatedBound || $count > $generatedBound - $generatedInterfaces) {
+            throw new RuntimeException('A node declares too many interfaces to generate from the input size.');
         }
-
+        $generatedInterfaces += (int) $count;
         $interfaces = [];
         $inserted = 0;
         for ($index = 0; $index < $count; $index++) {
