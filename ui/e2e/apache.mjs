@@ -309,7 +309,7 @@ try {
   const consoleWs = new URL(consoleInfo.ws_path, base)
   consoleWs.searchParams.delete('token')
   consoleWs.protocol = consoleWs.protocol === 'https:' ? 'wss:' : 'ws:'
-  const ws = new WebSocket(consoleWs, [`teralab.console.${consoleInfo.token}`])
+  const ws = new WebSocket(consoleWs, [`teralab.console.${consoleInfo.token}`], { origin: new URL(base).origin })
   let consoleText = ''
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('telnet console timeout')), 15000)
