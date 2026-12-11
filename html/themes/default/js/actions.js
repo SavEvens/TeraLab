@@ -1730,7 +1730,7 @@ $(document).on('submit', '#form-folder-add, #form-folder-rename', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1738,7 +1738,7 @@ $(document).on('submit', '#form-folder-add, #form-folder-rename', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -1779,7 +1779,7 @@ $(document).on('submit', '#form-import', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1787,7 +1787,7 @@ $(document).on('submit', '#form-import', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -1859,7 +1859,7 @@ $(document).on('submit', '#form-lab-add, #form-lab-edit', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1867,7 +1867,7 @@ $(document).on('submit', '#form-lab-add, #form-lab-edit', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -1925,7 +1925,7 @@ $(document).on('submit', '#form-network-add, #form-network-edit', function (e) {
                 } else {
                     // Application error
                     logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                    addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                    addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                 }
             },
             error: function (data) {
@@ -1933,7 +1933,7 @@ $(document).on('submit', '#form-network-add, #form-network-edit', function (e) {
                 var message = getJsonMessage(data['responseText']);
                 logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
                 logger(1, 'DEBUG: ' + message);
-                addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         });
         promises.push(request);
@@ -1971,7 +1971,7 @@ $(document).on('submit', '#form-node-connect', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1979,7 +1979,7 @@ $(document).on('submit', '#form-node-connect', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
 });
@@ -2055,7 +2055,7 @@ $(document).on('submit', '#form-node-add, #form-node-edit', function (e) {
                 } else {
                     // Application error
                     logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                    addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                    addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                 }
             },
             error: function (data) {
@@ -2063,7 +2063,7 @@ $(document).on('submit', '#form-node-add, #form-node-edit', function (e) {
                 var message = getJsonMessage(data['responseText']);
                 logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
                 logger(1, 'DEBUG: ' + message);
-                addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         });
         promises.push(request);
@@ -2129,7 +2129,7 @@ $(document).on('submit', '#form-login', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -2137,7 +2137,7 @@ $(document).on('submit', '#form-login', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -2189,7 +2189,7 @@ $(document).on('submit', '#form-user-add, #form-user-edit', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -2197,7 +2197,7 @@ $(document).on('submit', '#form-user-add, #form-user-edit', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST

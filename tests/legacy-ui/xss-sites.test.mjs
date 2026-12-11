@@ -215,3 +215,30 @@ test('actions.js:2463 custom-text HTML escapes the text first, then converts new
     assertContains(fn, needle, 'custom text_html')
   }
 })
+
+// --- CodeQL js/xss-through-dom wrap-up (alerts #48, #49, #53, #54) ---
+// The sink functions (addModal/addModalWide/printContextMenu) take
+// caller-built HTML by design; every dynamic value interpolated into
+// the body at the construction sites below must go through
+// escapeHtml() so a stored lab/node/network/picture name, a lab
+// description, or a server error message cannot break out as markup.
+
+function countOccurrences(src, needle) {
+  return src.split(needle).length - 1
+}
+
+test('batch A: ERROR modals escape the server message (alert #48)', () => {
+  // actions.js: 8 sites with data['message'], 8 with message
+  assert.equal(countOccurrences(actionsJs, `'<p>' + escapeHtml(data['message']) + '</p>'`), 8)
+  assert.equal(countOccurrences(actionsJs, `'<p>' + escapeHtml(message) + '</p>'`), 8)
+  // functions.js: 3 with data['message'], 3 with message, 2 with raw data
+  assert.equal(countOccurrences(functionsJs, `'<p>' + escapeHtml(data['message']) + '</p>'`), 3)
+  assert.equal(countOccurrences(functionsJs, `'<p>' + escapeHtml(message) + '</p>'`), 3)
+  assert.equal(countOccurrences(functionsJs, `'<p>' + escapeHtml(data) + '</p>'`), 2)
+  // No raw server message may reach an ERROR modal body.
+  assertNotContains(actionsJs, `'<p>' + data['message'] + '</p>'`, 'actions raw data message')
+  assertNotContains(actionsJs, `'<p>' + message + '</p>'`, 'actions raw message')
+  assertNotContains(functionsJs, `'<p>' + data['message'] + '</p>'`, 'functions raw data message')
+  assertNotContains(functionsJs, `'<p>' + message + '</p>'`, 'functions raw message')
+  assertNotContains(functionsJs, `'<p>' + data + '</p>'`, 'functions raw data')
+})

@@ -1418,7 +1418,7 @@ function setNodeData(id){
                 } else {
                     // Application error
                     logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                    addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                    addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                 }
             },
             error: function (data) {
@@ -1426,7 +1426,7 @@ function setNodeData(id){
                 var message = getJsonMessage(data['responseText']);
                 logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
                 logger(1, 'DEBUG: ' + message);
-                addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         });
         promises.push(request);
@@ -2125,7 +2125,7 @@ function saveLab(form) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -2133,7 +2133,7 @@ function saveLab(form) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -3157,7 +3157,7 @@ function printPageLabList(folder) {
                                     })
                                 }).fail(function (data) {
                                     logger(1, 'DEBUG: failed to move "' + object + '" into "' + path + '".');
-                                    addModal('ERROR', '<p>' + data + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                                    addModal('ERROR', '<p>' + escapeHtml(data) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                                 });
                             } else if (o['draggable'].hasClass('folder')) {
                                 $.when(moveFolder(object, path)).done(function (data) {
@@ -3167,7 +3167,7 @@ function printPageLabList(folder) {
                                     })
                                 }).fail(function (data) {
                                     logger(1, 'DEBUG: failed to move "' + object + '" into "' + path + '".');
-                                    addModal('ERROR', '<p>' + data + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                                    addModal('ERROR', '<p>' + escapeHtml(data) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                                 });
                             } else {
                                 // Should not be here
@@ -3183,7 +3183,7 @@ function printPageLabList(folder) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
 
             bodyAddClass('folders');
@@ -3196,7 +3196,7 @@ function printPageLabList(folder) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
 }
