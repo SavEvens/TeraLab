@@ -228,17 +228,17 @@ $(document).on('contextmenu', '.context-menu', function (e) {
                         '<a class="menu-collapse" data-path="menu-manage" href="javascript:void(0)"><i class="glyphicon glyphicon-chevron-down"></i> ' + MESSAGES[75] + '</a>' +
                 '</li>' +
                 '<li>' +
-                        '<a class="action-nodestart context-collapsible menu-manage" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+                        '<a class="action-nodestart context-collapsible menu-manage" data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)">' +
                 '<i class="glyphicon glyphicon-play"></i> ' + MESSAGES[66] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                        '<a class="action-nodestop context-collapsible menu-manage" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+                        '<a class="action-nodestop context-collapsible menu-manage" data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)">' +
                 '<i class="glyphicon glyphicon-stop"></i> ' + MESSAGES[67] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                        '<a class="action-nodewipe context-collapsible menu-manage" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+                        '<a class="action-nodewipe context-collapsible menu-manage" data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)">' +
                 '<i class="glyphicon glyphicon-erase"></i> ' + MESSAGES[68] +
                 '</a>' +
                 '</li>' +
@@ -264,22 +264,22 @@ $(document).on('contextmenu', '.context-menu', function (e) {
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="action-nodeexport context-collapsible menu-edit" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+                      '<a class="action-nodeexport context-collapsible menu-edit" data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)">' +
                 '<i class="glyphicon glyphicon-save"></i> ' + MESSAGES[69] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="action-nodeinterfaces context-collapsible menu-edit" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+                      '<a class="action-nodeinterfaces context-collapsible menu-edit" data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)">' +
                 '<i class="glyphicon glyphicon-transfer"></i> ' + MESSAGES[72] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="action-nodeedit context-collapsible menu-edit" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+                      '<a class="action-nodeedit context-collapsible menu-edit" data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)">' +
                 '<i class="glyphicon glyphicon-edit"></i> ' + MESSAGES[71] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="action-nodedelete context-collapsible menu-edit" data-path="' + node_id + '" data-name="' + title + '" href="javascript:void(0)">' +
+                      '<a class="action-nodedelete context-collapsible menu-edit" data-path="' + escapeHtml(node_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)">' +
                 '<i class="glyphicon glyphicon-trash"></i> ' + MESSAGES[65] +
                 '</a>' +
                 '</li>'
@@ -353,7 +353,7 @@ $(document).on('contextmenu', '.context-menu', function (e) {
             logger(1, 'DEBUG: opening network context menu');
             var network_id = $(this).attr('data-path');
             var title = $(this).attr('data-name');
-            var body = '<li><a class="context-collapsible  action-networkedit" data-path="' + network_id + '" data-name="' + title + '" href="javascript:void(0)"><i class="glyphicon glyphicon-edit"></i> ' + MESSAGES[71] + '</a></li><li><a class="context-collapsible  action-networkdelete" data-path="' + network_id + '" data-name="' + title + '" href="javascript:void(0)"><i class="glyphicon glyphicon-trash"></i> ' + MESSAGES[65] + '</a></li>';
+            var body = '<li><a class="context-collapsible  action-networkedit" data-path="' + escapeHtml(network_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)"><i class="glyphicon glyphicon-edit"></i> ' + MESSAGES[71] + '</a></li><li><a class="context-collapsible  action-networkdelete" data-path="' + escapeHtml(network_id) + '" data-name="' + escapeHtml(title) + '" href="javascript:void(0)"><i class="glyphicon glyphicon-trash"></i> ' + MESSAGES[65] + '</a></li>';
         }
     } else if ($(this).hasClass('customShape')) {
         if (ROLE == 'admin' || ROLE == 'editor') {
@@ -362,27 +362,27 @@ $(document).on('contextmenu', '.context-menu', function (e) {
                 , title = 'Edit: ' + $(this).attr('data-path')
                 , body =
                 '<li>' +
-                      '<a class="context-collapsible  action-textobjectduplicate" href="javascript:void(0)" data-path="' + textObject_id + '">' +
+                      '<a class="context-collapsible  action-textobjectduplicate" href="javascript:void(0)" data-path="' + escapeHtml(textObject_id) + '">' +
                 '<i class="glyphicon glyphicon-duplicate"></i> ' + MESSAGES[149] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="context-collapsible  action-textobjecttoback" href="javascript:void(0)" data-path="' + textObject_id + '">' +
+                      '<a class="context-collapsible  action-textobjecttoback" href="javascript:void(0)" data-path="' + escapeHtml(textObject_id) + '">' +
                 '<i class="glyphicon glyphicon-save"></i> ' + MESSAGES[147] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="context-collapsible  action-textobjecttofront" href="javascript:void(0)" data-path="' + textObject_id + '">' +
+                      '<a class="context-collapsible  action-textobjecttofront" href="javascript:void(0)" data-path="' + escapeHtml(textObject_id) + '">' +
                 '<i class="glyphicon glyphicon-open"></i> ' + MESSAGES[148] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="context-collapsible  action-textobjectedit" href="javascript:void(0)" data-path="' + textObject_id + '">' +
+                      '<a class="context-collapsible  action-textobjectedit" href="javascript:void(0)" data-path="' + escapeHtml(textObject_id) + '">' +
                 '<i class="glyphicon glyphicon-edit"></i> ' + MESSAGES[71] +
                 '</a>' +
                 '</li>' +
                 '<li>' +
-                      '<a class="context-collapsible  action-textobjectdelete" href="javascript:void(0)" data-path="' + textObject_id + '">' +
+                      '<a class="context-collapsible  action-textobjectdelete" href="javascript:void(0)" data-path="' + escapeHtml(textObject_id) + '">' +
                 '<i class="glyphicon glyphicon-trash"></i> ' + MESSAGES[65] +
                 '</a>' +
                 '</li>';
@@ -438,7 +438,7 @@ $(document).on('click', '.action-configsget', function (e) {
         var body = '<div class="row"><div class="config-list col-md-2 col-lg-2"><ul>';
         $.each(configs, function (key, config) {
             var title = (config['config'] == 0) ? MESSAGES[122] : MESSAGES[121];
-            body += '<li><a class="action-configget" data-path="' + key + '" href="javascript:void(0)" title="' + title + '">' + config['name'];
+            body += '<li><a class="action-configget" data-path="' + escapeHtml(key) + '" href="javascript:void(0)" title="' + title + '">' + escapeHtml(config['name']);
             if (config['config'] == 1) {
                 body += ' <i class="glyphicon glyphicon-floppy-saved"></i>';
             }
@@ -518,7 +518,7 @@ $(document).on('click', '.action-labadd', function (e) {
 $(document).on('click', '.action-labbodyget', function (e) {
     logger(1, 'DEBUG: action = labbodyget');
     $.when(getLabInfo($('#lab-viewport').attr('data-path')), getLabBody()).done(function (info, body) {
-        addModalWide(MESSAGES[64], '<h1>' + info['name'] + '</h1><p>' + info['description'] + '</p><p><code>ID: ' + info['id'] + '</code></p>' + body, '')
+        addModalWide(MESSAGES[64], '<h1>' + escapeHtml(info['name']) + '</h1><p>' + escapeHtml(info['description']) + '</p><p><code>ID: ' + escapeHtml(info['id']) + '</code></p>' + body, '')
     }).fail(function (message1, message2) {
         if (message1 != null) {
             addModalError(message1);
@@ -1022,8 +1022,8 @@ $(document).on('click', '.action-picturesget', function (e) {
                 var title = picture['name'] || "pic name";
                 body += '<li>';
                 if (ROLE != "user")
-                    body += '<a class="delete-picture" href="javascript:void(0)" data-path="' + key + '"><i class="glyphicon glyphicon-trash delete-picture" title="Delete"></i> ';
-                body += '<a class="action-pictureget" data-path="' + key + '" href="javascript:void(0)" title="' + title + '">' + picture['name'].split(' ')[0] + '</a>';
+                    body += '<a class="delete-picture" href="javascript:void(0)" data-path="' + escapeHtml(key) + '"><i class="glyphicon glyphicon-trash delete-picture" title="Delete"></i> ';
+                body += '<a class="action-pictureget" data-path="' + escapeHtml(key) + '" href="javascript:void(0)" title="' + escapeHtml(title) + '">' + escapeHtml(picture['name'].split(' ')[0]) + '</a>';
                 body += '</a></li>';
             });
             body += '</ul></div><div id="config-data" class="col-md-11 col-lg-11"></div></div>';
@@ -1043,7 +1043,7 @@ $(document).on('click', '.action-picturesget-stop', function (e) {
         if (!$.isEmptyObject(pictures)) {
             var body = '';
             $.each(pictures, function (key, picture) {
-                body += '<li><a class="action-pictureget" data-path="' + key + '" href="javascript:void(0)" title="' + picture['name'] + '"><i class="glyphicon glyphicon-picture"></i> ' + picture['name'] + '</a></li>';
+                body += '<li><a class="action-pictureget" data-path="' + escapeHtml(key) + '" href="javascript:void(0)" title="' + escapeHtml(picture['name']) + '"><i class="glyphicon glyphicon-picture"></i> ' + escapeHtml(picture['name']) + '</a></li>';
             });
             printContextMenu(MESSAGES[59], body, e.pageX, e.pageY);
         } else {
@@ -1062,7 +1062,7 @@ $(document).on('click', '.delete-picture', function (e) {
 
     var picture_id = $self.parent().attr('data-path');
     var lab_filename = $('#lab-viewport').attr('data-path');
-    var body = '<form id="form-picture-delete" data-path="' + picture_id + '" class="form-horizontal form-picture" novalidate="novalidate"><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-success">Delete</button><button type="button" class="btn btn-danger" data-dismiss="modal">Cancel</button></div></div></form>'
+    var body = '<form id="form-picture-delete" data-path="' + escapeHtml(picture_id) + '" class="form-horizontal form-picture" novalidate="novalidate"><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-success">Delete</button><button type="button" class="btn btn-danger" data-dismiss="modal">Cancel</button></div></div></form>'
     var title = "Delete this picture?"
     addModal(title, body, "", "second-win");
 });
@@ -1730,7 +1730,7 @@ $(document).on('submit', '#form-folder-add, #form-folder-rename', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1738,7 +1738,7 @@ $(document).on('submit', '#form-folder-add, #form-folder-rename', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -1779,7 +1779,7 @@ $(document).on('submit', '#form-import', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1787,7 +1787,7 @@ $(document).on('submit', '#form-import', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -1859,7 +1859,7 @@ $(document).on('submit', '#form-lab-add, #form-lab-edit', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1867,7 +1867,7 @@ $(document).on('submit', '#form-lab-add, #form-lab-edit', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -1925,7 +1925,7 @@ $(document).on('submit', '#form-network-add, #form-network-edit', function (e) {
                 } else {
                     // Application error
                     logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                    addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                    addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                 }
             },
             error: function (data) {
@@ -1933,7 +1933,7 @@ $(document).on('submit', '#form-network-add, #form-network-edit', function (e) {
                 var message = getJsonMessage(data['responseText']);
                 logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
                 logger(1, 'DEBUG: ' + message);
-                addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         });
         promises.push(request);
@@ -1971,7 +1971,7 @@ $(document).on('submit', '#form-node-connect', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -1979,7 +1979,7 @@ $(document).on('submit', '#form-node-connect', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
 });
@@ -2055,7 +2055,7 @@ $(document).on('submit', '#form-node-add, #form-node-edit', function (e) {
                 } else {
                     // Application error
                     logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                    addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                    addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                 }
             },
             error: function (data) {
@@ -2063,7 +2063,7 @@ $(document).on('submit', '#form-node-add, #form-node-edit', function (e) {
                 var message = getJsonMessage(data['responseText']);
                 logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
                 logger(1, 'DEBUG: ' + message);
-                addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         });
         promises.push(request);
@@ -2129,7 +2129,7 @@ $(document).on('submit', '#form-login', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -2137,7 +2137,7 @@ $(document).on('submit', '#form-login', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -2189,7 +2189,7 @@ $(document).on('submit', '#form-user-add, #form-user-edit', function (e) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -2197,7 +2197,7 @@ $(document).on('submit', '#form-user-add, #form-user-edit', function (e) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -3388,19 +3388,19 @@ function nodeClicked(title, node_id, e) {
 
                         if (networks[object['network_id']]) {
                             network = ' <i class="glyphicon glyphicon-transfer" title="Connected"></i> ' +
-                                networks[object['network_id']].name;
+                                escapeHtml(networks[object['network_id']].name);
 
                             network +=
                                 //edit
-                                '<a class="action-networkedit" data-path="' + object['network_id'] + '" ' +
-                                'data-name="' + object['name'] + '" href="#" title="Edit network">' +
+                                '<a class="action-networkedit" data-path="' + escapeHtml(object['network_id']) + '" ' +
+                                'data-name="' + escapeHtml(object['name']) + '" href="#" title="Edit network">' +
                                 '<i class="glyphicon glyphicon-pencil"></i></a>' +
                                 //deatach
-                                '<a class="action-networkdeatach" data-path="' + object['network_id'] + '" ' +
-                                'data-name="' + object['name'] + '" href="#" title="Detach interface"' +
-                                'node-id="' + node_id + '"' +
-                                'interface-id="' + object.id + '"' +
-                                'network-id="' + networkId + '" >' +
+                                '<a class="action-networkdeatach" data-path="' + escapeHtml(object['network_id']) + '" ' +
+                                'data-name="' + escapeHtml(object['name']) + '" href="#" title="Detach interface"' +
+                                'node-id="' + escapeHtml(node_id) + '"' +
+                                'interface-id="' + escapeHtml(object.id) + '"' +
+                                'network-id="' + escapeHtml(networkId) + '" >' +
                                 '<i class="glyphicon glyphicon-export"></i></a>';
 
                             networkId = object['network_id'];
@@ -3411,20 +3411,20 @@ function nodeClicked(title, node_id, e) {
 
                             remoteIf =
                                 ' <i class="glyphicon glyphicon-transfer" title="Connected"></i> ' +
-                                nodes[object['remote_id']].name + ' ' +
-                                object['remote_if_name'];
+                                escapeHtml(nodes[object['remote_id']].name) + ' ' +
+                                escapeHtml(object['remote_if_name']);
                         }
 
                         if (key == 'ethernet') {
 
                             interfaces += '<li class="action-nodelink-li">' +
                                 '<a class="context-collapsible interfaces" ' +
-                                'href="#" interface-name="' + object['name'] + '" ' +
-                                'node-id="' + node_id + '" ' +
-                                'interface-id="' + object.id + '" ' +
-                                'network-id="' + networkId + '" ' +
+                                'href="#" interface-name="' + escapeHtml(object['name']) + '" ' +
+                                'node-id="' + escapeHtml(node_id) + '" ' +
+                                'interface-id="' + escapeHtml(object.id) + '" ' +
+                                'network-id="' + escapeHtml(networkId) + '" ' +
                                 '>' +
-                                '<i class="glyphicon glyphicon-link"></i>' + object['name'] +
+                                '<i class="glyphicon glyphicon-link"></i>' + escapeHtml(object['name']) +
                                 network +
                                 '</a>' +
                                 '</li>';
@@ -3434,10 +3434,10 @@ function nodeClicked(title, node_id, e) {
                             interfaces += '<li class="action-nodelink-li">' +
                                 '<a class="action-nodeinterfaces context-collapsible menu-edit" ' +
                                 'href="#"' +
-                                'data-path="' + node_id + '" ' +
-                                'data-name="' + object['name'] + '"' +
+                                'data-path="' + escapeHtml(node_id) + '" ' +
+                                'data-name="' + escapeHtml(object['name']) + '"' +
                                 '>' +
-                                '<i class="glyphicon glyphicon-link"></i>' + object['name'] +
+                                '<i class="glyphicon glyphicon-link"></i>' + escapeHtml(object['name']) +
                                 remoteIf +
                                 ' </a>' +
                                 '</li>';
@@ -3798,10 +3798,10 @@ $(document).on('click', '.node.node_frame a', function (e) {
         $.when(getNodes(node_id))
             .then(function (node) {
 
-                var network = '<li><a class="action-nodestart menu-manage" data-path="' + node_id +
-                    '" data-name="' + node.name + '" href="#"><i class="glyphicon glyphicon-play"></i> Start</a></li>';
-                network += '<li><a style="display: block;" class="action-nodeedit " data-path="' + node_id +
-                    '" data-name="' + node.name + '" href="#"><i class="glyphicon glyphicon-edit"></i> Edit</a></li>';
+                var network = '<li><a class="action-nodestart menu-manage" data-path="' + escapeHtml(node_id) +
+                    '" data-name="' + escapeHtml(node.name) + '" href="#"><i class="glyphicon glyphicon-play"></i> Start</a></li>';
+                network += '<li><a style="display: block;" class="action-nodeedit " data-path="' + escapeHtml(node_id) +
+                    '" data-name="' + escapeHtml(node.name) + '" href="#"><i class="glyphicon glyphicon-edit"></i> Edit</a></li>';
 
                 printContextMenu(node.name, network, e.pageX, e.pageY);
             })

@@ -1418,7 +1418,7 @@ function setNodeData(id){
                 } else {
                     // Application error
                     logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                    addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                    addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                 }
             },
             error: function (data) {
@@ -1426,7 +1426,7 @@ function setNodeData(id){
                 var message = getJsonMessage(data['responseText']);
                 logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
                 logger(1, 'DEBUG: ' + message);
-                addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         });
         promises.push(request);
@@ -1750,7 +1750,7 @@ function printFormFolder(action, values) {
     if (original == '/' && action == 'rename') {
         addModalError(MESSAGES[51]);
     } else {
-        var html = '<form id="form-folder-' + action + '" class="form-horizontal form-folder-' + action + '"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[20] + '</label><div class="col-md-5"><input class="form-control" name="folder[path]" value="' + path + '" disabled type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control autofocus" name="folder[name]" value="' + name + '" type="text"/></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><input class="form-control" name="folder[original]" value="' + original + '" type="hidden"/><button type="submit" class="btn btn-aqua">' + submit + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
+        var html = '<form id="form-folder-' + action + '" class="form-horizontal form-folder-' + action + '"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[20] + '</label><div class="col-md-5"><input class="form-control" name="folder[path]" value="' + escapeHtml(path) + '" disabled type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control autofocus" name="folder[name]" value="' + escapeHtml(name) + '" type="text"/></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><input class="form-control" name="folder[original]" value="' + escapeHtml(original) + '" type="hidden"/><button type="submit" class="btn btn-aqua">' + submit + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
         logger(1, 'DEBUG: popping up the folder-' + action + ' form.');
         addModal(title, html, '');
         validateFolder();
@@ -1759,7 +1759,7 @@ function printFormFolder(action, values) {
 
 // Import external labs
 function printFormImport(path) {
-    var html = '<form id="form-import" class="form-horizontal form-import"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[20] + '</label><div class="col-md-5"><input class="form-control" name="import[path]" value="' + path + '" disabled type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[2] + '</label><div class="col-md-5"><input class="form-control" name="import[local]" value="" disabled="" placeholder="' + MESSAGES[25] + '" "type="text"/></div></div><div class="form-group"><div class="col-md-7 col-md-offset-3"><span class="btn btn-default btn-file btn-aqua">' + MESSAGES[23] + ' <input class="form-control" name="import[file]" value="" type="file"></span> <button type="submit" class="btn btn-aqua">' + MESSAGES[24] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
+    var html = '<form id="form-import" class="form-horizontal form-import"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[20] + '</label><div class="col-md-5"><input class="form-control" name="import[path]" value="' + escapeHtml(path) + '" disabled type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[2] + '</label><div class="col-md-5"><input class="form-control" name="import[local]" value="" disabled="" placeholder="' + MESSAGES[25] + '" "type="text"/></div></div><div class="form-group"><div class="col-md-7 col-md-offset-3"><span class="btn btn-default btn-file btn-aqua">' + MESSAGES[23] + ' <input class="form-control" name="import[file]" value="" type="file"></span> <button type="submit" class="btn btn-aqua">' + MESSAGES[24] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
     logger(1, 'DEBUG: popping up the import form.');
     addModal(MESSAGES[9], html, '');
     validateImport();
@@ -1783,40 +1783,40 @@ function printFormLab(action, values) {
         '<div class="form-group">' +
         '<label class="col-md-3 control-label">' + MESSAGES[20] + '</label>' +
         '<div class="col-md-5">' +
-        '<input class="form-control" name="lab[path]" value="' + path + '" disabled="" type="text"/>' +
+        '<input class="form-control" name="lab[path]" value="' + escapeHtml(path) + '" disabled="" type="text"/>' +
         '</div>' +
         '</div>' +
         '<div class="form-group">' +
         '<label class="col-md-3 control-label">' + MESSAGES[19] + '</label>' +
-        '<div class="col-md-5"><input class="form-control autofocus" name="lab[name]" value="' + name + '" type="text"/>' +
+        '<div class="col-md-5"><input class="form-control autofocus" name="lab[name]" value="' + escapeHtml(name) + '" type="text"/>' +
         '</div>' +
         '</div>' +
         '<div class="form-group">' +
         '<label class="col-md-3 control-label">' + MESSAGES[26] + '</label>' +
-        '<div class="col-md-5"><input class="form-control" name="lab[version]" value="' + version + '" type="text"/>' +
+        '<div class="col-md-5"><input class="form-control" name="lab[version]" value="' + escapeHtml(version) + '" type="text"/>' +
         '</div>' +
         '</div>' +
         '<div class="form-group">' +
         '<label class="col-md-3 control-label">Author</label>' +
         '<div class="col-md-5">' +
-        '<input class="form-control" name="lab[author]" value="' + author + '" type="text"/>' +
+        '<input class="form-control" name="lab[author]" value="' + escapeHtml(author) + '" type="text"/>' +
         '</div>' +
         '</div>' +
         '<div class="form-group">' +
         '<label class="col-md-3 control-label">' + MESSAGES[27] + '</label>' +
         '<div class="col-md-5">' +
-        '<textarea class="form-control" name="lab[description]">' + description + '</textarea>' +
+        '<textarea class="form-control" name="lab[description]">' + escapeHtml(description) + '</textarea>' +
         '</div>' +
         '</div>' +
         '<div class="form-group"> ' +
         '<label class="col-md-3 control-label">' + MESSAGES[88] + '</label>' +
         '<div class="col-md-5">' +
-        '<textarea class="form-control" name="lab[body]">' + body + '</textarea>' +
+        '<textarea class="form-control" name="lab[body]">' + escapeHtml(body) + '</textarea>' +
         '</div>' +
         '</div>' +
         '<div class="form-group">' +
         '<label class="col-md-3 control-label">' + MESSAGES[158] + '</label>' +
-        '<div class="col-md-5"><input class="form-control" name="lab[scripttimeout]" value="' + scripttimeout + '" type="text"/>' +
+        '<div class="col-md-5"><input class="form-control" name="lab[scripttimeout]" value="' + escapeHtml(scripttimeout) + '" type="text"/>' +
         '</div>' +
         '</div>' +
         '<div class="form-group">' +
@@ -1848,15 +1848,15 @@ function printFormNetwork(action, values) {
             html += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[114] + '</label><div class="col-md-5"><input class="form-control" name="network[count]" value="1" type="text"/></div></div>';
         } else {
             // If action == edit -> print the network ID
-            html += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[92] + '</label><div class="col-md-5"><input class="form-control" disabled name="network[id]" value="' + id + '" type="text"/></div></div>';
+            html += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[92] + '</label><div class="col-md-5"><input class="form-control" disabled name="network[id]" value="' + escapeHtml(id) + '" type="text"/></div></div>';
         }
-        html += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[103] + '</label><div class="col-md-5"><input class="form-control autofocus" name="network[name]" value="' + name + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[95] + '</label><div class="col-md-5"><select class="selectpicker show-tick form-control" name="network[type]" data-live-search="true" data-style="selectpicker-button">';
+        html += '<div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[103] + '</label><div class="col-md-5"><input class="form-control autofocus" name="network[name]" value="' + escapeHtml(name) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[95] + '</label><div class="col-md-5"><select class="selectpicker show-tick form-control" name="network[type]" data-live-search="true" data-style="selectpicker-button">';
         $.each(network_types, function (key, value) {
             // Print all network types
             var type_selected = (key == type) ? 'selected ' : '';
-            html += '<option ' + type_selected + 'value="' + key + '">' + value + '</option>';
+            html += '<option ' + type_selected + 'value="' + escapeHtml(key) + '">' + escapeHtml(value) + '</option>';
         });
-        html += '</select></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[93] + '</label><div class="col-md-5"><input class="form-control" name="network[left]" value="' + left + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[94] + '</label><div class="col-md-5"><input class="form-control" name="network[top]" value="' + top + '" type="text"/></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form></form>';
+        html += '</select></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[93] + '</label><div class="col-md-5"><input class="form-control" name="network[left]" value="' + escapeHtml(left) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[94] + '</label><div class="col-md-5"><input class="form-control" name="network[top]" value="' + escapeHtml(top) + '" type="text"/></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form></form>';
 
         // Show the form
         addModal(title, html, '', 'second-win');
@@ -1880,7 +1880,7 @@ function printFormNode(action, values) {
         html += '<form id="form-node-' + action + '" class="form-horizontal"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[84] + '</label><div class="col-md-5"><select id="form-node-template" class="selectpicker form-control" name="node[template]" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[102] + '</option>';
         $.each(templates, function (key, value) {
             // Adding all templates
-            html += '<option value="' + key + '">' + value + '</option>';
+            html += '<option value="' + escapeHtml(key) + '">' + escapeHtml(value) + '</option>';
         });
         html += '</select></div></div><div id="form-node-data"></div><div id="form-node-buttons"></div></form>';
 
@@ -1959,9 +1959,9 @@ function printFormNode(action, values) {
 function printFormNodeConfigs(values, cb) {
     var title = values['name'] + ': ' + MESSAGES[123];
     if (ROLE == 'admin' || ROLE == 'editor') {
-        var html = '<form id="form-node-config" class="form-horizontal"><input name="config[id]" value="' + values['id'] + '" type="hidden"/><div class="form-group"><div class="col-md-12"><textarea class="form-control autofocus" id="nodeconfig" name="config[data]" rows="15"></textarea></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
+        var html = '<form id="form-node-config" class="form-horizontal"><input name="config[id]" value="' + escapeHtml(values['id']) + '" type="hidden"/><div class="form-group"><div class="col-md-12"><textarea class="form-control autofocus" id="nodeconfig" name="config[data]" rows="15"></textarea></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
     } else {
-        var html = '<div class="col-md-12"><pre>' + values['data'] + '</pre></div>';
+        var html = '<div class="col-md-12"><pre>' + escapeHtml(values['data']) + '</pre></div>';
     }
     $('#config-data').html(html);
     $('#nodeconfig').val(values['data']);
@@ -2018,8 +2018,8 @@ function printFormCustomShape(values) {
         '<button type="submit" class="btn btn-aqua col-md-offset-1">' + MESSAGES[47] + '</button>' +
         '<button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button>' +
         '</div>' +
-        '<input  type="text" class="hide left-coordinate" value="' + left + '">' +
-        '<input  type="text" class="hide top-coordinate" value="' + top + '">' +
+        '<input  type="text" class="hide left-coordinate" value="' + escapeHtml(left) + '">' +
+        '<input  type="text" class="hide top-coordinate" value="' + escapeHtml(top) + '">' +
         '</form>';
 
     addModal("ADD CUSTOM SHAPE", html, '');
@@ -2080,8 +2080,8 @@ function printFormText(values) {
          '<button type="submit" class="btn btn-aqua col-md-offset-1">' + MESSAGES[47] + '</button>' +
         '<button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button>' +
         '</div>' +
-        '<input  type="text" class="hide left-coordinate" value="' + left + '">' +
-        '<input  type="text" class="hide top-coordinate" value="' + top + '">' +
+        '<input  type="text" class="hide left-coordinate" value="' + escapeHtml(left) + '">' +
+        '<input  type="text" class="hide top-coordinate" value="' + escapeHtml(top) + '">' +
         '</form>';
 
     addModal("ADD TEXT", html, '');
@@ -2125,7 +2125,7 @@ function saveLab(form) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
         },
         error: function (data) {
@@ -2133,7 +2133,7 @@ function saveLab(form) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
     return false;  // Stop to avoid POST
@@ -2143,7 +2143,7 @@ function saveLab(form) {
 function printFormNodeInterfaces(values) {
     $.when(getLabLinks()).done(function (links) {
         var html = '<form id="form-node-connect" class="form-horizontal">';
-        html += '<input name="node_id" value="' + values['node_id'] + '" type="hidden"/>';
+        html += '<input name="node_id" value="' + escapeHtml(values['node_id']) + '" type="hidden"/>';
         if (values['sort'] == 'iol') {
             // IOL nodes need to reorder interfaces
             // i = x/y with x = i % 16 and y = (i - x) / 16
@@ -2151,10 +2151,10 @@ function printFormNodeInterfaces(values) {
             $.each(values['ethernet'], function (interfc_id, interfc) {
                 var x = interfc_id % 16;
                 var y = (interfc_id - x) / 16;
-                iol_interfc[4 * x + y] = '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
+                iol_interfc[4 * x + y] = '<div class="form-group"><label class="col-md-3 control-label">' + escapeHtml(interfc['name']) + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + escapeHtml(interfc_id) + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
                 $.each(links['ethernet'], function (link_id, link) {
                     var link_selected = (interfc['network_id'] == link_id) ? 'selected ' : '';
-                    iol_interfc[4 * x + y] += '<option ' + link_selected + 'value="' + link_id + '">' + link + '</option>';
+                    iol_interfc[4 * x + y] += '<option ' + link_selected + 'value="' + escapeHtml(link_id) + '">' + escapeHtml(link) + '</option>';
                 });
                 iol_interfc[4 * x + y] += '</select></div></div>';
             });
@@ -2163,10 +2163,10 @@ function printFormNodeInterfaces(values) {
             });
         } else {
             $.each(values['ethernet'], function (interfc_id, interfc) {
-                html += '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
+                html += '<div class="form-group"><label class="col-md-3 control-label">' + escapeHtml(interfc['name']) + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + escapeHtml(interfc_id) + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
                 $.each(links['ethernet'], function (link_id, link) {
                     var link_selected = (interfc['network_id'] == link_id) ? 'selected ' : '';
-                    html += '<option ' + link_selected + 'value="' + link_id + '">' + link + '</option>';
+                    html += '<option ' + link_selected + 'value="' + escapeHtml(link_id) + '">' + escapeHtml(link) + '</option>';
                 });
                 html += '</select></div></div>';
             });
@@ -2178,12 +2178,12 @@ function printFormNodeInterfaces(values) {
             $.each(values['serial'], function (interfc_id, interfc) {
                 var x = interfc_id % 16;
                 var y = (interfc_id - x) / 16;
-                iol_interfc[4 * x + y] = '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
+                iol_interfc[4 * x + y] = '<div class="form-group"><label class="col-md-3 control-label">' + escapeHtml(interfc['name']) + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + escapeHtml(interfc_id) + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
                 $.each(links['serial'], function (node_id, serial_link) {
                     if (values['node_id'] != node_id) {
                         $.each(serial_link, function (link_id, link) {
                             var link_selected = (interfc['remote_id'] + ':' + interfc['remote_if'] == node_id + ':' + link_id) ? 'selected ' : '';
-                            iol_interfc[4 * x + y] += '<option ' + link_selected + 'value="' + node_id + ':' + link_id + '">' + link + '</option>';
+                            iol_interfc[4 * x + y] += '<option ' + link_selected + 'value="' + escapeHtml(node_id) + ':' + escapeHtml(link_id) + '">' + escapeHtml(link) + '</option>';
                         });
                     }
                 });
@@ -2194,12 +2194,12 @@ function printFormNodeInterfaces(values) {
             });
         } else {
             $.each(values['serial'], function (interfc_id, interfc) {
-                html += '<div class="form-group"><label class="col-md-3 control-label">' + interfc['name'] + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + interfc_id + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
+                html += '<div class="form-group"><label class="col-md-3 control-label">' + escapeHtml(interfc['name']) + '</label><div class="col-md-5"><select class="selectpicker form-control" name="interfc[' + escapeHtml(interfc_id) + ']" data-live-search="true" data-style="selectpicker-button"><option value="">' + MESSAGES[117] + '</option>';
                 $.each(links['serial'], function (node_id, serial_link) {
                     if (values['node_id'] != node_id) {
                         $.each(serial_link, function (link_id, link) {
                             var link_selected = '';
-                            html += '<option ' + link_selected + 'value="' + link_id + '">' + link + '</option>';
+                            html += '<option ' + link_selected + 'value="' + escapeHtml(link_id) + '">' + escapeHtml(link) + '</option>';
                         });
                     }
                 });
@@ -2360,9 +2360,9 @@ function printFormPicture(action, values) {
         , html = '';
 
     if (action == 'add') {
-        html += '<form id="form-picture-' + action + '" class="form-horizontal form-lab-' + action + '"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control" autofocus name="picture[name]" value="' + name + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[137] + '</label><div class="col-md-5"><textarea class="form-control" name="picture[map]">' + map + '</textarea></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
+        html += '<form id="form-picture-' + action + '" class="form-horizontal form-lab-' + action + '"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control" autofocus name="picture[name]" value="' + escapeHtml(name) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[137] + '</label><div class="col-md-5"><textarea class="form-control" name="picture[map]">' + escapeHtml(map) + '</textarea></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
     } else {
-        html += '<form id="form-picture-' + action + '" class="form-horizontal form-lab-' + action + '" data-path=' + values['id'] + '><div class="follower-wrapper"><img src="/api/labs' + $('#lab-viewport').attr('data-path') + '/pictures/' + values['id'] + '/data" alt="' + values['name'] + '" width="' + values['width'] + '" height="' + values['height'] + '"/><div id="follower"></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control" autofocus name="picture[name]" value="' + name + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[137] + '</label><div class="col-md-5"><textarea class="form-control" name="picture[map]">' + map + '</textarea></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
+        html += '<form id="form-picture-' + action + '" class="form-horizontal form-lab-' + action + '" data-path="' + escapeHtml(values['id']) + '"><div class="follower-wrapper"><img src="/api/labs' + escapeHtml($('#lab-viewport').attr('data-path')) + '/pictures/' + escapeHtml(values['id']) + '/data" alt="' + escapeHtml(values['name']) + '" width="' + escapeHtml(values['width']) + '" height="' + escapeHtml(values['height']) + '"/><div id="follower"></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control" autofocus name="picture[name]" value="' + escapeHtml(name) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[137] + '</label><div class="col-md-5"><textarea class="form-control" name="picture[map]">' + escapeHtml(map) + '</textarea></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + MESSAGES[47] + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
     }
     logger(1, 'DEBUG: popping up the picture form.');
     addModalWide(title, html, '', 'second-win modal-ultra-wide');
@@ -2383,12 +2383,12 @@ function printFormUser(action, values) {
         var submit = (action == 'add') ? MESSAGES[17] : MESSAGES[47];
         var title = (action == 'add') ? MESSAGES[34] : MESSAGES[48] + ' ' + username;
         var user_disabled = (action == 'add') ? '' : 'disabled ';
-        var html = '<form id="form-user-' + action + '" class="form-horizontal form-user-' + action + '"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[44] + '</label><div class="col-md-5"><input class="form-control autofocus" ' + user_disabled + 'name="user[username]" value="' + username + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control" name="user[name]" value="' + name + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[28] + '</label><div class="col-md-5"><input class="form-control" name="user[email]" value="' + email + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[45] + '</label><div class="col-md-5"><input class="form-control" name="user[password]" value="" type="password"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[29] + '</label><div class="col-md-5"><select class="selectpicker show-tick form-control" name="user[role]" data-live-search="true" data-style="selectpicker-button">';
+        var html = '<form id="form-user-' + action + '" class="form-horizontal form-user-' + action + '"><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[44] + '</label><div class="col-md-5"><input class="form-control autofocus" ' + user_disabled + 'name="user[username]" value="' + escapeHtml(username) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[19] + '</label><div class="col-md-5"><input class="form-control" name="user[name]" value="' + escapeHtml(name) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[28] + '</label><div class="col-md-5"><input class="form-control" name="user[email]" value="' + escapeHtml(email) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[45] + '</label><div class="col-md-5"><input class="form-control" name="user[password]" value="" type="password"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[29] + '</label><div class="col-md-5"><select class="selectpicker show-tick form-control" name="user[role]" data-live-search="true" data-style="selectpicker-button">';
         $.each(roles, function (key, value) {
             var role_selected = (role == key) ? 'selected ' : '';
-            html += '<option ' + role_selected + 'value="' + key + '">' + value + '</option>';
+            html += '<option ' + role_selected + 'value="' + escapeHtml(key) + '">' + escapeHtml(value) + '</option>';
         });
-        html += '</select></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[30] + '</label><div class="col-md-5"><input class="form-control expiration" name="user[expiration]" value="' + expiration + '" type="text"/></div></div><h4>' + MESSAGES[46] + '</h4><div class="form-group"><label class="col-md-3 control-label">POD</label><div class="col-md-5"><input class="form-control pod" name="user[pod]" value="' + pod + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[30] + '</label><div class="col-md-5"><input class="form-control expiration pod" name="user[pexpiration]" value="' + pexpiration + '" type="text"/></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + submit + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
+        html += '</select></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[30] + '</label><div class="col-md-5"><input class="form-control expiration" name="user[expiration]" value="' + escapeHtml(expiration) + '" type="text"/></div></div><h4>' + MESSAGES[46] + '</h4><div class="form-group"><label class="col-md-3 control-label">POD</label><div class="col-md-5"><input class="form-control pod" name="user[pod]" value="' + escapeHtml(pod) + '" type="text"/></div></div><div class="form-group"><label class="col-md-3 control-label">' + MESSAGES[30] + '</label><div class="col-md-5"><input class="form-control expiration pod" name="user[pexpiration]" value="' + escapeHtml(pexpiration) + '" type="text"/></div></div><div class="form-group"><div class="col-md-5 col-md-offset-3"><button type="submit" class="btn btn-aqua">' + submit + '</button> <button type="button" class="btn btn-grey" data-dismiss="modal">' + MESSAGES[18] + '</button></div></div></form>';
         addModal(title, html, '');
         if (ROLE == "user") {
             $("#form-user-edit input,#form-user-edit select").prop("disabled", true)
@@ -2814,7 +2814,7 @@ function printListNetworks(networks) {
     logger(1, 'DEBUG: printing network list');
     var body = '<div class="table-responsive"><table class="table"><thead><tr><th>' + MESSAGES[92] + '</th><th>' + MESSAGES[19] + '</th><th>' + MESSAGES[95] + '</th><th>' + MESSAGES[97] + '</th><th>' + MESSAGES[99] + '</th></tr></thead><tbody>';
     $.each(networks, function (key, value) {
-        body += '<tr class="network' + value['id'] + '"><td>' + value['id'] + '</td><td>' + value['name'] + '</td><td>' + value['type'] + '</td><td>' + value['count'] + '</td><td><a class="action-networkedit" data-path="' + value['id'] + '" data-name="' + value['name'] + '" href="javascript:void(0)" title="' + MESSAGES[71] + '"><i class="glyphicon glyphicon-edit"></i></a><a class="action-networkdelete" data-path="' + value['id'] + '" data-name="' + value['name'] + '" href="javascript:void(0)" title="' + MESSAGES[65] + '"><i class="glyphicon glyphicon-trash"></i></a></td></tr>';
+        body += '<tr class="network' + escapeHtml(value['id']) + '"><td>' + escapeHtml(value['id']) + '</td><td>' + escapeHtml(value['name']) + '</td><td>' + escapeHtml(value['type']) + '</td><td>' + escapeHtml(value['count']) + '</td><td><a class="action-networkedit" data-path="' + escapeHtml(value['id']) + '" data-name="' + escapeHtml(value['name']) + '" href="javascript:void(0)" title="' + MESSAGES[71] + '"><i class="glyphicon glyphicon-edit"></i></a><a class="action-networkdelete" data-path="' + escapeHtml(value['id']) + '" data-name="' + escapeHtml(value['name']) + '" href="javascript:void(0)" title="' + MESSAGES[65] + '"><i class="glyphicon glyphicon-trash"></i></a></td></tr>';
     });
     body += '</tbody></table></div>';
 
@@ -2862,48 +2862,48 @@ function createNodeListRow(template, id){
         
         // TODO: this event is called twice
         id = (id == null) ? '' : id;
-        var html_data = '<tr><input name="node[type]" data-path="' + id + '" value="' + template_values['type'] + '" type="hidden"/>';
-        html_data += '<input name="node[left]" data-path="' + id + '" value="' + node_values['left'] + '" type="hidden"/>';
-        html_data += '<input name="node[top]" data-path="' + id + '" value="' + node_values['top'] + '" type="hidden"/>';
+        var html_data = '<tr><input name="node[type]" data-path="' + escapeHtml(id) + '" value="' + escapeHtml(template_values['type']) + '" type="hidden"/>';
+        html_data += '<input name="node[left]" data-path="' + escapeHtml(id) + '" value="' + escapeHtml(node_values['left']) + '" type="hidden"/>';
+        html_data += '<input name="node[top]" data-path="' + escapeHtml(id) + '" value="' + escapeHtml(node_values['top']) + '" type="hidden"/>';
 
         // node id
-        html_data += '<td><input class="hide-border" style="width: 20px;" value="' + id + '" readonly/></td>';
+        html_data += '<td><input class="hide-border" style="width: 20px;" value="' + escapeHtml(id) + '" readonly/></td>';
         
         //node name
-        html_data += '<td><input class="configured-nodes-input" data-path="' + id + '" name="node[name]" value="' + value_name + '" type="text" /></td>';
+        html_data += '<td><input class="configured-nodes-input" data-path="' + escapeHtml(id) + '" name="node[name]" value="' + escapeHtml(value_name) + '" type="text" /></td>';
         
         //node template
-        html_data += '<td><input class="hide-border" data-path="' + id + '" name="node[template]" value="' + template + '" readonly/></td>';
+        html_data += '<td><input class="hide-border" data-path="' + escapeHtml(id) + '" name="node[template]" value="' + escapeHtml(template) + '" readonly/></td>';
 
         //node boot image
         if(template == "vpcs"){
-            html_data += '<td><input class="configured-nodes-input short-input readonly" data-path="' + id + '" name="node[cpu]" value="n/a" type="text" readonly /></td>';
+            html_data += '<td><input class="configured-nodes-input short-input readonly" data-path="' + escapeHtml(id) + '" name="node[cpu]" value="n/a" type="text" readonly /></td>';
         } else {
-            html_data += '<td><select class="configured-nods-select form-control" data-path="' + id + '" name="node[image]">'
+            html_data += '<td><select class="configured-nods-select form-control" data-path="' + escapeHtml(id) + '" name="node[image]">'
             value_set = (node_values != null && template_values['options']['image'] && template_values['options']['image']['list']) ? node_values['image'] : "";
             var options_arr = template_values['options']['image'] && template_values['options']['image']['list'] ? template_values['options']['image']['list'] : [];
             $.each(options_arr, function (list_key, list_value) {
                 var selected = (list_key == value_set) ? 'selected ' : '';
-                html_data += '<option ' + selected + 'value="' + list_key + '">' + list_value + '</option>';
+                html_data += '<option ' + selected + 'value="' + escapeHtml(list_key) + '">' + escapeHtml(list_value) + '</option>';
             });
             html_data += '</select></td>';
         }
 
         //node cpu
         readonlyAttr = (value_cpu && value_cpu != "n/a") ? "" : "readonly";
-        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + id + '" name="node[cpu]" value="' + value_cpu + '" type="text" ' + readonlyAttr + ' /></td>';
+        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + escapeHtml(id) + '" name="node[cpu]" value="' + escapeHtml(value_cpu) + '" type="text" ' + readonlyAttr + ' /></td>';
 
         //node idle
         readonlyAttr = (value_idlepc && value_idlepc != "n/a") ? "" : "readonly";
-        html_data += '<td><input class="configured-nodes-input ' + readonlyAttr + '" data-path="' + id + '" name="node[idlepc]" value="' + value_idlepc + '" type="text" ' + readonlyAttr + ' /></td>';
+        html_data += '<td><input class="configured-nodes-input ' + readonlyAttr + '" data-path="' + escapeHtml(id) + '" name="node[idlepc]" value="' + escapeHtml(value_idlepc) + '" type="text" ' + readonlyAttr + ' /></td>';
 
         //node nvram
         readonlyAttr = (value_nvram && value_nvram != "n/a") ? "" : "readonly";
-        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + id + '" name="node[nvram]" value="' + value_nvram + '" type="text" ' + readonlyAttr + ' /></td>';
+        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + escapeHtml(id) + '" name="node[nvram]" value="' + escapeHtml(value_nvram) + '" type="text" ' + readonlyAttr + ' /></td>';
 
         //node ram
         readonlyAttr = (value_ram && value_ram != "n/a") ? "" : "readonly";
-        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + id + '" name="node[ram]" value="' + value_ram + '" type="text" ' + readonlyAttr + ' /></td>';
+        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + escapeHtml(id) + '" name="node[ram]" value="' + escapeHtml(value_ram) + '" type="text" ' + readonlyAttr + ' /></td>';
 
         //node ethernet
         if(template == "vpcs"){
@@ -2911,55 +2911,55 @@ function createNodeListRow(template, id){
         } else {
             readonlyAttr = (value_ethernet && value_ethernet != "n/a") ? "" : "readonly";
         }
-        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + id + '" name="node[ethernet]" value="' + value_ethernet + '" type="text" ' + readonlyAttr + ' /></td>';
+        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + escapeHtml(id) + '" name="node[ethernet]" value="' + escapeHtml(value_ethernet) + '" type="text" ' + readonlyAttr + ' /></td>';
 
         //node serial
         readonlyAttr = (value_serial && value_serial != "n/a") ? "" : "readonly";
-        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + id + '" name="node[serial]" value="' + value_serial + '" type="text" '  + readonlyAttr + '/></td>';
+        html_data += '<td><input class="configured-nodes-input short-input ' + readonlyAttr + '" data-path="' + escapeHtml(id) + '" name="node[serial]" value="' + escapeHtml(value_serial) + '" type="text" '  + readonlyAttr + '/></td>';
 
         //node console
         if(template == "iol"){
-            html_data += '<td><input class="hide-border"  data-path="' + id + '" value="telnet" readonly/></td>';
+            html_data += '<td><input class="hide-border"  data-path="' + escapeHtml(id) + '" value="telnet" readonly/></td>';
         } else if(template_values['options']['console']){
-            html_data += '<td><select class="configured-nods-select form-control" name="node[console]" data-path="' + id + '" >'
+            html_data += '<td><select class="configured-nods-select form-control" name="node[console]" data-path="' + escapeHtml(id) + '" >'
             value_set = (node_values != null && node_values['console'] != null) ? node_values['console'] : value['value'];
             $.each(template_values['options']['console']['list'], function (list_key, list_value) {
                 var selected = (list_key == value_set) ? 'selected ' : '';
-                html_data += '<option ' + selected + 'value="' + list_key + '">' + list_value + '</option>';
+                html_data += '<option ' + selected + 'value="' + escapeHtml(list_key) + '">' + escapeHtml(list_value) + '</option>';
             });
             html_data += '</select></td>';
         } else {
-            html_data += '<td><input class="hide-border" name="node[console]" value="' + value_console + '" type="text" readonly/></td>';
+            html_data += '<td><input class="hide-border" name="node[console]" value="' + escapeHtml(value_console) + '" type="text" readonly/></td>';
         }
 
         //node icons
-        html_data += '<td><select class="configured-nods-select form-control" data-path="' + id + '" name="node[icon]" >'
+        html_data += '<td><select class="configured-nods-select form-control" data-path="' + escapeHtml(id) + '" name="node[icon]" >'
         value_set = (node_values != null && node_values['icon'] != null) ? node_values['icon'] : value['value'];
         $.each(template_values['options']['icon']['list'], function (list_key, list_value) {
             var selected = (list_key == value_set) ? 'selected ' : '';
-            html_data += '<option ' + selected + 'value="' + list_key + '">' + list_value + '</option>';
+            html_data += '<option ' + selected + 'value="' + escapeHtml(list_key) + '">' + escapeHtml(list_value) + '</option>';
         });
         html_data += '</select></td>';
 
         //node startup-configs
-        html_data += '<td><select class="configured-nods-select form-control" data-path="' + id + '" name="node[config]">'
+        html_data += '<td><select class="configured-nods-select form-control" data-path="' + escapeHtml(id) + '" name="node[config]">'
         value_set = (node_values != null && node_values['config'] != null) ? node_values['config'] : value['value'];
         $.each(template_values['options']['config']['list'], function (list_key, list_value) {
             var selected = (list_key == value_set) ? 'selected ' : '';
-            html_data += '<option ' + selected + 'value="' + list_key + '">' + list_value + '</option>';
+            html_data += '<option ' + selected + 'value="' + escapeHtml(list_key) + '">' + escapeHtml(list_value) + '</option>';
         });
         html_data += '</select></td>';
 
         //node actions
         html_data += '<td><div class="action-controls">'+
-                         '<a class="action-nodestart" data-path="' + id + '" data-name="' + checkTemplateValue(template_values['options'],'name') + '" href="javascript:void(0)" title="' + MESSAGES[66] + '"><i class="glyphicon glyphicon-play"></i></a>'+
-                         '<a class="action-nodestop" data-path="' + id + '" data-name="' + checkTemplateValue(template_values['options'],'name') + '" href="javascript:void(0)" title="' + MESSAGES[67] + '"><i class="glyphicon glyphicon-stop"></i></a>'+
-                         '<a class="action-nodewipe" data-path="' + id + '" data-name="' + checkTemplateValue(template_values['options'],'name') + '" href="javascript:void(0)" title="' + MESSAGES[68] + '"><i class="glyphicon glyphicon-erase"></i></a>'
+                         '<a class="action-nodestart" data-path="' + escapeHtml(id) + '" data-name="' + escapeHtml(checkTemplateValue(template_values['options'],'name')) + '" href="javascript:void(0)" title="' + MESSAGES[66] + '"><i class="glyphicon glyphicon-play"></i></a>'+
+                         '<a class="action-nodestop" data-path="' + escapeHtml(id) + '" data-name="' + escapeHtml(checkTemplateValue(template_values['options'],'name')) + '" href="javascript:void(0)" title="' + MESSAGES[67] + '"><i class="glyphicon glyphicon-stop"></i></a>'+
+                         '<a class="action-nodewipe" data-path="' + escapeHtml(id) + '" data-name="' + escapeHtml(checkTemplateValue(template_values['options'],'name')) + '" href="javascript:void(0)" title="' + MESSAGES[68] + '"><i class="glyphicon glyphicon-erase"></i></a>'
         if (ROLE == 'admin' || ROLE == 'editor') {
-            html_data += '<a class="action-nodeexport" data-path="' + id + '" data-name="' + checkTemplateValue(template_values['options'],'name') + '" href="javascript:void(0)" title="' + MESSAGES[69] + '"><i class="glyphicon glyphicon-save"></i></a> '+
-                         '<a class="action-nodeinterfaces" data-path="' + id + '" data-name="' + checkTemplateValue(template_values['options'],'name') + '" href="javascript:void(0)" title="' + MESSAGES[72] + '"><i class="glyphicon glyphicon-transfer"></i></a>'+
-                         '<a class="action-nodeedit" data-path="' + id + '" data-name="' + checkTemplateValue(template_values['options'],'name') + '" href="javascript:void(0)" title="' + MESSAGES[71] + '"><i class="glyphicon glyphicon-edit"></i></a>'+
-                         '<a class="action-nodedelete" data-path="' + id + '" data-name="' + checkTemplateValue(template_values['options'],'name') + '" href="javascript:void(0)" title="' + MESSAGES[65] + '"><i class="glyphicon glyphicon-trash"></i></a>';
+            html_data += '<a class="action-nodeexport" data-path="' + escapeHtml(id) + '" data-name="' + escapeHtml(checkTemplateValue(template_values['options'],'name')) + '" href="javascript:void(0)" title="' + MESSAGES[69] + '"><i class="glyphicon glyphicon-save"></i></a> '+
+                         '<a class="action-nodeinterfaces" data-path="' + escapeHtml(id) + '" data-name="' + escapeHtml(checkTemplateValue(template_values['options'],'name')) + '" href="javascript:void(0)" title="' + MESSAGES[72] + '"><i class="glyphicon glyphicon-transfer"></i></a>'+
+                         '<a class="action-nodeedit" data-path="' + escapeHtml(id) + '" data-name="' + escapeHtml(checkTemplateValue(template_values['options'],'name')) + '" href="javascript:void(0)" title="' + MESSAGES[71] + '"><i class="glyphicon glyphicon-edit"></i></a>'+
+                         '<a class="action-nodedelete" data-path="' + escapeHtml(id) + '" data-name="' + escapeHtml(checkTemplateValue(template_values['options'],'name')) + '" href="javascript:void(0)" title="' + MESSAGES[65] + '"><i class="glyphicon glyphicon-trash"></i></a>';
         } 
         html_data += '</div></td></tr>';
         defer.resolve({"html": html_data, "id": id});
@@ -3045,14 +3045,14 @@ function printListTextobjects(textobjects) {
         }
 
         body +=
-            '<tr class="textObject' + value['id'] + '">' +
-            '<td>' + value['id'] + '</td>' +
-            '<td>' + value['name'] + '</td>' +
-            '<td>' + value['type'] + '</td>' +
+            '<tr class="textObject' + escapeHtml(value['id']) + '">' +
+            '<td>' + escapeHtml(value['id']) + '</td>' +
+            '<td>' + escapeHtml(value['name']) + '</td>' +
+            '<td>' + escapeHtml(value['type']) + '</td>' +
             '<td>' + text + '</td>' +
             '<td>';
         if (ROLE != "user") {
-             body += '<a class="action-textobjectdelete" data-path="' + value['id'] + '" data-name="' + value['name'] + '" href="javascript:void(0)" title="' + MESSAGES[65] + '">' +
+             body += '<a class="action-textobjectdelete" data-path="' + escapeHtml(value['id']) + '" data-name="' + escapeHtml(value['name']) + '" href="javascript:void(0)" title="' + MESSAGES[65] + '">' +
                 '<i class="glyphicon glyphicon-trash" style="margin-left:20px;"></i>' +
                 '</a>'
         }
@@ -3157,7 +3157,7 @@ function printPageLabList(folder) {
                                     })
                                 }).fail(function (data) {
                                     logger(1, 'DEBUG: failed to move "' + object + '" into "' + path + '".');
-                                    addModal('ERROR', '<p>' + data + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                                    addModal('ERROR', '<p>' + escapeHtml(data) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                                 });
                             } else if (o['draggable'].hasClass('folder')) {
                                 $.when(moveFolder(object, path)).done(function (data) {
@@ -3167,7 +3167,7 @@ function printPageLabList(folder) {
                                     })
                                 }).fail(function (data) {
                                     logger(1, 'DEBUG: failed to move "' + object + '" into "' + path + '".');
-                                    addModal('ERROR', '<p>' + data + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                                    addModal('ERROR', '<p>' + escapeHtml(data) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
                                 });
                             } else {
                                 // Should not be here
@@ -3183,7 +3183,7 @@ function printPageLabList(folder) {
             } else {
                 // Application error
                 logger(1, 'DEBUG: application error (' + data['status'] + ') on ' + type + ' ' + url + ' (' + data['message'] + ').');
-                addModal('ERROR', '<p>' + data['message'] + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+                addModal('ERROR', '<p>' + escapeHtml(data['message']) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
             }
 
             bodyAddClass('folders');
@@ -3196,7 +3196,7 @@ function printPageLabList(folder) {
             var message = getJsonMessage(data['responseText']);
             logger(1, 'DEBUG: server error (' + data['status'] + ') on ' + type + ' ' + url + '.');
             logger(1, 'DEBUG: ' + message);
-            addModal('ERROR', '<p>' + message + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
+            addModal('ERROR', '<p>' + escapeHtml(message) + '</p>', '<button type="button" class="btn btn-aqua" data-dismiss="modal">Close</button>');
         }
     });
 }
