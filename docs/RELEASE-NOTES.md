@@ -25,6 +25,86 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 - Source installs are unchanged: `packaging/teralab/install.sh` still produces
   the same layout and remains the upgrade path for existing checkouts.
 
+# TeraLab v1.6.0-rc2 release notes
+
+- Release date: 2026-12-10
+- Previous release: v1.6.0-rc1
+- Status: release candidate — the second v1.6.0 release candidate, superseding
+  v1.6.0-rc1; this is not the final `v1.6.0` release
+- Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause;
+  vendored legacy-UI libraries remain MIT-licensed (see below)
+
+v1.6.0-rc2 is a security-and-maintenance update to the v1.6.0 release-candidate
+line. It escapes dynamic values at addressed legacy-UI DOM-XSS sinks, updates
+the vendored Bootstrap copy, repairs two vendored legacy files, records the
+vendored MIT licences, and removes the per-lab cap of 64 nodes. See the
+[changelog](CHANGELOG.md) for the short rc1-to-rc2 summary.
+
+## Security: legacy-UI escaping
+
+- A shared `escapeHtml()` helper (`html/themes/default/js/escape.js`, loaded
+  before the legacy theme scripts) now escapes dynamic server/form values at
+  the addressed DOM-XSS sinks in the legacy theme: message severity/text, modal
+  titles and properties, node names, the context-menu title, the node form,
+  picture name/map/URL attributes, lab-preview fields, the lab-open data path,
+  node interface capture entries and custom shape/text HTML, plus the node id
+  interpolated into the status-icon class. Caller-built HTML (modal
+  body/footer, context-menu body, picture image-map markup) is intentionally
+  left as HTML; only the dynamic values interpolated into it at those sites are
+  escaped, with regression tests for the helper and each site.
+- The per-lab cap of 64 nodes is removed: labs with more than 64 nodes
+  (for example 100 nodes) are now accepted on JSON create/save, YAML
+  import/apply and `.unl` import. The 64-network and 16-interface
+  per-node caps are unchanged.
+- Fix an editor crash: selecting a node with an ISO attached crashed
+  the Inspector (an undefined helper in its ISO warning branch), so
+  the inspector and its image picker never rendered for such nodes.
+  The helper is restored; the unmapped-ISO warning now appears only
+  when the stored ISO matches no ISO image.
+
+## Vendored libraries and licensing
+
+- Vendored Bootstrap is updated from 3.3.5 to the official 3.4.1 distribution
+  files (CSS, JS, theme and source maps). The vendored copy addresses
+  CVE-2018-14040, CVE-2018-14041, CVE-2018-14042, CVE-2018-20677 and
+  CVE-2019-8331. Vendored jQuery remains 1.11.3, which satisfies Bootstrap
+  3.4.1's jQuery requirement.
+- The vendored `bootstrap-select.min.css` (previously a saved HTML page, not
+  CSS) is replaced with the genuine upstream bootstrap-select v1.7.5 CSS; the
+  vendored JS was already byte-identical to that release.
+- The vendored EJS `set_options` helper now regex-escapes the complete
+  template extension before building its match pattern (the previous replace
+  was a no-op and left other metacharacters unescaped).
+- The MIT licence texts for Bootstrap, jQuery, bootstrap-select and the EJS
+  snapshot are collected in `LICENSES/MIT.txt`, with provenance recorded in
+  `NOTICE`, `PROVENANCE.md` and the Debian copyright file. The vendored files
+  remain MIT-licensed and are not relicensed; vendored-library regression tests
+  cover the shipped files.
+
+## Project and release infrastructure
+
+- A **Publish release** workflow (`workflow_dispatch`) validates a release tag,
+  verifies exactly one `.deb` and one `.sha256` asset, un-drafts the release
+  idempotently and dispatches the APT repository publish; the maintainer flow
+  is documented in `INSTALL.md` and covered by workflow-contract tests.
+- The top-level README is rewritten for v1.6.0 and moved from `README` to
+  `README.md`; the artifact policy allows the tracked `README.md`.
+- The legacy-UI escaping tests and vendored-library tests are wired into the
+  test gate and CI fixture checkouts.
+
+## Upgrade and compatibility
+
+- Debian package version: `1.6.0~rc2-1` (`teralab_1.6.0~rc2-1_amd64.deb`,
+  Debian 13 amd64). API version: `1.6.0-rc2`.
+- Since v1.6.0-rc1 there is **no new API route, database migration, `.unl`
+  format change or installer-behaviour change** (verified over the complete
+  rc1-to-rc2 range). The one API behaviour change is validation: the
+  64-node-per-lab cap is removed, as described above. The two migrations
+  introduced in v1.6.0-rc1 since v1.5.8 still apply when upgrading from
+  v1.5.8; see the [upgrade guide](UPGRADE.md).
+- Before upgrading, stop running labs and back up `/etc/teralab` and
+  `/var/lib/teralab`, as described in the [upgrade guide](UPGRADE.md).
+
 # TeraLab v1.6.0-rc1 release notes
 
 - Release date: 2026-12-09

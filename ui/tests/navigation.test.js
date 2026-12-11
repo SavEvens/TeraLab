@@ -78,12 +78,12 @@ beforeEach(() => {
   api.users.mockResolvedValue({ data: [] })
   api.version.mockResolvedValue({
     product: 'TeraLab',
-    version: '1.6.0-rc1',
+    version: '1.6.0-rc2',
     license: 'AGPL-3.0-or-later',
     source: 'https://example.test/source',
     components: []
   })
-  api.health.mockResolvedValue({ version: '1.6.0-rc1' })
+  api.health.mockResolvedValue({ version: '1.6.0-rc2' })
 })
 
 function testRouter() {

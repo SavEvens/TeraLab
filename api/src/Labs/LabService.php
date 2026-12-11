@@ -29,7 +29,6 @@ final class LabService
     private const MAX_UNL_BYTES = 10485760;
 
     /** Public aliases so callers and tests can assert the documented caps. */
-    public const MAX_NODES = LabLimits::MAX_NODES;
     public const MAX_NETWORKS = LabLimits::MAX_NETWORKS;
     public const MAX_INTERFACES = LabLimits::MAX_INTERFACES;
     public const MAX_NAME_BYTES = LabLimits::MAX_NAME_BYTES;
@@ -1715,9 +1714,6 @@ final class LabService
         }
 
         $nodes = $this->labNodes($lab);
-        if (count($nodes) > LabLimits::MAX_NODES) {
-            throw new HttpException(422, 'At most ' . LabLimits::MAX_NODES . ' nodes are allowed per lab.');
-        }
         foreach ($nodes as $node) {
             $id = (string) ($node['id'] ?? '');
             if ($id !== '' && (strlen($id) > LabLimits::MAX_FIELD_BYTES
@@ -2834,9 +2830,6 @@ final class LabService
     {
         if (!is_array($input)) {
             throw new HttpException(422, 'nodes must be a list.');
-        }
-        if (count($input) > LabLimits::MAX_NODES) {
-            throw new HttpException(422, 'At most ' . LabLimits::MAX_NODES . ' nodes are allowed per lab.');
         }
         $nodes = [];
         $seen = [];

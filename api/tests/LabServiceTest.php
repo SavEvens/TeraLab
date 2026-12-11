@@ -158,24 +158,22 @@ final class LabServiceTest extends TestCase
         }
     }
 
-    public function testTopologyCountCapsAreEnforcedAtMaxAndMaxPlusOne(): void
+    public function testLabWithMoreThan64NodesIsAccepted(): void
     {
         $service = $this->service();
 
         $nodes = [];
-        for ($index = 0; $index < LabService::MAX_NODES; $index++) {
+        for ($index = 0; $index < 100; $index++) {
             $nodes[] = $this->node((string) ($index + 1), 'N' . ($index + 1), 'vpcs', '', []);
         }
-        $max = $service->create(['name' => 'Max nodes', 'nodes' => $nodes]);
-        self::assertCount(LabService::MAX_NODES, $max['node_list']);
-        $nodes[] = $this->node((string) (LabService::MAX_NODES + 1), 'N-over', 'vpcs', '', []);
-        try {
-            $service->create(['name' => 'Too many nodes', 'nodes' => $nodes]);
-            self::fail('max+1 nodes must be rejected');
-        } catch (HttpException $exception) {
-            self::assertSame(422, $exception->status);
-            self::assertStringContainsString('At most 64 nodes', $exception->getMessage());
-        }
+        $lab = $service->create(['name' => '100 nodes', 'nodes' => $nodes]);
+        self::assertCount(100, $lab['node_list']);
+        self::assertSame(100, $lab['nodes']);
+    }
+
+    public function testNetworkAndInterfaceCapsAreEnforcedAtMaxAndMaxPlusOne(): void
+    {
+        $service = $this->service();
 
         $networks = [];
         for ($index = 0; $index < LabService::MAX_NETWORKS; $index++) {

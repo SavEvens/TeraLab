@@ -212,6 +212,10 @@ function hasNodeImage(node) {
   return imagesForNode(node).some((image) => image.reference === node.data.image)
 }
 
+function hasReference(value, kind) {
+  return imagesFor(kind).some((image) => image.reference === value)
+}
+
 // RAM mirrors the agent's authoring bounds. Text and picture objects are not
 // engine nodes, so their RAM field is left outside this enforcement.
 const isEngineNode = computed(() => !['text', 'picture'].includes(props.node?.type))

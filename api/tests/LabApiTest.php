@@ -16,7 +16,6 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
-use TeraLab\Api\Labs\LabService;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
 
@@ -893,21 +892,20 @@ final class LabApiTest extends TestCase
         self::assertLessThanOrEqual(32, strlen($stored));
     }
 
-    public function testUnlImportRejectsOverCapTopology(): void
+    public function testUnlImportAcceptsLabWithMoreThan64Nodes(): void
     {
         $nodes = '';
-        for ($index = 1; $index <= LabService::MAX_NODES + 1; $index++) {
+        for ($index = 1; $index <= 100; $index++) {
             $nodes .= '<node id="' . $index . '" name="N' . $index . '" type="vpcs" />';
         }
         $xml = '<?xml version="1.0" encoding="UTF-8"?>'
-            . '<lab name="Too Many Nodes" id="too-many" version="1"><topology><nodes>'
+            . '<lab name="Many Nodes" id="many-nodes" version="1"><topology><nodes>'
             . $nodes
             . '</nodes><networks /></topology></lab>';
 
-        $response = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($xml, 'too-many.unl'));
-        self::assertSame(422, $response->getStatusCode(), (string) $response->getBody());
-        self::assertStringContainsString('At most 64 nodes', (string) $this->json($response)['message']);
-        self::assertSame([], glob($this->root . '/labs/*.unl') ?: []);
+        $response = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($xml, 'many-nodes.unl'));
+        self::assertSame(201, $response->getStatusCode(), (string) $response->getBody());
+        self::assertCount(1, glob($this->root . '/labs/*.unl') ?: []);
     }
 
     public function testRouteIdsAndNodeReferencesAreShapeChecked(): void

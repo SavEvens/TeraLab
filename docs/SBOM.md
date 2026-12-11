@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TeraLab contributors -->
 
-# TeraLab v1.6.0-rc1 software bill of materials
+# TeraLab v1.6.0-rc2 software bill of materials
 
 This inventory covers distributed TeraLab code and its direct dependencies.
 QEMU, Dynamips, IOL/IOUtools, VPCS, Open vSwitch, Docker, and the kernel are
@@ -74,6 +74,25 @@ bundled with the helper, and no Wireshark artwork or logo is imported.
 | playwright-core | Apache-2.0 | Browser E2E (dev/test only) |
 | ws | MIT | Mock WebSocket in E2E (dev/test only) |
 | js-beautify 2.0.3 (transitive, dev/test) with `editorconfig` 4.0.1, `glob` 14.0.6 and `minimatch` 11.0.10 overrides | MIT | Patched transitive test-tool graph for GHSA-3924-r96c-gp9w; not shipped |
+
+## Vendored legacy-UI libraries (static files, not npm dependencies)
+
+The legacy theme under `html/themes/default/` ships vendored static
+JavaScript/CSS files. They are **not** npm dependencies, are not managed
+through `ui/package.json`, and are not linked into the AGPLv3 code; each
+retains its upstream MIT licence. The collected MIT text is
+`LICENSES/MIT.txt`; upstream versions, copyright holders and provenance
+evidence are recorded in `PROVENANCE.md` and `NOTICE`.
+
+| Component | Licence | Use |
+|---|---|---|
+| Bootstrap 3.4.1 | MIT | Legacy-theme CSS/JS (`bootstrap/css/`, `bootstrap/js/`, incl. theme and source maps) |
+| jQuery 1.11.3 | MIT | `bootstrap/js/jquery-1.11.3.min.js`; satisfies Bootstrap 3.4.1's jQuery requirement |
+| bootstrap-select 1.7.5 | MIT | `bootstrap/js/bootstrap-select.min.js`, `bootstrap/css/bootstrap-select.min.css` |
+| EJS (Embedded JavaScript), unversioned snapshot | MIT | `js/ejs.js` (client-side EJS snapshot; see `PROVENANCE.md`) |
+
+TeraLab's own legacy-theme helper `js/escape.js` is first-party
+AGPL-3.0-or-later code, not a vendored library.
 
 ## Build tooling (not distributed)
 

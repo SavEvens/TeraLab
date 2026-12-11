@@ -9,15 +9,15 @@ namespace TeraLab\Api\Labs;
 /**
  * Compile-time caps for authored lab topology and metadata.
  *
- * These are deliberately generous for real topologies (64 nodes, 64 networks,
- * 16 ports per node) but small enough that a malformed request is rejected
- * before it can be written, compiled into XML, or echoed back. The agent
- * enforces the same 16-port and 64 KiB config limits again.
+ * These are deliberately generous for real topologies (64 networks, 16 ports
+ * per node) but small enough that a malformed request is rejected before it
+ * can be written, compiled into XML, or echoed back. The agent enforces the
+ * same 16-port and 64 KiB config limits again. There is no per-lab cap on
+ * the number of nodes; lab size is bounded by the field, body and YAML byte
+ * limits and by the network/interface caps below.
  */
 final class LabLimits
 {
-    public const MAX_NODES = 64;
-
     public const MAX_NETWORKS = 64;
 
     public const MAX_INTERFACES = 16;

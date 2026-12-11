@@ -133,11 +133,12 @@ try {
 
   const vnc = await createLab(`Apache VNC ${stamp}`, [
     node(1, 'VNC1', 'qemu', {
+      template: 'linux',
       iso,
       console: 'vnc'
     })
   ])
-  const consoleLab = await createLab(`Apache Console ${stamp}`, [node(1, 'PC1', 'vpcs')])
+  const consoleLab = await createLab(`Apache Console ${stamp}`, [node(1, 'PC1', 'vpcs'), node(2, 'PC2', 'vpcs')])
   const nodes = Array.from({ length: 100 }, (_, index) => ({
     id: String(index + 1),
     name: `N${index + 1}`,
@@ -237,12 +238,44 @@ try {
   if (!uploaded) throw new Error('uploaded image not found')
   created.images.push(uploaded.id)
   const uploadedRow = () => page.locator('.images-view tbody tr').filter({ hasText: uploaded.path })
-  page.once('dialog', (dialog) => dialog.accept(`Apache Image ${stamp}`))
   await uploadedRow().getByRole('button', { name: 'Rename' }).click()
+  await page.waitForSelector('.rename-modal')
+  await page.locator('.rename-modal input[aria-label="Display name"]').fill(`Apache Image ${stamp}`)
+  await page.locator('.rename-modal').getByRole('button', { name: 'Save' }).click()
   await page.waitForFunction((name) => document.querySelector('.images-view tbody')?.textContent.includes(name), `Apache Image ${stamp}`, { timeout: 10000 })
   await uploadedRow().locator('select').selectOption('linux')
   await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /Template mapped/i.test(toast.textContent || '')), null, { timeout: 10000 })
   const imageRow = await uploadedRow().innerText()
+
+  // ISO fixture: upload through the same Images UI (kind=iso) so the VNC
+  // node's iso reference exists in the image store at lab start. The
+  // upload may return a pre-existing row (checksum match) instead of a
+  // new one; only a newly created image is registered for cleanup.
+  const beforeIsoIds = new Set((await call('GET', '/images')).data.map((image) => image.id))
+  const expectedIsoReference = path.basename(iso).replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '')
+  await page.getByLabel('Image kind').selectOption('iso')
+  await page.locator('.images-view input[type=file]').setInputFiles(iso)
+  await page.getByRole('button', { name: 'Upload' }).click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast')].some((toast) => /uploaded/i.test(toast.textContent || '')), null, { timeout: 30000 })
+  let uploadedIso = null
+  for (let attempt = 0; attempt < 60 && !uploadedIso; attempt++) {
+    const allImages = (await call('GET', '/images')).data
+    uploadedIso = allImages.find((image) => !beforeIsoIds.has(image.id) && image.kind === 'iso')
+      || allImages.find((image) => image.kind === 'iso' && image.reference === expectedIsoReference)
+    if (!uploadedIso) await sleep(500)
+  }
+  if (!uploadedIso) throw new Error('uploaded iso image not found')
+  if (!beforeIsoIds.has(uploadedIso.id)) created.images.push(uploadedIso.id)
+  if (uploadedIso.reference) {
+    const vncLab = (await call('GET', `/labs/${vnc.id}`)).data
+    const vncNode = (vncLab.node_list || []).find((node) => node.id === '1')
+    if (vncNode && vncNode.iso !== uploadedIso.reference) {
+      await call('PUT', `/labs/${vnc.id}`, {
+        revision: vncLab.revision,
+        nodes: (vncLab.node_list || []).map((node) => node.id === '1' ? { ...node, iso: uploadedIso.reference } : node)
+      })
+    }
+  }
 
   // VNC console on a real QEMU node through Apache /ws/vnc.
   await page.getByRole('link', { name: 'Labs', exact: true }).click()
@@ -268,25 +301,67 @@ try {
   const vncError = await page.locator('.vnc-wrap .error').count()
   await page.screenshot({ path: `${outDir}/apache-vnc.png`, fullPage: true })
 
-  // Telnet WebSocket through Apache /ws/console on a real VPCS node. The
-  // capability travels in Sec-WebSocket-Protocol, never in the URL.
+  // Telnet WebSockets through Apache /ws/console on the two VPCS nodes.
+  // The capability travels in Sec-WebSocket-Protocol, never in the URL.
+  // Both nodes are addressed here (the smoke capture flow's mechanism:
+  // ui/e2e/lib/live-capture.mjs) so the capture below has a proven
+  // traffic source — PC2 pings PC1 once the capture dock is open. An
+  // idle, unaddressed VPCS node emits no capturable frames.
   await call('POST', `/labs/${consoleLab.id}/start`)
   const consoleInfo = (await call('POST', `/labs/${consoleLab.id}/nodes/1/console`)).data
   if (!consoleInfo.token) throw new Error('console response is missing the capability token')
   const consoleWs = new URL(consoleInfo.ws_path, base)
   consoleWs.searchParams.delete('token')
   consoleWs.protocol = consoleWs.protocol === 'https:' ? 'wss:' : 'ws:'
-  const ws = new WebSocket(consoleWs, [`teralab.console.${consoleInfo.token}`])
+  const ws = new WebSocket(consoleWs, [`teralab.console.${consoleInfo.token}`], { origin: new URL(base).origin })
   let consoleText = ''
+  let consoleError = null
+  ws.on('error', (error) => { consoleError = error })
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('telnet console timeout')), 15000)
     ws.on('message', (data) => {
       consoleText += data.toString()
       if (consoleText.includes('VPCS')) { clearTimeout(timer); resolve() }
     })
-    ws.on('error', reject)
+    ws.on('error', (error) => { clearTimeout(timer); reject(error) })
   })
-  ws.close()
+  const promptAfter = (text, needle) => {
+    const at = text.indexOf(needle)
+    return at >= 0 && text.indexOf('>', at) >= 0
+  }
+  const waitForConsole = async (predicate, label) => {
+    const deadline = Date.now() + 15000
+    while (!predicate()) {
+      if (consoleError) throw consoleError
+      if (Date.now() > deadline) throw new Error(`console wait timeout: ${label}`)
+      await sleep(100)
+    }
+  }
+  await waitForConsole(() => consoleText.includes('>'), 'PC1 prompt')
+  ws.send('ip 10.10.10.1\r')
+  await waitForConsole(() => promptAfter(consoleText, 'ip 10.10.10.1'), 'PC1 addressing')
+
+  const pc2Info = (await call('POST', `/labs/${consoleLab.id}/nodes/2/console`)).data
+  if (!pc2Info.token) throw new Error('PC2 console response is missing the capability token')
+  const pc2WsUrl = new URL(pc2Info.ws_path, base)
+  pc2WsUrl.searchParams.delete('token')
+  pc2WsUrl.protocol = pc2WsUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+  const pc2Ws = new WebSocket(pc2WsUrl, [`teralab.console.${pc2Info.token}`], { origin: new URL(base).origin })
+  let pc2Text = ''
+  let pc2Error = null
+  pc2Ws.on('message', (data) => { pc2Text += data.toString() })
+  pc2Ws.on('error', (error) => { pc2Error = error })
+  const waitForPc2 = async (predicate, label) => {
+    const deadline = Date.now() + 15000
+    while (!predicate()) {
+      if (pc2Error) throw pc2Error
+      if (Date.now() > deadline) throw new Error(`PC2 console wait timeout: ${label}`)
+      await sleep(100)
+    }
+  }
+  await waitForPc2(() => /VPCS/i.test(pc2Text) && pc2Text.includes('>'), 'PC2 prompt')
+  pc2Ws.send('ip 10.10.10.2\r')
+  await waitForPc2(() => promptAfter(pc2Text, 'ip 10.10.10.2'), 'PC2 addressing')
 
   // Browser capture analyzer through the real Apache /ws/capture proxy: open
   // the node's Capture submenu, start a browser capture, inspect live rows,
@@ -309,10 +384,17 @@ try {
   await browserAction.waitFor({ state: 'visible', timeout: 15000 })
   await browserAction.click()
 
+  // Capture start is async: the store awaits the create-capture API
+  // response before pushing the dock tab, so wait for the dock to
+  // render instead of probing for it immediately after the click.
+  await page.waitForSelector('[data-capture="active"]', { timeout: 20000 })
+  pc2Ws.send('ping 10.10.10.1\rping 10.10.10.1\rping 10.10.10.1\r')
+
   const captureDock = await firstVisible(page, [
     '[data-capture="active"]', '.capture-view', '.capture-tab'
   ])
   await captureDock.waitFor({ state: 'visible', timeout: 20000 })
+  await page.waitForSelector('[data-capture="active"] .capture-row', { timeout: 30000 })
   const packetRow = await firstVisible(page, [
     '[data-capture="active"] .capture-row',
     '.capture-view tbody tr', '.packet-row'
@@ -340,6 +422,8 @@ try {
   if (!captureName.endsWith('.pcapng')) throw new Error(`capture export filename invalid: ${captureName}`)
   const captureValid = isPcapng(await captureDownload.path())
   if (!captureValid) throw new Error('exported capture is not pcapng')
+  try { ws.close() } catch {}
+  try { pc2Ws.close() } catch {}
 
   await page.getByRole('button', { name: /^Stop/i }).click()
   await page.waitForFunction(() => {

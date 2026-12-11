@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Published TeraLab release tag (e.g. v1.6.0 or v1.6.0-rc1)"
+        description: "Published TeraLab release tag (e.g. v1.6.0 or v1.6.0-rc2)"
         required: true
         type: string
 
@@ -32,7 +32,7 @@ jobs:
           set -Eeuo pipefail
           if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]]; then
             echo "invalid tag: $TAG" >&2
-            echo "expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN (e.g. v1.6.0 or v1.6.0-rc1)" >&2
+            echo "expected vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rcN (e.g. v1.6.0 or v1.6.0-rc2)" >&2
             exit 1
           fi
           echo "publishing release tag: $TAG"

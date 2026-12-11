@@ -26,7 +26,6 @@ final class LabYamlCompiler
 {
     public const MAX_YAML_BYTES = 10485760;
     public const MAX_CONFIG_BYTES = LabLimits::MAX_CONFIG_BYTES;
-    public const MAX_NODES = LabLimits::MAX_NODES;
     public const MAX_NETWORKS = LabLimits::MAX_NETWORKS;
     public const MAX_PORTS = LabLimits::MAX_INTERFACES;
 
@@ -503,9 +502,6 @@ final class LabYamlCompiler
         }
         if (!is_array($value) || $value === [] || array_is_list($value)) {
             throw new HttpException(422, 'nodes must be a mapping of node keys.');
-        }
-        if (count($value) > self::MAX_NODES) {
-            throw new HttpException(422, 'At most ' . self::MAX_NODES . ' nodes are allowed.');
         }
 
         $nodes = [];
