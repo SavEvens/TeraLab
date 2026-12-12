@@ -1,7 +1,7 @@
 {
   "name": "teralab-ui",
   "private": true,
-  "version": "1.6.0-rc2",
+  "version": "1.6.0-rc3",
   "type": "module",
   "license": "AGPL-3.0-or-later",
   "engines": {

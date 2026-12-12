@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 $version = trim((string) @file_get_contents(dirname(__DIR__) . '/TERALAB_VERSION'));
 if ($version === '') {
-    $version = '1.6.0-rc2';
+    $version = '1.6.0-rc3';
 }
 ?><!DOCTYPE html>
 <html lang="en">
@@ -23,7 +23,7 @@ if ($version === '') {
 <p>TeraLab is free software licensed under the GNU Affero General Public License,
 version 3 or later (AGPL-3.0-or-later).</p>
 <p>Corresponding source code:
-<a href="https://github.com/SavEvens/TeraLab">https://github.com/SavEvens/TeraLab</a>.
+<a href="https://github.com/SavEvens/TeraLab/tree/v<?= htmlspecialchars($version, ENT_QUOTES, 'UTF-8') ?>">https://github.com/SavEvens/TeraLab</a>.
 If you interact with a modified TeraLab service over a network, you are entitled
 to the corresponding source of that version.</p>
 <p>This program is distributed in the hope that it will be useful, but
@@ -39,9 +39,17 @@ FITNESS FOR A PARTICULAR PURPOSE. See the AGPL for details.</p>
 redistributed</li>
 <li>VPCS: BSD-3-Clause, separate program</li>
 <li>Open vSwitch (optional): Apache-2.0, separate program</li>
+<li>TShark/dumpcap/Wireshark: GPL-2.0, separate programs, not linked into
+TeraLab</li>
+<li>libpcap: BSD-3-Clause, separate library used by the separate Wireshark
+programs; not linked into TeraLab</li>
+<li>Docker: Apache-2.0, separate program, not linked into TeraLab</li>
+<li>FRRouting (FRR): GPL-2.0, separate program/container, not linked into
+TeraLab</li>
+<li>Linux kernel: GPL-2.0, separate component</li>
 <li>PHP dependencies: MIT/BSD (see docs/SBOM.md and composer.lock)</li>
 </ul>
-<p>See <a href="https://github.com/SavEvens/TeraLab/blob/main/docs/SBOM.md">docs/SBOM.md</a> and the repository
+<p>See <a href="https://github.com/SavEvens/TeraLab/blob/v<?= htmlspecialchars($version, ENT_QUOTES, 'UTF-8') ?>/docs/SBOM.md">docs/SBOM.md</a> and the repository
 <code>NOTICE</code>, <code>PROVENANCE.md</code>, and <code>LICENSES/</code> for
 the full inventory.</p>
 </body>

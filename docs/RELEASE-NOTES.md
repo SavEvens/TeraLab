@@ -27,31 +27,111 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 
 # TeraLab v1.6.0-rc3 release notes
 
-- Release date: 2026-12-10
+- Release date: 2026-12-11
 - Previous release: v1.6.0-rc2
-- Status: release candidate — the third v1.6.0 release candidate, superseding
-  v1.6.0-rc2; this is not the final `v1.6.0` release
+- Status: release candidate — the third and final v1.6.0 release candidate,
+  superseding v1.6.0-rc2; this is not the final `v1.6.0` release
 - Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause;
   vendored legacy-UI libraries remain MIT-licensed (see v1.6.0-rc2 below)
 
-v1.6.0-rc3 removes the remaining authored-topology caps and fixes the web
-GUI shell layout. See the [changelog](CHANGELOG.md) for the short
-rc2-to-rc3 summary.
+v1.6.0-rc3 is the final release candidate for v1.6.0. It adds the remaining
+legacy-UI escaping fixes and removes the last authored-topology caps, and it
+fixes the web GUI shell layout. No new API route, database migration, `.unl`
+format change or installer-behaviour change is introduced since rc2. For the
+full v1.6.0 feature list, see the v1.6.0-rc1 notes below.
+
+## Security: additional legacy-UI escaping
+
+- Four follow-up changes escape additional dynamic values at addressed
+  legacy-UI DOM-XSS sinks with the shared `escapeHtml()` helper: server error
+  messages in ERROR modals, lab list and lab-info values, form-builder and
+  node-list values, and context-menu names/ids (CodeQL #48/#49/#53/#54).
+  Regression tests cover each addressed site.
+- This is an additional set of sinks, not a claim that the legacy UI has no
+  remaining dynamic-HTML sites. Caller-built HTML remains HTML; only the
+  dynamic values interpolated at the addressed sites are escaped.
+
+## Authored-topology caps
 
 - The per-lab cap of 64 networks and the per-node cap of 16 interfaces are
-  removed: labs with more than 64 networks and nodes with more than 16
-  interfaces are now accepted on JSON create/save, YAML import/apply and
-  `.unl` import. Imported nodes are no longer truncated to 16 interfaces,
-  and the `port_limit` import warning is gone. Topology size remains
-  bounded by the existing field/body/YAML byte limits. The editor network
-  picker and Inspector Ethernet field no longer clamp counts to the
-  removed caps.
-- The sidebar and its "System online" footer now stay pinned to the
-  viewport while only the main pane scrolls, so a long lab/appliance list
-  no longer pushes the footer below the fold. The page background
-  gradients are anchored to the viewport (`background-attachment: fixed`,
-  no repeat), so they no longer tile when a view is taller than the
-  window.
+  removed. Labs with more than 64 networks and nodes with more than 16
+  interfaces are accepted on JSON create/save, YAML import/apply and `.unl`
+  import. Imported nodes are no longer truncated to 16 interfaces, and the
+  `port_limit` import warning is gone.
+- Topology size remains bounded by the existing field/body/YAML byte limits.
+  The editor network picker and the Inspector Ethernet field no longer clamp
+  counts to the removed caps.
+
+## Web GUI shell
+
+- The sidebar and its "System online" footer stay pinned to the viewport while
+  only the main pane scrolls, so a long lab/appliance list no longer pushes the
+  footer below the fold. The page background gradients are anchored to the
+  viewport (`background-attachment: fixed`, no repeat), so they no longer tile
+  when a view is taller than the window.
+
+## Compatibility and upgrade
+
+- Debian package version: `1.6.0~rc3-1`
+  (`teralab_1.6.0~rc3-1_amd64.deb`, Debian 13 amd64). API version:
+  `1.6.0-rc3`.
+- Since v1.6.0-rc2 there is **no new API route, database migration, `.unl`
+  format change or installer-behaviour change** (verified over the complete
+  rc2-to-rc3 range). The API behaviour changes are the removed
+  network/interface caps described above. The two migrations introduced in
+  v1.6.0-rc1 since v1.5.8 still apply when upgrading from v1.5.8; see the
+  [upgrade guide](UPGRADE.md).
+- Stop running labs and back up `/etc/teralab` and `/var/lib/teralab` before
+  upgrading.
+- This is the final release candidate. The v1.6.0 final release is expected to
+  differ only in version and release metadata; any functional change requires
+  a new release candidate.
+
+## Known limitations
+
+- The v1.6.0-rc1 limitations still apply in full; the main ones are: host
+  uplinks are Linux-bridge only, allowlist changes need an agent restart, the
+  legacy HTML UI can display but not author host networks, and an EVE-NG
+  re-save drops the binding; Docker image overrides are exact-string matches;
+  capture capabilities are single-use, expire after 60 seconds and cannot be
+  replayed, and the desktop helper needs a user-installed Wireshark and
+  release-environment credentials for signing/notarisation; the 010 table
+  rebuild writes a database backup and runtime slots leaked by older builds
+  need one administrator reconcile; standalone networks and direct links do
+  not add VLAN or routing behaviour; KSM is optional and needs a compatible
+  kernel/systemd.
+- This is still a release candidate. Deploy and live-validation evidence is
+  recorded outside the repository for the exact candidate and is not claimed
+  in this document.
+
+## Licensing and provenance
+
+No new dependency and no new upstream-derived code since v1.6.0-rc2. The
+vendored legacy-UI libraries remain MIT-licensed and are recorded in
+`LICENSES/MIT.txt`, `NOTICE`, `PROVENANCE.md` and the Debian copyright file.
+The UNetLab-derived legacy-UI files modified by the XSS fixes remain
+BSD-3-Clause and retain their original notices plus the AGPL modification
+notice. TShark/dumpcap and libpcap remain separate distribution packages; the
+capture helper remains a separate stdlib-only Go module. `LICENSE`, `NOTICE`,
+`PROVENANCE.md`, `LICENSES/README.md` and `docs/SBOM.md` change only in their
+current-version strings.
+
+## Validation
+
+Verified in the release tree:
+
+- API: `composer test` — 798 tests, 7013 assertions; PHPStan reports no errors.
+- Go: `go test ./...` passes (10 packages ok; `cmd/teralab-agent` has no test
+  files) and `go vet ./...` is clean.
+- UI: 471 unit tests in 20 files pass; the production build succeeds; the mock
+  E2E run is green (`UI_E2E_OK`) with the final `1.6.0-rc3` version assertion.
+- CI harness: live-evidence module 18 tests; phase 1 — 100 cases; workflow
+  tools PASS; legacy-UI escaping and vendored-library node tests — 40 tests;
+  artifact-policy test PASS.
+- Release gate: `./scripts/teralab-project-init.sh --check` passes
+  (`release checks OK`).
+- Deploy and live-check results are recorded outside the repository for the
+  exact candidate and are not claimed here.
 
 # TeraLab v1.6.0-rc2 release notes
 

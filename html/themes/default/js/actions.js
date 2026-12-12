@@ -12,6 +12,7 @@
  * @version 20160719
  *
  * Modified by TeraLab contributors, 2026-12-09.
+ * Modified by TeraLab contributors, 2026-12-10.
  * The modifications are licensed under AGPL-3.0-or-later; the
  * original UNetLab code above remains BSD-3-Clause.
  */

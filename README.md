@@ -77,4 +77,38 @@ Host uplinks are explicitly configured by the server administrator. TeraLab does
 
 TeraLab supports both personal installations and multi-user lab servers.
 
-Administrators can manage users, roles, lab permissions, account expiry, backups, and resource limits. API tokens and a documented API are also available for automation and integrations
+Administrators can manage users, roles, lab permissions, account expiry, backups, and resource limits. API tokens and a documented API are also available for automation and integrations.
+
+## Install
+
+Install the Debian 13 package, or build from a source checkout — both paths are documented in the [installation guide](docs/INSTALL.md). Before upgrading an existing installation, follow the [upgrade guide](docs/UPGRADE.md): stop running labs and back up `/etc/teralab` and `/var/lib/teralab` first.
+
+## Layout
+
+- `api/` — the PHP (Slim) JSON API under `/api/v2`, with its test suite.
+- `agent/` — the privileged Go agent that runs the QEMU, Docker, IOL, Dynamips, and VPCS engines on the host.
+- `ui/` — the Vue 3 web GUI (the editor, consoles, and live packet analysis).
+- `html/` — the legacy HTML interface and the About page.
+- `helper/` — the optional, separate TeraLab Capture Helper for opening captures in a locally installed Wireshark.
+- `packaging/` — the Debian package build and the source installer.
+- `docs/` — user and API documentation (see below).
+- `tests/` and `scripts/` — the CI test harness, live-evidence tooling, and maintainer scripts.
+
+## Documentation
+
+- [API reference](docs/API.md) and the [OpenAPI contract](docs/openapi.yaml)
+- [Lab format](docs/LAB-FORMAT.md) and [Lab YAML](docs/LAB-YAML.md)
+- [Software bill of materials](docs/SBOM.md)
+- [Changelog](docs/CHANGELOG.md) and [release notes](docs/RELEASE-NOTES.md)
+
+## Tests and release gate
+
+The component suites are run from each directory: `cd api && composer test` for the API, `cd agent && go test ./...` for the agent, and `cd ui && npm test` for the web GUI, plus the CI harness under `tests/ci/`. The release gate is:
+
+```sh
+./scripts/teralab-project-init.sh --check
+```
+
+## Licence and provenance
+
+TeraLab's own code is licensed under the GNU AGPL version 3 or later (see [`LICENSE`](LICENSE)). Files derived from UNetLab remain under the BSD-3-Clause licence with their original notices retained (see [`NOTICE`](NOTICE) and [`PROVENANCE.md`](PROVENANCE.md)); the collected third-party licence texts are in [`LICENSES/`](LICENSES/). QEMU, Dynamips, IOL/IOUtools, VPCS, Docker, FRRouting, TShark/dumpcap/Wireshark, libpcap, Open vSwitch, and the Linux kernel are separate programs or components under their own licences, and no vendor images or firmware are bundled.

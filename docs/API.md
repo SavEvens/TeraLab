@@ -20,7 +20,7 @@ images](#networks-engines-images)).
 ```json
 {
   "status": "ok",
-  "version": "1.6.0-rc2",
+  "version": "1.6.0-rc3",
   "time": 1795000000,
   "setup": { "required": false },
   "demo": { "enabled": true, "landing": "demo", "templates": ["vpcs"] },
@@ -720,6 +720,7 @@ legacy hash.
 | POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing |
 | GET | `/api/v2/labs/{id}/export` | Export a `.unl` |
 | POST | `/api/v2/labs/{id}/duplicate` | Copy topology into a new lab |
+| POST | `/api/v2/labs/{id}/move` | Move a lab to another folder (`{folder}`) |
 | POST | `/api/v2/labs/{id}/apply` | Replace a stopped lab's topology and metadata from YAML |
 | POST | `/api/v2/labs/{id}/start` | Create networks and start all nodes |
 | POST | `/api/v2/labs/{id}/stop` | Stop all nodes and remove lab bridges |
@@ -747,6 +748,13 @@ legacy hash.
 also deletes its snapshots; a restore from trash brings the lab file back but not
 its snapshots. The per-lab count and total XML byte caps are enforced when a
 snapshot is created (see [Per-lab demo limits](#per-lab-demo-limits)).
+
+`POST /api/v2/labs/{id}/move` (effective editor role, CSRF) takes
+`{folder}` — empty or omitted for the labs root — and moves the lab file
+into that folder, answering with the refreshed lab metadata in `data`. The
+folder is trimmed of slashes and must be a valid lab folder (no `..`);
+a non-string or invalid folder returns 422. The move is audited as
+`lab.move`.
 
 Deleting a stopped lab now reclaims its per-lab runtime slots before anything
 durable changes: every engine node is stopped and wiped using the same sequence

@@ -3,7 +3,7 @@
 openapi: 3.1.0
 info:
   title: TeraLab API
-  version: 1.6.0-rc2
+  version: 1.6.0-rc3
   description: |
     JSON API for TeraLab lab orchestration. State-changing requests require a
     session cookie and the `X-CSRF-Token` header returned by setup, login,
@@ -932,6 +932,27 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Current password incorrect }
         '422': { description: "Missing fields or password does not meet the policy" }
+  /api/v2/auth/sessions/revoke:
+    post:
+      tags: [auth]
+      summary: Revoke all other sessions of the current user
+      description: |
+        Authenticated, with CSRF. Revokes every other session belonging to
+        the caller; the calling session is kept. Answers `{status, revoked}`
+        with the number of sessions removed.
+      responses:
+        '200':
+          description: Other sessions revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, revoked]
+                properties:
+                  status: { type: string, enum: [success] }
+                  revoked: { type: integer, minimum: 0 }
+        '401': { description: Authentication required }
+        '403': { description: Invalid CSRF token }
   /api/v2/users:
     get:
       tags: [users]
@@ -1449,6 +1470,32 @@ paths:
           description: Ensured; `data.bridges` maps network ids to agent bridges
         '403': { description: Lab access denied }
         '422': { description: "Invalid list, undeclared id, or a client-supplied bridge/type/uplink" }
+  /api/v2/labs/{id}/networks/cleanup:
+    post:
+      tags: [labs]
+      summary: Remove only this lab's bridges on the agent
+      description: |
+        Requires the effective editor role on the lab, with CSRF. Asks the
+        agent to clean up leftover links for this lab only (links still in
+        use by running nodes are kept); the agent result is returned in
+        `data`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Cleanup result in `data`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { type: object, additionalProperties: true }
+        '401': { description: Authentication required }
+        '403': { description: Editor lab role or CSRF required }
+        '404': { description: Lab not found }
+        '502': { description: Agent cleanup failed }
   /api/v2/labs/{id}/stop:
     post:
       tags: [labs]
@@ -1465,6 +1512,43 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Wiped }
+  /api/v2/labs/{id}/move:
+    post:
+      tags: [labs]
+      summary: Move a lab to another folder
+      description: |
+        Requires the effective editor role on the lab, with CSRF. Sends
+        `{folder}` (optional, default empty for the labs root); the folder is
+        trimmed of slashes and must match
+        `^[A-Za-z0-9][A-Za-z0-9_./-]{0,127}$` without `..`, otherwise 422.
+        The lab file is rewritten under the new folder and the old path
+        removed; the response carries the refreshed lab metadata in `data`.
+        Audited as `lab.move`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                folder: { type: string, description: "Target folder; empty or omitted means the labs root" }
+      responses:
+        '200':
+          description: Moved; refreshed lab metadata in `data`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { type: object, additionalProperties: true }
+        '401': { description: Authentication required }
+        '403': { description: Editor lab role or CSRF required }
+        '404': { description: Lab not found }
+        '422': { description: "folder must be a string and a valid lab folder" }
   /api/v2/labs/{id}/duplicate:
     post:
       tags: [labs]
@@ -1541,6 +1625,113 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Restored }
+  /api/v2/labs/{id}/permissions:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [labs]
+      summary: List per-lab permissions (lab admin)
+      description: |
+        Requires the effective lab-admin role (a global administrator or a
+        per-lab `admin` grant). Returns `{data}` with one entry per grant:
+        `user_id`, `role` (`admin`, `editor`, or `user`), and `username`,
+        ordered by username.
+      responses:
+        '200':
+          description: Per-lab permissions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [user_id, role, username]
+                      properties:
+                        user_id: { type: string }
+                        role: { type: string, enum: [admin, editor, user] }
+                        username: { type: string }
+        '401': { description: Authentication required }
+        '403': { description: Lab-admin role required }
+        '404': { description: Lab not found }
+    post:
+      tags: [labs]
+      summary: Grant a per-lab permission (lab admin)
+      description: |
+        Requires the effective lab-admin role, with CSRF. Sends
+        `{username, role}`; `role` defaults to `editor` and must be `admin`,
+        `editor`, or `user`. Granting to an existing grantee updates their
+        role. Returns the refreshed permission list in `data`; audited as
+        `lab.permission.grant`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string }
+                role: { type: string, enum: [admin, editor, user], default: editor }
+      responses:
+        '200':
+          description: Refreshed permission list in `data`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [user_id, role, username]
+                      properties:
+                        user_id: { type: string }
+                        role: { type: string, enum: [admin, editor, user] }
+                        username: { type: string }
+        '401': { description: Authentication required }
+        '403': { description: Lab-admin role or CSRF required }
+        '404': { description: "Lab or user not found" }
+        '422': { description: "username/role missing or not strings, or an invalid permission role" }
+  /api/v2/labs/{id}/permissions/{username}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - { name: username, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [labs]
+      summary: Revoke a per-lab permission (lab admin)
+      description: |
+        Requires the effective lab-admin role, with CSRF. Removes the named
+        user's per-lab grant and returns the refreshed permission list in
+        `data`; audited as `lab.permission.revoke`.
+      responses:
+        '200':
+          description: Refreshed permission list in `data`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [user_id, role, username]
+                      properties:
+                        user_id: { type: string }
+                        role: { type: string, enum: [admin, editor, user] }
+                        username: { type: string }
+        '401': { description: Authentication required }
+        '403': { description: Lab-admin role or CSRF required }
+        '404': { description: "Lab or user not found" }
   /api/v2/templates:
     get:
       tags: [templates]
@@ -2372,6 +2563,56 @@ paths:
               schema: { $ref: '#/components/schemas/MaintenanceResponse' }
         '401': { description: Authentication required }
         '403': { description: Administrator role or invalid CSRF token }
+  /api/v2/maintenance/reconcile:
+    post:
+      tags: [system]
+      summary: Reclaim orphaned agent resources (admin)
+      description: |
+        Administrator only, with CSRF. Sends the live lab list (trash
+        excluded) to the agent as the keep-set, so the agent reclaims
+        orphaned processes, taps/links, bridges, cgroups, containers and the
+        run directories of labs that no longer exist, while never removing a
+        directory that still holds a live node. Refuses with 500 without the
+        live lab list rather than freeing every lab directory. The agent
+        result is returned in `data` (`killed_processes`, `removed_links`,
+        `removed_dirs`, `removed_cgroups`, `removed_containers`,
+        `quarantined_state`; each present only when non-empty).
+      responses:
+        '200':
+          description: Reconcile result in `data`
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    additionalProperties: true
+                    properties:
+                      killed_processes:
+                        type: array
+                        items: { type: integer }
+                      removed_links:
+                        type: array
+                        items: { type: string }
+                      removed_dirs:
+                        type: array
+                        items: { type: string }
+                      removed_cgroups:
+                        type: array
+                        items: { type: string }
+                      removed_containers:
+                        type: array
+                        items: { type: string }
+                      quarantined_state:
+                        type: array
+                        items: { type: string }
+        '401': { description: Authentication required }
+        '403': { description: Administrator role or invalid CSRF token }
+        '500': { description: "Live lab list unreadable; refusing to reconcile without the keep-set" }
+        '502': { description: Agent reconcile failed }
   /api/v2/system/backup:
     get:
       tags: [system]

@@ -67,7 +67,7 @@ import ToastHost from './components/ToastHost.vue'
 
 const router = useRouter()
 const route = useRoute()
-const version = ref('1.6.0-rc2')
+const version = ref('1.6.0-rc3')
 const bare = computed(() => ['login', 'setup', 'editor'].includes(String(route.name)))
 // The rail becomes a drawer below 820px. Only one drawer state exists in the
 // shell; every close path goes through closeNav so ARIA state and focus stay

@@ -7,8 +7,10 @@
 
 This section applies to the whole v1.6.0 release-candidate line. Two forward-only
 database migrations were new in v1.6.0-rc1 since v1.5.8 (see *Database migrations
-in the v1.6.0 release-candidate line* below); v1.6.0-rc2 adds no new migration.
+in the v1.6.0 release-candidate line* below); v1.6.0-rc3 adds no new migration.
 The `.unl` format is unchanged and existing labs remain readable and exportable.
+v1.6.0-rc3 is still a release candidate; the v1.6.0 final release will follow
+on the release-candidate line.
 Review the behaviour changes before upgrading a shared or demo installation.
 
 - **Docker image policy (P0).** A node's `type` must match its selected
@@ -60,8 +62,8 @@ Review the behaviour changes before upgrading a shared or demo installation.
 
 ### Database migrations in the v1.6.0 release-candidate line
 
-Two migrations are new since v1.5.8 (introduced in v1.6.0-rc1; v1.6.0-rc2 adds
-none) and run forward-only on the first API
+Two migrations are new since v1.5.8 (introduced in v1.6.0-rc1; v1.6.0-rc2 and
+v1.6.0-rc3 add none) and run forward-only on the first API
 request after the upgrade; there is no manual migration step:
 
 - `009_guest_users.sql` adds `users.guest` (`INTEGER NOT NULL DEFAULT 0`) and
@@ -358,7 +360,7 @@ For source installs, continue with the steps below.
 
 ```sh
 git fetch --tags
-git checkout v1.6.0-rc2
+git checkout v1.6.0-rc3
 sudo packaging/teralab/install.sh
 ```
 
