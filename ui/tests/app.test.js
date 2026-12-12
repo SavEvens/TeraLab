@@ -24,7 +24,7 @@ import { desktopState } from '../src/desktopCapture'
 
 beforeEach(() => {
   vi.resetAllMocks()
-  api.health.mockResolvedValue({ version: '1.6.0-rc2' })
+  api.health.mockResolvedValue({ version: '1.6.0-rc3' })
   api.logout.mockResolvedValue({ status: 'success' })
   captureState.tabs.splice(0, captureState.tabs.length)
   captureState.active = null

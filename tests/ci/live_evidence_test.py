@@ -37,7 +37,7 @@ ORACLE_PATH = Path(__file__).resolve().parent / "fixtures" / "legacy_validate.py
 COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
 BRANCH = "test/v1.6-stability"
-VERSION = "1.6.0-rc2"
+VERSION = "1.6.0-rc3"
 MAX_AGE = 7 * 86400
 
 
@@ -65,7 +65,7 @@ def valid_stamp(changes=None):
         commit=COMMIT,
         branch=BRANCH,
         version=VERSION,
-        installed_version="1.6.0~rc2-1",
+        installed_version="1.6.0~rc3-1",
         deployed_at=iso(utc_now() - datetime.timedelta(minutes=1)),
         artifact="/tmp/teralab.deb",
         artifact_sha256="0" * 64,

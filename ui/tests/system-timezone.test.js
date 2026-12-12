@@ -59,7 +59,7 @@ beforeEach(() => {
   api.logs.mockResolvedValue({ data: { lines: [] } })
   api.tokens.mockResolvedValue({ data: [] })
   api.users.mockResolvedValue({ data: [] })
-  api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc2', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+  api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0-rc3', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
   Intl.supportedValuesOf = () => ['Africa/Abidjan', 'America/New_York', 'Asia/Tokyo']
 })
 

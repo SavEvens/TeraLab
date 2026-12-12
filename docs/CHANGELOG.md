@@ -6,12 +6,23 @@
 Short, cumulative record of changes between releases. For the full
 v1.5.8-to-v1.6.0-rc1 feature list, see [Release notes](RELEASE-NOTES.md).
 
-## v1.6.0-rc3 — 2026-12-10
+## v1.6.0-rc3 — 2026-12-12
 
 Previous release: v1.6.0-rc2
 
-Third v1.6.0 release candidate; supersedes v1.6.0-rc2 and is not the
-final v1.6.0 release.
+Third and final v1.6.0 release candidate; supersedes v1.6.0-rc2 and is not
+the final v1.6.0 release.
+
+### Security
+
+- Escape additional dynamic values at addressed legacy-UI DOM-XSS sinks
+  with the shared `escapeHtml()` helper: server error messages in ERROR
+  modals, lab list and lab-info values, form-builder and node-list
+  values, and context-menu names/ids (CodeQL #48/#49/#53/#54).
+  Regression tests cover each addressed site. This is an additional set
+  of sinks; it is not a claim that the legacy UI has no remaining
+  dynamic-HTML sites. Caller-built HTML remains HTML; only the dynamic
+  values interpolated at the addressed sites are escaped.
 
 ### Behaviour changes
 
@@ -35,6 +46,9 @@ final v1.6.0 release.
 - No new API route, database migration, `.unl` format change or
   installer-behaviour change since v1.6.0-rc2. The API behaviour
   changes are the removed network/interface caps described above.
+- This is the final release candidate: the v1.6.0 final release is
+  expected to differ only in version and release metadata. Any
+  functional change after rc3 requires a new release candidate.
 - Stop running labs and back up `/etc/teralab` and `/var/lib/teralab`
   before upgrading; see the [upgrade guide](UPGRADE.md).
 

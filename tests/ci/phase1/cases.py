@@ -43,7 +43,7 @@ assert len(_COMMIT) == 40
 COMMIT = _COMMIT
 OTHER_COMMIT = "b" * 40
 BRANCH = "test/v1.6-stability"
-VERSION = "1.6.0-rc2"
+VERSION = "1.6.0-rc3"
 MAX_AGE = 7 * 86400
 NOW = datetime.datetime(2026, 11, 29, 12, 0, 0, tzinfo=datetime.timezone.utc)
 
@@ -93,7 +93,7 @@ def stamp(**changes) -> dict:
         commit=COMMIT,
         branch=BRANCH,
         version=VERSION,
-        installed_version="1.6.0~rc2-1",
+        installed_version="1.6.0~rc3-1",
         deployed_at=iso(NOW - datetime.timedelta(seconds=60)),
         artifact="/var/tmp/teralab/teralab_1.6dev_all.deb",
         artifact_sha256="a" * 64,

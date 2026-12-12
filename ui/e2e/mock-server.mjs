@@ -690,7 +690,7 @@ export function startMockServer(port = 8099) {
     if (path === '/api/v2/health') {
       return send(response, 200, {
         status: 'ok',
-        version: '1.6.0-rc2',
+        version: '1.6.0-rc3',
         setup: { required: setupRequired },
         demo: {
           enabled: !!settings.demo_enabled,
@@ -704,7 +704,7 @@ export function startMockServer(port = 8099) {
         turnstile: { enabled: !!settings.turnstile_enabled, site_key: settings.turnstile_site_key, test_keys: false }
       })
     }
-    if (path === '/api/v2/version') return send(response, 200, { product: 'TeraLab', version: '1.6.0-rc2', license: 'AGPL-3.0-or-later', source: 'https://github.com/SavEvens/TeraLab', components: [{ name: 'TeraLab', license: 'AGPL-3.0-or-later', separate: false }, { name: 'QEMU', license: 'GPL-2.0', separate: true }] })
+    if (path === '/api/v2/version') return send(response, 200, { product: 'TeraLab', version: '1.6.0-rc3', license: 'AGPL-3.0-or-later', source: 'https://github.com/SavEvens/TeraLab', components: [{ name: 'TeraLab', license: 'AGPL-3.0-or-later', separate: false }, { name: 'QEMU', license: 'GPL-2.0', separate: true }] })
     if (path === '/api/v2/setup') return send(response, 409, { message: 'Setup has already been completed.' })
     if (path === '/api/v2/auth/guest' && request.method === 'POST') {
       if (!settings.demo_enabled) return send(response, 404, { message: 'Demo mode is disabled.' })

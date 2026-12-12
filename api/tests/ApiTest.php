@@ -67,7 +67,7 @@ final class ApiTest extends TestCase
         $clean = $this->json($this->request('GET', '/api/v2/health'));
         self::assertSame(true, $clean['setup']['required']);
         self::assertSame('ok', $clean['status']);
-        self::assertSame('1.6.0-rc2', $clean['version']);
+        self::assertSame('1.6.0-rc3', $clean['version']);
         self::assertArrayNotHasKey('php', $clean, 'the exact PHP version is admin-only metadata');
         self::assertIsInt($clean['time']);
         self::assertSame(['enabled', 'landing', 'templates'], array_keys($clean['demo']));
@@ -209,7 +209,7 @@ final class ApiTest extends TestCase
 
         $status = $this->request('GET', '/api/status', [], [], $legacyCookie);
         self::assertSame(200, $status->getStatusCode());
-        self::assertSame('1.6.0-rc2', $this->json($status)['data']['version']);
+        self::assertSame('1.6.0-rc3', $this->json($status)['data']['version']);
 
         $folders = $this->request('GET', '/api/folders', [], [], $legacyCookie);
         self::assertSame(200, $folders->getStatusCode());

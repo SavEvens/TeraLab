@@ -36,8 +36,10 @@
           This program is distributed in the hope that it will be useful, but
           WITHOUT ANY WARRANTY; without even the implied warranty of
           MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the AGPLv3
-          for details. QEMU, Dynamips, IOL/IOUtools, VPCS, Open vSwitch, and the
-          kernel are separate programs with their own licences.
+          for details. QEMU, Dynamips, IOL/IOUtools, VPCS, Open vSwitch,
+          TShark/dumpcap/Wireshark, libpcap, Docker, FRRouting (FRR), and the
+          Linux kernel are separate programs/components with their own
+          licences and are not linked into the AGPL code.
         </p>
         <p class="hint">
           See <code>NOTICE</code>, <code>PROVENANCE.md</code>, and

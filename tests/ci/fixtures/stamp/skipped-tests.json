@@ -14,7 +14,7 @@
   "codeBackup": "/tmp/code.tgz",
   "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
   "deployedAt": "2026-01-01T00:00:00+00:00",
-  "installedVersion": "1.6.0~rc2-1",
+  "installedVersion": "1.6.0~rc3-1",
   "pass": true,
   "selfAttested": true,
   "tests": {
@@ -22,5 +22,5 @@
     "skipped": true
   },
   "tool": "teralab-deploy-local",
-  "version": "1.6.0-rc2"
+  "version": "1.6.0-rc3"
 }
