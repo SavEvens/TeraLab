@@ -27,7 +27,7 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 
 # TeraLab v1.6.0-rc3 release notes
 
-- Release date: 2026-12-11
+- Release date: 2026-12-12
 - Previous release: v1.6.0-rc2
 - Status: release candidate — the third and final v1.6.0 release candidate,
   superseding v1.6.0-rc2; this is not the final `v1.6.0` release

@@ -1632,10 +1632,10 @@ paths:
       tags: [labs]
       summary: List per-lab permissions (lab admin)
       description: |
-        Requires the effective lab-admin role (a global administrator or a
-        per-lab `admin` grant). Returns `{data}` with one entry per grant:
-        `user_id`, `role` (`admin`, `editor`, or `user`), and `username`,
-        ordered by username.
+        Requires the effective lab-admin role (a global administrator, the
+        lab owner, or a per-lab `admin` grant). Returns `{data}` with one
+        entry per grant: `user_id`, `role` (`admin`, `editor`, or `user`),
+        and `username`, ordered by username.
       responses:
         '200':
           description: Per-lab permissions

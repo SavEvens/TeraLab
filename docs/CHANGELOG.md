@@ -6,7 +6,7 @@
 Short, cumulative record of changes between releases. For the full
 v1.5.8-to-v1.6.0-rc1 feature list, see [Release notes](RELEASE-NOTES.md).
 
-## v1.6.0-rc3 — 2026-12-11
+## v1.6.0-rc3 — 2026-12-12
 
 Previous release: v1.6.0-rc2
 
