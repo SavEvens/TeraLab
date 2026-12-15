@@ -10,6 +10,10 @@
 name: teralab
 arch: amd64
 platform: linux
+# build-deb.sh maps the product version to the exact Debian version (for
+# example 1.6.0 -> 1.6.0-1). nfpm's default semver schema would reinterpret
+# "-1" as a prerelease and emit "1.6.0~1"; keep the Debian version verbatim.
+version_schema: none
 version: ${TERALAB_DEB_VERSION}
 section: net
 priority: optional

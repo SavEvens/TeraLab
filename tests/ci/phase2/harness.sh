@@ -69,7 +69,7 @@ p2_export_defaults() {
 	export P2_TEST_EXIT=0 P2_MOVE_TO="" P2_PKG="teralab" P2_VER="1.6.0-1"
 	export P2_DPKG_CORRUPT=0
 	unset TERALAB_LIVE_URL
-	unset P2_FB_ARCH P2_FB_DEPENDS P2_FB_PKG P2_FB_VER
+	unset P2_FB_ARCH P2_FB_DEPENDS P2_FB_PKG P2_FB_VER P2_NFPM_SEMVER
 	unset TERALAB_TEST_EXIT_DF TERALAB_TEST_EXIT_DU TERALAB_TEST_EXIT_DOCKER \
 		TERALAB_TEST_EXIT_GETENT TERALAB_TEST_EXIT_APT_GET TERALAB_TEST_STDERR_DF \
 		TERALAB_TEST_STDERR_DU TERALAB_TEST_STDERR_DOCKER TERALAB_TEST_STDERR_GETENT
@@ -424,14 +424,15 @@ p2_build_deb_repo() {
 		printf '#!/bin/sh\nexit 0\n' >"$repo/packaging/teralab/$f"
 	done
 	printf '<?php\n' >"$repo/packaging/teralab/import-legacy.php"
-	printf 'conf\n' >"$repo/packaging/teralab/teralab.apache.conf"
 	printf 'pool\n' >"$repo/packaging/teralab/php-fpm-pool.conf"
 	printf 'unit\n' >"$repo/packaging/teralab/teralab-firewall.service"
 	printf 'copyright\n' >"$repo/packaging/teralab/copyright"
 	printf 'logrotate\n' >"$repo/packaging/teralab/logrotate"
-	printf 'unit\n' >"$repo/agent/systemd/teralab-agent.service"
 	printf 'tarball\n' >"$repo/dist/.tools/nfpm_2.49.0_Linux_x86_64.tar.gz"
 	cp -- "$CI_REPO/packaging/teralab/build-deb.sh" "$repo/packaging/teralab/build-deb.sh"
+	cp -- "$CI_REPO/packaging/teralab/nfpm.yaml" "$repo/packaging/teralab/nfpm.yaml"
+	cp -- "$CI_REPO/packaging/teralab/teralab.apache.conf" "$repo/packaging/teralab/teralab.apache.conf"
+	cp -- "$CI_REPO/agent/systemd/teralab-agent.service" "$repo/agent/systemd/teralab-agent.service"
 }
 
 # p2_build_deb_full_bin DIR adds the fakes that let build-deb.sh run to its
@@ -472,9 +473,15 @@ set -u
 if [ "${1:-}" = "-f" ]; then
 	case "${3:-}" in
 		Package) printf '%s\n' "${P2_FB_PKG:-teralab}" ;;
-		Version) printf '%s\n' "${P2_FB_VER:-1.6.0-1}" ;;
+		Version)
+			if [ -n "${P2_FB_VER:-}" ]; then
+				printf '%s\n' "$P2_FB_VER"
+			else
+				awk '/^Version: / { print $2; exit }' "${2:-}" 2>/dev/null || true
+			fi
+			;;
 		Architecture) printf '%s\n' "${P2_FB_ARCH:-amd64}" ;;
-		Depends) printf '%s\n' "${P2_FB_DEPENDS:-acl, apache2, php8.4-fpm, php8.4-cli, php8.4-sqlite3, php8.4-mbstring, php8.4-xml, qemu-system-x86, qemu-utils, logrotate}" ;;
+		Depends) printf '%s\n' "${P2_FB_DEPENDS:-acl, apache2, php8.4-fpm, php8.4-cli, php8.4-sqlite3, php8.4-mbstring, php8.4-xml, qemu-system-x86, qemu-utils, logrotate, tshark, wireshark-common}" ;;
 		Recommends) printf '%s\n' "vpcs" ;;
 		Suggests) printf '%s\n' "teralab-dynamips" ;;
 	esac
@@ -567,15 +574,34 @@ done
 cat >"$dir/nfpm" <<'NFPM'
 #!/usr/bin/env bash
 set -u
+config=""
 out=""
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+		-f) config="$2"; shift 2 ;;
 		-t) out="$2"; shift 2 ;;
 		*) shift ;;
 	esac
 done
+version="${TERALAB_DEB_VERSION:?}"
+if [ "${P2_NFPM_SEMVER:-0}" = "1" ]; then
+	schema="$(awk '$1 == "version_schema:" { print $2; exit }' "$config" 2>/dev/null || true)"
+	# Pinned nfpm 2.49.0 uses semver by default for deb: a final "1.6.0-1" is
+	# parsed as a prerelease and emitted as "1.6.0~1". version_schema: none
+	# keeps the Debian version verbatim. A "~" version has no semver match
+	# and is preserved in both modes.
+	case "$version" in
+		*~*) ;;
+		*-*)
+			if [ "$schema" != "none" ]; then
+				version="${version%%-*}~${version#*-}"
+			fi
+			;;
+	esac
+fi
 mkdir -p "$out"
-: >"$out/teralab_${TERALAB_DEB_VERSION}_amd64.deb"
+artifact="$out/teralab_${version}_amd64.deb"
+printf 'Version: %s\n' "$version" >"$artifact"
 NFPM
 chmod 0755 "$dir/nfpm"
 TAR
@@ -624,6 +650,23 @@ p2_assert_build_refused() {
 	grep -Fq -- "$needle" "$P2_OUT" || { ok=0; detail+="missing '$needle'; "; }
 	[ "$(cat "$P2_SENTINEL")" = "sentinel-$P2_ID" ] || { ok=0; detail+="sentinel changed; "; }
 	if [ "$ok" -eq 1 ]; then
+		ok "$id $title"
+	else
+		printf '# %s\n' "$detail" >&2
+		sed 's/^/#   /' "$P2_OUT" >&2
+		fail "$id $title"
+	fi
+}
+
+p2_assert_build_ok() {
+	local id="$1" title="$2" artifact="$3" version="$4"
+	local pass=1 detail=""
+	[ "$P2_RC" -eq 0 ] || { pass=0; detail+="expected exit 0, got $P2_RC; "; }
+	[ -f "$artifact" ] || { pass=0; detail+="missing artifact $artifact; "; }
+	if [ -f "$artifact" ] && ! grep -Fxq "Version: $version" "$artifact"; then
+		pass=0; detail+="artifact control version is not $version; "
+	fi
+	if [ "$pass" -eq 1 ]; then
 		ok "$id $title"
 	else
 		printf '# %s\n' "$detail" >&2

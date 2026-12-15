@@ -4,7 +4,27 @@
 # TeraLab changelog
 
 Short, cumulative record of changes between releases. For the full
-v1.5.8-to-v1.6.0-rc1 feature list, see [Release notes](RELEASE-NOTES.md).
+v1.5.8-to-v1.6.0 feature list, see [Release notes](RELEASE-NOTES.md).
+
+## v1.6.0 — 2026-12-14
+
+Previous release: v1.6.0-rc3 (stable predecessor: v1.5.8)
+
+Final v1.6.0 release. It promotes v1.6.0-rc3 to a stable release with no
+functional behaviour changes since rc3: the delta is version numbers,
+release metadata, documentation and test expectations only. Debian package
+`1.6.0-1`; API and UI version `1.6.0`.
+
+### Upgrade and compatibility
+
+- No new API route, database migration, `.unl` format change or
+  installer-behaviour change since v1.6.0-rc3. The two migrations
+  introduced in v1.6.0-rc1 since v1.5.8 still apply when upgrading from
+  v1.5.8.
+- Stop running labs and back up `/etc/teralab` and `/var/lib/teralab`
+  before upgrading; see the [upgrade guide](UPGRADE.md).
+- For the full v1.5.8-to-v1.6.0 feature, security and compatibility list,
+  see the [v1.6.0 release notes](RELEASE-NOTES.md).
 
 ## v1.6.0-rc3 — 2026-12-12
 

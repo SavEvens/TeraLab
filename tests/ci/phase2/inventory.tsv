@@ -125,6 +125,8 @@ P2-ART-017	2	ART	missing curl is refused	L2	1.0	REL-ART-017	drop require_tool cu
 P2-ART-018	2	ART	wrong artifact architecture is refused	L2	1.0	REL-ART-018	drop the Architecture check in build-deb	deploy
 P2-ART-019	2	ART	incomplete dependency list is refused	L2	1.0	REL-ART-019	drop the Depends membership and count checks	deploy
 P2-ART-020	2	ART	unresolvable source owner is refused	L2	1.0	REL-ART-020	default an unknown getent result to a home directory	deploy
+P2-ART-021	2	ART	final 1.6.0 maps to Debian 1.6.0-1 artifact and control	L2	1.0	REL-ART-021	remove version_schema: none from nfpm.yaml	deploy
+P2-ART-022	2	ART	prerelease 1.6.0-rc3 keeps Debian 1.6.0~rc3-1 mapping	L2	1.0	REL-ART-022	break the prerelease Debian version mapping	deploy
 P2-HELP-021	2	HELP	a vanished database side file is not a permission failure	L2	1.0	REL-HELP-021	fail when a -wal/-shm file disappears between the existence test and stat	deploy
 P2-HELP-022	2	HELP	test mode refuses a real mutating command and accepts shims	L1	0.2	REL-HELP-022	allow a real apt-get under TERALAB_TEST_MODE=1	deploy
 P2-HELP-023	2	HELP	test mode never writes evidence in the production directory	L1	0.2	REL-HELP-023	drop the evidence-directory guard in test mode	deploy

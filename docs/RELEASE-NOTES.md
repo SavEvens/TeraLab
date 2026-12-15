@@ -25,6 +25,219 @@ agent, the built-in templates and the documentation. Install or upgrade it with
 - Source installs are unchanged: `packaging/teralab/install.sh` still produces
   the same layout and remains the upgrade path for existing checkouts.
 
+# TeraLab v1.6.0 release notes
+
+- Release date: 2026-12-14
+- Previous release: v1.5.8 (promotes v1.6.0-rc3 to final)
+- Status: stable final release — annotated tag `v1.6.0`
+- Licence: AGPL-3.0-or-later; UNetLab-derived files remain BSD-3-Clause;
+  vendored legacy-UI libraries remain MIT-licensed (see below)
+
+v1.6.0 is the stable TeraLab v1.6 release. It adds host network uplinks, a
+Docker image/template policy, live packet capture and the optional desktop
+capture helper, YAML lab authoring, standalone network objects with
+direct-link rendering, demo guests with optional Turnstile verification,
+service-identity hardening and the Debian package. It also changes runtime
+deletion and reclamation, token/metadata contracts, legacy-UI escaping, and
+the editor, session and console workflows. Existing labs remain readable and
+exportable and the `.unl` format is unchanged. Two database migrations are new
+since v1.5.8 (see [Compatibility and upgrade](#compatibility-and-upgrade)).
+
+The final release promotes v1.6.0-rc3. There are **no functional behaviour
+changes since v1.6.0-rc3**: the rc3-to-final delta is limited to version
+numbers, release metadata, documentation and test expectations.
+
+## Security
+
+- Legacy-UI DOM-XSS escaping at addressed sinks: a shared `escapeHtml()`
+  helper escapes dynamic server/form values in message severity/text, modal
+  titles and properties, node names, context-menu title/names/ids, the node
+  form, picture name/map/URL attributes, lab-preview and lab list/info fields,
+  form-builder and node-list values, the lab-open data path, node interface
+  capture entries, custom shape/text HTML, server error messages and the
+  node-id status-icon class. Regression tests cover the helper and each
+  addressed site. Caller-built HTML remains HTML; this is not a claim that no
+  other dynamic-HTML sites remain in the legacy UI.
+- Vendored Bootstrap is updated from 3.3.5 to 3.4.1, addressing CVE-2018-14040,
+  CVE-2018-14041, CVE-2018-14042, CVE-2018-20677 and CVE-2019-8331 in the
+  vendored copy; vendored jQuery remains 1.11.3. The invalid bootstrap-select
+  CSS is replaced with the genuine upstream v1.7.5 file and the EJS
+  template-extension match now regex-escapes the complete extension. The MIT
+  licence texts and provenance are recorded in `LICENSES/MIT.txt`, `NOTICE`,
+  `PROVENANCE.md` and the Debian copyright file.
+- The API runs as the dedicated `teralab-api` user under a PHP-FPM pool, not
+  `www-data`; the agent stays the only privileged process. First-run setup is
+  operator-gated by a one-time `/etc/teralab/setup.token` with rate limits.
+  Packaged Apache configuration sends browser security headers and a CSP, and
+  the agent socket, configuration and data tree have a documented
+  ownership/mode matrix.
+- Public health no longer reports the exact PHP version; `/system/status` is
+  administrator-only; engine listings drop `binary`; non-admin image list/show
+  responses omit `path` and `backing_file`; non-admin system settings omit the
+  Turnstile secret and administrator operational limits. `scopes: []` on token
+  creation is rejected (422), console capabilities are body-only with a
+  60-second expiry, and `X-Forwarded-Proto` is trusted only from configured
+  proxies.
+- Stale-CSRF recovery refreshes the token once and replays only the rejected
+  mutation; expired sessions redirect to login with the route preserved, warn
+  before discarding a dirty draft and never silently retry the mutation.
+
+## Features and behaviour changes
+
+- **Host network uplink.** A lab network can use `type: host` with an
+  operator-owned Linux-bridge `uplink` allowlisted through
+  `TERALAB_HOST_UPLINKS`. TeraLab manages only its own deterministic `tl*`
+  veth port; it does not create or change the bridge, NAT, routes, DHCP,
+  firewall rules or physical NICs. Only global administrators may add,
+  re-bind, re-type or delete a host network; EVE-NG export maps host networks
+  to `pnet0..pnet9`.
+- **Docker image and template policy.** A node's `type` must match its
+  template's `kind`, Docker image references are validated at authoring, and
+  only global administrators may author a custom image; other callers use an
+  empty reference or an exact string match of the selected template's image.
+  The policy runs on create, save, `.unl`/YAML import, YAML apply, duplicate,
+  snapshot restore, full-lab start and single-node start. Legacy labs are not
+  rewritten.
+- **Runtime reclamation and deletion.** Deleting a stopped lab stops and wipes
+  every engine node before Trash; running labs remain refused and are never
+  killed. Restoring brings back topology/config with fresh runtime and
+  snapshots deleted on trash stay deleted. Failed starts release only
+  identities with no run state. Slots leaked by older builds or previously
+  trashed labs require one administrator
+  `POST /api/v2/maintenance/reconcile` after upgrade.
+- **Standalone networks and direct links.** Declared networks are kept with
+  zero, one or many attachments; standalone networks survive save/import/apply
+  and are no longer pruned. A two-attachment `bridge`/`ovs` network between two
+  devices renders as one direct device-to-device link with both port labels.
+  The editor gains Add network, Attach to network, a network inspector and
+  network assets under `html/images/icons/`; imported network metadata and
+  types are preserved and run as isolated bridges.
+- **Live packet capture and capture helper.** An authorized client or browser
+  editor can capture one connected interface on one running node and receive
+  Wireshark-compatible pcapng with bounded packet/byte/time limits; the
+  single-use capability expires after 60 seconds and travels in a header or
+  WebSocket subprotocol, never a URL. The browser analyzer provides live
+  dissected rows, details, hex, counters, statistics and pcapng export. The
+  optional per-user TeraLab Capture Helper opens captures in a locally
+  installed Wireshark over a one-shot authenticated loopback relay with PKCE,
+  needs no elevation and is not part of the server package.
+- **YAML labs, demo guests and users.** YAML labs can be imported and authored
+  in the editor, with per-engine startup-config documentation; Docker and FRR
+  template options are supported; KSM memory deduplication is an opt-in
+  installer flag. Demo guest entry is available with optional Turnstile
+  verification, guest identity rows (`users.guest`, migration 009), per-lab
+  quotas, a capacity floor and an idle sweeper. Administrators manage users,
+  roles, expiry and self-service password change from **System → Users**.
+- **Editor, session and console workflows.** Start lab repairs mixed labs by
+  starting only stopped nodes; console Reconnect requests a fresh capability;
+  IOL readiness recognises prompts in the boot stream and the agent runs IOL
+  with `CAP_FOWNER`; the editor improves node/link dialogs, undo/redo,
+  inspector, fit/minimap, 404 handling, timezone settings, wipe confirmations
+  and removed-node cleanup. Web GUI shell layout keeps the sidebar and its
+  “System online” footer pinned while only the main pane scrolls, and the
+  background gradients no longer tile on tall views.
+- **Authoring limits.** The per-lab cap of 64 nodes, the per-lab cap of 64
+  networks and the per-node cap of 16 interfaces are removed; topology size
+  remains bounded by the existing field/body/YAML byte limits. RAM validation
+  uses one shared policy (64–131072 MiB; 8192 MiB for Dynamips; omission/null
+  defaults to 512 MiB) and returns specific 422 errors instead of silent
+  clamping. Re-importing a `.unl` file adds a best-effort numeric display-name
+  suffix on name collisions.
+- **Debian package and service identities.** The Debian 13 amd64 package
+  contains the API, built UI, agent, templates and documentation; PHP-FPM is
+  the packaged SAPI, Apache sends the browser headers and CSP, and the package
+  `postinst` applies the same host state as the source installer through
+  `install.sh` and `apply-state.sh`. The package owns `/opt/teralab`;
+  configuration and data live in `/etc/teralab` and `/var/lib/teralab`.
+
+## API changes
+
+Compared with v1.5.8, the public v2 surface gains host-network `type`/`uplink`
+fields, live capture routes and proxies, demo guest/Turnstile routes, YAML
+compile/import/apply routes, administrative user lifecycle endpoints and
+`GET /api/v2/system/demo/status` / `POST /api/v2/system/demo/sweep`. Lab lists
+add nullable `owner_username`; `counts.networks` and `network_list` include
+zero-attachment networks; health adds `setup.required`; settings are filtered
+for non-admins. The `.unl` format is unchanged and no endpoint was removed.
+`docs/API.md` and `docs/openapi.yaml` are the authoritative v1.6.0 contract.
+
+## Compatibility and upgrade
+
+- Final identifiers: Debian package version `1.6.0-1`
+  (`teralab_1.6.0-1_amd64.deb` plus `.sha256`, Debian 13 amd64); API and UI
+  version `1.6.0`. The stable APT suite is `trixie`; prerelease builds use
+  `trixie-prerelease` and Debian `~rcN` versions that sort before the final.
+- No functional change, new API route, database migration, `.unl` format
+  change or installer-behaviour change since v1.6.0-rc3. Since v1.5.8 there
+  are two forward-only migrations introduced in v1.6.0-rc1, and none in
+  rc2, rc3 or the final release:
+  - `009_guest_users.sql` adds `users.guest` and the `users_guest` index.
+  - `010_user_role_default.php` changes the default role for new accounts
+    from `admin` to `user`; existing users keep their stored role. It writes a
+    `VACUUM INTO` database backup to
+    `<data_dir>/backups/users-role-default-<UTC>-<rand>.sdb` (mode `0600`)
+    before rebuilding the table; keep that backup until the upgrade is
+    confirmed.
+- Stop running labs and back up `/etc/teralab` and `/var/lib/teralab` before
+  upgrading. Do not run older code against the migrated database; for a
+  rollback restore the configuration and data backup. Run the one-time
+  administrator runtime reconcile after upgrading. See the
+  [upgrade guide](UPGRADE.md).
+
+## Known limitations
+
+- Host uplinks support Linux host bridges only; OVS host bridges are rejected,
+  allowlist changes require an agent restart, there is no VLAN tagging on the
+  uplink, and the legacy HTML UI can display but not author host networks.
+  EVE-NG re-save drops the binding and leaves an isolated `pnetN`.
+- Docker image overrides are exact-string matches only, with no equivalent-tag
+  or registry normalisation; legacy labs are not rewritten. RAM values that
+  were previously clamped now return 422.
+- Capture capabilities are single-use and expire after 60 seconds; an
+  interrupted stream cannot be replayed. The desktop helper needs a
+  user-installed Wireshark, is not part of the server package, and signing or
+  notarisation of its installers needs release-environment credentials that
+  are never committed.
+- The 010 table rebuild writes a database backup before changing the schema;
+  a rollback requires restoring that backup or the operator backup. Runtime
+  slots leaked by older builds are not migrated automatically and need the
+  one-time administrator reconcile.
+- Standalone networks and direct-link rendering are editor/API presentation
+  changes; imported metadata is preserved but no new VLAN or routing behaviour
+  is added. KSM is optional and needs a compatible kernel/systemd.
+- Legacy HTML UI escaping covers the addressed sinks only; caller-built HTML
+  remains HTML. The legacy UI keeps its existing compatibility role.
+
+## Licensing and provenance
+
+Licence is AGPL-3.0-or-later; UNetLab-derived files keep their BSD-3-Clause
+notices with modification dates and AGPL notices where modified. `LICENSE`,
+`NOTICE`, `PROVENANCE.md`, `LICENSES/README.md` and `docs/SBOM.md` are current
+for final v1.6.0. Dependency changes in the v1.6 line are pinned:
+`gorilla/websocket` `v1.5.4-0.20240701034025-d67f41855da4` with
+`golang.org/x/net v0.63.0` (indirect), Vitest 5.1.2 with a patched
+`minimatch` 11.0.10 override, and a separate stdlib-only helper Go module.
+Wireshark/TShark/dumpcap (GPL-2.0-or-later) and libpcap (BSD-3-Clause) remain
+separate packages/processes, as do QEMU, Dynamips, IOL, VPCS, Open vSwitch,
+Docker and the kernel. No vendor image, firmware, Wireshark artwork or logo is
+bundled. The annotated `v1.6.0` tag is created once on the validated release
+commit and never moved.
+
+## Validation
+
+Verified in the final v1.6.0 tree (metadata-only delta from v1.6.0-rc3):
+
+- API: affected version/config/API/OpenAPI tests pass (38 tests, 754
+  assertions); PHPStan reports no errors.
+- UI: 471 unit tests in 20 files pass; the production build succeeds; the mock
+  E2E run is green (`UI_E2E_OK`) with the final `1.6.0` version assertion.
+- CI harness: live-evidence module 18 tests; phase 1 — 100 cases; phase 0 —
+  41 cases; phase 7 — 62 cases; workflow-tools PASS; artifact-policy test PASS.
+- Release gate: `./scripts/teralab-project-init.sh --check` passes on the
+  committed release tree (`release checks OK`).
+- Deploy and live-check results are recorded outside the repository for the
+  exact final candidate and are not claimed in this document.
+
 # TeraLab v1.6.0-rc3 release notes
 
 - Release date: 2026-12-12
