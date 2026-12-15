@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TeraLab contributors -->
 
-# Installing TeraLab v1.6.0-rc3
+# Installing TeraLab v1.6.0
 
 TeraLab targets Debian 13 with PHP 8.4 and QEMU 10. QEMU, Dynamips, IOL, and
 the kernel remain separate components with their own licences.
@@ -57,7 +57,7 @@ needed on the target host.
 > `teralab-deb-<commit>` workflow artifact under Actions → CI (retained for 14
 > days). An annotated `v<version>` tag that matches `TERALAB_VERSION` attaches
 > the same files to a draft GitHub Release for the owner to review and publish.
-> A prerelease tag such as `v1.6.0-rc3` is accepted by the same flow and is
+> A prerelease tag such as `v1.7.0-rc1` is accepted by the same flow and is
 > attached to a **draft prerelease** (not the Latest release). After review,
 > the owner publishes the release by running the **Publish release**
 > workflow (Actions → Publish release → Run workflow, with the `tag`
@@ -86,33 +86,31 @@ sudo install -D -m 0644 <(curl -fsSL https://savevens.github.io/teralab-apt/tera
 gpg --show-keys /etc/apt/keyrings/teralab-archive-keyring.gpg
 # Expected: FBB86301EAC64BA4F362EE89260AB317ED144E2B
 
-# 2a. Prerelease suite (v1.6.0-rc3 today)
-echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/teralab-archive-keyring.gpg] https://savevens.github.io/teralab-apt/ trixie-prerelease main" \
+# 2. Stable suite
+echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/teralab-archive-keyring.gpg] https://savevens.github.io/teralab-apt/ trixie main" \
   | sudo tee /etc/apt/sources.list.d/teralab.list
-
-# 2b. Stable suite (once v1.6.0 final ships) — use this instead of 2a:
-# echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/teralab-archive-keyring.gpg] https://savevens.github.io/teralab-apt/ trixie main" \
-#   | sudo tee /etc/apt/sources.list.d/teralab.list
 
 # 3. Install
 sudo apt-get update
 sudo apt-get install teralab
 ```
 
-The prerelease suite (`trixie-prerelease`) currently offers
-`teralab 1.6.0~rc3-1`. The stable suite (`trixie`) receives final
-releases; for the 1.6 line it is populated when v1.6.0 final ships —
-until then, use the prerelease suite for 1.6.0-rc3.
+The stable suite (`trixie`) currently offers `teralab 1.6.0-1`. Final
+releases are published to `trixie`; future release candidates use the
+prerelease suite (`trixie-prerelease`). To follow a prerelease, replace
+`trixie` with `trixie-prerelease` in `/etc/apt/sources.list.d/teralab.list`,
+then run `apt-get update` and install `teralab` again.
 
-> **Before upgrading to the rc:** stop running labs and back up
+> **Before upgrading to v1.6.0:** stop running labs and back up
 > `/etc/teralab` and `/var/lib/teralab`. See the “Before upgrading”
 > section of [`docs/UPGRADE.md`](UPGRADE.md).
 
-To switch from the prerelease suite to the stable suite once the final
-release ships, replace `trixie-prerelease` with `trixie` in
+To switch from the prerelease suite to the stable suite, replace
+`trixie-prerelease` with `trixie` in
 `/etc/apt/sources.list.d/teralab.list`, then run `apt-get update` and
 install `teralab` again. Enabling both suites at once is also safe:
-`~rc3` sorts before the final version, so APT prefers the final release.
+a prerelease (`~rcN`) sorts before the final version, so APT prefers the
+final release.
 
 To remove the repository, delete the sources line and the keyring
 (`/etc/apt/sources.list.d/teralab.list` and
@@ -140,10 +138,11 @@ a tree that once came from a source checkout converges to the packaged
 inventory. Configuration and data live in `/etc/teralab` and
 `/var/lib/teralab` and are never pruned.
 
-Release-candidate builds keep the Debian version `1.6.0~rc3-1`, so the artifact
-is `teralab_1.6.0~rc3-1_amd64.deb`. Quote the filename in shell examples so the
-`~` is passed through literally; reinstall a new build of the same version with
-`sudo apt-get install --reinstall './teralab_1.6.0~rc3-1_amd64.deb'`.
+Final builds use the Debian version `1.6.0-1`, so the artifact is
+`teralab_1.6.0-1_amd64.deb`. Prerelease builds use Debian prerelease syntax
+with a `~` (for example `1.6.0~rcN-1`); quote the filename in shell examples
+so the `~` is passed through literally. Reinstall a new build of the same
+version with `sudo apt-get install --reinstall './teralab_1.6.0-1_amd64.deb'`.
 
 `apt-get install ./file.deb` resolves the dependencies: `acl`, `apache2`,
 `php8.4-fpm`, `php8.4-cli`, `php8.4-sqlite3`, `php8.4-mbstring`,
