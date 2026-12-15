@@ -188,4 +188,24 @@ exit 0
 	p2_deploy_dry
 	p2_assert_refused P2-ART-020 "unresolvable source owner is refused" \
 		"cannot resolve the home directory"
+
+	# P2-ART-021: final 1.6.0 maps to Debian 1.6.0-1 artifact and control.
+	p2_case_begin P2-ART-021
+	p2_build_deb_repo "$P2_CASE/buildrepo"
+	p2_build_deb_full_bin "$P2_CASE/buildbin"
+	unset P2_FB_VER
+	export P2_NFPM_SEMVER=1
+	p2_run_build_deb "$P2_CASE/buildbin" "$P2_CASE/buildrepo" "$P2_CASE/out" --version 1.6.0
+	p2_assert_build_ok P2-ART-021 "final 1.6.0 produces Debian 1.6.0-1" \
+		"$P2_CASE/out/teralab_1.6.0-1_amd64.deb" "1.6.0-1"
+
+	# P2-ART-022: prerelease 1.6.0-rc3 keeps Debian 1.6.0~rc3-1 mapping.
+	p2_case_begin P2-ART-022
+	p2_build_deb_repo "$P2_CASE/buildrepo"
+	p2_build_deb_full_bin "$P2_CASE/buildbin"
+	unset P2_FB_VER
+	export P2_NFPM_SEMVER=1
+	p2_run_build_deb "$P2_CASE/buildbin" "$P2_CASE/buildrepo" "$P2_CASE/out" --version 1.6.0-rc3
+	p2_assert_build_ok P2-ART-022 "prerelease 1.6.0-rc3 keeps Debian 1.6.0~rc3-1" \
+		"$P2_CASE/out/teralab_1.6.0~rc3-1_amd64.deb" "1.6.0~rc3-1"
 }
