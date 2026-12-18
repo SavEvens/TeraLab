@@ -13,17 +13,16 @@ use TeraLab\Api\Labs\LabLimits;
  * Strict loader for flat v2 project documents: a Lab envelope referencing one
  * root Topology source, or a root Topology document, with inline or
  * Device-file-backed devices, local networks, structured links and config
- * fragments. Variables, nested topologies and IPAM are rejected until their
- * milestones.
+ * fragments. Variable blocks are loaded raw for PlanService to resolve; nested
+ * topologies and IPAM are rejected until their milestones.
  */
 final class FlatTopologyLoader
 {
-    private const LAB_FIELDS = ['apiVersion', 'kind', 'metadata', 'layout', 'topology'];
-    private const TOPOLOGY_FIELDS = ['apiVersion', 'kind', 'metadata', 'devices', 'networks', 'links'];
+    private const LAB_FIELDS = ['apiVersion', 'kind', 'metadata', 'layout', 'topology', 'variables'];
+    private const TOPOLOGY_FIELDS = ['apiVersion', 'kind', 'metadata', 'devices', 'networks', 'links', 'variables'];
     private const TOPOLOGY_SOURCE_FIELDS = ['source'];
 
     private const UNSUPPORTED_FIELDS = [
-        'variables' => 'variables are not supported in this milestone.',
         'address_pools' => 'IP address pools are not supported in this milestone.',
         'address_allocations' => 'Address allocations are not supported in this milestone.',
         'topologies' => 'Nested topologies are not supported in this milestone.',
@@ -114,6 +113,12 @@ final class FlatTopologyLoader
         $loaded['rootFile'] = $rootFile;
         $loaded['topologyMetadata'] = $loaded['metadata'];
         $loaded['topologySource'] = ['path' => $rootFile, 'sha256' => $snapshot->sha256($rootFile)];
+        $loaded['topology_variables'] = $loaded['variables'] ?? null;
+        $loaded['topology_variables_source_file'] = $rootFile;
+        $loaded['topology_variables_field_path'] = 'variables';
+        $loaded['lab_variables'] = null;
+        $loaded['lab_variables_source_file'] = null;
+        $loaded['lab_variables_field_path'] = 'variables';
 
         return $loaded;
     }
@@ -200,6 +205,12 @@ final class FlatTopologyLoader
         }
         $loaded = $this->loadTopologyDocument($topologyDocument, $topologyPath, $snapshot, $manifest);
         $topologyMetadata = $loaded['metadata'];
+        $loaded['topology_variables'] = $loaded['variables'] ?? null;
+        $loaded['topology_variables_source_file'] = $topologyPath;
+        $loaded['topology_variables_field_path'] = 'variables';
+        $loaded['lab_variables'] = $document['variables'] ?? null;
+        $loaded['lab_variables_source_file'] = $sourceFile;
+        $loaded['lab_variables_field_path'] = 'variables';
         $loaded['kind'] = 'Lab';
         $loaded['metadata'] = $metadata;
         $loaded['layout'] = $layout;
@@ -275,6 +286,7 @@ final class FlatTopologyLoader
             'topologyMetadata' => $metadata,
             'definitionId' => $resourceId,
             'topologySource' => ['path' => $sourceFile, 'sha256' => $snapshot->sha256($sourceFile)],
+            'variables' => $document['variables'] ?? null,
         ];
     }
 
@@ -337,7 +349,7 @@ final class FlatTopologyLoader
         if ($yaml === null) {
             throw ComposeException::error('file_not_found', 'Device definition "' . $path . '" was not found.', $path);
         }
-        $loaded = $this->devices->load($yaml, $path);
+        $loaded = $this->devices->load($yaml, $path, false);
         $this->deviceCache[$path] = $loaded;
 
         return $loaded;
@@ -397,15 +409,6 @@ final class FlatTopologyLoader
                 );
             }
             $seen[$id] = true;
-            if (array_key_exists('variables', $entry)) {
-                V2Document::unsupportedField(
-                    'variables',
-                    $sourceFile,
-                    $basePath . '.variables',
-                    $id,
-                    'variables are not supported in this milestone.',
-                );
-            }
             if (array_key_exists('source', $entry)) {
                 $devices[] = $this->parseSourcedDevice(
                     $id,
@@ -477,13 +480,24 @@ final class FlatTopologyLoader
             ? (string) $definitionMetadata['name']
             : $definitionId;
         $rawBody = is_array($definition['raw_properties'] ?? null) ? $definition['raw_properties'] : [];
+        $propertySources = [];
+        foreach (array_keys($rawBody) as $field) {
+            $propertySources[(string) $field] = [
+                'sourceFile' => $devicePath,
+                'fieldPath' => (string) $field,
+                'resourceId' => $definitionId,
+            ];
+        }
+        $rawVariables = $definition['variables'] ?? null;
+        $variablesSourceFile = $devicePath;
+        $variablesFieldPath = 'variables';
         $baseConfigSpec = is_array($definition['config'] ?? null)
             ? $definition['config']
             : ['startup' => []];
         $position = [];
         $configSpec = $baseConfigSpec;
         $configDeclaringFile = $devicePath;
-        $propertyOverrides = false;
+        $configFieldPath = 'config';
         if (array_key_exists('overrides', $entry) && $entry['overrides'] !== null) {
             $overrides = V2Document::requireMapping(
                 $entry['overrides'],
@@ -533,31 +547,23 @@ final class FlatTopologyLoader
                     $id,
                 );
                 $configDeclaringFile = $sourceFile;
+                $configFieldPath = $basePath . '.overrides.config';
             }
             $overrideProps = $overrides;
             unset($overrideProps['position'], $overrideProps['config']);
-            if ($overrideProps !== []) {
-                $propertyOverrides = true;
-                foreach ($overrideProps as $field => $value) {
-                    $rawBody[$field] = $value;
-                }
+            foreach ($overrideProps as $field => $value) {
+                $rawBody[$field] = $value;
+                $propertySources[(string) $field] = [
+                    'sourceFile' => $sourceFile,
+                    'fieldPath' => $basePath . '.overrides.' . (string) $field,
+                    'resourceId' => $id,
+                ];
             }
         }
-        if ($propertyOverrides) {
-            $properties = $this->devices->resolveProperties(
-                $id,
-                $rawBody,
-                $sourceFile,
-                $basePath . '.overrides',
-                $id,
-            );
-        } else {
-            $properties = is_array($definition['properties'] ?? null) ? $definition['properties'] : [];
-        }
-        $resolvedConfig = $this->configResolver->resolve(
+        $loadedFragments = $this->configResolver->loadFragments(
             $configSpec,
             $configDeclaringFile,
-            'devices[' . $index . '].config',
+            $configFieldPath,
             $id,
             $snapshot,
             $manifest,
@@ -566,10 +572,22 @@ final class FlatTopologyLoader
         return [
             'id' => $id,
             'name' => $name,
+            'name_source' => [
+                'sourceFile' => $devicePath,
+                'fieldPath' => 'metadata.name',
+                'resourceId' => $definitionId,
+            ],
             'path' => ResourcePath::rootDevice($id),
-            'properties' => $properties,
-            'config' => $resolvedConfig['config'],
-            'config_fragments' => $resolvedConfig['fragments'],
+            'raw_properties' => $rawBody,
+            'property_sources' => $propertySources,
+            'raw_variables' => $rawVariables,
+            'variables_source_file' => $variablesSourceFile,
+            'variables_field_path' => $variablesFieldPath,
+            'raw_metadata' => $definitionMetadata,
+            'config_spec' => $configSpec,
+            'config_declaring_file' => $configDeclaringFile,
+            'config_field_path' => $configFieldPath,
+            'config_loaded' => $loadedFragments,
             'position' => $position,
             'sourceFile' => $sourceFile,
             'definitionSource' => $devicePath,
@@ -613,16 +631,18 @@ final class FlatTopologyLoader
             $basePath . '.config',
             $id,
         );
+        $rawVariables = $entry['variables'] ?? null;
         $body = $entry;
-        unset($body['id'], $body['name'], $body['config']);
-        $properties = $this->devices->resolveProperties(
-            $id,
-            $body,
-            $sourceFile,
-            $basePath,
-            $id,
-        );
-        $resolvedConfig = $this->configResolver->resolve(
+        unset($body['id'], $body['name'], $body['config'], $body['variables']);
+        $propertySources = [];
+        foreach (array_keys($body) as $field) {
+            $propertySources[(string) $field] = [
+                'sourceFile' => $sourceFile,
+                'fieldPath' => $basePath . '.' . (string) $field,
+                'resourceId' => $id,
+            ];
+        }
+        $loadedFragments = $this->configResolver->loadFragments(
             $configSpec,
             $sourceFile,
             $basePath . '.config',
@@ -634,10 +654,22 @@ final class FlatTopologyLoader
         return [
             'id' => $id,
             'name' => $name,
+            'name_source' => [
+                'sourceFile' => $sourceFile,
+                'fieldPath' => $basePath . '.name',
+                'resourceId' => $id,
+            ],
             'path' => ResourcePath::rootDevice($id),
-            'properties' => $properties,
-            'config' => $resolvedConfig['config'],
-            'config_fragments' => $resolvedConfig['fragments'],
+            'raw_properties' => $body,
+            'property_sources' => $propertySources,
+            'raw_variables' => $rawVariables,
+            'variables_source_file' => $sourceFile,
+            'variables_field_path' => $basePath . '.variables',
+            'raw_metadata' => ['id' => $id, 'name' => $name, 'description' => ''],
+            'config_spec' => $configSpec,
+            'config_declaring_file' => $sourceFile,
+            'config_field_path' => $basePath . '.config',
+            'config_loaded' => $loadedFragments,
             'position' => [],
             'sourceFile' => $sourceFile,
             'definitionSource' => null,

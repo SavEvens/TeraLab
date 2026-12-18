@@ -9,10 +9,8 @@ namespace TeraLab\Api\Labs\Compose;
 use TeraLab\Api\Labs\LabLimits;
 
 /**
- * Validates and resolves startup config fragments without variable rendering.
- *
- * M2 concatenates opaque UTF-8 fragments in order with one newline separator;
- * M3 adds variable rendering before the final size check.
+ * Validates config fragment shapes, loads fragment text/provenance and renders
+ * concatenated startup strings through a variable callback.
  */
 final class ConfigResolver
 {
@@ -133,13 +131,26 @@ final class ConfigResolver
     }
 
     /**
-     * Resolve normalized fragments into the single startup string plus
-     * provenance metadata (paths/hashes/result references, never raw contents).
+     * Load normalized fragments from the snapshot and return both content and
+     * provenance metadata. Rendering is a separate step so variables can be
+     * resolved with the owning device scope first.
      *
      * @param array{startup: list<array{kind: string, value: string}>} $spec
-     * @return array{config: string, fragments: list<array<string, mixed>>}
+     * @return list<array{
+     *   kind: string,
+     *   path: ?string,
+     *   source: ?string,
+     *   sha256: string,
+     *   bytes: int,
+     *   content: string,
+     *   sourceFile: string,
+     *   fieldPath: string,
+     *   fragmentFieldPath: string,
+     *   declaringFile: string,
+     *   resourceId: ?string
+     * }>
      */
-    public function resolve(
+    public function loadFragments(
         array $spec,
         string $declaringFile,
         string $fieldPath,
@@ -147,8 +158,7 @@ final class ConfigResolver
         ProjectSnapshot $snapshot,
         ProjectManifest $manifest,
     ): array {
-        $contents = [];
-        $metadata = [];
+        $loaded = [];
         foreach ($spec['startup'] as $index => $fragment) {
             $fragmentPath = $fieldPath . '.startup[' . $index . ']';
             if ($fragment['kind'] === 'source') {
@@ -170,29 +180,98 @@ final class ConfigResolver
                     );
                 }
                 ProjectFilePolicy::assertTextFile($path, $content, $declaringFile, $fragmentPath . '.source');
-                $hash = hash('sha256', $content);
-                $metadata[] = [
+                $loaded[] = [
                     'kind' => 'source',
                     'path' => $path,
                     'source' => $fragment['value'],
-                    'sha256' => $hash,
+                    'sha256' => hash('sha256', $content),
                     'bytes' => strlen($content),
-                    'result' => ['ref' => 'fragment:' . $index, 'sha256' => $hash, 'bytes' => strlen($content)],
+                    'content' => $content,
+                    'sourceFile' => $path,
+                    'fieldPath' => $fragmentPath,
+                    'fragmentFieldPath' => $fragmentPath . '.source',
+                    'declaringFile' => $declaringFile,
+                    'resourceId' => $resourceId,
                 ];
-                $contents[] = $content;
                 continue;
             }
             $content = $fragment['value'];
-            $hash = hash('sha256', $content);
-            $metadata[] = [
+            $loaded[] = [
                 'kind' => 'inline',
                 'path' => null,
                 'source' => null,
-                'sha256' => $hash,
+                'sha256' => hash('sha256', $content),
                 'bytes' => strlen($content),
-                'result' => ['ref' => 'fragment:' . $index, 'sha256' => $hash, 'bytes' => strlen($content)],
+                'content' => $content,
+                'sourceFile' => $declaringFile,
+                'fieldPath' => $fragmentPath,
+                'fragmentFieldPath' => $fragmentPath . '.inline',
+                'declaringFile' => $declaringFile,
+                'resourceId' => $resourceId,
             ];
-            $contents[] = $content;
+        }
+
+        return $loaded;
+    }
+
+    /**
+     * Render loaded fragments through the callback, concatenate with one
+     * newline separator, enforce the final 64 KiB cap and report metadata with
+     * both original and rendered hashes.
+     *
+     * @param list<array{
+     *   kind: string,
+     *   path: ?string,
+     *   source: ?string,
+     *   sha256: string,
+     *   bytes: int,
+     *   content: string,
+     *   sourceFile: string,
+     *   fieldPath: string,
+     *   fragmentFieldPath: string,
+     *   declaringFile: string,
+     *   resourceId: ?string
+     * }> $fragments
+     * @param callable(array<string, mixed>, int): string $render
+     * @return array{config: string, fragments: list<array<string, mixed>>}
+     */
+    public function renderFragments(
+        array $fragments,
+        callable $render,
+        string $declaringFile,
+        string $fieldPath,
+        ?string $resourceId,
+    ): array {
+        $contents = [];
+        $metadata = [];
+        $reader = new YamlReader();
+        foreach ($fragments as $index => $fragment) {
+            $rendered = $render($fragment, $index);
+            try {
+                $reader->assertXmlSafe($rendered, 'Rendered config');
+            } catch (\TeraLab\Api\Http\HttpException $exception) {
+                throw ComposeException::error(
+                    'invalid_rendered_value',
+                    $exception->getMessage(),
+                    $fragment['sourceFile'],
+                    $fragment['fragmentFieldPath'],
+                    $fragment['resourceId'],
+                );
+            }
+            $renderedHash = hash('sha256', $rendered);
+            $metadata[] = [
+                'kind' => $fragment['kind'],
+                'path' => $fragment['path'],
+                'source' => $fragment['source'],
+                'sha256' => $fragment['sha256'],
+                'bytes' => $fragment['bytes'],
+                'result' => [
+                    'ref' => 'fragment:' . $index,
+                    'sha256' => $renderedHash,
+                    'bytes' => strlen($rendered),
+                ],
+            ];
+            $contents[] = $rendered;
         }
         $config = implode("\n", $contents);
         if (strlen($config) > LabLimits::MAX_CONFIG_BYTES) {
@@ -206,5 +285,31 @@ final class ConfigResolver
         }
 
         return ['config' => $config, 'fragments' => $metadata];
+    }
+
+    /**
+     * Backwards-compatible static resolution used before M3: loads and
+     * concatenates fragments without variable rendering.
+     *
+     * @param array{startup: list<array{kind: string, value: string}>} $spec
+     * @return array{config: string, fragments: list<array<string, mixed>>}
+     */
+    public function resolve(
+        array $spec,
+        string $declaringFile,
+        string $fieldPath,
+        ?string $resourceId,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): array {
+        $fragments = $this->loadFragments($spec, $declaringFile, $fieldPath, $resourceId, $snapshot, $manifest);
+
+        return $this->renderFragments(
+            $fragments,
+            static fn (array $fragment): string => (string) $fragment['content'],
+            $declaringFile,
+            $fieldPath,
+            $resourceId,
+        );
     }
 }

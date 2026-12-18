@@ -18,10 +18,10 @@ final class DeviceLoader
         'apiVersion', 'kind', 'metadata',
         'template', 'image', 'ram', 'cpu', 'ports', 'console', 'serial',
         'nvram', 'delay', 'icon', 'iso', 'kernel', 'initrd', 'append',
-        'platform', 'nic', 'machine', 'uuid', 'sat', 'config',
+        'platform', 'nic', 'machine', 'uuid', 'sat', 'config', 'variables',
     ];
 
-    private const UNSUPPORTED_TOP_LEVEL = ['variables', 'source', 'overrides'];
+    private const UNSUPPORTED_TOP_LEVEL = ['source', 'overrides'];
 
     private readonly ConfigResolver $configResolver;
 
@@ -40,11 +40,12 @@ final class DeviceLoader
      *   metadata: array<string, mixed>,
      *   id: string,
      *   raw_properties: array<string, mixed>,
+     *   variables: mixed,
      *   config: array{startup: list<array{kind: string, value: string}>},
      *   properties: array<string, mixed>
      * }
      */
-    public function load(string $yaml, string $sourceFile = 'device.yaml'): array
+    public function load(string $yaml, string $sourceFile = 'device.yaml', bool $resolveProperties = true): array
     {
         $document = V2Document::parseYaml($yaml, $sourceFile);
         $envelope = V2Document::envelope($document, $sourceFile);
@@ -74,15 +75,19 @@ final class DeviceLoader
         unset($body['apiVersion'], $body['kind'], $body['metadata']);
         $resourceId = (string) $metadata['id'];
         $rawConfig = $body['config'] ?? null;
-        unset($body['config']);
+        $variables = $body['variables'] ?? null;
+        unset($body['config'], $body['variables']);
         $configSpec = $this->configResolver->normalize($rawConfig, $sourceFile, 'config', $resourceId);
-        $properties = $this->resolveProperties(
-            $resourceId,
-            $body,
-            $sourceFile,
-            'device',
-            $resourceId,
-        );
+        $properties = [];
+        if ($resolveProperties) {
+            $properties = $this->resolveProperties(
+                $resourceId,
+                $body,
+                $sourceFile,
+                'device',
+                $resourceId,
+            );
+        }
 
         return [
             'apiVersion' => $envelope['apiVersion'],
@@ -91,6 +96,7 @@ final class DeviceLoader
             'metadata' => $metadata,
             'id' => $resourceId,
             'raw_properties' => $body,
+            'variables' => $variables,
             'config' => $configSpec,
             'properties' => $properties,
         ];
@@ -148,7 +154,6 @@ final class DeviceLoader
     private function unsupportedMessage(string $field): string
     {
         return match ($field) {
-            'variables' => 'variables are not supported in this milestone.',
             'config' => 'Startup config fragments are not supported in this milestone.',
             'source', 'overrides' => 'External device references are not supported in this milestone.',
             default => 'Field "' . $field . '" is not supported in this milestone.',

@@ -537,7 +537,7 @@ components:
           description: "Include the resolved payload/nodes/networks/links representation"
     ComposePlanResult:
       type: object
-      required: [valid, diagnostics, counts, summary, composition, instances, allocations, manifest]
+      required: [valid, diagnostics, counts, summary, composition, instances, allocations, variables, manifest]
       properties:
         valid: { type: boolean }
         diagnostics:
@@ -552,6 +552,14 @@ components:
         allocations:
           type: array
           items: { type: object, additionalProperties: true }
+        variables:
+          type: object
+          description: "Resolved effective variable values by fully qualified address"
+          additionalProperties:
+            oneOf:
+              - { type: string }
+              - { type: integer }
+              - { type: boolean }
         manifest:
           type: array
           items: { type: object, additionalProperties: true }
@@ -1545,13 +1553,14 @@ paths:
         `{labId, projectRevision, includeResolved?}` for a saved working copy,
         and plans the flat v2 Lab/root Topology project through the
         transport-neutral plan service (Lab topology.source, Device source
-        references and instance overrides, inline/external config fragments).
-        Variables, nested topologies and IPAM remain rejected with structured
-        diagnostics. The response is HTTP 200 for both valid and invalid
+        references and instance overrides, inline/external rendered config
+        fragments, scoped variables and authority selectors). Nested topologies
+        and IPAM remain rejected with structured diagnostics. The response is
+        HTTP 200 for both valid and invalid
         projects with `data.valid`, `data.diagnostics` (severity, code,
         message, sourceFile, fieldPath, resourceId, line), counts, summary,
-        composition/manifest metadata and optionally the resolved
-        representation. Plan may repeat against the same frozen upload and is
+        composition/manifest metadata, effective variables and optionally the
+        resolved representation. Plan may repeat against the same frozen upload and is
         never consumed; nothing is written and no lab or working copy changes.
       requestBody:
         required: true

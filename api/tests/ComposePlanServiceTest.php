@@ -271,6 +271,8 @@ final class ComposePlanServiceTest extends TestCase
         template: iol
         ram: 1024
         ports: 4
+        variables:
+          hostname: CORE
         YAML;
         $device = $loader->load($valid, 'devices/core-r1.yaml');
         self::assertSame('core-r1', $device['id']);
@@ -280,10 +282,10 @@ final class ComposePlanServiceTest extends TestCase
         self::assertSame('iol', $device['properties']['kind']);
         self::assertSame(1024, $device['properties']['ram']);
         self::assertSame(4, $device['properties']['ports']);
+        self::assertSame('CORE', $device['variables']['hostname']);
 
         foreach ([
             "bogus: 1" => ['unknown_field', 'bogus'],
-            "variables: {hostname: x}" => ['unsupported_feature', 'variables'],
             "config: {postStart: []}" => ['unsupported_feature', 'config.postStart'],
         ] as $extra => [$code, $field]) {
             $yaml = "apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: core-r1}\ntemplate: iol\n" . $extra . "\n";
@@ -338,11 +340,6 @@ final class ComposePlanServiceTest extends TestCase
                 "apiVersion: teralab.io/v2\nkind: Machine\nmetadata: {id: t}\ndevices:\n  - {id: A, $validDevice}\n",
                 'invalid_kind',
                 'kind',
-            ],
-            'variables unsupported' => [
-                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\nvariables: {a: b}\ndevices:\n  - {id: A, $validDevice}\n",
-                'unsupported_feature',
-                'variables',
             ],
             'address pools unsupported' => [
                 "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_pools: {}\ndevices:\n  - {id: A, $validDevice}\n",

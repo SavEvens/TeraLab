@@ -985,12 +985,16 @@ levels and collection aliases at 128, so anchors cannot expand without bound.
 The `apiVersion: teralab.io/v2` envelope is dispatched through the composition
 plan layer: a Lab envelope references one Topology source, devices may be inline
 or `source` references to reusable Device files, and startup config fragments
-may be inline or relative source files. Existing schema 1 documents keep their
-exact compiler output, and `POST /api/v2/labs/validate` remains schema
-1-compatible. `POST /api/v2/projects/plan` accepts `{files, root?}`,
-`{yaml, filename?}`, `{uploadId, root?}`, or `{labId, projectRevision}` and
-returns structured diagnostics, counts, composition metadata and optional
-resolved output without writing anything. Project uploads use temporary
+may be inline or relative source files. Scoped variables, exact/wildcard
+authority selectors, typed substitution (including CIDR operations) and
+variable-rendered startup configs are resolved during planning; resolved
+variable values appear in `variables` (and `resolved.variables` with
+`includeResolved`). Existing schema 1 documents keep their exact compiler
+output, and `POST /api/v2/labs/validate` remains schema 1-compatible.
+`POST /api/v2/projects/plan` accepts `{files, root?}`, `{yaml, filename?}`,
+`{uploadId, root?}`, or `{labId, projectRevision}` and returns structured
+diagnostics, counts, composition metadata and optional resolved output without
+writing anything. Project uploads use temporary
 owner-bound staged sessions (`POST /api/v2/project-uploads` and related
 endpoints), are frozen only after every file uploads, contain no archive/ZIP
 input support, and are consumed by successful import/apply. Import/apply retain

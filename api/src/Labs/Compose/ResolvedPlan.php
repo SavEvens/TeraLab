@@ -24,6 +24,7 @@ final class ResolvedPlan
      * @param array<string, mixed> $composition
      * @param list<array<string, mixed>> $manifest
      * @param list<array<string, mixed>> $allocations
+     * @param array<string, string|int|bool> $variables
      */
     private function __construct(
         public readonly bool $valid,
@@ -38,6 +39,7 @@ final class ResolvedPlan
         public readonly array $composition,
         public readonly array $manifest,
         public readonly array $allocations,
+        public readonly array $variables,
     ) {
     }
 
@@ -59,6 +61,7 @@ final class ResolvedPlan
             [],
             [],
             [],
+            [],
         );
     }
 
@@ -73,6 +76,7 @@ final class ResolvedPlan
      * @param list<array<string, mixed>> $manifest
      * @param list<array<string, mixed>> $allocations
      * @param list<Diagnostic> $diagnostics
+     * @param array<string, string|int|bool> $variables
      */
     public static function valid(
         string $kind,
@@ -86,6 +90,7 @@ final class ResolvedPlan
         array $manifest,
         array $allocations = [],
         array $diagnostics = [],
+        array $variables = [],
     ): self {
         return new self(
             true,
@@ -100,6 +105,7 @@ final class ResolvedPlan
             $composition,
             $manifest,
             $allocations,
+            $variables,
         );
     }
 
@@ -134,10 +140,12 @@ final class ResolvedPlan
                 'links' => $this->counts['links'],
                 'instances' => count($this->instances),
                 'allocations' => count($this->allocations),
+                'variables' => count($this->variables),
             ],
             'composition' => $this->composition,
             'instances' => $this->instances,
             'allocations' => $this->allocations,
+            'variables' => $this->variables,
             'manifest' => $this->manifest,
         ];
         if ($includeResolved && $this->valid) {
@@ -151,6 +159,7 @@ final class ResolvedPlan
                 'node_ids' => $this->nodeIds,
                 'instances' => $this->instances,
                 'allocations' => $this->allocations,
+                'variables' => $this->variables,
                 'manifest' => $this->manifest,
             ];
         }

@@ -41,8 +41,11 @@ M2 supports multi-file project snapshots: a Lab envelope contributes metadata,
 layout and one `topology.source`; the root Topology contains inline devices or
 `source` references to reusable Device files, local networks and structured
 links; Device/instance configs can come from inline or relative source files.
-Variables, pools/allocations, nested `topologies` and the remaining IPAM
-features are rejected until later milestones.
+
+M3 adds scoped variables, authority selectors, typed substitution, CIDR
+operations and config rendering as described below. Pools/allocations, nested
+`topologies` and the remaining IPAM features remain rejected until later
+milestones.
 
 ```yaml
 # lab.yaml
@@ -137,6 +140,77 @@ cap. An override `config` replaces the definition's startup source.
 parse or execute platform syntax, and engine behavior for the single stored
 startup string is unchanged. The resolved plan records each fragment's path,
 SHA-256 and result reference, never its raw contents.
+
+### Variables, selectors and substitution
+
+`variables` is an optional top-level block on Lab, Topology and Device
+documents (and on inline device entries). Simple keys declare a local variable;
+keys containing a dot or `*` in a Lab/Topology block are selectors, never
+declarations. Every declaration needs a usable scalar value: string, integer,
+boolean or aligned CIDR (`10.0.0.0/24`, `2001:db8::/32`). `null`, empty strings,
+lists/maps and floats are rejected; unused declarations are allowed and there
+is no required-variable marker.
+
+Variables are addressed by scope: `domain` at Lab or root Topology level, and
+`R1.hostname` for device `R1` (nested scopes extend the dotted path). Device
+expressions resolve lexically: own variables, then enclosing topology, then
+Lab; siblings and descendants are never visible. Variable names may not
+collide with local device/network IDs, and a variable may not shadow an
+ancestor variable of the same name. Sibling devices may independently declare
+the same local name.
+
+A selector in Lab/Topology variables assigns an existing declared variable.
+Exact selectors (`SP1.hostname`) must target a declared variable or planning
+fails with the resulting fully qualified address. Leading wildcards
+(`*.domain`) apply only to declared device variables under that authority;
+they never create variables and matching no devices is allowed. An outer
+authority beats an inner authority regardless of specificity (Lab beats root
+Topology / parent, parent beats child). Within one authority, exact beats
+wildcard and a narrower wildcard beats a broader one; conflicting values at
+the same specificity are an error naming both source locations. Topology
+variables are assigned only by explicit selectors, not wildcards.
+
+Template references use a restricted, non-Turing-complete grammar:
+
+```text
+{{ variable_name }}
+{{ variable_name.host(1) }}
+{{ variable_name.networkAddress() }}
+{{ variable_name.broadcastAddress() }}
+{{ variable_name.prefixLength() }}
+{{ variable_name.subnet(24, 3) }}
+```
+
+Whole-field single references preserve their type (integer stays an integer,
+boolean stays boolean, CIDR stays CIDR); mixed text interpolation stringifies
+values. `host(n)` selects usable host `n` (`1 <= n < 2^(bits-prefix)`), excluding
+the network address and, for IPv4, the broadcast address. IPv6 has no broadcast
+address (`broadcastAddress()` is an error). `subnet(newPrefix, index)` requires
+an aligned output network, a prefix that does not shorten, and an in-range
+index. CIDR arguments are integer literals only. There is no arithmetic,
+conditionals, loops, environment access, function definition or recursive
+evaluation. Values are substituted once, so braces inserted from a variable
+are not rescanned. A literal `{{` is written `{{{{`; multiline values are
+inserted verbatim. Undefined variables, cycles (reported as a full chain such
+as `a → b → c → a`) and invalid expressions are hard errors whose diagnostics
+name the file, field or config line, resource and variable without echoing
+values. Structured list/map values are not interpolated.
+
+Templating is opt-in by field: variable definitions, descriptive metadata
+values (name/description/author/tags/annotations/provenance), Device value
+properties except `template`, topology/network/link display names, typed
+`ports` and startup config fragments. Structural fields are never templated:
+envelope fields, IDs, source paths, template IDs, network type/uplink, pool and
+allocation fields, and link endpoints.
+
+Config fragments are loaded and concatenated in order with one newline
+separator, rendered through the owning device scope, then checked against the
+existing 64 KiB startup cap. Each fragment records its original path/hash/bytes
+and rendered result hash/bytes. Diagnostics for a rendered config identify the
+source file (or declaring YAML for inline text), config line and device. The
+resolved plan exposes effective variable values by fully qualified address in
+`variables` and `resolved.variables`; allocation-bound variables are designed as
+read-only selector targets for the M5 IPAM hook.
 
 ### Links and networks
 
@@ -236,13 +310,13 @@ There is no ZIP/project-archive option or fallback. Composed labs show a
 composition notice/badge; schema 1 paste/validate/YAML panel behavior is
 unchanged.
 
-### M2 limitations
+### Current limitations (through M3)
 
-- Variables/substitution, nested `topologies`, IPAM pools/allocations and lock
-  files are intentionally rejected until M3–M5.
+- Nested `topologies`, IPAM pools/allocations and lock files are intentionally
+  rejected until M4–M5.
 - Project file/draft editing endpoints and the full project workspace UI arrive
-  in M6; M2 provides the private working-copy store, lifecycle hooks and exact
-  saved-revision plan/apply hooks.
+  in M6; the planner provides the private working-copy store, lifecycle hooks
+  and exact saved-revision plan/apply hooks.
 - `postStart` configs and project archive import remain unsupported.
 
 ## Quick start
