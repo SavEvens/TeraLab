@@ -128,7 +128,7 @@ async function sha256Hex(file) {
   }
 }
 
-function uploadProjectAttempt(id, filePath, file, token, sha, onProgress) {
+function uploadProjectAttempt(id, filePath, file, token, sha, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest()
     xhr.open('PUT', `/api/v2/project-uploads/${encodeURIComponent(id)}/files?path=${encodeURIComponent(filePath)}`)
@@ -144,8 +144,27 @@ function uploadProjectAttempt(id, filePath, file, token, sha, onProgress) {
         }
       }
     }
-    xhr.onerror = () => reject(new ApiError(0, 'Network error during project file upload'))
+    let abortHandler = null
+    const cleanup = () => {
+      if (abortHandler && signal) signal.removeEventListener('abort', abortHandler)
+      abortHandler = null
+    }
+    if (signal) {
+      if (signal.aborted) {
+        reject(new ApiError(0, 'Project upload aborted'))
+        return
+      }
+      abortHandler = () => xhr.abort()
+      signal.addEventListener('abort', abortHandler, { once: true })
+    }
+    const fail = (error) => {
+      cleanup()
+      reject(error)
+    }
+    xhr.onerror = () => fail(new ApiError(0, 'Network error during project file upload'))
+    xhr.onabort = () => fail(new ApiError(0, 'Project upload aborted'))
     xhr.onload = () => {
+      cleanup()
       let data = null
       try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null } catch {}
       if (xhr.status >= 200 && xhr.status < 300) {
@@ -159,13 +178,15 @@ function uploadProjectAttempt(id, filePath, file, token, sha, onProgress) {
   })
 }
 
-async function uploadProjectFile(id, filePath, file, onProgress) {
+async function uploadProjectFile(id, filePath, file, onProgress, signal) {
   const sha = await sha256Hex(file)
   let token = csrfToken
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (signal?.aborted) throw new ApiError(0, 'Project upload aborted')
     try {
-      return await uploadProjectAttempt(id, filePath, file, token, sha, onProgress)
+      return await uploadProjectAttempt(id, filePath, file, token, sha, onProgress, signal)
     } catch (exception) {
+      if (signal?.aborted) throw exception
       if (attempt > 0 || !isCsrfRejection(exception)) {
         notifyUnauthorized('/project-uploads', exception.status)
         throw exception

@@ -1,14 +1,25 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TeraLab contributors -->
 <template>
-  <div v-if="open" class="modal-backdrop" @click.self="close" @keydown.esc="close">
-    <div class="modal project-import" role="dialog" aria-modal="true" aria-labelledby="project-import-title" data-test="project-import-dialog">
+  <div
+    v-if="open"
+    class="modal-backdrop"
+    @click.self="close"
+    @keydown.esc="close"
+    @dragenter.prevent="dragging = true"
+    @dragover.prevent="dragging = true"
+    @dragleave.prevent="dragging = false"
+    @drop.prevent="onDrop"
+  >
+    <div class="modal project-import" :class="{ dragging }" role="dialog" aria-modal="true" aria-labelledby="project-import-title" data-test="project-import-dialog">
       <h2 id="project-import-title">{{ mode === 'apply' ? 'Apply project folder' : (mode === 'replace' ? 'Replace project source' : 'Import project folder') }}</h2>
       <p class="hint">
         Choose an entire project directory. Files upload individually to a temporary staged session;
         nothing is validated until every file has uploaded and you choose Validate.
         Project archives (ZIP/TAR/etc.) are not supported.
       </p>
+      <p class="hint project-drop-hint" data-test="project-drop-hint">You can also drop a project folder here.</p>
+      <p v-if="dragging" class="drop-hint" data-test="project-drop-hint-active">Drop the project folder to upload it.</p>
 
       <div class="project-pickers">
         <button type="button" class="ghost project-folder-button" :disabled="busy" data-test="choose-project-folder" @click="chooseFolder">
@@ -51,9 +62,25 @@
           <span :style="{ width: `${progressPercent}%` }"></span>
         </div>
         <ul class="project-file-list">
-          <li v-for="entry in selectedFiles" :key="entry.path" :class="{ failed: failedPaths.has(entry.path) }">
+          <li
+            v-for="entry in selectedFiles"
+            :key="entry.path"
+            :class="{ failed: failedPaths.has(entry.path) }"
+            :data-file-status="fileStates[entry.path]?.status || 'pending'"
+          >
             <code>{{ entry.path }}</code>
             <span>{{ formatBytes(entry.file.size) }}</span>
+            <span
+              v-if="fileStates[entry.path]?.status === 'uploading'"
+              class="project-file-progress"
+              data-test="project-file-progress"
+              :data-file-path="entry.path"
+            >{{ fileProgressPercent(entry.path) }}%</span>
+            <span
+              v-else-if="fileStates[entry.path]?.status === 'done'"
+              class="ok project-file-done"
+              data-test="project-file-done"
+            >uploaded</span>
             <span v-if="failedPaths.has(entry.path)" class="err">failed</span>
           </li>
         </ul>
@@ -164,11 +191,14 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api'
 import { notify } from '../stores/toasts'
-
-const ARCHIVE_EXTENSIONS = [
-  'zip', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', '7z', 'rar',
-  'jar', 'war', 'ear', 'iso', 'cab', 'zst', 'lz4', 'lzma'
-]
+import {
+  collectDroppedProjectEntries,
+  formatProjectBytes,
+  isArchiveProjectPath,
+  PROJECT_UPLOAD_CONCURRENCY,
+  relativeProjectPath,
+  uploadProjectEntries
+} from '../project-upload'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -197,6 +227,10 @@ const root = ref('')
 const validation = ref(null)
 const failedFiles = ref([])
 const detectedFormat = ref('')
+const dragging = ref(false)
+const fileStates = ref({})
+const uploadController = ref(null)
+let uploadGeneration = 0
 let aborted = false
 const progress = ref({ uploadedFiles: 0, totalFiles: 0, loadedBytes: 0, totalBytes: 0 })
 
@@ -263,6 +297,8 @@ const allocationWarning = computed(() => {
 const exportUrl = computed(() => `/api/v2/labs/${encodeURIComponent(props.labId)}/export`)
 
 function reset() {
+  uploadGeneration += 1
+  uploadController.value = null
   sessionId.value = ''
   selectedFiles.value = []
   limits.value = null
@@ -278,6 +314,8 @@ function reset() {
   validation.value = null
   failedFiles.value = []
   detectedFormat.value = ''
+  dragging.value = false
+  fileStates.value = {}
   progress.value = { uploadedFiles: 0, totalFiles: 0, loadedBytes: 0, totalBytes: 0 }
   aborted = false
 }
@@ -290,22 +328,49 @@ watch(() => props.open, async (open) => {
 }, { immediate: true })
 
 function formatBytes(bytes) {
-  const value = Number(bytes) || 0
-  if (value >= 1048576) return `${(value / 1048576).toFixed(1)} MB`
-  if (value >= 1024) return `${Math.round(value / 1024)} KB`
-  return `${value} B`
+  return formatProjectBytes(bytes)
 }
 
 function relativePath(file) {
-  const raw = String(file.webkitRelativePath || file.relativePath || file.name || '')
-  const segments = raw.split('/').filter(Boolean)
-  if (segments.length > 1) segments.shift()
-  return segments.join('/')
+  return relativeProjectPath(file)
 }
 
 function isArchivePath(path) {
-  const extension = String(path).toLowerCase().split('.').pop() || ''
-  return ARCHIVE_EXTENSIONS.includes(extension)
+  return isArchiveProjectPath(path)
+}
+
+function setFileState(path, patch) {
+  const previous = fileStates.value[path] || {}
+  fileStates.value = {
+    ...fileStates.value,
+    [path]: { ...previous, ...patch }
+  }
+}
+
+function fileProgressPercent(path) {
+  const state = fileStates.value[path]
+  const total = Number(state?.total) || 0
+  const loaded = Number(state?.loaded) || 0
+  if (total <= 0) return state?.status === 'done' ? 100 : 0
+  return Math.min(100, Math.round((loaded / total) * 100))
+}
+
+function refreshProgress() {
+  let uploadedFiles = 0
+  let loadedBytes = 0
+  for (const entry of selectedFiles.value) {
+    const state = fileStates.value[entry.path]
+    const size = Number(entry.file?.size) || 0
+    if (!state) continue
+    loadedBytes += Math.min(size, Math.max(0, Number(state.loaded) || 0))
+    if (state.status === 'done') uploadedFiles += 1
+  }
+  progress.value = {
+    uploadedFiles,
+    totalFiles: selectedFiles.value.length,
+    loadedBytes,
+    totalBytes: totalBytes.value
+  }
 }
 
 function chooseFolder() {
@@ -330,6 +395,11 @@ async function onSingleChange(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
   if (!file) return
+  await handleSingleFile(file)
+}
+
+async function handleSingleFile(file) {
+  if (!file) return
   const name = file.name || 'lab.yaml'
   if (props.mode === 'replace') {
     error.value = 'Replace source requires a project folder; single lab files are import/apply only.'
@@ -339,7 +409,6 @@ async function onSingleChange(event) {
     error.value = 'Project archives are not accepted.'
     return
   }
-  detectedFormat.value = /\.unl$/i.test(name) ? 'UNL lab file' : 'YAML lab file'
   reset()
   detectedFormat.value = /\.unl$/i.test(name) ? 'UNL lab file' : 'YAML lab file'
   committing.value = true
@@ -373,6 +442,31 @@ async function onSingleChange(event) {
   }
 }
 
+async function onDrop(event) {
+  dragging.value = false
+  if (busy.value) return
+  error.value = ''
+  try {
+    const dropped = await collectDroppedProjectEntries(event.dataTransfer)
+    if (!dropped.length) {
+      error.value = 'Drop a project folder or project files to upload them.'
+      return
+    }
+    if (dropped.some((entry) => isArchivePath(entry.path))) {
+      error.value = 'Project archives are not accepted; select a folder of regular project files.'
+      detectedFormat.value = 'Unsupported archive'
+      return
+    }
+    if (dropped.length === 1 && !dropped[0].fromDirectory && !String(dropped[0].path).includes('/')) {
+      await handleSingleFile(dropped[0].file)
+      return
+    }
+    await startEntries(dropped)
+  } catch (exception) {
+    error.value = exception.message || 'Could not read the dropped files.'
+  }
+}
+
 async function startEntries(entries) {
   reset()
   const files = []
@@ -393,6 +487,12 @@ async function startEntries(entries) {
   }
   if (!files.length) return
   selectedFiles.value = files
+  fileStates.value = Object.fromEntries(files.map((entry) => [entry.path, {
+    status: 'pending',
+    loaded: 0,
+    total: entry.file.size,
+    error: ''
+  }]))
   progress.value = {
     uploadedFiles: 0,
     totalFiles: files.length,
@@ -402,6 +502,8 @@ async function startEntries(entries) {
   detectedFormat.value = `Project folder (${files.length} files)`
   uploading.value = true
   error.value = ''
+  uploadGeneration += 1
+  uploadController.value = typeof AbortController === 'function' ? new AbortController() : null
   try {
     const session = (await api.createProjectUpload())?.data || {}
     sessionId.value = String(session.id || '')
@@ -418,41 +520,48 @@ async function uploadEntries(entries, isRetry) {
   if (!sessionId.value) return
   uploading.value = true
   error.value = ''
-  const total = totalBytes.value
-  let uploadedBytes = total - entries.reduce((sum, entry) => sum + entry.file.size, 0)
   if (!isRetry) {
-    uploadedBytes = 0
-    progress.value.uploadedFiles = 0
-  }
-  progress.value.loadedBytes = uploadedBytes
-  if (!isRetry) failedFiles.value = []
-  let uploadedCount = isRetry ? Math.max(0, selectedFiles.value.length - failedFiles.value.length) : 0
-  for (const entry of entries) {
-    if (aborted) return
-    const before = uploadedBytes
-    try {
-      await api.uploadProjectFile(sessionId.value, entry.path, entry.file, ({ loaded }) => {
-        progress.value.loadedBytes = Math.min(total, before + Math.min(entry.file.size, Number(loaded) || 0))
-      })
-      uploadedBytes = before + entry.file.size
-      uploadedCount += 1
-      progress.value.loadedBytes = Math.min(total, uploadedBytes)
-      progress.value.uploadedFiles = uploadedCount
-      if (isRetry) {
-        failedFiles.value = failedFiles.value.filter((failed) => failed.path !== entry.path)
-      }
-    } catch (exception) {
-      if (isRetry) {
-        failedFiles.value = failedFiles.value.map((failed) => (
-          failed.path === entry.path ? { ...failed, error: exception.message } : failed
-        ))
-      } else {
-        failedFiles.value.push({ ...entry, error: exception.message })
-      }
+    failedFiles.value = []
+    for (const entry of selectedFiles.value) {
+      setFileState(entry.path, { status: 'pending', loaded: 0, total: entry.file.size, error: '' })
+    }
+  } else {
+    failedFiles.value = []
+    for (const entry of entries) {
+      setFileState(entry.path, { status: 'pending', loaded: 0, total: entry.file.size, error: '' })
     }
   }
+  refreshProgress()
+  if (!uploadController.value && typeof AbortController === 'function') {
+    uploadController.value = new AbortController()
+  }
+  const controller = uploadController.value
+  const generation = uploadGeneration
+  const failures = await uploadProjectEntries({
+    entries,
+    concurrency: PROJECT_UPLOAD_CONCURRENCY,
+    signal: controller?.signal,
+    isAborted: () => aborted || generation !== uploadGeneration,
+    onState: (path, state) => {
+      if (aborted || generation !== uploadGeneration) return
+      setFileState(path, state)
+      refreshProgress()
+    },
+    uploadFile: (entry, onProgress) => api.uploadProjectFile(
+      sessionId.value,
+      entry.path,
+      entry.file,
+      onProgress,
+      controller?.signal
+    )
+  })
   uploading.value = false
-  if (aborted) return
+  if (aborted || generation !== uploadGeneration) return
+  failedFiles.value = failures.map(({ entry, error: failure }) => ({
+    ...entry,
+    error: failure?.message || 'Upload failed'
+  }))
+  refreshProgress()
   if (failedFiles.value.length) {
     error.value = `${failedFiles.value.length} file(s) failed to upload. Retry or abort.`
     return
@@ -598,6 +707,9 @@ async function commitProject() {
 async function abort() {
   if (committing.value) return
   aborted = true
+  uploadGeneration += 1
+  uploadController.value?.abort()
+  uploadController.value = null
   uploading.value = false
   const id = sessionId.value
   if (id) {
@@ -611,6 +723,9 @@ async function abort() {
 
 async function close() {
   if (busy.value) return
+  uploadGeneration += 1
+  uploadController.value?.abort()
+  uploadController.value = null
   const id = sessionId.value
   if (id) {
     try {
@@ -634,4 +749,7 @@ function diagnosticLocation(diagnostic) {
 <style scoped>
 .project-resolved-preview pre { max-height: 240px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-deep); font: 11px/1.4 var(--mono); }
 .project-resolved-actions { gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.project-import.dragging { outline: 2px dashed var(--cyan); outline-offset: -4px; }
+.project-file-progress { color: var(--cyan); font-variant-numeric: tabular-nums; }
+.project-file-done { color: var(--ok); }
 </style>

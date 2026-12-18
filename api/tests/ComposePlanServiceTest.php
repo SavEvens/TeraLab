@@ -568,6 +568,38 @@ final class ComposePlanServiceTest extends TestCase
         }
     }
 
+    public function testSnapshotRejectsPathPrefixCollisionsInBothInsertionOrders(): void
+    {
+        foreach ([['a', 'a/b'], ['a/b', 'a']] as $paths) {
+            try {
+                ProjectSnapshot::fromMap([$paths[0] => 'x', $paths[1] => 'y']);
+                self::fail('expected path conflict for ' . implode(' / ', $paths));
+            } catch (ComposeException $exception) {
+                self::assertSame('path_conflict', $exception->diagnostic()->code);
+            }
+        }
+    }
+
+    public function testDuplicateLabDefinitionIdsAreRejectedWhileRootAmbiguityStillApplies(): void
+    {
+        $lab = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: duplicate-lab, name: Dup}\ntopology: {source: ./root.yaml}\n";
+        $root = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: root}\ndevices:\n  - {id: R1, template: vpcs}\n";
+        $snapshot = ProjectSnapshot::fromMap([
+            'a.yaml' => $lab,
+            'b.yaml' => $lab,
+            'root.yaml' => $root,
+        ]);
+        $explicit = $this->planner->plan($snapshot, 'a.yaml');
+        self::assertFalse($explicit->valid);
+        self::assertSame('duplicate_id', $explicit->diagnostics[0]->code);
+        self::assertStringContainsString('Lab definition id "duplicate-lab"', $explicit->diagnostics[0]->message);
+
+        // Without an explicit root the normal ambiguity diagnostic still wins.
+        $ambiguous = $this->planner->plan($snapshot);
+        self::assertFalse($ambiguous->valid);
+        self::assertSame('root_ambiguous', $ambiguous->diagnostics[0]->code);
+    }
+
     private function template(string $id, string $yaml): void
     {
         $directory = $this->config->templatesDir;

@@ -15,6 +15,7 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Labs\Compose\ProjectSnapshot;
+use TeraLab\Api\Labs\Compose\ProjectUploadStore;
 use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
@@ -440,7 +441,11 @@ final class ProjectUploadApiTest extends TestCase
         self::assertSame('user', $this->json($viewerProject)['data']['permissions']['role']);
         $viewerFile = $this->request('GET', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('lab.yaml'), [], [], $viewerCookie);
         self::assertSame(200, $viewerFile->getStatusCode(), (string) $viewerFile->getBody());
-        self::assertSame(200, $this->request('GET', '/api/v2/labs/' . $labId . '/composition', [], [], $viewerCookie)->getStatusCode());
+        $viewerComposition = $this->request('GET', '/api/v2/labs/' . $labId . '/composition', [], [], $viewerCookie);
+        self::assertSame(200, $viewerComposition->getStatusCode());
+        $viewerCompositionData = $this->json($viewerComposition)['data'];
+        self::assertFalse($viewerCompositionData['project']['canEdit']);
+        self::assertSame('user', $viewerCompositionData['project']['permissions']['role']);
 
         // Viewers cannot mutate files, replace, or run editor plan operations.
         self::assertSame(403, $this->request('PUT', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('lab.yaml'), [
@@ -507,6 +512,8 @@ final class ProjectUploadApiTest extends TestCase
         self::assertSame($composition['project_hash'], $composition['project']['projectHash']);
         self::assertSame(1, $composition['applied']['lab_revision']);
         self::assertSame('current', $composition['staleness']['state']);
+        self::assertTrue($composition['project']['canEdit']);
+        self::assertSame('admin', $composition['project']['permissions']['role']);
 
         // Draft edit makes only the source newer.
         $content = $this->project('v1')['devices/r1.yaml'];
@@ -790,6 +797,201 @@ final class ProjectUploadApiTest extends TestCase
         $labFinal = $this->json($this->request('GET', '/api/v2/labs/' . $labId))['data'];
         self::assertSame(3, $labFinal['extensions']['compose']['project_revision']);
         self::assertSame('two', (string) $labFinal['node_list'][0]['config']);
+    }
+
+    public function testUploadRequiresValidContentLengthAndBoundsBodyReads(): void
+    {
+        $id = (string) $this->json($this->request('POST', '/api/v2/project-uploads'))['data']['id'];
+        $send = function (array $headers, string $contents) use ($id): ResponseInterface {
+            $request = (new ServerRequestFactory())->createServerRequest(
+                'PUT',
+                '/api/v2/project-uploads/' . $id . '/files?path=lab.yaml',
+                ['REMOTE_ADDR' => '127.0.0.1'],
+            )->withCookieParams([Config::COOKIE_NAME => $this->cookie])
+                ->withHeader('X-CSRF-Token', $this->csrf)
+                ->withHeader('Content-Type', 'application/octet-stream')
+                ->withBody((new StreamFactory())->createStream($contents));
+            foreach ($headers as $name => $value) {
+                $request = $request->withHeader($name, (string) $value);
+            }
+
+            return $this->app->handle($request);
+        };
+
+        self::assertSame(413, $send([], 'x')->getStatusCode());
+        self::assertSame(413, $send(['Content-Length' => 'nope'], 'x')->getStatusCode());
+        self::assertSame(413, $send(['Content-Length' => '1'], 'xy')->getStatusCode());
+        self::assertSame(413, $send(['Content-Length' => '5'], 'xy')->getStatusCode());
+        self::assertSame(413, $send(['Content-Length' => '0'], 'x')->getStatusCode());
+        self::assertSame(413, $send(['Content-Length' => (string) (ProjectUploadStore::MAX_FILE_BYTES + 1)], 'x')->getStatusCode());
+        self::assertSame(413, $send(
+            ['Content-Length' => (string) ProjectUploadStore::MAX_FILE_BYTES],
+            str_repeat('a', ProjectUploadStore::MAX_FILE_BYTES + 1),
+        )->getStatusCode());
+
+        $inspect = $this->json($this->request('GET', '/api/v2/project-uploads/' . $id))['data'];
+        self::assertSame(0, $inspect['file_count']);
+        self::assertSame([], $inspect['files']);
+    }
+
+    public function testStagedUploadAndStoredProjectRejectPathPrefixCollisions(): void
+    {
+        $id = (string) $this->json($this->request('POST', '/api/v2/project-uploads'))['data']['id'];
+        self::assertSame(200, $this->putFile($id, 'a', 'x')->getStatusCode());
+        $conflict = $this->putFile($id, 'a/b', 'y');
+        self::assertSame(422, $conflict->getStatusCode(), (string) $conflict->getBody());
+        self::assertSame('path_conflict', $this->json($conflict)['details']['code'] ?? null);
+        self::assertSame(['a'], array_column($this->json($this->request('GET', '/api/v2/project-uploads/' . $id))['data']['files'], 'path'));
+
+        $reverseId = (string) $this->json($this->request('POST', '/api/v2/project-uploads'))['data']['id'];
+        self::assertSame(200, $this->putFile($reverseId, 'a/b', 'y')->getStatusCode());
+        $reverse = $this->putFile($reverseId, 'a', 'x');
+        self::assertSame(422, $reverse->getStatusCode(), (string) $reverse->getBody());
+        self::assertSame('path_conflict', $this->json($reverse)['details']['code'] ?? null);
+        self::assertSame(['a/b'], array_column($this->json($this->request('GET', '/api/v2/project-uploads/' . $reverseId))['data']['files'], 'path'));
+
+        $lab = $this->importComposed('v1');
+        $labId = (string) $lab['id'];
+        self::assertSame(200, $this->request('PUT', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('notes'), [
+            'content' => "note\n",
+            'projectRevision' => 1,
+        ])->getStatusCode());
+        $projectConflict = $this->request('PUT', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('notes/child.txt'), [
+            'content' => "child\n",
+            'projectRevision' => 2,
+        ]);
+        self::assertSame(422, $projectConflict->getStatusCode(), (string) $projectConflict->getBody());
+        self::assertSame('path_conflict', $this->json($projectConflict)['details']['diagnostics'][0]['code'] ?? null);
+        $project = $this->json($this->request('GET', '/api/v2/labs/' . $labId . '/project'))['data'];
+        self::assertSame(2, $project['projectRevision']);
+        self::assertContains('notes', array_column($project['files'], 'path'));
+        self::assertNotContains('notes/child.txt', array_column($project['files'], 'path'));
+    }
+
+    public function testStagedUploadPerOwnerQuotaReturns429AndReleasesOnDelete(): void
+    {
+        $ids = [];
+        for ($index = 0; $index < 16; $index++) {
+            $response = $this->request('POST', '/api/v2/project-uploads');
+            self::assertSame(201, $response->getStatusCode(), (string) $response->getBody());
+            $ids[] = (string) $this->json($response)['data']['id'];
+        }
+        $blocked = $this->request('POST', '/api/v2/project-uploads');
+        self::assertSame(429, $blocked->getStatusCode(), (string) $blocked->getBody());
+        $details = $this->json($blocked)['details'];
+        self::assertSame('project_upload_quota_exceeded', $details['code'] ?? null);
+        self::assertSame('active_sessions', $details['quota'] ?? null);
+        self::assertSame(16, $details['limit'] ?? null);
+        self::assertSame(16, $details['current'] ?? null);
+
+        self::assertSame(200, $this->request('DELETE', '/api/v2/project-uploads/' . $ids[0])->getStatusCode());
+        $replacement = $this->request('POST', '/api/v2/project-uploads');
+        self::assertSame(201, $replacement->getStatusCode(), (string) $replacement->getBody());
+        $limits = $this->json($replacement)['data']['limits'];
+        self::assertSame(16, $limits['maxOwnerSessions'] ?? null);
+        self::assertSame(1024, $limits['maxOwnerFiles'] ?? null);
+        self::assertSame(67108864, $limits['maxOwnerBytes'] ?? null);
+    }
+
+    public function testApplyAcceptsJsonRootFilesProjectInputAndEnforcesGuards(): void
+    {
+        $lab = $this->importComposed('v1');
+        $labId = (string) $lab['id'];
+        $files = $this->project('v3');
+        $applied = $this->request('POST', '/api/v2/labs/' . $labId . '/apply', [
+            'files' => $files,
+            'root' => 'lab.yaml',
+            'revision' => 1,
+        ]);
+        self::assertSame(200, $applied->getStatusCode(), (string) $applied->getBody());
+        self::assertSame(2, $this->json($applied)['data']['revision']);
+        $show = $this->json($this->request('GET', '/api/v2/labs/' . $labId))['data'];
+        self::assertSame('three', $show['node_list'][0]['config']);
+        self::assertSame(2, $show['extensions']['compose']['project_revision']);
+        $stored = $this->json($this->request('GET', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('devices/r1.yaml')))['data'];
+        self::assertStringContainsString('inline: "three"', (string) $stored['content']);
+        self::assertSame(2, $stored['projectRevision']);
+
+        self::assertSame(409, $this->request('POST', '/api/v2/labs/' . $labId . '/apply', [
+            'files' => $files,
+            'root' => 'lab.yaml',
+            'revision' => 1,
+        ])->getStatusCode());
+        $badPath = $this->request('POST', '/api/v2/labs/' . $labId . '/apply', [
+            'files' => ['a' => 'x', 'a/b' => 'y'],
+            'root' => 'a',
+            'revision' => 2,
+        ]);
+        self::assertSame(422, $badPath->getStatusCode(), (string) $badPath->getBody());
+        self::assertSame('path_conflict', $this->json($badPath)['details']['diagnostics'][0]['code'] ?? null);
+        $badRoot = $this->request('POST', '/api/v2/labs/' . $labId . '/apply', [
+            'files' => $files,
+            'root' => 'missing.yaml',
+            'revision' => 2,
+        ]);
+        self::assertSame(422, $badRoot->getStatusCode(), (string) $badRoot->getBody());
+        self::assertSame(2, $this->json($this->request('GET', '/api/v2/labs/' . $labId))['data']['revision']);
+    }
+
+    public function testNumericDeviceIdsPreserveStringKeyedNodeIdsAcrossPlanImportApplyAndStaleness(): void
+    {
+        $files = [
+            'lab.yaml' => "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: numeric-ids, name: Numeric IDs}\ntopology: {source: ./root.yaml}\n",
+            'root.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: numeric-root}\ndevices:\n  - {id: \"0\", name: D0, template: vpcs}\n  - {id: \"1\", name: D1, template: vpcs}\n",
+        ];
+        $planResponse = $this->request('POST', '/api/v2/projects/plan', [
+            'files' => $files,
+            'root' => 'lab.yaml',
+            'includeResolved' => true,
+        ]);
+        self::assertSame(200, $planResponse->getStatusCode(), (string) $planResponse->getBody());
+        $planRaw = json_decode((string) $planResponse->getBody(), false, 512, JSON_THROW_ON_ERROR);
+        self::assertIsObject($planRaw->data->composition->node_ids);
+        self::assertSame('1', $planRaw->data->composition->node_ids->{'0'});
+        self::assertSame('2', $planRaw->data->composition->node_ids->{'1'});
+        self::assertIsObject($planRaw->data->resolved->node_ids);
+        self::assertSame('1', $planRaw->data->resolved->node_ids->{'0'});
+
+        $uploadId = (string) $this->json($this->request('POST', '/api/v2/project-uploads'))['data']['id'];
+        foreach ($files as $path => $contents) {
+            self::assertSame(200, $this->putFile($uploadId, $path, $contents)->getStatusCode());
+        }
+        self::assertSame(200, $this->request('POST', '/api/v2/project-uploads/' . $uploadId . '/complete')->getStatusCode());
+        $import = $this->request('POST', '/api/v2/labs/import', ['uploadId' => $uploadId]);
+        self::assertSame(201, $import->getStatusCode(), (string) $import->getBody());
+        $labId = (string) $this->json($import)['data']['id'];
+
+        $showRaw = json_decode((string) $this->request('GET', '/api/v2/labs/' . $labId)->getBody(), false, 512, JSON_THROW_ON_ERROR);
+        self::assertIsObject($showRaw->data->extensions->compose->node_ids);
+        self::assertSame('1', $showRaw->data->extensions->compose->node_ids->{'0'});
+        self::assertSame('2', $showRaw->data->extensions->compose->node_ids->{'1'});
+        $compositionRaw = json_decode((string) $this->request('GET', '/api/v2/labs/' . $labId . '/composition')->getBody(), false, 512, JSON_THROW_ON_ERROR);
+        self::assertIsObject($compositionRaw->data->node_ids);
+        self::assertIsObject($compositionRaw->data->composition->node_ids);
+        self::assertSame('1', $compositionRaw->data->node_ids->{'0'});
+
+        $edited = $files['root.yaml'] . "# stale draft\n";
+        $save = $this->request('PUT', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('root.yaml'), [
+            'content' => $edited,
+            'projectRevision' => 1,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+        $staleRaw = json_decode((string) $this->request('GET', '/api/v2/labs/' . $labId . '/composition')->getBody(), false, 512, JSON_THROW_ON_ERROR);
+        self::assertIsObject($staleRaw->data->node_ids);
+        self::assertSame('source_newer', $staleRaw->data->staleness->state);
+
+        $applied = $this->request('POST', '/api/v2/labs/' . $labId . '/apply', [
+            'projectRevision' => 2,
+            'revision' => 1,
+        ]);
+        self::assertSame(200, $applied->getStatusCode(), (string) $applied->getBody());
+        $appliedShow = json_decode((string) $this->request('GET', '/api/v2/labs/' . $labId)->getBody(), false, 512, JSON_THROW_ON_ERROR);
+        self::assertIsObject($appliedShow->data->extensions->compose->node_ids);
+        self::assertSame('1', $appliedShow->data->extensions->compose->node_ids->{'0'});
+        self::assertSame('2', $appliedShow->data->extensions->compose->node_ids->{'1'});
+        $current = json_decode((string) $this->request('GET', '/api/v2/labs/' . $labId . '/composition')->getBody(), false, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('current', $current->data->staleness->state);
+        self::assertIsObject($current->data->node_ids);
     }
 
     /**

@@ -321,6 +321,44 @@ final class OpenApiTest extends TestCase
         self::assertStringContainsString('rejected as authored', (string) $schemas['ComposeResolved']['description']);
         $resolvedResult = $schemas['ComposePlanResult']['properties']['resolved'];
         self::assertSame('#/components/schemas/ComposeResolved', $resolvedResult['$ref']);
+
+        // Nested composition project is documented as the full decorated
+        // StoredProject (canEdit/permissions included).
+        $nestedProject = $schemas['CompositionResult']['properties']['project'];
+        self::assertSame('#/components/schemas/StoredProject', $nestedProject['allOf'][0]['$ref']);
+        self::assertTrue($nestedProject['nullable']);
+        self::assertStringContainsString('canEdit and permissions', (string) $nestedProject['description']);
+
+        // Per-owner upload quotas and bounded-read upload contract.
+        foreach (['maxOwnerSessions', 'maxOwnerFiles', 'maxOwnerBytes'] as $field) {
+            self::assertContains($field, $schemas['ProjectUploadLimits']['required']);
+            self::assertArrayHasKey($field, $schemas['ProjectUploadLimits']['properties']);
+        }
+        $upload = $paths['/api/v2/project-uploads'];
+        self::assertArrayHasKey('429', $upload['post']['responses']);
+        self::assertStringContainsString('per-owner active-session quota', (string) $upload['post']['description']);
+        $uploadFile = $paths['/api/v2/project-uploads/{id}/files']['put'];
+        self::assertArrayHasKey('429', $uploadFile['responses']);
+        self::assertStringContainsString('Content-Length', (string) $uploadFile['description']);
+        self::assertStringContainsString('path-prefix collisions', (string) $uploadFile['description']);
+        self::assertStringContainsString('Content-Length', (string) $uploadFile['responses']['413']['description']);
+
+        // Maintenance response documents project cleanup counters.
+        $maintenance = $schemas['MaintenanceResponse']['properties']['data'];
+        foreach (['project_uploads_deleted', 'project_orphans_deleted'] as $field) {
+            self::assertContains($field, $maintenance['required']);
+            self::assertArrayHasKey($field, $maintenance['properties']);
+        }
+        self::assertStringContainsString('project upload sessions', (string) $schemas['MaintenanceResponse']['description']);
+        self::assertStringContainsString('staging/old', (string) $schemas['MaintenanceResponse']['description']);
+
+        // Apply accepts JSON {files, root}, and the composition node map is an
+        // explicitly string-keyed object (numeric IDs remain keys).
+        $apply = $schemas['LabYamlApplyRequest'];
+        self::assertArrayHasKey('files', $apply['properties']);
+        self::assertSame(['type' => 'string'], $apply['properties']['files']['additionalProperties']);
+        self::assertStringContainsString('{files, root?}', (string) $apply['description']);
+        self::assertStringContainsString('string-keyed JSON object', (string) $schemas['CompositionResult']['properties']['node_ids']['description']);
     }
 
     public function testEveryOperationHasSummaryAndResponses(): void

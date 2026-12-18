@@ -48,11 +48,7 @@ final class ProjectUploadController
         $this->access->requireRole($user, 'editor');
         $id = (string) ($args['id'] ?? '');
         $path = $this->queryPath($request);
-        $length = (int) $request->getHeaderLine('Content-Length');
-        if ($length > ProjectUploadStore::MAX_FILE_BYTES) {
-            throw new HttpException(413, 'A project file may be at most 10 MB.');
-        }
-        $contents = (string) $request->getBody();
+        $contents = $this->boundedBody($request);
         $expected = $this->sha256Header($request);
         $data = $this->store->put($id, (string) $user['id'], $path, $contents, $expected);
         $this->audit->log(
@@ -110,6 +106,44 @@ final class ProjectUploadController
         $this->audit->log((string) $user['id'], RequestIp::resolve($request->getServerParams(), $this->config->trustedProxies), 'project_upload.delete', $id, 'success');
 
         return Json::response($response, ['status' => 'success', 'data' => ['id' => $id, 'deleted' => true]]);
+    }
+
+    private function boundedBody(ServerRequestInterface $request): string
+    {
+        $header = trim($request->getHeaderLine('Content-Length'));
+        if ($header === '' || preg_match('/^\d+\z/', $header) !== 1) {
+            throw new HttpException(413, 'A valid Content-Length header is required for project file uploads.');
+        }
+        $length = (int) $header;
+        if ($length > ProjectUploadStore::MAX_FILE_BYTES) {
+            throw new HttpException(413, 'A project file may be at most 10 MB.');
+        }
+        $stream = $request->getBody();
+        if ($stream->isSeekable()) {
+            $stream->rewind();
+        }
+        $contents = '';
+        $total = 0;
+        while (!$stream->eof()) {
+            $remaining = ProjectUploadStore::MAX_FILE_BYTES + 1 - $total;
+            $chunk = $stream->read(min(8192, max(1, $remaining)));
+            if ($chunk === '') {
+                break;
+            }
+            $total += strlen($chunk);
+            if ($total > ProjectUploadStore::MAX_FILE_BYTES) {
+                throw new HttpException(413, 'A project file may be at most 10 MB.');
+            }
+            if ($total > $length) {
+                throw new HttpException(413, 'The request body is larger than its Content-Length.');
+            }
+            $contents .= $chunk;
+        }
+        if ($total !== $length) {
+            throw new HttpException(413, 'The request body does not match its Content-Length.');
+        }
+
+        return $contents;
     }
 
     private function queryPath(ServerRequestInterface $request): string

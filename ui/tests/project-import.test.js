@@ -840,3 +840,130 @@ describe('EditorView composed project workspace integration', () => {
     schemaOne.unmount()
   })
 })
+
+
+describe('ProjectImportDialog bounded concurrency, per-file progress and drop', () => {
+  it('bounds concurrent uploads, shows per-file progress and completes all files', async () => {
+    const pending = new Map()
+    let active = 0
+    let maxActive = 0
+    api.uploadProjectFile.mockImplementation((id, path, file, onProgress) => {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      if (typeof onProgress === 'function') onProgress({ loaded: 2, total: file.size })
+      return new Promise((resolve, reject) => {
+        pending.set(path, { resolve, reject })
+      }).finally(() => { active -= 1 })
+    })
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    const files = [
+      { path: 'f1.yaml', contents: 'aaaa' },
+      { path: 'f2.yaml', contents: 'bbbb' },
+      { path: 'f3.yaml', contents: 'cccc' },
+      { path: 'f4.yaml', contents: 'dddd' },
+      { path: 'f5.yaml', contents: 'eeee' }
+    ]
+    const input = wrapper.find('input[data-test="project-folder-input"]')
+    Object.defineProperty(input.element, 'files', {
+      configurable: true,
+      value: files.map(({ path, contents }) => fakeFile(path, contents))
+    })
+    await input.trigger('change')
+    await flushPromises()
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(3)
+    expect(active).toBe(3)
+    expect(maxActive).toBe(3)
+    const progress = wrapper.findAll('[data-test="project-file-progress"]')
+    expect(progress.length).toBeGreaterThanOrEqual(1)
+    expect(progress.some((node) => node.text() === '50%')).toBe(true)
+    expect(wrapper.find('[data-test="project-validate"]').element.disabled).toBe(true)
+
+    pending.get('f1.yaml').resolve({ data: { path: 'f1.yaml' } })
+    pending.delete('f1.yaml')
+    await flushPromises()
+    await flushPromises()
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(4)
+    expect(maxActive).toBe(3)
+
+    for (const path of ['f2.yaml', 'f3.yaml', 'f4.yaml']) {
+      expect(pending.has(path)).toBe(true)
+      pending.get(path).resolve({ data: { path } })
+      pending.delete(path)
+      await flushPromises()
+      await flushPromises()
+    }
+    expect(pending.has('f5.yaml')).toBe(true)
+    pending.get('f5.yaml').resolve({ data: { path: 'f5.yaml' } })
+    pending.delete('f5.yaml')
+    await flushPromises()
+    await flushPromises()
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(5)
+    expect(api.completeProjectUpload).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('[data-test="project-file-done"]')).toHaveLength(5)
+    wrapper.unmount()
+  })
+
+  it('aborts pending concurrent uploads without completing the session', async () => {
+    const pending = []
+    api.uploadProjectFile.mockImplementation((id, path, file, onProgress, signal) => new Promise((resolve, reject) => {
+      pending.push({ resolve, reject })
+      if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+    }))
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    await selectFolder(wrapper, [
+      { path: 'a.yaml', contents: 'a' },
+      { path: 'b.yaml', contents: 'b' },
+      { path: 'c.yaml', contents: 'c' },
+      { path: 'd.yaml', contents: 'd' }
+    ])
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(3)
+    await wrapper.find('[data-test="project-abort"]').trigger('click')
+    await flushPromises()
+    expect(api.abortProjectUpload).toHaveBeenCalledWith('upload-1')
+    expect(api.completeProjectUpload).not.toHaveBeenCalled()
+    expect(wrapper.find('.project-error').text()).toContain('aborted')
+    for (const entry of pending) entry.resolve({ data: {} })
+    await flushPromises()
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(3)
+    wrapper.unmount()
+  })
+
+  it('accepts a dropped project folder and rejects archive drops', async () => {
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'apply', labId: 'lab1', revision: 2 } })
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-drop-hint"]').exists()).toBe(true)
+    const drop = async (files) => {
+      const event = new Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'dataTransfer', {
+        configurable: true,
+        value: { files, items: [] }
+      })
+      wrapper.find('.modal-backdrop').element.dispatchEvent(event)
+      await flushPromises()
+      await flushPromises()
+    }
+    await drop([
+      fakeFile('lab.yaml', 'kind: Lab'),
+      fakeFile('topologies/root.yaml', 'kind: Topology')
+    ])
+    expect(api.createProjectUpload).toHaveBeenCalledTimes(1)
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.project-completed .ok').text()).toContain('complete and frozen')
+
+    const archiveWrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'apply', labId: 'lab1', revision: 2 } })
+    await flushPromises()
+    const event = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', {
+      configurable: true,
+      value: { files: [fakeFile('bundle.zip', 'PK')], items: [] }
+    })
+    archiveWrapper.find('.modal-backdrop').element.dispatchEvent(event)
+    await flushPromises()
+    expect(api.createProjectUpload).toHaveBeenCalledTimes(1)
+    expect(archiveWrapper.find('.project-error').text()).toContain('archives are not accepted')
+    wrapper.unmount()
+    archiveWrapper.unmount()
+  })
+})

@@ -224,6 +224,144 @@ final class ComposeProjectLifecycleTest extends TestCase
         self::assertArrayHasKey('source', $stored['extensions']);
     }
 
+    public function testImportRollbackCleansCreatedLabAndLeavesUploadAvailable(): void
+    {
+        // Make the private store root impossible to create so import fails
+        // after the lab file has been created.
+        file_put_contents($this->config->projectStoreDir, 'blocked');
+        $uploads = new ProjectUploadStore($this->config);
+        $uploadId = (string) $uploads->create('editor-id')['id'];
+        foreach ($this->files('v1') as $path => $contents) {
+            $uploads->put($uploadId, 'editor-id', $path, $contents);
+        }
+        $uploads->complete($uploadId, 'editor-id');
+
+        try {
+            $this->service->importProjectUpload($uploadId, null, 'editor', 'editor-id', false, 'editor-id');
+            self::fail('store creation failure must abort import');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+        // The upload was not consumed by the failed import.
+        $inspect = $uploads->inspect($uploadId, 'editor-id');
+        self::assertCount(count($this->files('v1')), $inspect['files']);
+        @unlink($this->config->projectStoreDir);
+    }
+
+    public function testDuplicateRollbackRemovesNewLabWhenWorkingCopyCopyFails(): void
+    {
+        $lab = $this->service->importComposedProject($this->snapshot('v1'), null, 'editor', 'editor-id', false);
+        $labId = (string) $lab['id'];
+        $labPath = $this->config->labsDir . '/' . $lab['path'];
+        $storedFile = $this->config->projectStoreDir . '/' . $labId . '/files/README.md';
+        file_put_contents($storedFile, 'corrupt');
+        self::assertCount(1, glob($this->config->labsDir . '/*.unl') ?: []);
+        try {
+            $this->service->duplicate($labId, 'editor-id', false);
+            self::fail('working-copy copy failure must abort duplicate');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+        }
+        $labs = glob($this->config->labsDir . '/*.unl') ?: [];
+        self::assertCount(1, $labs);
+        self::assertSame($labPath, $labs[0]);
+        $dirs = array_values(array_filter(
+            glob($this->config->projectStoreDir . '/*') ?: [],
+            static fn (string $entry): bool => is_dir($entry),
+        ));
+        self::assertCount(1, $dirs);
+        self::assertSame($labId, basename($dirs[0]));
+    }
+
+    public function testApplyUploadFailureLeavesLabDraftUploadAndLedgerUntouched(): void
+    {
+        $lab = $this->service->importComposedProject($this->snapshot('v1'), null, 'editor', 'editor-id', false);
+        $labId = (string) $lab['id'];
+        $labPath = $this->config->labsDir . '/' . $lab['path'];
+        // Draft v2 is stored but not compiled yet.
+        $this->store->replace($labId, $this->snapshot('v2'), 'lab.yaml', 1);
+        $draftBefore = (string) file_get_contents($this->config->projectStoreDir . '/' . $labId . '/files/devices/r1.yaml');
+        $labBefore = (string) file_get_contents($labPath);
+        $uploads = new ProjectUploadStore($this->config);
+        $uploadId = (string) $uploads->create('editor-id')['id'];
+        $files = $this->files('v2');
+        $files['devices/r1.yaml'] = str_replace('template: vpcs', 'template: missing', (string) $files['devices/r1.yaml']);
+        foreach ($files as $path => $contents) {
+            $uploads->put($uploadId, 'editor-id', $path, $contents);
+        }
+        $uploads->complete($uploadId, 'editor-id');
+        // An invalid upload fails before any lab/working-copy write.
+        try {
+            $this->service->applyProjectUpload($labId, $uploadId, null, 1, 'editor-id', false, 'editor-id');
+            self::fail('invalid upload must not apply');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+        }
+        self::assertSame($labBefore, (string) file_get_contents($labPath));
+        self::assertSame($draftBefore, (string) file_get_contents($this->config->projectStoreDir . '/' . $labId . '/files/devices/r1.yaml'));
+        self::assertSame(2, $this->store->manifest($labId)['projectRevision']);
+        self::assertCount(count($files), $uploads->inspect($uploadId, 'editor-id')['files']);
+
+        // A store failure at transaction start also leaves lab/draft/upload intact.
+        $blockedRoot = $this->root . '/blocked-projects';
+        file_put_contents($blockedRoot, 'blocked');
+        $blockedConfig = new Config(
+            root: $this->root,
+            dataDir: $this->root . '/data',
+            dbPath: $this->root . '/data/database.sdb',
+            labsDir: $this->config->labsDir,
+            cookieSecure: false,
+            sessionTtl: 3600,
+            environment: 'test',
+            agentSocket: $this->root . '/data/agent.sock',
+            agentSecretFile: $this->root . '/data/agent.secret',
+            imagesDir: $this->root . '/data/images',
+            templatesDir: $this->config->templatesDir,
+            projectUploadMaxSessionsPerOwner: 16,
+            projectUploadMaxFilesPerOwner: 1024,
+            projectUploadMaxBytesPerOwner: 67108864,
+            projectStagingDir: $this->config->projectStagingDir,
+            projectStoreDir: $blockedRoot,
+        );
+        $agent = new AgentClient(
+            $blockedConfig,
+            static function (string $method, string $path, array $payload): array {
+                if (str_starts_with($path, '/v1/node.status')) {
+                    return [200, '{"ok":true,"result":{"state":"stopped","ready":false}}'];
+                }
+
+                return [200, '{"ok":true,"result":{}}'];
+            },
+        );
+        $blockedService = new LabService(
+            $blockedConfig,
+            $this->parser,
+            new UnlWriter(),
+            $agent,
+            new LabLocks($this->pdo),
+            new ImageReferences($this->pdo, $blockedConfig),
+            null,
+            new TemplateRepository($blockedConfig),
+        );
+        $validUpload = (string) $uploads->create('editor-id')['id'];
+        foreach ($this->files('v2') as $path => $contents) {
+            $uploads->put($validUpload, 'editor-id', $path, $contents);
+        }
+        $uploads->complete($validUpload, 'editor-id');
+        try {
+            $blockedService->applyProjectUpload($labId, $validUpload, null, 1, 'editor-id', false, 'editor-id');
+            self::fail('working-copy store failure must abort apply');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+        }
+        self::assertSame($labBefore, (string) file_get_contents($labPath));
+        self::assertSame($draftBefore, (string) file_get_contents($this->config->projectStoreDir . '/' . $labId . '/files/devices/r1.yaml'));
+        self::assertSame(2, $this->store->manifest($labId)['projectRevision']);
+        self::assertCount(count($this->files('v2')), $uploads->inspect($validUpload, 'editor-id')['files']);
+        @unlink($blockedRoot);
+    }
+
     public function testNestedTopologyWorkingCopyApplyPreservesStableNodeIds(): void
     {
         $files = function (array $instances): array {

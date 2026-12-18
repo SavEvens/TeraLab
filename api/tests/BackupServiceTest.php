@@ -274,6 +274,49 @@ final class BackupServiceTest extends TestCase
         );
     }
 
+    public function testRestoreRejectsUnsafeProjectManifestContentsBeforeExtracting(): void
+    {
+        $manifest = [
+            'version' => 1,
+            'labId' => 'lab1',
+            'projectRevision' => 1,
+            'root' => 'lab.yaml',
+            'files' => [[
+                'path' => '../escape.yaml',
+                'sha256' => str_repeat('a', 64),
+                'bytes' => 1,
+            ]],
+            'hash' => str_repeat('b', 64),
+        ];
+        $upload = $this->upload($this->zipBytes([
+            'projects/lab1/manifest.json' => json_encode($manifest, JSON_THROW_ON_ERROR),
+            'projects/lab1/files/lab.yaml' => 'x',
+        ]));
+        try {
+            $this->backup->restore($upload);
+            self::fail('unsafe project manifest contents must be rejected');
+        } catch (\TeraLab\Api\Http\HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('project manifest', $exception->getMessage());
+        }
+        self::assertDirectoryDoesNotExist($this->config->projectStoreDir . '/lab1');
+
+        // A conflicting prefix manifest is rejected as well.
+        $manifest['files'] = [
+            ['path' => 'a', 'sha256' => str_repeat('a', 64), 'bytes' => 1],
+            ['path' => 'a/b', 'sha256' => str_repeat('c', 64), 'bytes' => 1],
+        ];
+        $upload = $this->upload($this->zipBytes([
+            'projects/lab1/manifest.json' => json_encode($manifest, JSON_THROW_ON_ERROR),
+        ]));
+        try {
+            $this->backup->restore($upload);
+            self::fail('conflicting project manifest paths must be rejected');
+        } catch (\TeraLab\Api\Http\HttpException $exception) {
+            self::assertSame(422, $exception->status);
+        }
+    }
+
     /**
      * @param array<string, string> $entries
      */

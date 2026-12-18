@@ -93,6 +93,7 @@ final class ProjectSnapshot
             ProjectFilePolicy::assertTextFile($logical, $contents, $logical);
             $normalized[$logical] = $contents;
         }
+        self::assertNoPrefixConflicts(array_keys($normalized));
         $normalizedRoot = null;
         if ($root !== null) {
             $normalizedRoot = self::normalizePath($root);
@@ -142,6 +143,28 @@ final class ProjectSnapshot
     public function files(): array
     {
         return $this->files;
+    }
+
+    /**
+     * Reject a file path that is also a directory prefix of another path.
+     *
+     * @param list<string> $paths normalized logical paths
+     */
+    public static function assertNoPrefixConflicts(array $paths): void
+    {
+        $sorted = array_values(array_unique(array_map(static fn (mixed $path): string => (string) $path, $paths)));
+        sort($sorted, SORT_STRING);
+        for ($index = 1, $count = count($sorted); $index < $count; $index++) {
+            $previous = $sorted[$index - 1];
+            $current = $sorted[$index];
+            if (str_starts_with($current, $previous . '/')) {
+                throw ComposeException::error(
+                    'path_conflict',
+                    'Project path "' . $current . '" conflicts with file path "' . $previous . '".',
+                    $current,
+                );
+            }
+        }
     }
 
     /**

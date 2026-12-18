@@ -405,22 +405,23 @@ final class LabController
         $uploadId = $body['uploadId'] ?? null;
         $projectRevision = $body['projectRevision'] ?? null;
         $yaml = $body['yaml'] ?? null;
+        $files = $body['files'] ?? null;
+        $root = $body['root'] ?? null;
+        if ($root !== null && !is_string($root)) {
+            throw new HttpException(422, 'root must be text.');
+        }
         $sources = [];
-        foreach (['yaml', 'uploadId', 'projectRevision'] as $key) {
+        foreach (['yaml', 'uploadId', 'projectRevision', 'files'] as $key) {
             if (array_key_exists($key, $body)) {
                 $sources[] = $key;
             }
         }
         if (count($sources) > 1) {
-            throw new HttpException(422, 'Provide only one of yaml, uploadId, or projectRevision.');
+            throw new HttpException(422, 'Provide only one of yaml, uploadId, projectRevision, or files.');
         }
         if ($uploadId !== null) {
             if (!is_string($uploadId) || trim($uploadId) === '') {
                 throw new HttpException(422, 'uploadId must be text.');
-            }
-            $root = $body['root'] ?? null;
-            if ($root !== null && !is_string($root)) {
-                throw new HttpException(422, 'root must be text.');
             }
             $applied = $this->service->applyProjectUpload(
                 (string) $lab['id'],
@@ -457,6 +458,26 @@ final class LabController
                 (string) $lab['id'],
                 'success',
                 ['revision' => $applied['revision'] ?? null, 'source' => 'saved_project'] + $this->uplinkAudit($lab, $applied),
+            );
+        } elseif (array_key_exists('files', $body)) {
+            if (!is_array($files)) {
+                throw new HttpException(422, 'files must be a mapping of relative paths to file contents.');
+            }
+            $applied = $this->service->applyProjectFiles(
+                (string) $lab['id'],
+                $files,
+                $root,
+                is_int($revision) ? $revision : null,
+                (string) $user['id'],
+                $this->access->isAdmin($user),
+            );
+            $this->audit->log(
+                (string) $user['id'],
+                $this->ip($request),
+                'lab.apply',
+                (string) $lab['id'],
+                'success',
+                ['revision' => $applied['revision'] ?? null, 'source' => 'project_files'] + $this->uplinkAudit($lab, $applied),
             );
         } else {
             if (!is_string($yaml)) {

@@ -989,7 +989,10 @@ log "backing up configuration and runtime data to $DATA_TAR"
 backup_list="$(mktemp "${TMPDIR:-/tmp}/teralab-backup.XXXXXX")" \
 	|| die "cannot create the backup file list"
 printf '%s\n' /etc/teralab > "$backup_list"
-for entry in database.sdb database.sdb-wal database.sdb-shm labs logs backups; do
+# Include the persistent per-lab project working-copy store ($DATA/projects).
+# Transient staged uploads ($DATA/project-uploads) are TTL-scoped transfer
+# state and are intentionally excluded from the deploy backup.
+for entry in database.sdb database.sdb-wal database.sdb-shm labs projects logs backups; do
 	if [ -e "$DATA/$entry" ]; then
 		printf '%s\n' "$DATA/$entry" >> "$backup_list"
 	fi

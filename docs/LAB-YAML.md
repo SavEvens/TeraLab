@@ -120,9 +120,11 @@ Device files use flat top-level properties (`template`, `image`, `cpu`, `ram`,
 `initrd`, `append`, `platform`, `nic`, `machine`, `uuid`, `sat`, `config`) and
 metadata (`id`, `name`, `description`, `annotations`, `provenance`). `template`
 is required and must name an existing appliance template. Device metadata ID is
-the definition identity; filename and display name are not identity. Two files
-with the same kind + metadata ID in one project are an error, and one Device
-definition can be reused by several topology entries.
+the definition identity; filename and display name are not identity. Any two
+files defining the same kind + metadata ID in one project (`Device`, `Topology`
+or `Lab`) are a duplicate-definition error, while normal root-ambiguity rules
+still apply when no explicit root is supplied; one Device definition can be
+reused by several topology entries.
 
 A sourced topology entry has `id`, `source` and optional `overrides`; `source`
 cannot be combined with direct properties. `overrides` accepts device value
@@ -338,7 +340,9 @@ with full paths and resolved properties, `links` with declaring scope/original
 endpoints/resolved endpoints and flat network IDs, and `variables` by fully
 qualified address. Stable `node_ids` map the full dotted device path to the
 stored runtime node ID, so reordering or inserting topology instances preserves
-surviving devices and removed devices remain wipe targets.
+surviving devices and removed devices remain wipe targets. `node_ids` is always
+serialized as a string-keyed JSON/YAML object (including numeric device IDs
+such as `"0"`/`"1"`) and decoded keys are cast back to strings on read.
 
 ### Address pools, allocations and lock files
 
@@ -468,10 +472,13 @@ Staged upload endpoints (editor role, CSRF, owner-bound):
 - `POST /api/v2/project-uploads` creates a session and returns `id`, `limits`
   and `expiresAt`.
 - `PUT /api/v2/project-uploads/{id}/files?path=<encoded-relative-path>` uploads
-  one regular file as `application/octet-stream`. Send `X-Content-SHA256` for
+  one regular file as `application/octet-stream`. A valid `Content-Length`
+  header is required; the body is read in bounded chunks against that cap and
+  missing, mismatched, shorter/longer or oversized (`> 10 MB`) bodies return
+  `413` without buffering unbounded input. Send `X-Content-SHA256` for
   integrity/idempotency. Retrying identical path/content is idempotent;
-  conflicting content is `409`; traversal, archives, invalid UTF-8 and limits
-  fail without changing existing content.
+  conflicting content is `409`; traversal, archives, invalid UTF-8, path-prefix
+  collisions and limits fail without changing existing content.
 - `GET /api/v2/project-uploads/{id}` inspects files, bytes and, after
   completion, bounded Lab-header `rootCandidates`. It does not validate.
 - `POST /api/v2/project-uploads/{id}/complete` verifies blob integrity and
@@ -485,6 +492,19 @@ one becomes the root, otherwise supply `root` explicitly. Root discovery does
 not validate the project. Plan can be repeated against a frozen upload; import
 and apply consume it only after success.
 
+Project file sets may not contain both a file and a directory prefix (`a` and
+`a/b`) in either insertion order; violation fails with the stable
+`path_conflict` diagnostic on plan/apply and `422` with
+`details.code = "path_conflict"` on upload/file saves. Staged uploads also
+enforce per-owner aggregate quotas across active sessions: default 16 active
+sessions, 1024 total files and 64 MiB total bytes (overridable with
+`TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER`,
+`TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER` and
+`TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER`). Exceeding a quota returns `429`
+with `details = {code: "project_upload_quota_exceeded", quota:
+"active_sessions"|"files"|"bytes", limit, current}`; deleting or consuming a
+session releases its accounting, and expired sessions are ignored/cleaned.
+
 `POST /api/v2/projects/plan` (editor, CSRF) accepts exactly one of
 `{root?, files, includeResolved?}`, `{yaml, filename?}`,
 `{uploadId, root?, includeResolved?}` or `{labId, projectRevision,
@@ -496,7 +516,8 @@ Planning writes nothing.
 
 `POST /api/v2/labs/import` accepts multipart single-file `.unl`/YAML or JSON
 `{uploadId, root?}`; `POST /api/v2/labs/{id}/apply` accepts `{yaml, filename?,
-revision?}` (schema 1 or single-file v2), `{uploadId, root?, revision?}` or
+revision?}` (schema 1 or single-file v2), `{uploadId, root?, revision?}`,
+`{files, root?, revision?}` for a JSON logical-path map, or
 `{projectRevision, revision?}` for the saved working copy. Existing policy,
 role, host-network, revision and stopped-lab guards all run on the final
 payload. A single-file multipart v2 import or direct v2 apply also stores a
@@ -584,11 +605,14 @@ editor role and CSRF):
 
 All mutations require the expected `projectRevision`; a stale value returns
 `409` with `details.projectRevision` set to the current revision. Saved files
-enforce the same path, UTF-8 text, archive-rejection, 256-file, 10 MB-per-file
-and 10 MB-total rules as uploads. There is no project-archive download
-endpoint: read files individually through the API/workspace, or export the
-ordinary topology-only `.unl`. No source history is retained; each save or
-replace atomically deletes the superseded tree.
+enforce the same path, UTF-8 text, archive-rejection, path-prefix collision,
+256-file, 10 MB-per-file and 10 MB-total rules as uploads. Persisted
+working-copy manifests are validated on load and backup restore: every entry
+path is normalized, prefix conflicts are rejected, and resolved result files
+must remain under `<labDir>/files/` (symlink escapes fail safely). There is no
+project-archive download endpoint: read files individually through the
+API/workspace, or export the ordinary topology-only `.unl`. No source history
+is retained; each save or replace atomically deletes the superseded tree.
 
 Staleness has three non-current states: `source_newer` (the saved project
 revision/hash differs from the applied project), `canvas_newer` (the lab
@@ -616,17 +640,17 @@ substitution is deferred and not supported.
 ### UI import flow
 
 Labs → Import still accepts a single `.unl`/`.yaml`/`.yml` file; **Import
-project** opens the staged folder flow with a directory picker (and directory
-drop where supported). Files upload individually to a temporary session with
-aggregate progress, failed-file retry and abort; Validate stays disabled until
-every file uploads and the session is frozen. Ambiguous/no-Lab roots show a
-root chooser before Validate; structured diagnostics show file/field details.
-The apply flow keeps the same staged session, can preview the resolved plan,
-and links the normal `.unl` export. There is no ZIP/project-archive option,
-fallback, or download. Composed labs show a composition notice/badge and
-**Project source**; schema 1 paste/validate/YAML panel behavior is unchanged.
-No visual schema editor, drag-and-drop hierarchy editor, or archive workflow
-is provided.
+project** opens the staged folder flow with a directory picker and folder
+drop (the editor's apply/replace dialogs accept drops too). Files upload with
+bounded concurrency (at most three at once), per-file progress plus aggregate
+counts, failed-file retry and abort; Validate stays disabled until every file
+uploads and the session is frozen. Ambiguous/no-Lab roots show a root chooser
+before Validate; structured diagnostics show file/field details. The apply flow
+keeps the same staged session, can preview the resolved plan, and links the
+normal `.unl` export. There is no ZIP/project-archive option, fallback, or
+download. Composed labs show a composition notice/badge and **Project source**;
+schema 1 paste/validate/YAML panel behavior is unchanged. No visual schema
+editor, drag-and-drop hierarchy editor, or archive workflow is provided.
 
 ### Current limitations (through M6)
 

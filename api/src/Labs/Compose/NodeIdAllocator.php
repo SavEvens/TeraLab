@@ -19,9 +19,51 @@ final class NodeIdAllocator
     private const STORED_ID_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9_.-]{0,31}\z/';
 
     /**
+     * Accept decoded JSON maps where numeric-looking keys arrive as integers
+     * and return a map with every logical ID cast back to string keys.
+     * PHP arrays internally store numeric-string keys as integers, so the
+     * key type stays int|string until output conversion.
+     *
+     * @param array<array-key, mixed> $map
+     * @return array<array-key, string>
+     */
+    public static function normalizeMap(array $map): array
+    {
+        /** @var array<array-key, string> $normalized */
+        $normalized = [];
+        foreach ($map as $logicalId => $storedId) {
+            $logical = (string) $logicalId;
+            if ($logical === '' || !is_string($storedId) || $storedId === '') {
+                continue;
+            }
+            $normalized[$logical] = $storedId;
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * Keep ordinary string-key maps as arrays (JSON objects naturally), but
+     * cast list-like numeric-key maps to objects so JSON/YAML preserve string
+     * keys such as "0"/"1" instead of emitting a sequence.
+     *
+     * @param array<array-key, mixed> $map
+     * @return array<array-key, string>|object
+     */
+    public static function forOutput(array $map): array|object
+    {
+        $normalized = self::normalizeMap($map);
+        if ($normalized === []) {
+            return [];
+        }
+
+        return array_is_list($normalized) ? (object) $normalized : $normalized;
+    }
+
+    /**
      * @param list<string> $logicalIds
-     * @param array<string, string>|null $previous logical id => stored id
-     * @return array<string, string> logical id => stored id
+     * @param array<array-key, string>|null $previous logical id => stored id
+     * @return array<array-key, string> logical id => stored id
      */
     public function assign(array $logicalIds, ?array $previous = null): array
     {

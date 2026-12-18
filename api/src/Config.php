@@ -44,6 +44,9 @@ final class Config
         ?string $projectStagingDir = null,
         ?string $projectStoreDir = null,
         public readonly int $projectUploadTtl = 3600,
+        public readonly int $projectUploadMaxSessionsPerOwner = 16,
+        public readonly int $projectUploadMaxFilesPerOwner = 1024,
+        public readonly int $projectUploadMaxBytesPerOwner = 67108864,
     ) {
         $this->projectStagingDir = $projectStagingDir ?? $dataDir . '/project-uploads';
         $this->projectStoreDir = $projectStoreDir ?? $dataDir . '/projects';
@@ -160,14 +163,32 @@ final class Config
                 'TERALAB_PROJECT_UPLOAD_TTL',
                 self::intValue($values, 'project_upload_ttl', 3600),
             ),
+            projectUploadMaxSessionsPerOwner: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER',
+                self::intValue($values, 'project_upload_max_sessions_per_owner', 16),
+            ),
+            projectUploadMaxFilesPerOwner: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER',
+                self::intValue($values, 'project_upload_max_files_per_owner', 1024),
+            ),
+            projectUploadMaxBytesPerOwner: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER',
+                self::intValue($values, 'project_upload_max_bytes_per_owner', 67108864),
+            ),
         );
     }
 
     /**
      * @param list<string> $trustedProxies
      */
-    public static function forTests(string $root, string $dataDir, array $trustedProxies = []): self
-    {
+    public static function forTests(
+        string $root,
+        string $dataDir,
+        array $trustedProxies = [],
+        ?int $projectUploadMaxSessionsPerOwner = null,
+        ?int $projectUploadMaxFilesPerOwner = null,
+        ?int $projectUploadMaxBytesPerOwner = null,
+    ): self {
         return new self(
             root: $root,
             dataDir: $dataDir,
@@ -183,6 +204,9 @@ final class Config
             templatesDir: $dataDir . '/templates',
             trustedProxies: $trustedProxies,
             setupTokenFile: $dataDir . '/setup.token',
+            projectUploadMaxSessionsPerOwner: $projectUploadMaxSessionsPerOwner ?? 16,
+            projectUploadMaxFilesPerOwner: $projectUploadMaxFilesPerOwner ?? 1024,
+            projectUploadMaxBytesPerOwner: $projectUploadMaxBytesPerOwner ?? 67108864,
         );
     }
 

@@ -52,7 +52,7 @@ final class ProjectWorkingCopyStore
         $this->assertLabId($labId);
         $lock = $this->lock($labId);
         try {
-            $existing = $this->readManifestFile($this->labDir($labId));
+            $existing = $this->readValidatedManifest($this->labDir($labId), $labId);
             $current = $existing === null ? 0 : (int) ($existing['projectRevision'] ?? 0);
             if ($expectedProjectRevision !== null && $expectedProjectRevision !== $current) {
                 throw new HttpException(409, 'The project was modified by another session.', [
@@ -61,6 +61,59 @@ final class ProjectWorkingCopyStore
             }
             $revision = $current + 1;
             return $this->writeSnapshotLocked($labId, $snapshot, $root ?? $snapshot->root(), $revision);
+        } finally {
+            $this->unlock($lock);
+        }
+    }
+
+    /**
+     * Replace the working copy only after a caller-supplied commit succeeds.
+     *
+     * The expected project revision is checked while holding the store lock,
+     * the new tree is staged before commit, and a commit/swap failure invokes
+     * the compensation callback so the caller can restore its prior lab file.
+     * This keeps the .unl and working copy aligned under concurrent saves.
+     *
+     * @param callable(array<string, mixed>): mixed $commit receives the manifest
+     * @param callable(): void $rollback compensation for a failed commit/swap
+     * @return array<string, mixed>
+     */
+    public function replaceTransactional(
+        string $labId,
+        ProjectSnapshot $snapshot,
+        ?string $root,
+        ?int $expectedProjectRevision,
+        callable $commit,
+        callable $rollback,
+    ): array {
+        $this->assertLabId($labId);
+        $lock = $this->lock($labId);
+        $staging = null;
+        $committed = false;
+        try {
+            $existing = $this->readValidatedManifest($this->labDir($labId), $labId);
+            $current = $existing === null ? 0 : (int) ($existing['projectRevision'] ?? 0);
+            if ($expectedProjectRevision !== null && $expectedProjectRevision !== $current) {
+                throw new HttpException(409, 'The project was modified by another session.', [
+                    'projectRevision' => $current,
+                ]);
+            }
+            $manifest = $this->manifestForSnapshot($labId, $snapshot, $root ?? $snapshot->root(), $current + 1);
+            $staging = $this->stageTree($labId, $snapshot, $manifest);
+            $committed = true;
+            $commit($manifest);
+            $this->swapStagedTree($labId, $staging);
+            $staging = null;
+
+            return $manifest;
+        } catch (\Throwable $exception) {
+            if ($staging !== null) {
+                $this->removeDir($staging);
+            }
+            if ($committed) {
+                $rollback();
+            }
+            throw $exception;
         } finally {
             $this->unlock($lock);
         }
@@ -122,7 +175,7 @@ final class ProjectWorkingCopyStore
         if (preg_match(self::LAB_PATTERN, $labId) !== 1) {
             return null;
         }
-        return $this->readManifestFile($this->labDir($labId));
+        return $this->readValidatedManifest($this->labDir($labId), $labId);
     }
 
     /**
@@ -132,7 +185,7 @@ final class ProjectWorkingCopyStore
     {
         $this->assertLabId($labId);
         $directory = $this->labDir($labId);
-        $manifest = $this->readManifestFile($directory);
+        $manifest = $this->readValidatedManifest($directory, $labId);
         if ($manifest === null) {
             throw new HttpException(404, 'No stored project working copy exists for this lab.');
         }
@@ -141,6 +194,10 @@ final class ProjectWorkingCopyStore
             throw new HttpException(409, 'The project was modified by another session.', [
                 'projectRevision' => $revision,
             ]);
+        }
+        $filesRoot = realpath($directory . '/files');
+        if ($filesRoot === false) {
+            throw new HttpException(500, 'The stored project working copy is incomplete or corrupt.');
         }
         $files = [];
         foreach (($manifest['files'] ?? []) as $entry) {
@@ -151,10 +208,19 @@ final class ProjectWorkingCopyStore
             $sha = (string) ($entry['sha256'] ?? '');
             $bytes = (int) ($entry['bytes'] ?? -1);
             $file = $directory . '/files/' . $path;
-            if ($path === '' || $sha === '' || !is_file($file) || filesize($file) !== $bytes || hash_file('sha256', $file) !== $sha) {
+            $real = realpath($file);
+            if ($path === ''
+                || $sha === ''
+                || $real === false
+                || !str_starts_with($real, $filesRoot . DIRECTORY_SEPARATOR)
+                || !is_file($real)
+                || !is_readable($real)
+                || filesize($real) !== $bytes
+                || hash_file('sha256', $real) !== $sha
+            ) {
                 throw new HttpException(500, 'The stored project working copy is incomplete or corrupt.');
             }
-            $contents = file_get_contents($file);
+            $contents = file_get_contents($real);
             if ($contents === false) {
                 throw new HttpException(500, 'Cannot read the stored project working copy.');
             }
@@ -178,7 +244,7 @@ final class ProjectWorkingCopyStore
         $this->assertLabId($toLabId);
         $lock = $this->lock($toLabId);
         try {
-            $existing = $this->readManifestFile($this->labDir($toLabId));
+            $this->readValidatedManifest($this->labDir($toLabId), $toLabId);
             $revision = max(1, (int) ($manifest['projectRevision'] ?? 1));
             $toManifest = [
                 'version' => 1,
@@ -189,7 +255,13 @@ final class ProjectWorkingCopyStore
                 'hash' => (string) ($manifest['hash'] ?? ''),
                 'updatedAt' => time(),
             ];
-            $this->writeTreeLocked($toLabId, $source['snapshot'], $toManifest);
+            $staging = $this->stageTree($toLabId, $source['snapshot'], $toManifest);
+            try {
+                $this->swapStagedTree($toLabId, $staging);
+            } catch (\Throwable $exception) {
+                $this->removeDir($staging);
+                throw $exception;
+            }
         } finally {
             $this->unlock($lock);
         }
@@ -241,7 +313,7 @@ final class ProjectWorkingCopyStore
         $this->assertLabId($labId);
         $lock = $this->lock($labId);
         try {
-            $current = $this->readManifestFile($this->labDir($labId));
+            $current = $this->readValidatedManifest($this->labDir($labId), $labId);
             if ($rejectExisting && $current !== null) {
                 throw new HttpException(409, 'A stored project working copy already exists for this lab.');
             }
@@ -260,6 +332,32 @@ final class ProjectWorkingCopyStore
         ?string $root,
         int $revision,
     ): array {
+        $manifest = $this->manifestForSnapshot($labId, $snapshot, $root, $revision);
+        $staging = $this->stageTree($labId, $snapshot, $manifest);
+        try {
+            $this->swapStagedTree($labId, $staging);
+        } catch (\Throwable $exception) {
+            $this->removeDir($staging);
+            throw $exception;
+        }
+
+        return $manifest;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function manifestForSnapshot(
+        string $labId,
+        ProjectSnapshot $snapshot,
+        ?string $root,
+        int $revision,
+    ): array {
+        try {
+            ProjectSnapshot::assertNoPrefixConflicts(array_keys($snapshot->files()));
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage());
+        }
         $files = [];
         foreach ($snapshot->manifest() as $entry) {
             $files[] = [
@@ -269,7 +367,8 @@ final class ProjectWorkingCopyStore
             ];
         }
         $normalizedRoot = $root === null ? null : ProjectSnapshot::normalizePath($root);
-        $manifest = [
+
+        return [
             'version' => 1,
             'labId' => $labId,
             'projectRevision' => $revision,
@@ -278,18 +377,14 @@ final class ProjectWorkingCopyStore
             'hash' => $this->manifestHash($normalizedRoot, $files),
             'updatedAt' => time(),
         ];
-        $this->writeTreeLocked($labId, $snapshot, $manifest);
-
-        return $manifest;
     }
 
     /**
      * @param array<string, mixed> $manifest
      */
-    private function writeTreeLocked(string $labId, ProjectSnapshot $snapshot, array $manifest): void
+    private function stageTree(string $labId, ProjectSnapshot $snapshot, array $manifest): string
     {
         $this->ensureRoot();
-        $directory = $this->labDir($labId);
         $staging = $this->root . '/.staging-' . $labId . '-' . bin2hex(random_bytes(6));
         if (!mkdir($staging . '/files', 0700, true) && !is_dir($staging . '/files')) {
             throw new HttpException(500, 'Cannot create the project working-copy staging directory.');
@@ -317,11 +412,16 @@ final class ProjectWorkingCopyStore
             throw $exception;
         }
 
+        return $staging;
+    }
+
+    private function swapStagedTree(string $labId, string $staging): void
+    {
+        $directory = $this->labDir($labId);
         $old = null;
         if (is_dir($directory)) {
             $old = $this->root . '/.old-' . $labId . '-' . bin2hex(random_bytes(6));
             if (!@rename($directory, $old)) {
-                $this->removeDir($staging);
                 throw new HttpException(500, 'Cannot replace the stored project working copy.');
             }
         }
@@ -329,12 +429,112 @@ final class ProjectWorkingCopyStore
             if ($old !== null) {
                 @rename($old, $directory);
             }
-            $this->removeDir($staging);
             throw new HttpException(500, 'Cannot install the stored project working copy.');
         }
         @chmod($directory, 0700);
         if ($old !== null) {
             $this->removeDir($old);
+        }
+    }
+
+    /**
+     * Validate and normalize a persisted manifest without touching files.
+     *
+     * @param array<string, mixed> $manifest
+     * @return array<string, mixed>
+     */
+    public static function validateManifest(array $manifest, ?string $labId = null): array
+    {
+        $projectRevision = $manifest['projectRevision'] ?? null;
+        if (($manifest['version'] ?? null) !== 1
+            || !is_int($projectRevision)
+            || $projectRevision < 1
+            || !is_string($manifest['labId'] ?? null)
+            || $manifest['labId'] === ''
+        ) {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest is invalid.');
+        }
+        if ($labId !== null && $manifest['labId'] !== $labId) {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest belongs to another lab.');
+        }
+        $root = $manifest['root'] ?? null;
+        if ($root !== null && !is_string($root)) {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest root is invalid.');
+        }
+        if (is_string($root)) {
+            try {
+                $root = ProjectSnapshot::normalizePath($root);
+            } catch (ComposeException) {
+                throw ComposeException::error('invalid_manifest', 'The stored project manifest root is unsafe.');
+            }
+        }
+        $files = $manifest['files'] ?? null;
+        if (!is_array($files) || $files === [] || !array_is_list($files)) {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest file list is invalid.');
+        }
+        if (count($files) > ProjectSnapshot::MAX_FILES) {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest has too many files.');
+        }
+        $normalizedFiles = [];
+        $seen = [];
+        $total = 0;
+        foreach ($files as $entry) {
+            if (!is_array($entry)) {
+                throw ComposeException::error('invalid_manifest', 'The stored project manifest contains an invalid file entry.');
+            }
+            $entryPath = $entry['path'] ?? null;
+            $sha = $entry['sha256'] ?? null;
+            $bytes = $entry['bytes'] ?? null;
+            if (!is_string($entryPath) || !is_string($sha) || preg_match('/^[a-f0-9]{64}\z/', $sha) !== 1
+                || !is_int($bytes) || $bytes < 0
+            ) {
+                throw ComposeException::error('invalid_manifest', 'The stored project manifest contains an invalid file entry.');
+            }
+            try {
+                $path = ProjectSnapshot::normalizePath($entryPath);
+            } catch (ComposeException) {
+                throw ComposeException::error('invalid_manifest', 'The stored project manifest contains an unsafe file path.');
+            }
+            if (isset($seen[$path])) {
+                throw ComposeException::error('invalid_manifest', 'The stored project manifest contains duplicate file paths.');
+            }
+            $seen[$path] = true;
+            $total += $bytes;
+            if ($bytes > ProjectSnapshot::MAX_FILE_BYTES || $total > ProjectSnapshot::MAX_TOTAL_BYTES) {
+                throw ComposeException::error('invalid_manifest', 'The stored project manifest exceeds the project limit.');
+            }
+            $normalizedFiles[] = ['path' => $path, 'sha256' => $sha, 'bytes' => $bytes];
+        }
+        try {
+            ProjectSnapshot::assertNoPrefixConflicts(array_keys($seen));
+        } catch (ComposeException) {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest contains conflicting paths.');
+        }
+        $hash = $manifest['hash'] ?? null;
+        if (!is_string($hash) || $hash === '') {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest hash is invalid.');
+        }
+
+        $normalized = $manifest;
+        $normalized['root'] = $root;
+        $normalized['files'] = $normalizedFiles;
+
+        return $normalized;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function readValidatedManifest(string $directory, string $labId): ?array
+    {
+        $raw = $this->readManifestFile($directory);
+        if ($raw === null) {
+            return null;
+        }
+        try {
+            return self::validateManifest($raw, $labId);
+        } catch (ComposeException $exception) {
+            throw new HttpException(500, $exception->getMessage());
         }
     }
 
@@ -427,7 +627,7 @@ final class ProjectWorkingCopyStore
 
     private function ensureRoot(): void
     {
-        if (!is_dir($this->root) && !mkdir($this->root, 0700, true) && !is_dir($this->root)) {
+        if (!is_dir($this->root) && (file_exists($this->root) || (!@mkdir($this->root, 0700, true) && !is_dir($this->root)))) {
             throw new HttpException(500, 'Cannot create the project working-copy store.');
         }
         @chmod($this->root, 0700);

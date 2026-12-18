@@ -637,7 +637,7 @@ final class FlatTopologyLoader
                 continue;
             }
             $kind = $document['kind'] ?? null;
-            if (!is_string($kind) || !in_array($kind, ['Device', 'Topology'], true)) {
+            if (!is_string($kind) || !in_array($kind, ['Lab', 'Topology', 'Device'], true)) {
                 continue;
             }
             $metadata = $document['metadata'] ?? null;

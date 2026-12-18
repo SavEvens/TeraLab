@@ -9,6 +9,7 @@ namespace TeraLab\Api\Tests;
 use PHPUnit\Framework\TestCase;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Labs\Compose\ComposeException;
 use TeraLab\Api\Labs\Compose\ProjectSnapshot;
 use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 
@@ -150,6 +151,160 @@ final class ProjectWorkingCopyStoreTest extends TestCase
             self::assertInstanceOf(\Throwable::class, $exception);
         }
         self::assertNull($this->store->manifest('../escape'));
+    }
+
+    public function testSaveFileRejectsPathPrefixCollisions(): void
+    {
+        $snapshot = ProjectSnapshot::fromMap([
+            'lab.yaml' => "lab\n",
+            'a' => "file\n",
+        ], 'lab.yaml');
+        $this->store->create('lab-prefix', $snapshot);
+        try {
+            $this->store->saveFile('lab-prefix', 'a/b', "child\n", 1);
+            self::fail('saveFile must reject a prefix collision');
+        } catch (ComposeException $exception) {
+            self::assertSame('path_conflict', $exception->diagnostic()->code);
+        }
+        self::assertSame(1, $this->store->manifest('lab-prefix')['projectRevision']);
+        // Reverse direction: existing nested file then add its parent name.
+        $nested = ProjectSnapshot::fromMap([
+            'lab.yaml' => "lab\n",
+            'dir/file.yaml' => "nested\n",
+        ], 'lab.yaml');
+        $this->store->create('lab-prefix-reverse', $nested);
+        try {
+            $this->store->saveFile('lab-prefix-reverse', 'dir', "parent\n", 1);
+            self::fail('saveFile must reject a directory prefix file');
+        } catch (ComposeException $exception) {
+            self::assertSame('path_conflict', $exception->diagnostic()->code);
+        }
+    }
+
+    public function testManifestPathsAreValidatedAndConfined(): void
+    {
+        $snapshot = ProjectSnapshot::fromMap([
+            'lab.yaml' => "original\n",
+        ], 'lab.yaml');
+        $this->store->create('lab-safe', $snapshot);
+        $directory = $this->config->projectStoreDir . '/lab-safe';
+        $manifestPath = $directory . '/manifest.json';
+        $original = (string) file_get_contents($manifestPath);
+        $manifest = json_decode($original, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($manifest);
+
+        // Crafted traversal manifest with a matching external file.
+        $escapeFile = $directory . '/escape.yaml';
+        file_put_contents($escapeFile, "escape\n");
+        $manifest['files'][0]['path'] = '../escape.yaml';
+        $manifest['files'][0]['sha256'] = hash('sha256', "escape\n");
+        $manifest['files'][0]['bytes'] = strlen("escape\n");
+        file_put_contents($manifestPath, json_encode($manifest, JSON_THROW_ON_ERROR));
+        try {
+            $this->store->load('lab-safe');
+            self::fail('traversal manifest path must be rejected');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+            self::assertStringContainsString('unsafe', $exception->getMessage());
+        }
+        try {
+            $this->store->manifest('lab-safe');
+            self::fail('manifest() must reject the same crafted manifest');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+        }
+        unlink($escapeFile);
+        file_put_contents($manifestPath, $original);
+
+        // Symlink escaping the files root is rejected even when hashes match.
+        $outside = $this->root . '/outside.yaml';
+        file_put_contents($outside, "original\n");
+        $storedFile = $directory . '/files/lab.yaml';
+        unlink($storedFile);
+        if (@symlink($outside, $storedFile)) {
+            try {
+                $this->store->load('lab-safe');
+                self::fail('symlink escape must be rejected');
+            } catch (HttpException $exception) {
+                self::assertSame(500, $exception->status);
+            }
+        }
+        @unlink($storedFile);
+        @unlink($outside);
+    }
+
+    public function testReplaceTransactionalHonorsRevisionAndRollsBackFailedCommit(): void
+    {
+        $v1 = ProjectSnapshot::fromMap(['lab.yaml' => "v1\n"], 'lab.yaml');
+        $v2 = ProjectSnapshot::fromMap(['lab.yaml' => "v2\n"], 'lab.yaml');
+        $this->store->create('lab-txn', $v1);
+
+        $commitCalled = false;
+        $rollbackCalled = 0;
+        try {
+            $this->store->replaceTransactional(
+                'lab-txn',
+                $v2,
+                'lab.yaml',
+                99,
+                static function (array $manifest) use (&$commitCalled): void {
+                    $commitCalled = true;
+                },
+                static function () use (&$rollbackCalled): void {
+                    $rollbackCalled++;
+                },
+            );
+            self::fail('stale expected revision must conflict before commit');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->status);
+        }
+        self::assertFalse($commitCalled);
+        self::assertSame(0, $rollbackCalled);
+        self::assertSame(1, $this->store->manifest('lab-txn')['projectRevision']);
+
+        // Commit failure invokes rollback and leaves the prior working copy.
+        try {
+            $this->store->replaceTransactional(
+                'lab-txn',
+                $v2,
+                'lab.yaml',
+                1,
+                static function (array $manifest): void {
+                    throw new \RuntimeException('simulated lab commit failure');
+                },
+                static function () use (&$rollbackCalled): void {
+                    $rollbackCalled++;
+                },
+            );
+            self::fail('commit failure must propagate');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('simulated lab commit failure', $exception->getMessage());
+        }
+        self::assertSame(1, $rollbackCalled);
+        $loaded = $this->store->load('lab-txn');
+        self::assertSame(1, $loaded['manifest']['projectRevision']);
+        self::assertSame("v1\n", $loaded['snapshot']->content('lab.yaml'));
+        self::assertSame([], glob($this->config->projectStoreDir . '/.staging-*') ?: []);
+
+        // A successful transaction commits once with the new manifest.
+        $received = null;
+        $manifest = $this->store->replaceTransactional(
+            'lab-txn',
+            $v2,
+            'lab.yaml',
+            1,
+            static function (array $next) use (&$received): void {
+                $received = $next;
+            },
+            static function () use (&$rollbackCalled): void {
+                $rollbackCalled++;
+            },
+        );
+        self::assertSame(2, $received['projectRevision'] ?? null);
+        self::assertSame($manifest['projectRevision'], $this->store->manifest('lab-txn')['projectRevision']);
+        self::assertSame(2, $this->store->manifest('lab-txn')['projectRevision']);
+        self::assertSame("v2\n", $this->store->load('lab-txn')['snapshot']->content('lab.yaml'));
+        self::assertSame(1, $rollbackCalled);
     }
 
     private function remove(string $directory): void

@@ -11,6 +11,8 @@ use Psr\Http\Message\UploadedFileInterface;
 use RuntimeException;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Labs\Compose\ComposeException;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use ZipArchive;
 
 final class BackupService
@@ -229,6 +231,24 @@ final class BackupService
             }
             if ($name === 'database.sdb' && $size > $databaseCap) {
                 throw new HttpException(413, 'The backup database exceeds the configured size limit.');
+            }
+            if (str_starts_with($name, 'projects/') && basename($name) === 'manifest.json') {
+                if ($size > 1048576) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
+                $contents = $zip->getFromIndex($index);
+                if (!is_string($contents)) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
+                $decoded = json_decode($contents, true, 32);
+                if (!is_array($decoded) || preg_match('#^projects/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})/manifest\.json\z#', $name, $match) !== 1) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
+                try {
+                    ProjectWorkingCopyStore::validateManifest($decoded, $match[1]);
+                } catch (ComposeException) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
             }
         }
     }

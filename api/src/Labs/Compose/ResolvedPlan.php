@@ -146,7 +146,7 @@ final class ResolvedPlan
             'format' => 'teralab-resolved-v1',
             'metadata' => $this->metadata,
             'counts' => $this->counts,
-            'composition' => $this->composition,
+            'composition' => $this->compositionOutput(),
             'variables' => $this->variables,
             'allocations' => $this->allocations,
             'links' => $this->links,
@@ -158,6 +158,19 @@ final class ResolvedPlan
         ];
 
         return Yaml::dump($document, 6, 2, Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function compositionOutput(): array
+    {
+        $composition = $this->composition;
+        if (is_array($composition['node_ids'] ?? null)) {
+            $composition['node_ids'] = NodeIdAllocator::forOutput($composition['node_ids']);
+        }
+
+        return $composition;
     }
 
     /**
@@ -183,7 +196,7 @@ final class ResolvedPlan
                 'allocations' => count($this->allocations),
                 'variables' => count($this->variables),
             ],
-            'composition' => $this->composition,
+            'composition' => $this->compositionOutput(),
             'instances' => $this->instances,
             'allocations' => $this->allocations,
             'variables' => $this->variables,
@@ -201,7 +214,7 @@ final class ResolvedPlan
                 'nodes' => $this->payload['nodes'] ?? [],
                 'networks' => $this->payload['networks'] ?? [],
                 'links' => $this->links,
-                'node_ids' => $this->nodeIds,
+                'node_ids' => NodeIdAllocator::forOutput($this->nodeIds),
                 'instances' => $this->instances,
                 'allocations' => $this->allocations,
                 'variables' => $this->variables,

@@ -592,8 +592,9 @@ bounded; a normal request pays only a cheap interval check:
   `retention_login_attempts_days`, audit rows older than
   `retention_audit_log_days`, terminal jobs older than `retention_jobs_days`,
   terminal jobs beyond `retention_jobs_max_rows` (newest kept), snapshots beyond
-  `demo_max_snapshots_per_lab` per lab, and trash entries past the 30-day window.
-  It runs lazily on the demo sweep at most once every
+  `demo_max_snapshots_per_lab` per lab, trash entries past the 30-day window,
+  expired staged project upload sessions, and orphaned working-copy staging/old
+  directories. It runs lazily on the demo sweep at most once every
   `maintenance_interval_seconds` (default 3600). Active `queued`/`running` jobs
   are never deleted.
 
@@ -616,7 +617,9 @@ by this route:
     "audit_log_deleted": 0,
     "jobs_deleted": 3,
     "snapshots_deleted": 1,
-    "trash_deleted": 0
+    "trash_deleted": 0,
+    "project_uploads_deleted": 2,
+    "project_orphans_deleted": 1
   }
 }
 ```
@@ -733,7 +736,7 @@ legacy hash.
 | GET | `/api/v2/labs/{id}/export` | Export a `.unl` |
 | POST | `/api/v2/labs/{id}/duplicate` | Copy topology into a new lab |
 | POST | `/api/v2/labs/{id}/move` | Move a lab to another folder (`{folder}`) |
-| POST | `/api/v2/labs/{id}/apply` | Replace a stopped lab's topology and metadata from YAML |
+| POST | `/api/v2/labs/{id}/apply` | Replace a stopped lab's topology from YAML, upload, JSON files, or saved revision |
 | POST | `/api/v2/labs/{id}/start` | Create networks and start all nodes |
 | POST | `/api/v2/labs/{id}/stop` | Stop all nodes and remove lab bridges |
 | POST | `/api/v2/labs/{id}/wipe` | Stop, wipe node state, and remove bridges |
@@ -1015,7 +1018,16 @@ source input. The UI shows a read-only resolved preview and download alongside
 the ordinary `.unl` export link. Project uploads use temporary
 owner-bound staged sessions (`POST /api/v2/project-uploads` and related
 endpoints), are frozen only after every file uploads, contain no archive/ZIP
-input support, and are consumed by successful import/apply/replace. Import and
+input support, and are consumed by successful import/apply/replace. Uploads
+require a valid `Content-Length` header and are read in bounded chunks up to
+the 10 MB per-file cap (`413` on missing/mismatched/oversized bodies).
+Per-owner aggregate quotas (default 16 active sessions, 1024 files, 64 MiB;
+configurable via `TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER`,
+`TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER`,
+`TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER`) return `429` with
+`details.code = "project_upload_quota_exceeded"` and `quota`/`limit`/`current`.
+Files that are also directory prefixes (`a` and `a/b`) are rejected in both
+orders with stable `path_conflict` (`422` on upload/file writes). Import and
 successful apply retain the source tree in a private per-lab working-copy store
 and record applied project revision/hash, stable node-ID mapping, instance
 tree/counts and the CIDR allocation ledger in `extensions.compose`.
@@ -1036,18 +1048,33 @@ tree/content, `projectRevision`, hash and staleness. Mutations (`PUT`/`DELETE`
 expected `projectRevision` (JSON body, query, or `X-Project-Revision`). They
 atomically advance `projectRevision` once and never validate or compile the
 lab; stale revisions return `409` with `details.projectRevision`. Saved files
-apply the same path, UTF-8, archive-rejection and 256-file/10 MB limits as
-uploads. There is no source history and no project-archive download endpoint.
+apply the same path, UTF-8, archive-rejection, path-prefix-collision and
+256-file/10 MB limits as uploads. Persisted manifests are validated on load and
+backup restore (normalized paths, no conflicts, confined under
+`<labDir>/files/`, symlink escapes rejected). There is no source history and
+no project-archive download endpoint.
 `GET /api/v2/labs/{id}/composition` returns schema version, applied manifest,
-instance tree, node-ID mapping, allocations, project revision/hash and
-staleness. Staleness distinguishes `source_newer` (draft differs from applied
-project), `canvas_newer` (canvas/snapshot changed the lab revision) and `both`,
-plus `current`; snapshot restore leaves source stale without changing it.
-Editing drafts is allowed while nodes run; applying a saved revision still
-requires stopped nodes and the expected lab/project revisions. The store is
-unencrypted and included in backups; project file APIs expose raw
+instance tree, node-ID mapping (string-keyed JSON object even for numeric
+device IDs), allocations, project revision/hash, nested `project` with
+`canEdit`/`permissions`, and staleness. Staleness distinguishes `source_newer`
+(draft differs from applied project), `canvas_newer` (canvas/snapshot changed
+the lab revision) and `both`, plus `current`; snapshot restore leaves source
+stale without changing it. Editing drafts is allowed while nodes run; applying
+a saved revision still requires stopped nodes and the expected lab/project
+revisions. Applying `{files, root?, revision?}` and saved-revision/upload
+applies update the `.unl` and working copy transactionally, restoring the
+prior lab on working-copy commit failure and consuming the upload only after
+success; import and duplicate roll back all created state on failure. The
+store is unencrypted and included in backups; project file APIs expose raw
 source/config text to authorized lab users, so do not store secrets there.
 Secret-manager substitution remains deferred.
+
+Apply also accepts the plan-style JSON project input
+`{files, root?, revision?}` in addition to `yaml`, `uploadId` and saved
+`projectRevision`; it compiles the immutable snapshot through the same stopped,
+revision, policy and allocation-ledger guards, then updates the lab and working
+copy transactionally and advances `projectRevision` once. Applying schema 1
+over a composed lab still warns and removes composition/working-copy state.
 
 `POST /api/v2/labs/validate` (editor role, CSRF) is a dry run. It compiles and
 resolves templates but writes nothing:

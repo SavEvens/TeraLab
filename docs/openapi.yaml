@@ -452,7 +452,11 @@ components:
       type: object
       description: |
         Provide exactly one of `yaml` (schema 1 or single-file v2), a completed
-        staged `uploadId`, or a saved working-copy `projectRevision`.
+        staged `uploadId`, a JSON `{files, root?}` logical-path map, or a saved
+        working-copy `projectRevision`. Project input uses the same immutable
+        snapshot validation, path/limit rules, policy checks and stopped-lab
+        guards as import; valid applies update the `.unl` and working copy
+        transactionally.
       properties:
         yaml:
           type: string
@@ -464,9 +468,13 @@ components:
           type: string
           pattern: '^[a-f0-9]{32}$'
           description: "Completed staged project upload id; consumed only after a successful apply"
+        files:
+          type: object
+          additionalProperties: { type: string }
+          description: "Logical relative path -> UTF-8 content map for a flat teralab.io/v2 project"
         root:
           type: string
-          description: "Optional explicit project root for an uploadId"
+          description: "Optional explicit project root for uploadId or files"
         projectRevision:
           type: integer
           minimum: 1
@@ -611,11 +619,19 @@ components:
         data: { $ref: '#/components/schemas/ComposePlanResult' }
     ProjectUploadLimits:
       type: object
-      required: [maxFiles, maxFileBytes, maxTotalBytes]
+      required: [maxFiles, maxFileBytes, maxTotalBytes, maxOwnerSessions, maxOwnerFiles, maxOwnerBytes]
+      description: |
+        Per-session file/byte limits plus per-owner aggregate quotas across
+        active sessions. Quota violations return HTTP 429 with
+        `details.code = "project_upload_quota_exceeded"`, `quota`, `limit` and
+        `current`.
       properties:
         maxFiles: { type: integer }
         maxFileBytes: { type: integer }
         maxTotalBytes: { type: integer }
+        maxOwnerSessions: { type: integer, minimum: 1 }
+        maxOwnerFiles: { type: integer, minimum: 1 }
+        maxOwnerBytes: { type: integer, minimum: 1 }
     ProjectUploadFile:
       type: object
       required: [path, sha256, bytes]
@@ -701,7 +717,9 @@ components:
       description: |
         Manifest and file tree of a lab's private stored project working copy.
         Reading never triggers compilation; mutation endpoints advance
-        `projectRevision` once and require the expected revision.
+        `projectRevision` once and require the expected revision. Persisted
+        manifests are validated on load/restore (normalized paths, no prefix
+        conflicts, confined under the lab files root).
       required: [schemaVersion, labId, root, projectRevision, projectHash, files, fileCount, totalBytes, applied, labRevision, staleness, canEdit, permissions]
       properties:
         schemaVersion: { type: integer, enum: [1] }
@@ -832,12 +850,18 @@ components:
         manifest: { type: array, items: { type: object, additionalProperties: true } }
         applied_manifest: { type: array, items: { type: object, additionalProperties: true } }
         instance_tree: { type: object, additionalProperties: true }
-        node_ids: { type: object, additionalProperties: { type: string } }
+        node_ids:
+          type: object
+          additionalProperties: { type: string }
+          description: "Logical device ID -> stored node ID; string-keyed JSON object even for numeric IDs"
         allocations: { type: array, items: { type: object, additionalProperties: true } }
         project_revision: { type: integer, nullable: true }
         project_hash: { type: string, nullable: true }
         applied_revision: { type: integer, nullable: true }
-        project: { allOf: [{ $ref: '#/components/schemas/StoredProject' }], nullable: true }
+        project:
+          allOf: [{ $ref: '#/components/schemas/StoredProject' }]
+          nullable: true
+          description: "Stored project summary including canEdit and permissions matching GET /project"
         applied:
           type: object
           additionalProperties: true
@@ -988,8 +1012,11 @@ components:
     MaintenanceResponse:
       type: object
       description: |
-        Admin-triggered retention cleanup summary. Counts are the rows removed
-        by this run; `trash_deleted` counts expired lab-trash entries. Job
+        Admin-triggered retention cleanup summary. Counts are the rows or
+        storage entries removed by this run; `trash_deleted` counts expired
+        lab-trash entries, `project_uploads_deleted` counts expired staged
+        project upload sessions removed, and `project_orphans_deleted` counts
+        orphaned working-copy staging/old directories removed. Job
         reconciliation is separate and runs at bootstrap on its own interval,
         not through this endpoint.
       required: [status, data]
@@ -999,7 +1026,8 @@ components:
           type: object
           required:
             [sessions_deleted, login_attempts_deleted, audit_log_deleted,
-             jobs_deleted, snapshots_deleted, trash_deleted]
+             jobs_deleted, snapshots_deleted, trash_deleted,
+             project_uploads_deleted, project_orphans_deleted]
           properties:
             sessions_deleted: { type: integer, minimum: 0 }
             login_attempts_deleted: { type: integer, minimum: 0 }
@@ -1007,6 +1035,8 @@ components:
             jobs_deleted: { type: integer, minimum: 0 }
             snapshots_deleted: { type: integer, minimum: 0 }
             trash_deleted: { type: integer, minimum: 0 }
+            project_uploads_deleted: { type: integer, minimum: 0 }
+            project_orphans_deleted: { type: integer, minimum: 0 }
     UserDeleteRequest:
       type: object
       properties:
@@ -1672,9 +1702,12 @@ paths:
       summary: Create a staged project upload session
       description: |
         Requires the editor role and CSRF. Returns an opaque owner-bound upload
-        id, per-file/total/file-count limits and an expiry time. Staged uploads
-        are temporary transfer state; no project validation runs on upload.
-        Project archives (ZIP/TAR/etc.) are never accepted.
+        id, per-file/total/file-count limits, per-owner aggregate quotas and an
+        expiry time. Staged uploads are temporary transfer state; no project
+        validation runs on upload. Project archives (ZIP/TAR/etc.) are never
+        accepted. Exceeding the per-owner active-session quota returns 429 with
+        `details.code = "project_upload_quota_exceeded"` and quota details;
+        expired sessions are ignored/cleaned.
       responses:
         '201':
           description: Upload session created
@@ -1682,18 +1715,24 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ProjectUploadResponse' }
         '403': { description: Editor role or CSRF required }
+        '429': { description: "Per-owner active-session quota exceeded (details.code project_upload_quota_exceeded)" }
   /api/v2/project-uploads/{id}/files:
     put:
       tags: [labs]
       summary: Upload one project file into a staged session
       description: |
         Requires the editor role, CSRF, and the owning session account. The
-        request body is one regular file as application/octet-stream. `path`
-        is a relative forward-slash logical path; traversal, absolute paths,
-        URL schemes, backslashes, NULs, archives, invalid UTF-8, conflicting
-        content at an existing path, and limit overruns are rejected without
-        changing existing content. Retrying the same path and content is
-        idempotent. Completed/frozen sessions reject file changes.
+        request body is one regular file as application/octet-stream with a
+        valid `Content-Length` header; the server reads in bounded chunks and
+        rejects missing/mismatched or oversized (`> 10 MB`) bodies with 413.
+        `path` is a relative forward-slash logical path; traversal, absolute
+        paths, URL schemes, backslashes, NULs, archives, invalid UTF-8,
+        path-prefix collisions (`a` and `a/b`), conflicting content at an
+        existing path, per-owner aggregate quota overruns and session limits
+        are rejected without changing existing content. Quota failures return
+        429 with details quota/limit/current; path-prefix collisions return 422
+        with `details.code = "path_conflict"`. Retrying the same path and
+        content is idempotent. Completed/frozen sessions reject file changes.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
         - { name: path, in: query, required: true, schema: { type: string } }
@@ -1713,8 +1752,9 @@ paths:
         '404': { description: Upload session not found }
         '409': { description: "Conflicting content at the path, or the session is complete/frozen" }
         '410': { description: Upload session expired }
-        '413': { description: "Per-file, total-byte, or file-count limit exceeded" }
-        '422': { description: "Invalid path, archive content, invalid UTF-8, or SHA-256 mismatch" }
+        '413': { description: "Missing/invalid/mismatched Content-Length, bounded-read overflow, or per-file/total-byte/file-count limit exceeded" }
+        '422': { description: "Invalid path, path-prefix collision, archive content, invalid UTF-8, or SHA-256 mismatch" }
+        '429': { description: "Per-owner aggregate file/byte quota exceeded (details.code project_upload_quota_exceeded)" }
   /api/v2/project-uploads/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
@@ -2050,10 +2090,12 @@ paths:
         input cap); a larger result returns 422 before anything is written.
 
         The body accepts schema 1 or single-file v2 `yaml`, a completed staged
-        `uploadId`/`root`, or `{projectRevision, revision}` to compile the exact
-        saved working copy. A supplied project upload/working copy is preserved
-        only on success; saved-revision apply does not advance the working-copy
-        revision. Pass `revision` to make the call conditional. A mismatch
+        `uploadId`/`root`, a JSON `{files, root?}` project map, or
+        `{projectRevision, revision}` to compile the exact saved working copy.
+        A supplied project upload/working copy is preserved only on success;
+        saved-revision apply does not advance the working-copy revision; upload
+        and JSON-file applies update `.unl` and working copy transactionally.
+        Pass `revision` to make the call conditional. A mismatch
         returns 409 with `details.revision`; a stale saved project revision
         returns 409 with `details.projectRevision`. Applying schema 1 over a
         composed lab deletes the stored working copy, clears
@@ -2076,7 +2118,7 @@ paths:
         '403': { description: "Editor role, CSRF, or lab access denied; a host network in the YAML document requires an administrator" }
         '404': { description: Lab not found }
         '409': { description: "A node is running, the lab revision is stale, the upload is incomplete, or the saved projectRevision is stale" }
-        '422': { description: "Missing/non-string yaml, bad filename/revision type, YAML compile error or invalid uplink, compiled .unl over 10 MB, invalid saved project, or a guest demo limit (lab bytes, node count, template, or RAM)" }
+        '422': { description: "Missing/non-string yaml/files, bad filename/revision type, path conflict/invalid project snapshot, YAML compile error or invalid uplink, compiled .unl over 10 MB, invalid saved project, or a guest demo limit (lab bytes, node count, template, or RAM)" }
   /api/v2/labs/{id}/export:
     get:
       tags: [labs]

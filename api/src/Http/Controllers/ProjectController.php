@@ -208,8 +208,13 @@ final class ProjectController
     {
         $role = $this->access->labRole($user, $lab);
         $canEdit = in_array($role, ['editor', 'admin'], true);
+        $permissions = ['role' => $role, 'canEdit' => $canEdit];
         $data['canEdit'] = $canEdit;
-        $data['permissions'] = ['role' => $role, 'canEdit' => $canEdit];
+        $data['permissions'] = $permissions;
+        if (is_array($data['project'] ?? null)) {
+            $data['project']['canEdit'] = $canEdit;
+            $data['project']['permissions'] = $permissions;
+        }
 
         return $data;
     }

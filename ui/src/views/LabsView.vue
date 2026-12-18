@@ -255,6 +255,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import ProjectImportDialog from '../components/ProjectImportDialog.vue'
+import { collectDroppedProjectEntries } from '../project-upload'
 import { session } from '../stores/session'
 import { notify } from '../stores/toasts'
 
@@ -621,8 +622,11 @@ async function importLab(event) {
 async function dropImport(event) {
   dragging.value = false
   try {
-    const projectFiles = await droppedProjectFiles(event)
-    if (projectFiles) {
+    const dropped = await collectDroppedProjectEntries(event.dataTransfer)
+    const projectFiles = dropped
+      .filter((entry) => entry.fromDirectory)
+      .map(({ file, path }) => ({ file, path }))
+    if (projectFiles.length && dropped.every((entry) => entry.fromDirectory)) {
       openProjectImport(projectFiles)
       return
     }
@@ -653,55 +657,6 @@ async function onProjectImported(response) {
   importReport.value = warnings
   notify('success', warnings.length ? `Project imported with ${warnings.length} warning(s)` : 'Project imported')
   await load()
-}
-
-async function readEntryFile(entry) {
-  return new Promise((resolve, reject) => {
-    entry.file((file) => resolve(file), (error) => reject(error))
-  })
-}
-
-async function readEntryDirectory(entry, prefix = '') {
-  const reader = entry.createReader()
-  const entries = []
-  const readBatch = () => new Promise((resolve, reject) => {
-    reader.readEntries((batch) => resolve(batch), (error) => reject(error))
-  })
-  while (true) {
-    const batch = await readBatch()
-    if (!batch.length) break
-    entries.push(...batch)
-  }
-  const files = []
-  for (const child of entries) {
-    if (child.isDirectory) {
-      files.push(...await readEntryDirectory(child, `${prefix}${child.name}/`))
-    } else if (child.isFile) {
-      const file = await readEntryFile(child)
-      files.push({ file, path: `${prefix}${file.name}` })
-    }
-  }
-  return files
-}
-
-async function droppedProjectFiles(event) {
-  const items = Array.from(event.dataTransfer?.items || [])
-  if (!items.some((item) => typeof item.webkitGetAsEntry === 'function')) return null
-  const collected = []
-  let hasDirectory = false
-  for (const item of items) {
-    if (item.kind !== 'file') continue
-    const entry = item.webkitGetAsEntry()
-    if (!entry) continue
-    if (entry.isDirectory) {
-      hasDirectory = true
-      collected.push(...await readEntryDirectory(entry))
-    } else if (entry.isFile) {
-      const file = await readEntryFile(entry)
-      collected.push({ file, path: file.name })
-    }
-  }
-  return hasDirectory && collected.length ? collected : null
 }
 
 onMounted(() => {

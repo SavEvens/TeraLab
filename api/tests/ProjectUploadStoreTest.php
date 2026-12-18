@@ -9,6 +9,8 @@ namespace TeraLab\Api\Tests;
 use PHPUnit\Framework\TestCase;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Labs\Compose\ComposeException;
+use TeraLab\Api\Labs\Compose\ProjectSnapshot;
 use TeraLab\Api\Labs\Compose\ProjectUploadStore;
 
 final class ProjectUploadStoreTest extends TestCase
@@ -234,6 +236,96 @@ final class ProjectUploadStoreTest extends TestCase
         $storeB->put($id, 'owner-1', 'b.yaml', 'b');
         $summary = $storeB->inspect($id, 'owner-1');
         self::assertSame(['a.yaml', 'b.yaml'], array_column($summary['files'], 'path'));
+    }
+
+    public function testPerOwnerQuotaCoversSessionsFilesAndBytes(): void
+    {
+        $quotaConfig = Config::forTests($this->root, $this->root . '/data', [], 2, 3, 10);
+        $store = new ProjectUploadStore($quotaConfig, fn (): int => $this->now);
+
+        $first = (string) $store->create('owner-a')['id'];
+        $second = (string) $store->create('owner-a')['id'];
+        try {
+            $store->create('owner-a');
+            self::fail('third active session must exceed the owner session quota');
+        } catch (HttpException $exception) {
+            self::assertSame(429, $exception->status);
+            self::assertSame('project_upload_quota_exceeded', $exception->details['code'] ?? null);
+            self::assertSame('active_sessions', $exception->details['quota'] ?? null);
+            self::assertSame(2, $exception->details['limit'] ?? null);
+            self::assertSame(2, $exception->details['current'] ?? null);
+        }
+        // Another owner has an independent quota.
+        $other = (string) $store->create('owner-b')['id'];
+        self::assertNotSame('', $other);
+
+        // File and byte quotas aggregate across all active sessions for an owner.
+        $store->put($second, 'owner-a', 'a.txt', '1234');
+        $store->put($second, 'owner-a', 'b.txt', '1234');
+        $store->put($second, 'owner-a', 'c.txt', 'xx');
+        try {
+            $store->put($second, 'owner-a', 'd.txt', 'x');
+            self::fail('fourth owner file must exceed the file quota');
+        } catch (HttpException $exception) {
+            self::assertSame(429, $exception->status);
+            self::assertSame('files', $exception->details['quota'] ?? null);
+            self::assertSame(3, $exception->details['limit'] ?? null);
+        }
+        // Adding a byte to the existing files crosses the 10-byte byte quota.
+        $store->delete($second, 'owner-a');
+        $fresh = (string) $store->create('owner-a')['id'];
+        $store->put($fresh, 'owner-a', 'one.txt', '12345678');
+        $store->put($first, 'owner-a', 'two.txt', '12');
+        try {
+            $store->put($fresh, 'owner-a', 'three.txt', 'x');
+            self::fail('owner aggregate byte quota must be enforced');
+        } catch (HttpException $exception) {
+            self::assertSame(429, $exception->status);
+            self::assertSame('bytes', $exception->details['quota'] ?? null);
+            self::assertSame(10, $exception->details['limit'] ?? null);
+        }
+        // Failed quota puts leave manifests unchanged.
+        self::assertSame(['one.txt'], array_column($store->inspect($fresh, 'owner-a')['files'], 'path'));
+        // Deleting a session frees an active-session slot.
+        $store->delete($first, 'owner-a');
+        self::assertNotSame('', (string) $store->create('owner-a')['id']);
+    }
+
+    public function testPathPrefixCollisionsRejectedInBothOrders(): void
+    {
+        $snapshotErrors = 0;
+        foreach ([['a', 'a/b'], ['a/b', 'a']] as $paths) {
+            try {
+                ProjectSnapshot::fromMap([$paths[0] => 'x', $paths[1] => 'y']);
+                self::fail('snapshot must reject prefix collision: ' . implode(' / ', $paths));
+            } catch (ComposeException $exception) {
+                $snapshotErrors++;
+                self::assertSame('path_conflict', $exception->diagnostic()->code);
+            }
+        }
+        self::assertSame(2, $snapshotErrors);
+
+        $first = (string) $this->store->create('owner-1')['id'];
+        $this->store->put($first, 'owner-1', 'a', 'x');
+        try {
+            $this->store->put($first, 'owner-1', 'a/b', 'y');
+            self::fail('a file path must not also be a directory');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertSame('path_conflict', $exception->details['code'] ?? null);
+        }
+        self::assertSame(['a'], array_column($this->store->inspect($first, 'owner-1')['files'], 'path'));
+
+        $second = (string) $this->store->create('owner-1')['id'];
+        $this->store->put($second, 'owner-1', 'a/b', 'y');
+        try {
+            $this->store->put($second, 'owner-1', 'a', 'x');
+            self::fail('a directory path must not also be a file');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertSame('path_conflict', $exception->details['code'] ?? null);
+        }
+        self::assertSame(['a/b'], array_column($this->store->inspect($second, 'owner-1')['files'], 'path'));
     }
 
     private function remove(string $directory): void

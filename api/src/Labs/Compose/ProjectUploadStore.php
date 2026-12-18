@@ -47,33 +47,45 @@ final class ProjectUploadStore
     public function create(string $ownerId): array
     {
         $this->cleanupExpired();
-        $this->ensureRoot();
-        $id = bin2hex(random_bytes(16));
-        $now = $this->now();
-        $ttl = max(1, $this->config->projectUploadTtl);
-        $session = [
-            'version' => 1,
-            'id' => $id,
-            'owner_id' => $ownerId,
-            'created_at' => $now,
-            'expires_at' => $now + $ttl,
-            'completed_at' => null,
-            'manifest_hash' => null,
-            'files' => [],
-        ];
-        $directory = $this->sessionDir($id);
-        if (!mkdir($directory, 0700, true) && !is_dir($directory)) {
-            throw new HttpException(500, 'Cannot create the project upload staging directory.');
-        }
-        @chmod($directory, 0700);
-        if (!mkdir($directory . '/blobs', 0700) && !is_dir($directory . '/blobs')) {
-            $this->removeDir($directory);
-            throw new HttpException(500, 'Cannot create the project upload blob directory.');
-        }
-        @chmod($directory . '/blobs', 0700);
-        $this->writeSession($directory, $session);
+        return $this->withOwnerLock($ownerId, function () use ($ownerId): array {
+            $usage = $this->ownerUsage($ownerId);
+            $maxSessions = max(1, $this->config->projectUploadMaxSessionsPerOwner);
+            if ($usage['sessions'] >= $maxSessions) {
+                throw $this->quotaExceeded(
+                    'active_sessions',
+                    $maxSessions,
+                    $usage['sessions'],
+                    'Too many active project upload sessions for this account.',
+                );
+            }
+            $this->ensureRoot();
+            $id = bin2hex(random_bytes(16));
+            $now = $this->now();
+            $ttl = max(1, $this->config->projectUploadTtl);
+            $session = [
+                'version' => 1,
+                'id' => $id,
+                'owner_id' => $ownerId,
+                'created_at' => $now,
+                'expires_at' => $now + $ttl,
+                'completed_at' => null,
+                'manifest_hash' => null,
+                'files' => [],
+            ];
+            $directory = $this->sessionDir($id);
+            if (!mkdir($directory, 0700, true) && !is_dir($directory)) {
+                throw new HttpException(500, 'Cannot create the project upload staging directory.');
+            }
+            @chmod($directory, 0700);
+            if (!mkdir($directory . '/blobs', 0700) && !is_dir($directory . '/blobs')) {
+                $this->removeDir($directory);
+                throw new HttpException(500, 'Cannot create the project upload blob directory.');
+            }
+            @chmod($directory . '/blobs', 0700);
+            $this->writeSession($directory, $session);
 
-        return $this->summary($session, $directory);
+            return $this->summary($session, $directory);
+        });
     }
 
     /**
@@ -110,7 +122,7 @@ final class ProjectUploadStore
             }
         }
 
-        return $this->locked($id, $ownerId, function (array $session, string $directory) use ($logicalPath, $contents, $sha): array {
+        return $this->withOwnerLock($ownerId, fn (): array => $this->locked($id, $ownerId, function (array $session, string $directory) use ($ownerId, $logicalPath, $contents, $sha): array {
             if ($session['completed_at'] !== null) {
                 throw new HttpException(409, 'The project upload is complete and frozen.');
             }
@@ -132,6 +144,32 @@ final class ProjectUploadStore
                     'total_bytes' => $this->totalBytes($files),
                     'idempotent' => true,
                 ], null];
+            }
+            try {
+                ProjectSnapshot::assertNoPrefixConflicts(array_merge(array_keys($files), [$logicalPath]));
+            } catch (ComposeException $exception) {
+                throw new HttpException(422, $exception->getMessage(), [
+                    'code' => 'path_conflict',
+                ]);
+            }
+            $usage = $this->ownerUsage($ownerId);
+            $maxOwnerFiles = max(1, $this->config->projectUploadMaxFilesPerOwner);
+            $maxOwnerBytes = max(1, $this->config->projectUploadMaxBytesPerOwner);
+            if ($usage['files'] + 1 > $maxOwnerFiles) {
+                throw $this->quotaExceeded(
+                    'files',
+                    $maxOwnerFiles,
+                    $usage['files'],
+                    'Project upload file quota exceeded for this account.',
+                );
+            }
+            if ($usage['bytes'] + $bytes > $maxOwnerBytes) {
+                throw $this->quotaExceeded(
+                    'bytes',
+                    $maxOwnerBytes,
+                    $usage['bytes'],
+                    'Project upload byte quota exceeded for this account.',
+                );
             }
             if (count($files) >= self::MAX_FILES) {
                 throw new HttpException(413, 'A project may contain at most ' . self::MAX_FILES . ' files.');
@@ -173,7 +211,7 @@ final class ProjectUploadStore
                 'total_bytes' => $this->totalBytes($files),
                 'idempotent' => false,
             ], $session];
-        });
+        }));
     }
 
     /**
@@ -215,8 +253,10 @@ final class ProjectUploadStore
 
     public function delete(string $id, string $ownerId): void
     {
-        $directory = $this->locked($id, $ownerId, static fn (array $session, string $directory): array => [$directory, null]);
-        $this->removeDir($directory);
+        $this->withOwnerLock($ownerId, function () use ($id, $ownerId): void {
+            $directory = $this->locked($id, $ownerId, static fn (array $session, string $directory): array => [$directory, null]);
+            $this->removeDir($directory);
+        });
     }
 
     public function snapshot(string $id, string $ownerId): ProjectSnapshot
@@ -231,16 +271,18 @@ final class ProjectUploadStore
 
     public function consume(string $id, string $ownerId): ProjectSnapshot
     {
-        $directory = $this->sessionDir($id);
-        $snapshot = $this->locked($id, $ownerId, function (array $session, string $directory): array {
-            if ($session['completed_at'] === null) {
-                throw new HttpException(409, 'The project upload is not complete.');
-            }
-            return [$this->snapshotFromSession($session, $directory), null];
-        });
-        $this->removeDir($directory);
+        return $this->withOwnerLock($ownerId, function () use ($id, $ownerId): ProjectSnapshot {
+            $directory = $this->sessionDir($id);
+            $snapshot = $this->locked($id, $ownerId, function (array $session, string $directory): array {
+                if ($session['completed_at'] === null) {
+                    throw new HttpException(409, 'The project upload is not complete.');
+                }
+                return [$this->snapshotFromSession($session, $directory), null];
+            });
+            $this->removeDir($directory);
 
-        return $snapshot;
+            return $snapshot;
+        });
     }
 
     public function cleanupExpired(): int
@@ -272,6 +314,9 @@ final class ProjectUploadStore
             'maxFiles' => self::MAX_FILES,
             'maxFileBytes' => self::MAX_FILE_BYTES,
             'maxTotalBytes' => self::MAX_TOTAL_BYTES,
+            'maxOwnerSessions' => max(1, $this->config->projectUploadMaxSessionsPerOwner),
+            'maxOwnerFiles' => max(1, $this->config->projectUploadMaxFilesPerOwner),
+            'maxOwnerBytes' => max(1, $this->config->projectUploadMaxBytesPerOwner),
         ];
     }
 
@@ -425,6 +470,70 @@ final class ProjectUploadStore
         }
 
         return $total;
+    }
+
+    /**
+     * @return array{sessions: int, files: int, bytes: int}
+     */
+    private function ownerUsage(string $ownerId): array
+    {
+        $sessions = 0;
+        $filesCount = 0;
+        $bytes = 0;
+        $now = $this->now();
+        foreach (glob($this->root . '/*') ?: [] as $entry) {
+            if (!is_dir($entry) || preg_match('/^[a-f0-9]{32}$/', basename($entry)) !== 1) {
+                continue;
+            }
+            $session = $this->readSessionFile($entry);
+            if ($session === null || (string) ($session['owner_id'] ?? '') !== $ownerId) {
+                continue;
+            }
+            if ((int) ($session['expires_at'] ?? 0) < $now) {
+                continue;
+            }
+            $sessions++;
+            $sessionFiles = is_array($session['files'] ?? null) ? $session['files'] : [];
+            $filesCount += count($sessionFiles);
+            foreach ($sessionFiles as $file) {
+                if (is_array($file)) {
+                    $bytes += max(0, (int) ($file['bytes'] ?? 0));
+                }
+            }
+        }
+
+        return ['sessions' => $sessions, 'files' => $filesCount, 'bytes' => $bytes];
+    }
+
+    private function withOwnerLock(string $ownerId, callable $callback): mixed
+    {
+        $this->ensureRoot();
+        $path = $this->root . '/.owner-lock-' . hash('sha256', $ownerId);
+        $handle = @fopen($path, 'c');
+        if ($handle === false) {
+            throw new HttpException(500, 'Cannot lock the project upload quota.');
+        }
+        try {
+            if (!flock($handle, LOCK_EX)) {
+                throw new HttpException(500, 'Cannot lock the project upload quota.');
+            }
+
+            return $callback();
+        } finally {
+            @flock($handle, LOCK_UN);
+            @fclose($handle);
+            @chmod($path, 0600);
+        }
+    }
+
+    private function quotaExceeded(string $quota, int $limit, int $current, string $message): HttpException
+    {
+        return new HttpException(429, $message, [
+            'code' => 'project_upload_quota_exceeded',
+            'quota' => $quota,
+            'limit' => $limit,
+            'current' => $current,
+        ]);
     }
 
     private function assertId(string $id): void

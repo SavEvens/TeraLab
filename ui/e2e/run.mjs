@@ -1786,8 +1786,10 @@ try {
   const replaceDir = path.join(outDir, `composed-replace-${Date.now()}`)
   mkdirSync(replaceDir, { recursive: true })
   writeFileSync(path.join(replaceDir, 'lab.yaml'), 'apiVersion: teralab.io/v2\nkind: Lab\nmetadata:\n  id: replaced\n  name: Replaced Project\ntopology:\n  source: ./topology.yaml\n')
+  writeFileSync(path.join(replaceDir, 'topology.yaml'), 'apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: replaced-root}\ndevices:\n  - {id: R1, template: vpcs}\n')
   await page.locator('input[data-test="project-folder-input"]').setInputFiles(replaceDir)
   await page.waitForSelector('.project-completed .ok', { timeout: 10000 })
+  const composedReplaceDoneFiles = await page.locator('[data-test="project-file-done"]').count()
   await page.locator('[data-test="project-commit"]').click()
   await page.waitForSelector('[data-test="project-import-dialog"]', { state: 'detached', timeout: 10000 })
   await page.waitForSelector('[data-test="project-workspace"]', { timeout: 10000 })
@@ -2489,6 +2491,7 @@ try {
     composedAfterApplyStaleness,
     composedReplaceSingleFileInput,
     composedReplaceFolderInput,
+    composedReplaceDoneFiles,
     composedReplacedStaleness,
     composedReplacedRevision,
     composedReplaceLabRevision,
@@ -2777,6 +2780,7 @@ try {
   if (composedReplaceSingleFileInput !== 0 || composedReplaceFolderInput !== 1) {
     throw new Error(`replace source inputs are wrong: single=${composedReplaceSingleFileInput} folder=${composedReplaceFolderInput}`)
   }
+  if (composedReplaceDoneFiles !== 2) throw new Error(`replace upload did not complete per-file state: ${composedReplaceDoneFiles}`)
   if (composedReplacedRevision !== 3 || composedReplaceLabRevision !== 3 || composedReplacedStaleness !== 'source_newer') {
     throw new Error(`folder replace did not advance only the source draft: ${composedReplacedRevision}/${composedReplaceLabRevision}/${composedReplacedStaleness}`)
   }
