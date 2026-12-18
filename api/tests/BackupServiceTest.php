@@ -315,6 +315,33 @@ final class BackupServiceTest extends TestCase
         } catch (\TeraLab\Api\Http\HttpException $exception) {
             self::assertSame(422, $exception->status);
         }
+        self::assertDirectoryDoesNotExist($this->config->projectStoreDir . '/lab1');
+
+        // Structurally valid manifest paths with a mismatched recorded hash.
+        $badHash = [
+            'version' => 1,
+            'labId' => 'lab1',
+            'projectRevision' => 1,
+            'root' => 'lab.yaml',
+            'files' => [[
+                'path' => 'lab.yaml',
+                'sha256' => hash('sha256', 'x'),
+                'bytes' => 1,
+            ]],
+            'hash' => str_repeat('0', 64),
+        ];
+        $upload = $this->upload($this->zipBytes([
+            'projects/lab1/manifest.json' => json_encode($badHash, JSON_THROW_ON_ERROR),
+            'projects/lab1/files/lab.yaml' => 'x',
+        ]));
+        try {
+            $this->backup->restore($upload);
+            self::fail('project manifest hash mismatch must be rejected');
+        } catch (\TeraLab\Api\Http\HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('project manifest', $exception->getMessage());
+        }
+        self::assertDirectoryDoesNotExist($this->config->projectStoreDir . '/lab1');
     }
 
     /**

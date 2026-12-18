@@ -868,6 +868,29 @@ final class ProjectUploadApiTest extends TestCase
         self::assertNotContains('notes/child.txt', array_column($project['files'], 'path'));
     }
 
+    public function testStagedUploadRejectsNonAdjacentPathPrefixCollisionsInBothOrders(): void
+    {
+        $sets = [
+            ['a', 'a-b', 'a/b'],
+            ['a', 'a.yaml', 'a/b'],
+        ];
+        foreach ($sets as $set) {
+            foreach ([$set, array_reverse($set)] as $order) {
+                $id = (string) $this->json($this->request('POST', '/api/v2/project-uploads'))['data']['id'];
+                self::assertSame(200, $this->putFile($id, $order[0], 'first')->getStatusCode());
+                self::assertSame(200, $this->putFile($id, $order[1], 'second')->getStatusCode());
+                $conflict = $this->putFile($id, $order[2], 'third');
+                self::assertSame(422, $conflict->getStatusCode(), (string) $conflict->getBody());
+                self::assertSame('path_conflict', $this->json($conflict)['details']['code'] ?? null);
+                $paths = array_column($this->json($this->request('GET', '/api/v2/project-uploads/' . $id))['data']['files'], 'path');
+                sort($paths);
+                $expected = [$order[0], $order[1]];
+                sort($expected);
+                self::assertSame($expected, $paths);
+            }
+        }
+    }
+
     public function testStagedUploadPerOwnerQuotaReturns429AndReleasesOnDelete(): void
     {
         $ids = [];
@@ -951,6 +974,15 @@ final class ProjectUploadApiTest extends TestCase
         self::assertSame('2', $planRaw->data->composition->node_ids->{'1'});
         self::assertIsObject($planRaw->data->resolved->node_ids);
         self::assertSame('1', $planRaw->data->resolved->node_ids->{'0'});
+        $resolvedYaml = (string) $planRaw->data->resolved->yaml;
+        self::assertStringNotContainsString('node_ids: null', $resolvedYaml);
+        $parsedResolved = \Symfony\Component\Yaml\Yaml::parse(
+            $resolvedYaml,
+            \Symfony\Component\Yaml\Yaml::PARSE_OBJECT_FOR_MAP,
+        );
+        self::assertIsObject($parsedResolved->composition->node_ids);
+        self::assertSame('1', $parsedResolved->composition->node_ids->{'0'});
+        self::assertSame('2', $parsedResolved->composition->node_ids->{'1'});
 
         $uploadId = (string) $this->json($this->request('POST', '/api/v2/project-uploads'))['data']['id'];
         foreach ($files as $path => $contents) {

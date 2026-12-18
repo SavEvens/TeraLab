@@ -608,8 +608,10 @@ All mutations require the expected `projectRevision`; a stale value returns
 enforce the same path, UTF-8 text, archive-rejection, path-prefix collision,
 256-file, 10 MB-per-file and 10 MB-total rules as uploads. Persisted
 working-copy manifests are validated on load and backup restore: every entry
-path is normalized, prefix conflicts are rejected, and resolved result files
-must remain under `<labDir>/files/` (symlink escapes fail safely). There is no
+path is normalized, non-adjacent prefix conflicts are rejected, the recorded
+manifest hash is recomputed and compared with the canonical file list, and
+resolved result files must remain under `<labDir>/files/` (symlink escapes
+fail safely). There is no
 project-archive download endpoint: read files individually through the
 API/workspace, or export the ordinary topology-only `.unl`. No source history
 is retained; each save or replace atomically deletes the superseded tree.

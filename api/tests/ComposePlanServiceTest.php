@@ -580,6 +580,28 @@ final class ComposePlanServiceTest extends TestCase
         }
     }
 
+    public function testSnapshotRejectsNonAdjacentPathPrefixCollisionsInBothOrders(): void
+    {
+        $sets = [
+            ['a', 'a-b', 'a/b'],
+            ['a', 'a.yaml', 'a/b'],
+        ];
+        foreach ($sets as $set) {
+            foreach ([$set, array_reverse($set)] as $order) {
+                $files = [];
+                foreach ($order as $index => $path) {
+                    $files[$path] = 'value-' . $index;
+                }
+                try {
+                    ProjectSnapshot::fromMap($files);
+                    self::fail('expected non-adjacent path conflict for ' . implode(' / ', $order));
+                } catch (ComposeException $exception) {
+                    self::assertSame('path_conflict', $exception->diagnostic()->code);
+                }
+            }
+        }
+    }
+
     public function testDuplicateLabDefinitionIdsAreRejectedWhileRootAmbiguityStillApplies(): void
     {
         $lab = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: duplicate-lab, name: Dup}\ntopology: {source: ./root.yaml}\n";

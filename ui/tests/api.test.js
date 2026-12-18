@@ -332,6 +332,10 @@ function fakeXhr() {
     open(method, url) { this.method = method; this.url = url }
     setRequestHeader(name, value) { this.headers[name] = value }
     send(body) { this.body = body }
+    abort() {
+      this.aborted = true
+      if (typeof this.onabort === 'function') this.onabort()
+    }
   }
   vi.stubGlobal('XMLHttpRequest', FakeXHR)
   return instances
@@ -516,5 +520,32 @@ describe('project upload and plan API wrappers', () => {
       uploadId: 'a'.repeat(32),
       revision: 3
     })
+  })
+})
+
+
+describe('project upload abort signal', () => {
+  it('forwards the abort signal through api.uploadProjectFile and aborts the XHR', async () => {
+    const instances = fakeXhr()
+    const controller = new AbortController()
+    const file = { name: 'lab.yaml', size: 1, arrayBuffer: async () => new ArrayBuffer(1) }
+    const pending = api.uploadProjectFile('upload1', 'lab.yaml', file, vi.fn(), controller.signal)
+    await vi.waitFor(() => expect(instances).toHaveLength(1))
+    expect(instances[0].method).toBe('PUT')
+    expect(instances[0].url).toBe('/api/v2/project-uploads/upload1/files?path=lab.yaml')
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ status: 0, message: 'Project upload aborted' })
+    expect(instances[0].aborted).toBe(true)
+  })
+
+  it('rejects an already-aborted signal without opening an XHR', async () => {
+    const instances = fakeXhr()
+    const controller = new AbortController()
+    controller.abort()
+    const file = { name: 'lab.yaml', size: 1, arrayBuffer: async () => new ArrayBuffer(1) }
+    await expect(
+      api.uploadProjectFile('upload1', 'lab.yaml', file, vi.fn(), controller.signal)
+    ).rejects.toMatchObject({ status: 0, message: 'Project upload aborted' })
+    expect(instances).toHaveLength(0)
   })
 })

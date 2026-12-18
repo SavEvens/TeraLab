@@ -157,7 +157,12 @@ final class ResolvedPlan
             'payload' => $this->payload,
         ];
 
-        return Yaml::dump($document, 6, 2, Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK);
+        return Yaml::dump(
+            $document,
+            6,
+            2,
+            Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK | Yaml::DUMP_OBJECT_AS_MAP,
+        );
     }
 
     /**

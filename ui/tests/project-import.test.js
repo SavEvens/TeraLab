@@ -930,6 +930,64 @@ describe('ProjectImportDialog bounded concurrency, per-file progress and drop', 
     wrapper.unmount()
   })
 
+  it('rejects new selections while uploading and aborts the active upload on reset', async () => {
+    let capturedSignal = null
+    const pending = []
+    api.uploadProjectFile.mockImplementation((id, path, file, onProgress, signal) => {
+      capturedSignal = signal
+      return new Promise((resolve, reject) => {
+        pending.push({ resolve, reject })
+        if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    })
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    const folderInput = wrapper.find('input[data-test="project-folder-input"]')
+    const singleInput = wrapper.find('input[data-test="project-single-input"]')
+    Object.defineProperty(folderInput.element, 'files', {
+      configurable: true,
+      value: [fakeFile('first.yaml', 'aaaa')]
+    })
+    await folderInput.trigger('change')
+    await flushPromises()
+    await flushPromises()
+    expect(api.createProjectUpload).toHaveBeenCalledTimes(1)
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(1)
+    expect(folderInput.attributes('disabled')).toBeDefined()
+    expect(singleInput.attributes('disabled')).toBeDefined()
+    expect(capturedSignal).toBeTruthy()
+    expect(capturedSignal.aborted).toBe(false)
+
+    // Neither folder nor single-file selection is accepted while uploading.
+    Object.defineProperty(folderInput.element, 'files', {
+      configurable: true,
+      value: [fakeFile('second.yaml', 'bbbb')]
+    })
+    await folderInput.trigger('change')
+    await flushPromises()
+    Object.defineProperty(singleInput.element, 'files', {
+      configurable: true,
+      value: [fakeFile('single.yaml', 'kind: Lab')]
+    })
+    await singleInput.trigger('change')
+    await flushPromises()
+    expect(api.createProjectUpload).toHaveBeenCalledTimes(1)
+    expect(api.uploadProjectFile).toHaveBeenCalledTimes(1)
+    expect(api.importLab).not.toHaveBeenCalled()
+
+    // Reset on reopen aborts the previous controller and leaves no completion.
+    await wrapper.setProps({ open: false })
+    api.createProjectUpload.mockClear()
+    await wrapper.setProps({ open: true })
+    await flushPromises()
+    expect(capturedSignal.aborted).toBe(true)
+    expect(api.createProjectUpload).not.toHaveBeenCalled()
+    expect(api.completeProjectUpload).not.toHaveBeenCalled()
+    for (const entry of pending) entry.resolve({ data: {} })
+    await flushPromises()
+    wrapper.unmount()
+  })
+
   it('accepts a dropped project folder and rejects archive drops', async () => {
     const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'apply', labId: 'lab1', revision: 2 } })
     await flushPromises()

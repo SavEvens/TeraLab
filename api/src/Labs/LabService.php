@@ -83,7 +83,9 @@ final class LabService
         private readonly ?IconPolicy $icons = null,
         private readonly ?PicturePolicy $pictures = null,
         private readonly ?SettingsService $settings = null,
+        ?ProjectWorkingCopyStore $workingCopyStore = null,
     ) {
+        $this->workingCopyStore = $workingCopyStore;
     }
 
     private ?PlanService $composePlanner = null;

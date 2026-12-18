@@ -1050,8 +1050,9 @@ atomically advance `projectRevision` once and never validate or compile the
 lab; stale revisions return `409` with `details.projectRevision`. Saved files
 apply the same path, UTF-8, archive-rejection, path-prefix-collision and
 256-file/10 MB limits as uploads. Persisted manifests are validated on load and
-backup restore (normalized paths, no conflicts, confined under
-`<labDir>/files/`, symlink escapes rejected). There is no source history and
+backup restore (normalized paths, no non-adjacent prefix conflicts, recomputed
+content hash match, confined under `<labDir>/files/`, symlink escapes rejected).
+There is no source history and
 no project-archive download endpoint.
 `GET /api/v2/labs/{id}/composition` returns schema version, applied manifest,
 instance tree, node-ID mapping (string-keyed JSON object even for numeric

@@ -216,6 +216,26 @@ final class ProjectWorkingCopyStoreTest extends TestCase
         unlink($escapeFile);
         file_put_contents($manifestPath, $original);
 
+        // A manifest whose recorded hash does not match its contents is rejected.
+        $badHash = json_decode($original, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($badHash);
+        $badHash['hash'] = str_repeat('f', 64);
+        file_put_contents($manifestPath, json_encode($badHash, JSON_THROW_ON_ERROR));
+        try {
+            $this->store->load('lab-safe');
+            self::fail('hash mismatch must be rejected');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+            self::assertStringContainsString('hash does not match', $exception->getMessage());
+        }
+        try {
+            $this->store->manifest('lab-safe');
+            self::fail('manifest() must reject the hash mismatch');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+        }
+        file_put_contents($manifestPath, $original);
+
         // Symlink escaping the files root is rejected even when hashes match.
         $outside = $this->root . '/outside.yaml';
         file_put_contents($outside, "original\n");
@@ -231,6 +251,59 @@ final class ProjectWorkingCopyStoreTest extends TestCase
         }
         @unlink($storedFile);
         @unlink($outside);
+    }
+
+    public function testNonAdjacentPrefixCollisionsRejectedForSaveAndManifest(): void
+    {
+        $sets = [
+            ['a', 'a-b', 'a/b'],
+            ['a', 'a.yaml', 'a/b'],
+        ];
+        $case = 0;
+        foreach ($sets as $set) {
+            foreach ([$set, array_reverse($set)] as $order) {
+                $labId = 'lab-nonadj-' . (++$case);
+                $files = ['lab.yaml' => "lab\n"];
+                $files[$order[0]] = 'first';
+                $files[$order[1]] = 'second';
+                $this->store->create($labId, ProjectSnapshot::fromMap($files, 'lab.yaml'));
+                try {
+                    $this->store->saveFile($labId, $order[2], 'third', 1);
+                    self::fail('saveFile must reject non-adjacent prefix collision: ' . implode(' / ', $order));
+                } catch (ComposeException $exception) {
+                    self::assertSame('path_conflict', $exception->diagnostic()->code);
+                }
+                self::assertSame(1, $this->store->manifest($labId)['projectRevision']);
+            }
+        }
+
+        // Manifest validation rejects the same non-adjacent conflicts in both orders.
+        $manifestCase = 0;
+        foreach ($sets as $set) {
+            foreach ([$set, array_reverse($set)] as $order) {
+                $labId = 'lab-manifest-nonadj-' . (++$manifestCase);
+                $this->store->create($labId, ProjectSnapshot::fromMap(['lab.yaml' => "lab\n"], 'lab.yaml'));
+                $manifestPath = $this->config->projectStoreDir . '/' . $labId . '/manifest.json';
+                $manifest = json_decode((string) file_get_contents($manifestPath), true, 512, JSON_THROW_ON_ERROR);
+                self::assertIsArray($manifest);
+                $manifest['files'] = [];
+                foreach ($order as $index => $path) {
+                    $manifest['files'][] = [
+                        'path' => $path,
+                        'sha256' => hash('sha256', 'value-' . $index),
+                        'bytes' => strlen('value-' . $index),
+                    ];
+                }
+                file_put_contents($manifestPath, json_encode($manifest, JSON_THROW_ON_ERROR));
+                try {
+                    $this->store->load($labId);
+                    self::fail('manifest validation must reject non-adjacent conflict: ' . implode(' / ', $order));
+                } catch (HttpException $exception) {
+                    self::assertSame(500, $exception->status);
+                    self::assertStringContainsString('conflicting paths', $exception->getMessage());
+                }
+            }
+        }
     }
 
     public function testReplaceTransactionalHonorsRevisionAndRollsBackFailedCommit(): void

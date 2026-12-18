@@ -362,6 +362,71 @@ final class ComposeProjectLifecycleTest extends TestCase
         @unlink($blockedRoot);
     }
 
+    public function testPostCommitSwapFailureRestoresExactLabBytesAndKeepsDraftAndUpload(): void
+    {
+        $lab = $this->service->importComposedProject($this->snapshot('v1'), null, 'editor', 'editor-id', false);
+        $labId = (string) $lab['id'];
+        $labPath = $this->config->labsDir . '/' . $lab['path'];
+        // Existing saved draft (v2) that must survive the failed apply.
+        $this->store->replace($labId, $this->snapshot('v2'), 'lab.yaml', 1);
+        $draftBefore = (string) file_get_contents($this->config->projectStoreDir . '/' . $labId . '/files/devices/r1.yaml');
+        $labBefore = (string) file_get_contents($labPath);
+        $uploads = new ProjectUploadStore($this->config);
+        $uploadId = (string) $uploads->create('editor-id')['id'];
+        foreach ($this->files('v2') as $path => $contents) {
+            $uploads->put($uploadId, 'editor-id', $path, $contents);
+        }
+        $uploads->complete($uploadId, 'editor-id');
+
+        // The failpoint runs inside swapStagedTree(), after LabService's commit
+        // callback has already replaced the .unl.
+        $failingStore = new ProjectWorkingCopyStore(
+            $this->config,
+            static function (): void {
+                throw new \RuntimeException('simulated swap failure');
+            },
+        );
+        $agent = new AgentClient(
+            $this->config,
+            static function (string $method, string $path, array $payload): array {
+                if (str_starts_with($path, '/v1/node.status')) {
+                    return [200, '{"ok":true,"result":{"state":"stopped","ready":false}}'];
+                }
+
+                return [200, '{"ok":true,"result":{}}'];
+            },
+        );
+        $failingService = new LabService(
+            $this->config,
+            $this->parser,
+            new UnlWriter(),
+            $agent,
+            new LabLocks($this->pdo),
+            new ImageReferences($this->pdo, $this->config),
+            null,
+            new TemplateRepository($this->config),
+            workingCopyStore: $failingStore,
+        );
+        try {
+            $failingService->applyProjectUpload($labId, $uploadId, null, 1, 'editor-id', false, 'editor-id');
+            self::fail('swap failure must abort the apply');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('simulated swap failure', $exception->getMessage());
+        }
+        // Exact prior .unl bytes are restored (including old revision/extensions).
+        self::assertSame($labBefore, (string) file_get_contents($labPath));
+        self::assertSame($draftBefore, (string) file_get_contents($this->config->projectStoreDir . '/' . $labId . '/files/devices/r1.yaml'));
+        self::assertSame(2, $this->store->manifest($labId)['projectRevision']);
+        $uploadFiles = $uploads->inspect($uploadId, 'editor-id')['files'];
+        self::assertCount(count($this->files('v2')), $uploadFiles);
+        self::assertSame([], glob($this->config->projectStoreDir . '/.staging-*') ?: []);
+
+        // The preserved upload and draft remain usable after the failed apply.
+        $applied = $this->service->applyProjectUpload($labId, $uploadId, null, 1, 'editor-id', false, 'editor-id');
+        self::assertSame(2, $applied['revision']);
+        self::assertSame(3, $this->store->manifest($labId)['projectRevision']);
+    }
+
     public function testNestedTopologyWorkingCopyApplyPreservesStableNodeIds(): void
     {
         $files = function (array $instances): array {

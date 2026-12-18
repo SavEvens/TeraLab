@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace TeraLab\Api\Labs\Compose;
 
+use Closure;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 
@@ -23,13 +24,20 @@ final class ProjectWorkingCopyStore
 
     private readonly string $root;
 
-    public function __construct(private readonly Config $config)
+    private ?Closure $beforeSwap;
+
+    /**
+     * @param callable(): void|null $beforeSwap internal failpoint used by tests
+     *        to simulate a filesystem swap failure after the caller commit
+     */
+    public function __construct(private readonly Config $config, ?callable $beforeSwap = null)
     {
         $root = rtrim($config->projectStoreDir, '/');
         if (self::inside($root, $config->labsDir) || self::inside($root, $config->root . '/html')) {
             throw new \RuntimeException('The project working-copy store must be outside lab storage and web-served directories.');
         }
         $this->root = $root;
+        $this->beforeSwap = $beforeSwap !== null ? Closure::fromCallable($beforeSwap) : null;
     }
 
     /**
@@ -374,7 +382,7 @@ final class ProjectWorkingCopyStore
             'projectRevision' => $revision,
             'root' => $normalizedRoot,
             'files' => $files,
-            'hash' => $this->manifestHash($normalizedRoot, $files),
+            'hash' => self::manifestHash($normalizedRoot, $files),
             'updatedAt' => time(),
         ];
     }
@@ -417,6 +425,9 @@ final class ProjectWorkingCopyStore
 
     private function swapStagedTree(string $labId, string $staging): void
     {
+        if ($this->beforeSwap !== null) {
+            ($this->beforeSwap)();
+        }
         $directory = $this->labDir($labId);
         $old = null;
         if (is_dir($directory)) {
@@ -514,6 +525,9 @@ final class ProjectWorkingCopyStore
         if (!is_string($hash) || $hash === '') {
             throw ComposeException::error('invalid_manifest', 'The stored project manifest hash is invalid.');
         }
+        if (!hash_equals(self::manifestHash($root, $normalizedFiles), $hash)) {
+            throw ComposeException::error('invalid_manifest', 'The stored project manifest hash does not match its contents.');
+        }
 
         $normalized = $manifest;
         $normalized['root'] = $root;
@@ -565,15 +579,14 @@ final class ProjectWorkingCopyStore
                 'bytes' => $entry['bytes'],
             ];
         }
-        usort($files, static fn (array $a, array $b): int => strcmp($a['path'], $b['path']));
 
-        return hash('sha256', json_encode(['root' => $root, 'files' => $files], JSON_THROW_ON_ERROR));
+        return self::manifestHash($root, $files);
     }
 
     /**
      * @param list<array{path: string, sha256: string, bytes: int}> $files
      */
-    private function manifestHash(?string $root, array $files): string
+    private static function manifestHash(?string $root, array $files): string
     {
         $sorted = $files;
         usort($sorted, static fn (array $a, array $b): int => strcmp($a['path'], $b['path']));

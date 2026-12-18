@@ -301,7 +301,7 @@ export const api = {
   },
   createProjectUpload: () => request('/project-uploads', { method: 'POST' }),
   projectUpload: (id) => request(`/project-uploads/${encodeURIComponent(id)}`),
-  uploadProjectFile: (id, filePath, file, onProgress) => uploadProjectFile(id, filePath, file, onProgress),
+  uploadProjectFile: (id, filePath, file, onProgress, signal) => uploadProjectFile(id, filePath, file, onProgress, signal),
   completeProjectUpload: (id) => request(`/project-uploads/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
   abortProjectUpload: (id) => request(`/project-uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   planProject: (payload) => request('/projects/plan', { method: 'POST', body: payload }),

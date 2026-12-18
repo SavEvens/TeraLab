@@ -152,17 +152,22 @@ final class ProjectSnapshot
      */
     public static function assertNoPrefixConflicts(array $paths): void
     {
-        $sorted = array_values(array_unique(array_map(static fn (mixed $path): string => (string) $path, $paths)));
-        sort($sorted, SORT_STRING);
-        for ($index = 1, $count = count($sorted); $index < $count; $index++) {
-            $previous = $sorted[$index - 1];
-            $current = $sorted[$index];
-            if (str_starts_with($current, $previous . '/')) {
-                throw ComposeException::error(
-                    'path_conflict',
-                    'Project path "' . $current . '" conflicts with file path "' . $previous . '".',
-                    $current,
-                );
+        $set = [];
+        foreach ($paths as $path) {
+            $set[(string) $path] = true;
+        }
+        foreach (array_keys($set) as $path) {
+            $path = (string) $path;
+            $segments = explode('/', $path);
+            for ($depth = 1, $count = count($segments); $depth < $count; $depth++) {
+                $ancestor = implode('/', array_slice($segments, 0, $depth));
+                if (isset($set[$ancestor])) {
+                    throw ComposeException::error(
+                        'path_conflict',
+                        'Project path "' . $path . '" conflicts with file path "' . $ancestor . '".',
+                        $path,
+                    );
+                }
             }
         }
     }

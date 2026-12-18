@@ -719,7 +719,8 @@ components:
         Reading never triggers compilation; mutation endpoints advance
         `projectRevision` once and require the expected revision. Persisted
         manifests are validated on load/restore (normalized paths, no prefix
-        conflicts, confined under the lab files root).
+        conflicts, recomputed content hash match, confined under the lab files
+        root).
       required: [schemaVersion, labId, root, projectRevision, projectHash, files, fileCount, totalBytes, applied, labRevision, staleness, canEdit, permissions]
       properties:
         schemaVersion: { type: integer, enum: [1] }

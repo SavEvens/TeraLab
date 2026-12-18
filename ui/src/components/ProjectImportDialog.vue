@@ -33,6 +33,7 @@
           hidden
           aria-label="Project folder"
           data-test="project-folder-input"
+          :disabled="busy"
           @change="onFolderChange"
         />
         <label v-if="mode !== 'replace'" class="button project-single-label">
@@ -44,6 +45,7 @@
             hidden
             aria-label="Single lab file"
             data-test="project-single-input"
+            :disabled="busy"
             @change="onSingleChange"
           />
         </label>
@@ -298,6 +300,9 @@ const exportUrl = computed(() => `/api/v2/labs/${encodeURIComponent(props.labId)
 
 function reset() {
   uploadGeneration += 1
+  if (uploadController.value) {
+    try { uploadController.value.abort() } catch {}
+  }
   uploadController.value = null
   sessionId.value = ''
   selectedFiles.value = []
@@ -381,7 +386,7 @@ function chooseFolder() {
 async function onFolderChange(event) {
   const files = Array.from(event.target.files || [])
   event.target.value = ''
-  if (!files.length) return
+  if (!files.length || busy.value) return
   if (files.some((file) => isArchivePath(file.name))) {
     error.value = 'Project archives are not accepted; select a folder of regular project files.'
     detectedFormat.value = 'Unsupported archive'
@@ -394,7 +399,7 @@ async function onFolderChange(event) {
 async function onSingleChange(event) {
   const file = event.target.files?.[0]
   event.target.value = ''
-  if (!file) return
+  if (!file || busy.value) return
   await handleSingleFile(file)
 }
 
@@ -503,14 +508,23 @@ async function startEntries(entries) {
   uploading.value = true
   error.value = ''
   uploadGeneration += 1
+  const generation = uploadGeneration
   uploadController.value = typeof AbortController === 'function' ? new AbortController() : null
   try {
     const session = (await api.createProjectUpload())?.data || {}
+    if (generation !== uploadGeneration) {
+      const orphanId = String(session.id || '')
+      if (orphanId) {
+        try { await api.abortProjectUpload(orphanId) } catch {}
+      }
+      return
+    }
     sessionId.value = String(session.id || '')
     limits.value = session.limits || null
     if (!sessionId.value) throw new Error('The API did not return an upload session id.')
     await uploadEntries(files, false)
   } catch (exception) {
+    if (generation !== uploadGeneration) return
     uploading.value = false
     error.value = exception.message
   }
