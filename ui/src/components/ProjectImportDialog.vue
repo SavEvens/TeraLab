@@ -91,6 +91,7 @@
         <p v-else class="error">The project is not valid.</p>
         <p v-if="countsLabel" class="project-counts">{{ countsLabel }}</p>
         <p v-if="compositionLabel" class="project-composition">{{ compositionLabel }}</p>
+        <p v-if="allocationWarning" class="project-composition">{{ allocationWarning }}</p>
       </div>
 
       <p v-if="busyText" class="project-busy" role="status">{{ busyText }}</p>
@@ -210,7 +211,15 @@ const compositionLabel = computed(() => {
   if (composition.kind) parts.push(`${composition.kind} project`)
   if (composition.definition_id) parts.push(`id ${composition.definition_id}`)
   if (composition.project_revision) parts.push(`project rev ${composition.project_revision}`)
+  if (Array.isArray(validation.value?.allocations) && validation.value.allocations.length) {
+    parts.push(`${validation.value.allocations.length} allocations`)
+  }
   return parts.length ? `Composition: ${parts.join(' · ')}` : ''
+})
+const allocationWarning = computed(() => {
+  const allocations = validation.value?.allocations
+  if (!Array.isArray(allocations) || allocations.length === 0) return ''
+  return 'EVE-NG exports strip allocation history; save the plan lock output as teralab.lock.yaml to restore exact allocations.'
 })
 
 function reset() {

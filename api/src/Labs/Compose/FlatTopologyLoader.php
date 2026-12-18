@@ -19,16 +19,13 @@ final class FlatTopologyLoader
 {
     public const MAX_NESTING_DEPTH = 16;
 
-    private const LAB_FIELDS = ['apiVersion', 'kind', 'metadata', 'layout', 'topology', 'variables'];
-    private const TOPOLOGY_FIELDS = ['apiVersion', 'kind', 'metadata', 'variables', 'topologies', 'devices', 'networks', 'links'];
+    private const LAB_FIELDS = ['apiVersion', 'kind', 'metadata', 'layout', 'topology', 'variables', 'address_pools'];
+    private const TOPOLOGY_FIELDS = [
+        'apiVersion', 'kind', 'metadata', 'variables', 'address_pools', 'address_allocations',
+        'topologies', 'devices', 'networks', 'links',
+    ];
     private const TOPOLOGY_SOURCE_FIELDS = ['source'];
     private const TOPOLOGY_INSTANCE_FIELDS = ['id', 'source', 'variables', 'address_assignments'];
-
-    private const UNSUPPORTED_FIELDS = [
-        'address_pools' => 'IP address pools are not supported until M5.',
-        'address_allocations' => 'Address allocations are not supported until M5.',
-        'address_assignments' => 'Address assignments are not supported until M5.',
-    ];
 
     private const OVERRIDE_FIELDS = [
         'image', 'ram', 'cpu', 'ports', 'console', 'serial', 'nvram', 'delay', 'icon',
@@ -136,6 +133,10 @@ final class FlatTopologyLoader
             null,
             null,
             null,
+            null,
+            null,
+            null,
+            null,
             'root',
             $definition['definitionId'],
             [$rootFile],
@@ -170,11 +171,6 @@ final class FlatTopologyLoader
         ProjectSnapshot $snapshot,
         ProjectManifest $manifest,
     ): array {
-        foreach (self::UNSUPPORTED_FIELDS as $field => $message) {
-            if (array_key_exists($field, $document)) {
-                V2Document::unsupportedField($field, $sourceFile, $field, null, $message);
-            }
-        }
         V2Document::assertKnownFields($document, self::LAB_FIELDS, $sourceFile, '', null, 'Document');
         $metadata = V2Document::metadata($document, 'Lab', $sourceFile);
         $resourceId = (string) $metadata['id'];
@@ -232,6 +228,10 @@ final class FlatTopologyLoader
             null,
             null,
             null,
+            null,
+            null,
+            null,
+            null,
             'root',
             $definition['definitionId'],
             [$topologyPath],
@@ -252,6 +252,9 @@ final class FlatTopologyLoader
             'lab_variables' => $document['variables'] ?? null,
             'lab_variables_source_file' => $sourceFile,
             'lab_variables_field_path' => 'variables',
+            'lab_address_pools' => $document['address_pools'] ?? null,
+            'lab_address_pools_source_file' => $sourceFile,
+            'lab_address_pools_field_path' => 'address_pools',
             'rootInstance' => $rootInstance,
         ];
     }
@@ -313,11 +316,6 @@ final class FlatTopologyLoader
         ProjectSnapshot $snapshot,
         ProjectManifest $manifest,
     ): array {
-        foreach (self::UNSUPPORTED_FIELDS as $field => $message) {
-            if (array_key_exists($field, $document)) {
-                V2Document::unsupportedField($field, $sourceFile, $field, null, $message);
-            }
-        }
         if (array_key_exists('topology', $document)) {
             V2Document::unsupportedField(
                 'topology',
@@ -384,6 +382,8 @@ final class FlatTopologyLoader
             'metadata' => $metadata,
             'definitionId' => $resourceId,
             'variables' => $document['variables'] ?? null,
+            'address_pools' => $document['address_pools'] ?? null,
+            'address_allocations' => $document['address_allocations'] ?? null,
             'topologies' => $topologies,
             'devices' => $devices,
             'networks' => $networks,
@@ -452,15 +452,6 @@ final class FlatTopologyLoader
                 );
             }
             $seen[$id] = true;
-            if (array_key_exists('address_assignments', $entry)) {
-                V2Document::unsupportedField(
-                    'address_assignments',
-                    $sourceFile,
-                    $basePath . '.address_assignments',
-                    $id,
-                    'Address assignments are not supported until M5.',
-                );
-            }
             $source = $entry['source'] ?? null;
             if (!is_string($source) || trim($source) === '') {
                 throw ComposeException::error(
@@ -482,6 +473,7 @@ final class FlatTopologyLoader
                 'source' => $source,
                 'sourceFile' => $sourceFileRef,
                 'variables' => $entry['variables'] ?? null,
+                'address_assignments' => $entry['address_assignments'] ?? null,
                 'entry_field_path' => $basePath,
             ];
         }
@@ -501,6 +493,10 @@ final class FlatTopologyLoader
         ?string $instanceVariablesSourceFile,
         ?string $instanceVariablesFieldPath,
         ?string $instanceVariablesResourceId,
+        mixed $instanceAddressAssignments,
+        ?string $instanceAddressAssignmentsSourceFile,
+        ?string $instanceAddressAssignmentsFieldPath,
+        ?string $instanceAddressAssignmentsResourceId,
         ?string $instanceId,
         string $resourceIdForErrors,
         array $stack,
@@ -577,6 +573,10 @@ final class FlatTopologyLoader
                 $sourceFile,
                 (string) $childEntry['entry_field_path'] . '.variables',
                 $resourceIdForErrors,
+                $childEntry['address_assignments'] ?? null,
+                $sourceFile,
+                (string) $childEntry['entry_field_path'] . '.address_assignments',
+                $resourceIdForErrors,
                 $childId,
                 $childDefinition['definitionId'],
                 array_merge($stack, [$childSource]),
@@ -607,6 +607,12 @@ final class FlatTopologyLoader
             instanceFieldPath: $instanceVariablesFieldPath === null
                 ? null
                 : preg_replace('/\.variables\z/', '', $instanceVariablesFieldPath),
+            addressPools: $definition['address_pools'] ?? null,
+            addressAllocations: $definition['address_allocations'] ?? null,
+            instanceAddressAssignments: $instanceAddressAssignments,
+            instanceAddressAssignmentsSourceFile: $instanceAddressAssignmentsSourceFile,
+            instanceAddressAssignmentsFieldPath: $instanceAddressAssignmentsFieldPath,
+            instanceAddressAssignmentsResourceId: $instanceAddressAssignmentsResourceId,
         );
     }
 

@@ -134,7 +134,7 @@
             <input v-model="labName" class="lab-name" aria-label="Lab name" :title="labName" @input="dirty = true" />
             <span class="badge">rev {{ revision }}</span>
             <span :class="['save-state', { dirty }]">{{ saveLabel }}</span>
-            <span v-if="composeNotice" class="composed-notice" data-test="composed-notice" :title="composeNotice">{{ composeNotice }}</span>
+            <span v-if="composeNotice" class="composed-notice" data-test="composed-notice" :title="composeNoticeTitle">{{ composeNotice }}</span>
           </div>
           <div class="spacer"></div>
           <div class="ed-actions">
@@ -541,7 +541,14 @@ const composeNotice = computed(() => {
   const parts = ['Composed YAML project']
   if (compose.project_revision) parts.push(`project rev ${compose.project_revision}`)
   if (compose.applied_revision) parts.push(`applied lab rev ${compose.applied_revision}`)
+  if (Array.isArray(compose.allocations) && compose.allocations.length) {
+    parts.push(`${compose.allocations.length} allocations`)
+  }
   return parts.join(' · ')
+})
+const composeNoticeTitle = computed(() => {
+  if (!composeNotice.value) return ''
+  return `${composeNotice.value} · EVE-NG exports strip allocation history; keep teralab.lock.yaml in the project to restore exact allocations.`
 })
 let autosaveTimer = null
 let suppressWatch = true

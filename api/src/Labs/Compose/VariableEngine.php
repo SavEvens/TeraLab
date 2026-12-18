@@ -254,30 +254,37 @@ final class VariableEngine
     }
 
     /**
-     * Bind a read-only variable binding using the future allocation hook shape.
-     * No M3 source syntax creates these; M5 IPAM will call this before resolve.
+     * Bind a read-only allocation variable before ordinary variable resolution.
+     * Ordinary selectors/wildcards cannot assign it; allocation reconciliation
+     * is the only source of its CIDR value.
      */
     public function bindReadOnly(
         VariableScope $scope,
         string $name,
         TemplateValue $value,
+        ?string $sourceFile = null,
+        ?string $fieldPath = null,
+        ?string $resourceId = null,
     ): VariableDefinition {
+        $sourceFile ??= $scope->sourceFile;
+        $fieldPath ??= 'variables.' . $name;
+        $resourceId ??= $scope->resourceId;
         if ($scope->variable($name) !== null) {
             throw ComposeException::error(
                 'duplicate_variable',
                 'Duplicate variable "' . $name . '" in the same scope.',
-                $scope->sourceFile,
-                'variables.' . $name,
-                $scope->resourceId,
+                $sourceFile,
+                $fieldPath,
+                $resourceId,
             );
         }
-        $this->budget?->addObject('variable binding', $scope->sourceFile, 'variables.' . $name, $scope->resourceId);
+        $this->budget?->addObject('variable binding', $sourceFile, $fieldPath, $resourceId);
         $definition = new VariableDefinition(
             $name,
             $scope,
-            $scope->sourceFile,
-            'variables.' . $name,
-            $scope->resourceId,
+            $sourceFile,
+            $fieldPath,
+            $resourceId,
             $value->stringify(),
             true,
         );

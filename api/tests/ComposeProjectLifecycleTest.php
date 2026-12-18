@@ -285,6 +285,131 @@ final class ComposeProjectLifecycleTest extends TestCase
         self::assertSame(['2', '3', '4'], array_column($stored['node_list'], 'id'));
     }
 
+    public function testAllocationLedgerLifecycleLockRestoreAndAtomicFailure(): void
+    {
+        $files = static function (array $instances, string $poolCidr = '10.90.0.0/24', int $defaultPrefix = 28): array {
+            $root = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: ipam-root}\n"
+                . "address_pools:\n  lan: {cidr: " . $poolCidr . ", default_prefix: " . $defaultPrefix . "}\ntopologies:\n";
+            foreach ($instances as $id) {
+                $root .= "  - {id: " . $id . ", source: ./leaf.yaml}\n";
+            }
+            return [
+                'lab.yaml' => "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: ipam-life, name: IPAM Life}\ntopology: {source: ./topologies/root.yaml}\n",
+                'topologies/root.yaml' => $root,
+                'topologies/leaf.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: ipam-leaf}\n"
+                    . "address_allocations:\n  transit: {pool: lan}\ndevices:\n  - {id: D, name: D, template: vpcs}\n",
+            ];
+        };
+        $snapshot = static fn (array $instances, string $poolCidr = '10.90.0.0/24', int $defaultPrefix = 28): ProjectSnapshot =>
+            ProjectSnapshot::fromMap($files($instances, $poolCidr, $defaultPrefix), 'lab.yaml');
+
+        $original = ProjectSnapshot::fromMap($files(['T1', 'T2']), 'lab.yaml');
+        $originalPlan = $this->service->planSnapshot($original, null);
+        self::assertTrue($originalPlan->valid);
+
+        $lab = $this->service->importComposedProject($original, null, 'editor', 'editor-id', false);
+        $labId = (string) $lab['id'];
+        $path = $this->config->labsDir . '/' . $lab['path'];
+        $stored = $this->parser->parse($path);
+        $expectedLedger = [
+            [
+                'scope_segments' => ['T1'],
+                'name' => 'transit',
+                'pool_scope_segments' => [],
+                'pool_name' => 'lan',
+                'prefix' => 28,
+                'cidr' => '10.90.0.0/28',
+            ],
+            [
+                'scope_segments' => ['T2'],
+                'name' => 'transit',
+                'pool_scope_segments' => [],
+                'pool_name' => 'lan',
+                'prefix' => 28,
+                'cidr' => '10.90.0.16/28',
+            ],
+        ];
+        self::assertSame($expectedLedger, $stored['extensions']['compose']['allocations']);
+        // Planning/import returns lock content but never writes the lock file
+        // into the source working copy automatically.
+        self::assertFileDoesNotExist($this->config->projectStoreDir . '/' . $labId . '/files/teralab.lock.yaml');
+
+        $copy = $this->service->duplicate($labId, 'editor-id', false);
+        $copyStored = $this->parser->parse($this->config->labsDir . '/' . $copy['path']);
+        self::assertSame($expectedLedger, $copyStored['extensions']['compose']['allocations']);
+
+        $backup = new BackupService($this->config, $this->pdo, new SettingsService($this->pdo));
+        $archive = $backup->create();
+        $zip = new \ZipArchive();
+        self::assertTrue($zip->open($archive['path']) === true);
+        $archivedLab = $zip->getFromName('labs/' . $lab['path']);
+        self::assertIsString($archivedLab);
+        self::assertSame($expectedLedger, $this->parser->parseXml($archivedLab)['extensions']['compose']['allocations']);
+        $zip->close();
+        @unlink($archive['path']);
+
+        // Inserting T3 preserves retained allocations and allocates the next block.
+        $this->store->replace($labId, $snapshot(['T1', 'T2', 'T3']), 'lab.yaml', 1);
+        $this->service->applySavedProject($labId, 2, 1, 'editor-id', false);
+        $stored = $this->parser->parse($path);
+        self::assertSame(
+            ['10.90.0.0/28', '10.90.0.16/28', '10.90.0.32/28'],
+            array_column($stored['extensions']['compose']['allocations'], 'cidr'),
+        );
+
+        // Removing T1 blocks its range during this apply; T4 gets the next free block.
+        $this->store->replace($labId, $snapshot(['T2', 'T3', 'T4']), 'lab.yaml', 2);
+        $this->service->applySavedProject($labId, 3, 2, 'editor-id', false);
+        $stored = $this->parser->parse($path);
+        self::assertSame(
+            ['10.90.0.16/28', '10.90.0.32/28', '10.90.0.48/28'],
+            array_column($stored['extensions']['compose']['allocations'], 'cidr'),
+        );
+
+        // Failed apply leaves the saved draft, lab and ledger untouched.
+        $badDraft = $snapshot(['T2', 'T3', 'T4'], '10.90.0.0/29', 28);
+        $this->store->replace($labId, $badDraft, 'lab.yaml', 3);
+        try {
+            $this->service->applySavedProject($labId, 4, 3, 'editor-id', false);
+            self::fail('invalid allocation draft must fail apply');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+        }
+        self::assertSame(4, $this->store->manifest($labId)['projectRevision']);
+        $stored = $this->parser->parse($path);
+        self::assertSame(3, $stored['revision']);
+        self::assertSame(
+            ['10.90.0.16/28', '10.90.0.32/28', '10.90.0.48/28'],
+            array_column($stored['extensions']['compose']['allocations'], 'cidr'),
+        );
+
+        // EVE-NG drops extensions.compose. Applying a saved project containing
+        // teralab.lock.yaml restores the exact allocation ledger from the lock.
+        $lockedFiles = $files(['T1', 'T2']);
+        $lockedFiles['teralab.lock.yaml'] = (string) $originalPlan->lock['content'];
+        $this->store->replace($labId, ProjectSnapshot::fromMap($lockedFiles, 'lab.yaml'), 'lab.yaml', 4);
+        $stripped = $this->parser->parse($path);
+        unset($stripped['extensions']['compose']);
+        file_put_contents($path, (new UnlWriter())->write($stripped));
+        $this->service->applySavedProject($labId, 5, 3, 'editor-id', false);
+        $stored = $this->parser->parse($path);
+        self::assertSame($expectedLedger, $stored['extensions']['compose']['allocations']);
+        self::assertFileExists($this->config->projectStoreDir . '/' . $labId . '/files/teralab.lock.yaml');
+
+        // Schema 1 apply clears composition metadata (and therefore the ledger).
+        $applied = $this->service->applyYaml(
+            $labId,
+            "schema: 1\nname: Plain\ndefaults: {template: vpcs}\nnodes:\n  A: {}\n",
+            'plain.yaml',
+            4,
+            'editor-id',
+            false,
+        );
+        self::assertContains('compose_metadata_cleared', array_column($applied['warnings'], 'type'));
+        $stored = $this->parser->parse($path);
+        self::assertArrayNotHasKey('compose', $stored['extensions']);
+    }
+
     public function testBackupRestoreIncludesWorkingCopyStore(): void
     {
         $lab = $this->service->importComposedProject($this->snapshot('v1'), null, 'editor', 'editor-id', false);

@@ -40,6 +40,12 @@ final class TopologyInstance
         public readonly array $children,
         public readonly ?string $parentSourceFile = null,
         public readonly ?string $instanceFieldPath = null,
+        public readonly mixed $addressPools = null,
+        public readonly mixed $addressAllocations = null,
+        public readonly mixed $instanceAddressAssignments = null,
+        public readonly ?string $instanceAddressAssignmentsSourceFile = null,
+        public readonly ?string $instanceAddressAssignmentsFieldPath = null,
+        public readonly ?string $instanceAddressAssignmentsResourceId = null,
     ) {
     }
 

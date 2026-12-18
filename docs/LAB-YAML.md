@@ -45,8 +45,11 @@ links; Device/instance configs can come from inline or relative source files.
 M3 adds scoped variables, authority selectors, typed substitution, CIDR
 operations and config rendering as described below. M4 adds recursive child
 `topologies` instances, instance-scoped variable shorthand, cross-topology
-links, budget/depth limits and full-tree provenance. Pools/allocations and the
-remaining IPAM features remain rejected until M5.
+links, budget/depth limits and full-tree provenance. M5 adds scoped IPv4/IPv6
+address pools, allocation requests, explicit pins and instance
+`address_assignments`, deterministic first-fit allocation, the stable
+`extensions.compose.allocations` ledger and the optional project-root
+`teralab.lock.yaml` file.
 
 ```yaml
 # lab.yaml
@@ -210,8 +213,8 @@ existing 64 KiB startup cap. Each fragment records its original path/hash/bytes
 and rendered result hash/bytes. Diagnostics for a rendered config identify the
 source file (or declaring YAML for inline text), config line and device. The
 resolved plan exposes effective variable values by fully qualified address in
-`variables` and `resolved.variables`; allocation-bound variables are designed as
-read-only selector targets for the M5 IPAM hook.
+`variables` and `resolved.variables`; allocation-bound variables are read-only
+selector targets supplied by IPAM reconciliation (see below).
 
 ### Nested topologies and cross-topology links
 
@@ -243,14 +246,16 @@ links:
       - "T1.SP1:Ethernet0/1"
 ```
 
-Each child instance entry has `id`, `source` and optional `variables`;
-`address_assignments`, `address_pools` and `address_allocations` are rejected
-as unsupported until M5. The child `variables` block is an assignment shorthand
+Each child instance entry has `id`, `source` and optional `variables` and
+`address_assignments`. The child `variables` block is an assignment shorthand
 in the parent authority under that instance's path: simple keys target the
 child topology scope, dotted keys target declared devices below the instance,
 and leading wildcards target only declared device variables in that instance's
 subtree. It never creates declarations and follows the same exact/undeclared,
 shadowing, namespace and outer-authority precedence rules as other selectors.
+`address_assignments` pins allocation requests declared in the child topology
+scope (or dotted descendant scopes) without wildcard targets; see Address
+pools and allocations below.
 
 The root topology has an empty path, so root devices are `R1`; a child topology
 instance `T1` with device `SP1` has the fully qualified device ID `T1.SP1`, and
@@ -265,7 +270,7 @@ by file path on the current expansion stack and reported with the path chain;
 sibling reuse of one source is legal. Maximum topology nesting depth is 16.
 Plan-level budgets derived from the existing input limits bound object counts,
 topology and device instances, generated interfaces, rendered config bytes,
-variable operations and future allocation hooks; exceeding a budget fails
+variable operations and allocation requests; exceeding a budget fails
 before materialization. Duplicate definition IDs across files, missing files,
 wrong kinds and path escapes are errors.
 
@@ -291,6 +296,109 @@ endpoints/resolved endpoints and flat network IDs, and `variables` by fully
 qualified address. Stable `node_ids` map the full dotted device path to the
 stored runtime node ID, so reordering or inserting topology instances preserves
 surviving devices and removed devices remain wipe targets.
+
+### Address pools, allocations and lock files
+
+Lab and Topology documents may declare scoped IPv4/IPv6 pools under
+`address_pools`:
+
+```yaml
+address_pools:
+  lan_subnets:
+    cidr: 10.255.0.0/16
+    default_prefix: 24
+  loopbacks_v6:
+    cidr: 2001:db8:ffff::/48
+    default_prefix: 64
+```
+
+Pool names are identifiers; `cidr` must be an aligned network address, and
+`default_prefix` (optional) must lie between the pool prefix and address size.
+A pool's identity is its scope path plus name. A Topology pool declared in a
+reusable source is instantiated separately per topology instance. A request
+resolves the nearest enclosing pool with that name (own topology, ancestors,
+then Lab). Distinct pools in the expanded lab may not overlap; overlapping pool
+definitions are errors.
+
+A Topology declares allocation requests under `address_allocations`:
+
+```yaml
+address_allocations:
+  transit:
+    pool: lan_subnets
+    prefix: 24              # optional when the pool has default_prefix
+    cidr: 10.255.7.0/24     # optional explicit pin; prefix must match
+```
+
+A request creates a read-only typed CIDR variable in the requesting topology
+instance scope, usable lexically by descendant devices and configs exactly like
+other variables (including `networkAddress()`, `broadcastAddress()`, `host(n)`,
+`prefixLength()` and `subnet(...)`). Allocation names share the variable
+namespace: ordinary declarations cannot duplicate, shadow or collide with them,
+and ordinary selectors/wildcards cannot assign them (for example the instance
+`address_assignments` block is the supported pin mechanism, not variable
+selectors). Allocation and pool definitions are static; they never depend on
+ordinary variable values, so variable/allocation cycles cannot occur.
+
+A request's effective prefix is its own `prefix`, otherwise the pool's
+`default_prefix`, otherwise its explicit pin prefix. A request may pin `cidr`;
+an instance entry's `address_assignments` overrides the request pin and keys
+are allocation names relative to the child instance (dotted paths may target
+descendant allocation scopes; wildcards are rejected). Every pin is validated
+for matching prefix, pool containment and non-overlap. Requests without a pin
+are allocated first-fit in deterministic stable-identity order: identities are
+sorted by `(scope path segments, allocation name)`, and the allocator selects
+the first aligned free block of the requested size using packed 128-bit byte
+arithmetic. Mixed prefixes are supported. Explicit or automatic allocations
+must not overlap any other allocation anywhere in the lab. Pool exhaustion is
+an error listing pool scope/name, requested prefix and existing allocations;
+no lab is written on failure.
+
+Allocation identity is `(fully qualified requesting topology instance scope,
+allocation name)`. Results are exposed in the plan under `allocations` with
+identity, pool identity, prefix, CIDR and `retained`/`new`/`changed`/`explicit`/
+`lock` flags plus status and change reason; a changed allocation emits an
+`allocation_changed` warning diagnostic. On apply to an existing composed lab
+the previous `extensions.compose.allocations` ledger is authoritative:
+identities are reused when the CIDR still matches the requested prefix and
+resolved pool and does not conflict; if a pool or prefix changed the old CIDR
+is kept only when still valid under the new parameters, otherwise a new block
+is allocated and the change is reported. Removed identities release their
+ranges only after a successful apply; a new allocation in the same apply cannot
+take a removed identity's range. Failed plan/validation/write leaves the lab
+and ledger untouched.
+
+The plan response includes a generated `lock` object with `path`, `content`,
+`sha256` and canonical `records`. The canonical lock file is
+`teralab.lock.yaml` in the project root directory (the same directory as the
+root Lab/Topology YAML) and uses this structure:
+
+```yaml
+version: 1
+allocations:
+  - scope_segments: [T1]
+    name: transit
+    pool_scope_segments: []
+    pool_name: lan_subnets
+    prefix: 24
+    cidr: 10.255.0.0/24
+```
+
+Planning does not write into the working copy. To lock a project, save the
+returned `lock.content` as `teralab.lock.yaml` and commit it with the project.
+On a fresh import with no ledger, lock records seed matching requests after
+shape/prefix/pool/overlap validation, and remaining requests auto-allocate in
+stable order; lock conflicts with pools, requests or other lock entries fail.
+On apply to an existing lab, retained ledger records remain authoritative and
+a supplied lock must agree with them; a new identity may take a valid lock
+entry. Duplicating a lab copies its ledger and working copy (including any lock
+file), and backups include both.
+
+EVE-NG re-saves strip `<extensions>`. If a composed lab is round-tripped
+through EVE-NG or otherwise loses `extensions.compose`, the next composed apply
+has no ledger and allocates afresh unless a committed `teralab.lock.yaml` is
+present; that lock restores reproducible allocation values. Ordinary schema 1
+apply clears `extensions.compose` including its allocation ledger.
 
 ### Links and networks
 
@@ -365,8 +473,9 @@ compiled lab untouched.
 Composed labs store `extensions.compose` in the `.unl` instead of raw source.
 It records the v2 kind/definition id, root and topology source, applied source
 SHA-256, used-file manifest, stable node-ID mapping (`node_ids`: logical device
-path → stored numeric node ID), applied lab revision, applied project revision
-and project hash. Ordinary export, snapshot and duplicate preserve it; duplicate
+path → stored numeric node ID), the stable CIDR allocation ledger
+(`allocations`), applied lab revision, applied project revision and project
+hash. Ordinary export, snapshot and duplicate preserve it; duplicate
 copies the working copy under the new lab UUID; trash/restore retain it;
 permanent deletion removes it; backups include it; snapshot restore leaves the
 current source stale relative to the restored compiled topology. Applying
@@ -393,14 +502,13 @@ There is no ZIP/project-archive option or fallback. Composed labs show a
 composition notice/badge; schema 1 paste/validate/YAML panel behavior is
 unchanged.
 
-### Current limitations (through M4)
+### Current limitations (through M5)
 
-- IPAM pools/allocations, `address_assignments` and lock files are
-  intentionally rejected until M5.
 - Project file/draft editing endpoints and the full project workspace UI arrive
   in M6; the planner provides the private working-copy store, lifecycle hooks
   and exact saved-revision plan/apply hooks.
 - `postStart` configs and project archive import remain unsupported.
+- Only CIDR blocks are allocatable; additional resource types remain deferred.
 
 ## Quick start
 

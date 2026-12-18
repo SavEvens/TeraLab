@@ -341,10 +341,10 @@ final class ComposePlanServiceTest extends TestCase
                 'invalid_kind',
                 'kind',
             ],
-            'address pools unsupported' => [
-                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_pools: {}\ndevices:\n  - {id: A, $validDevice}\n",
-                'unsupported_feature',
-                'address_pools',
+            'invalid address pool cidr' => [
+                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_pools: {lan: {cidr: \"10.0.0.1/24\"}}\ndevices:\n  - {id: A, $validDevice}\n",
+                'invalid_cidr',
+                'address_pools.lan.cidr',
             ],
             'empty topologies list rejected' => [
                 "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ntopologies: []\ndevices:\n  - {id: A, $validDevice}\n",

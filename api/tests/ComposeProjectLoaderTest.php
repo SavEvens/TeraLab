@@ -189,8 +189,8 @@ final class ComposeProjectLoaderTest extends TestCase
 
         $variables = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\nvariables: {a: b}\ndevices:\n  - {id: A, template: vpcs}\n";
         self::assertTrue($this->planner->planYaml($variables)->valid);
-        $pools = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: l, name: L}\naddress_pools: {}\ntopology: {source: ./t.yaml}\n";
-        self::assertSame('unsupported_feature', $this->planner->planYaml($pools)->diagnostics[0]->code);
+        $pools = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_pools: {lan: {cidr: bad}}\ndevices:\n  - {id: A, template: vpcs}\n";
+        self::assertSame('invalid_cidr', $this->planner->planYaml($pools)->diagnostics[0]->code);
     }
 
     public function testSourceReferencesAndConfigPathsAreConfinedToSnapshot(): void

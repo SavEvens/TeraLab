@@ -55,29 +55,34 @@ final class PlanService
 
     /**
      * @param array<string, string>|null $previousNodeIds logical path => stored id
+     * @param array<array-key, mixed>|null $previousAllocations
      */
     public function planYaml(
         string $yaml,
         string $filename = 'lab.yaml',
         ?array $previousNodeIds = null,
         bool $trustPreviousIds = false,
+        ?array $previousAllocations = null,
     ): ResolvedPlan {
         return $this->plan(
             ProjectSnapshot::fromSingleYaml($yaml, $filename),
             null,
             $previousNodeIds,
             $trustPreviousIds,
+            $previousAllocations,
         );
     }
 
     /**
      * @param array<string, string>|null $previousNodeIds logical path => stored id
+     * @param array<array-key, mixed>|null $previousAllocations
      */
     public function plan(
         ProjectSnapshot $snapshot,
         ?string $root = null,
         ?array $previousNodeIds = null,
         bool $trustPreviousIds = false,
+        ?array $previousAllocations = null,
     ): ResolvedPlan {
         try {
             $rootPath = $snapshot->findRoot($root);
@@ -100,6 +105,7 @@ final class PlanService
                 $manifest,
                 $previousNodeIds,
                 $trustPreviousIds,
+                $previousAllocations,
                 $budget,
             );
         } catch (ComposeException $exception) {
@@ -114,6 +120,7 @@ final class PlanService
     /**
      * @param array<string, mixed> $loaded
      * @param array<string, string>|null $previousNodeIds
+     * @param array<array-key, mixed>|null $previousAllocations
      */
     private function flatten(
         ProjectSnapshot $snapshot,
@@ -122,6 +129,7 @@ final class PlanService
         ProjectManifest $manifestTracker,
         ?array $previousNodeIds,
         bool $trustPreviousIds,
+        ?array $previousAllocations,
         CompositionBudget $budget,
     ): ResolvedPlan {
         $sourceFile = (string) $loaded['sourceFile'];
@@ -157,8 +165,65 @@ final class PlanService
         /** @var array<array-key, VariableScope> $deviceScopes */
         $deviceScopes = [];
         $rootScope = $this->buildScopes($rootInstance, $labScope, $engine, $topologyScopes, $deviceScopes);
+
+        $lockPath = AllocationLock::pathForRoot($rootFile);
+        $lockRecords = null;
+        if ($snapshot->has($lockPath)) {
+            $lockText = $snapshot->content($lockPath);
+            if ($lockText !== null) {
+                $manifestTracker->mark($lockPath);
+                $lockRecords = AllocationLock::parse($lockText, $lockPath);
+            }
+        }
+        $labPoolContext = $loaded['kind'] === 'Lab'
+            ? [
+                'address_pools' => $loaded['lab_address_pools'] ?? null,
+                'source_file' => $rootFile,
+                'resource_id' => $resourceId,
+            ]
+            : null;
+        $allocator = new AddressAllocator($budget);
+        $allocationPlan = $allocator->plan(
+            $rootInstance,
+            $labPoolContext,
+            $previousAllocations,
+            $lockRecords,
+            $lockPath,
+            $rootFile,
+        );
+        $topologyScopesByLabel = [];
+        $this->mapTopologyScopesByLabel($rootInstance, $topologyScopes, $topologyScopesByLabel);
+        foreach ($allocationPlan['bindings'] as $binding) {
+            $label = $binding['scope_segments'] === [] ? '' : implode('.', $binding['scope_segments']);
+            $scope = $topologyScopesByLabel[$label] ?? null;
+            if (!$scope instanceof VariableScope) {
+                throw ComposeException::error(
+                    'invalid_plan',
+                    'Allocation target topology scope "' . $label . '" was not found.',
+                    $binding['source_file'],
+                    $binding['field_path'],
+                    $binding['resource_id'],
+                );
+            }
+            $engine->bindReadOnly(
+                $scope,
+                $binding['name'],
+                TemplateValue::cidr($binding['cidr']),
+                $binding['source_file'],
+                $binding['field_path'],
+                $binding['resource_id'],
+            );
+        }
         $engine->resolve();
         $resolvedVariables = $engine->resolvedValueMap();
+        $allocationLedger = $allocationPlan['ledger'];
+        $lockContent = AllocationLock::emit($allocationLedger);
+        $lock = [
+            'path' => $lockPath,
+            'content' => $lockContent,
+            'sha256' => hash('sha256', $lockContent),
+            'records' => $allocationLedger,
+        ];
 
         $renderedTopologyMetadata = [];
         $this->renderTopologyMetadataTree($rootInstance, $engine, $topologyScopes, $renderedTopologyMetadata);
@@ -398,6 +463,7 @@ final class PlanService
             ],
             'manifest' => $manifest,
             'node_ids' => $nodeIds,
+            'allocations' => $allocationLedger,
         ];
 
         return ResolvedPlan::valid(
@@ -410,10 +476,11 @@ final class PlanService
             $nodeIds,
             $composition,
             $manifest,
-            allocations: [],
-            diagnostics: [],
+            allocations: $allocationPlan['allocations'],
+            diagnostics: $allocationPlan['diagnostics'],
             variables: $resolvedVariables,
             instanceTree: $instanceTree,
+            lock: $lock,
         );
     }
 
@@ -530,6 +597,21 @@ final class PlanService
         }
 
         return $scope;
+    }
+
+    /**
+     * @param array<int, VariableScope> $topologyScopes
+     * @param array<string, VariableScope> $byLabel
+     */
+    private function mapTopologyScopesByLabel(
+        TopologyInstance $instance,
+        array $topologyScopes,
+        array &$byLabel,
+    ): void {
+        $byLabel[$instance->pathLabel()] = $topologyScopes[spl_object_id($instance)];
+        foreach ($instance->children as $child) {
+            $this->mapTopologyScopesByLabel($child, $topologyScopes, $byLabel);
+        }
     }
 
     /**

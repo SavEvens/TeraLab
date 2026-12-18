@@ -455,7 +455,23 @@ final class LabService
     {
         $loaded = $this->projectWorkingCopyStore()->load($labId, $projectRevision);
         $root = is_string($loaded['manifest']['root'] ?? null) ? $loaded['manifest']['root'] : null;
-        return $this->composePlanner()->plan($loaded['snapshot'], $root);
+        $previousAllocations = null;
+        try {
+            [$lab] = $this->loadById($labId);
+            $oldCompose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+            $previousAllocations = is_array($oldCompose['allocations'] ?? null)
+                ? $oldCompose['allocations']
+                : null;
+        } catch (HttpException) {
+            $previousAllocations = null;
+        }
+        return $this->composePlanner()->plan(
+            $loaded['snapshot'],
+            $root,
+            null,
+            false,
+            $previousAllocations,
+        );
     }
 
     /**
@@ -692,11 +708,15 @@ final class LabService
         }
         $trustPrevious = $previousNodeIds !== []
             && $this->composedMappingTrusted($lab, $oldCompose, $previousNodeIds);
+        $previousAllocations = is_array($oldCompose['allocations'] ?? null)
+            ? $oldCompose['allocations']
+            : null;
         $plan = $this->composePlanner()->plan(
             $snapshot,
             $root,
             $previousNodeIds,
             $trustPrevious,
+            $previousAllocations,
         );
         if (!$plan->valid) {
             throw $this->planFailure($plan);

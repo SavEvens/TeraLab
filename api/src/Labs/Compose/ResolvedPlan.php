@@ -26,6 +26,7 @@ final class ResolvedPlan
      * @param list<array<string, mixed>> $allocations
      * @param array<string, string|int|bool> $variables
      * @param array<string, mixed> $instanceTree
+     * @param array<string, mixed> $lock
      */
     private function __construct(
         public readonly bool $valid,
@@ -42,6 +43,7 @@ final class ResolvedPlan
         public readonly array $allocations,
         public readonly array $variables,
         public readonly array $instanceTree,
+        public readonly array $lock,
     ) {
     }
 
@@ -56,6 +58,7 @@ final class ResolvedPlan
             '',
             [],
             ['nodes' => 0, 'networks' => 0, 'links' => 0],
+            [],
             [],
             [],
             [],
@@ -81,6 +84,7 @@ final class ResolvedPlan
      * @param list<Diagnostic> $diagnostics
      * @param array<string, string|int|bool> $variables
      * @param array<string, mixed> $instanceTree
+     * @param array<string, mixed> $lock
      */
     public static function valid(
         string $kind,
@@ -96,6 +100,7 @@ final class ResolvedPlan
         array $diagnostics = [],
         array $variables = [],
         array $instanceTree = [],
+        array $lock = [],
     ): self {
         return new self(
             true,
@@ -112,6 +117,7 @@ final class ResolvedPlan
             $allocations,
             $variables,
             $instanceTree,
+            $lock,
         );
     }
 
@@ -153,6 +159,7 @@ final class ResolvedPlan
             'allocations' => $this->allocations,
             'variables' => $this->variables,
             'instance_tree' => $this->instanceTree,
+            'lock' => $this->lock,
             'manifest' => $this->manifest,
         ];
         if ($includeResolved && $this->valid) {
@@ -168,6 +175,7 @@ final class ResolvedPlan
                 'allocations' => $this->allocations,
                 'variables' => $this->variables,
                 'instance_tree' => $this->instanceTree,
+                'lock' => $this->lock,
                 'manifest' => $this->manifest,
             ];
         }

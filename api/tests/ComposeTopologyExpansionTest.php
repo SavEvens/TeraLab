@@ -495,19 +495,31 @@ final class ComposeTopologyExpansionTest extends TestCase
         self::assertSame('b.yaml', $dupDef->diagnostics[0]->sourceFile);
 
         foreach ([
-            'address_pools' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_pools: {}\ndevices:\n  - {id: D, template: vpcs}\n",
-            'address_allocations' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_allocations: {}\ndevices:\n  - {id: D, template: vpcs}\n",
-            'address_assignments' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ndevices:\n"
-                . "  - {id: D, template: vpcs}\ntopologies:\n  - {id: C, source: ./c.yaml, address_assignments: {x: 10.0.0.0/24}}\n",
-        ] as $field => $yaml) {
+            'address_pools' => [
+                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_pools: [bad]\ndevices:\n  - {id: D, template: vpcs}\n",
+                'invalid_type',
+                'address_pools',
+            ],
+            'address_allocations' => [
+                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\naddress_allocations: [bad]\ndevices:\n  - {id: D, template: vpcs}\n",
+                'invalid_type',
+                'address_allocations',
+            ],
+            'address_assignments' => [
+                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ndevices:\n"
+                    . "  - {id: D, template: vpcs}\ntopologies:\n  - {id: C, source: ./c.yaml, address_assignments: {\"*\": 10.0.0.0/24}}\n",
+                'invalid_selector',
+                'topologies[0].address_assignments.*',
+            ],
+        ] as $field => [$yaml, $code, $fieldPath]) {
             $files = ['root.yaml' => $yaml];
             if ($field === 'address_assignments') {
                 $files['c.yaml'] = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: c}\ndevices:\n  - {id: X, template: vpcs}\n";
             }
             $plan = $this->planner->plan(ProjectSnapshot::fromMap($files), 'root.yaml');
             self::assertFalse($plan->valid, $field);
-            self::assertSame('unsupported_feature', $plan->diagnostics[0]->code, $field);
-            self::assertStringContainsString($field, (string) $plan->diagnostics[0]->fieldPath, $field);
+            self::assertSame($code, $plan->diagnostics[0]->code, $field);
+            self::assertSame($fieldPath, $plan->diagnostics[0]->fieldPath, $field);
         }
     }
 

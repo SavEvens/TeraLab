@@ -989,12 +989,14 @@ inline or `source` references to reusable Device files, and startup config
 fragments may be inline or relative source files. Scoped variables,
 exact/wildcard authority selectors (including child-instance variable
 shorthand), typed substitution (including CIDR operations), variable-rendered
-startup configs, cross-topology links, depth/budget limits and full-tree
-provenance are resolved during planning; resolved variable values appear in
-`variables`, the topology tree in `instance_tree`, and resolved links include
-declaring-scope/original-endpoint provenance. Existing schema 1 documents keep
-their exact compiler output, and `POST /api/v2/labs/validate` remains schema
-1-compatible.
+startup configs, cross-topology links, depth/budget limits, full-tree
+provenance, and scoped IPv4/IPv6 address pools/allocations are resolved during
+planning. Resolved variable values (including read-only allocation CIDRs) appear
+in `variables`, the topology tree in `instance_tree`, the topology allocation
+section in `allocations` (identity/pool/CIDR/flags), and the generated lock
+document in `lock`; resolved links include declaring-scope/original-endpoint
+provenance. Existing schema 1 documents keep their exact compiler output, and
+`POST /api/v2/labs/validate` remains schema 1-compatible.
 `POST /api/v2/projects/plan` accepts `{files, root?}`, `{yaml, filename?}`,
 `{uploadId, root?}`, or `{labId, projectRevision}` and returns structured
 diagnostics, counts, composition metadata and optional resolved output without
@@ -1003,7 +1005,13 @@ owner-bound staged sessions (`POST /api/v2/project-uploads` and related
 endpoints), are frozen only after every file uploads, contain no archive/ZIP
 input support, and are consumed by successful import/apply. Import/apply retain
 the source tree in a private per-lab working-copy store and record applied
-project revision/hash plus stable node-ID mapping in `extensions.compose`. See
+project revision/hash, stable node-ID mapping and the CIDR allocation ledger in
+`extensions.compose`. `POST /api/v2/projects/plan` includes allocation state and
+the generated `teralab.lock.yaml` content; plan never writes it into the
+working copy. Apply uses the existing ledger authoritatively and validates any
+supplied lock against retained records. EVE-NG round-trips drop
+`extensions.compose`, so without a committed lock the next composed apply
+allocates afresh; a lock restores reproducible addresses. See
 [`LAB-YAML.md`](LAB-YAML.md#composed-v2-yaml-flat-envelope).
 
 `POST /api/v2/labs/validate` (editor role, CSRF) is a dry run. It compiles and

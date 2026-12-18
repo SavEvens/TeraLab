@@ -138,6 +138,88 @@ final class CidrValue
         return new self($network, $this->bits, $newPrefix);
     }
 
+    /**
+     * True when the other CIDR network is fully contained in this one.
+     */
+    public function contains(self $other): bool
+    {
+        if ($this->bits !== $other->bits || $other->prefix < $this->prefix) {
+            return false;
+        }
+
+        return self::maskBytes($other->bytes, $this->bits, $this->prefix) === $this->bytes;
+    }
+
+    /**
+     * Two aligned CIDR networks overlap when one contains the other.
+     */
+    public function overlaps(self $other): bool
+    {
+        return $this->bits === $other->bits
+            && ($this->contains($other) || $other->contains($this));
+    }
+
+    /**
+     * Find the first aligned free subnet of the requested prefix inside this
+     * network, avoiding every overlapping reserved CIDR. Returns null when the
+     * network is exhausted.
+     *
+     * @param list<self> $reserved
+     */
+    public function findFreeSubnet(int $prefix, array $reserved): ?self
+    {
+        if ($prefix < $this->prefix || $prefix > $this->bits) {
+            return null;
+        }
+        $overlapping = [];
+        foreach ($reserved as $allocation) {
+            if ($allocation->bits === $this->bits && $this->overlaps($allocation)) {
+                $overlapping[] = $allocation;
+            }
+        }
+        if ($prefix === $this->prefix) {
+            return $overlapping === [] ? $this : null;
+        }
+
+        usort(
+            $overlapping,
+            static fn (self $left, self $right): int => self::compareBytes($left->bytes, $right->bytes),
+        );
+        $length = strlen($this->bytes);
+        $one = str_repeat("\0", $length - 1) . "\x01";
+        $blockSize = self::shiftLeftBytes($one, $this->bits - $prefix, $length);
+        $candidate = $this->bytes;
+        while (true) {
+            $candidateCidr = new self($candidate, $this->bits, $prefix);
+            if (!$this->contains($candidateCidr)) {
+                return null;
+            }
+            $conflict = null;
+            foreach ($overlapping as $allocation) {
+                if ($candidateCidr->overlaps($allocation)) {
+                    $conflict = $allocation;
+                    break;
+                }
+            }
+            if ($conflict === null) {
+                return $candidateCidr;
+            }
+            if ($conflict->prefix === 0) {
+                return null;
+            }
+            $conflictSize = self::shiftLeftBytes($one, $this->bits - $conflict->prefix, $length);
+            $conflictEnd = self::addBytes($conflict->bytes, $conflictSize);
+            if (self::compareBytes($conflictEnd, $conflict->bytes) <= 0) {
+                return null;
+            }
+            $next = self::alignUpBytes($conflictEnd, $prefix, $this->bits, $length);
+            if ($next === null || self::compareBytes($next, $candidate) <= 0) {
+                return null;
+            }
+            $candidate = $next;
+        }
+    }
+
     public function equals(self $other): bool
     {
         return $this->bytes === $other->bytes
@@ -214,6 +296,20 @@ final class CidrValue
         }
 
         return implode('', array_map('chr', $out));
+    }
+
+    private static function alignUpBytes(string $bytes, int $prefix, int $bits, int $length): ?string
+    {
+        if ($prefix === 0) {
+            return $bytes === str_repeat("\0", $length) ? $bytes : null;
+        }
+        $lowOnes = self::onesBytes($bits - $prefix, $length);
+        $sum = self::addBytes($bytes, $lowOnes);
+        if (self::compareBytes($sum, $bytes) < 0) {
+            return null;
+        }
+
+        return self::maskBytes($sum, $bits, $prefix);
     }
 
     private static function addBytes(string $left, string $right): string

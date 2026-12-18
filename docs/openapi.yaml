@@ -537,7 +537,7 @@ components:
           description: "Include the resolved payload/nodes/networks/links representation"
     ComposePlanResult:
       type: object
-      required: [valid, diagnostics, counts, summary, composition, instances, allocations, variables, instance_tree, manifest]
+      required: [valid, diagnostics, counts, summary, composition, instances, allocations, variables, instance_tree, lock, manifest]
       properties:
         valid: { type: boolean }
         diagnostics:
@@ -551,6 +551,7 @@ components:
           items: { type: object, additionalProperties: true }
         allocations:
           type: array
+          description: "Resolved allocation identities with pool identity, CIDR, prefix and retained/new/changed/explicit/lock status flags"
           items: { type: object, additionalProperties: true }
         variables:
           type: object
@@ -564,6 +565,10 @@ components:
           type: object
           additionalProperties: true
           description: "Expanded root topology instance tree with definition/source provenance, devices, networks and children"
+        lock:
+          type: object
+          additionalProperties: true
+          description: "Generated teralab.lock.yaml document: path, content, sha256 and canonical allocation records (not written to the working copy)"
         manifest:
           type: array
           items: { type: object, additionalProperties: true }
@@ -1559,13 +1564,16 @@ paths:
         transport-neutral plan service (Lab topology.source, recursive child
         topology instances with repeated sources, Device source references and
         instance overrides, inline/external rendered config fragments, scoped
-        variables and authority selectors, cross-topology links and stable
-        nested node IDs). IPAM pools/allocations and instance
-        address_assignments remain rejected as unsupported until M5. The
-        response is HTTP 200 for both valid and invalid projects with
-        `data.valid`, `data.diagnostics` (severity, code, message, sourceFile,
-        fieldPath, resourceId, line), counts, summary, composition/manifest
-        metadata, effective variables and instance tree, and optionally the
+        variables and authority selectors, cross-topology links, stable
+        nested node IDs, scoped IPv4/IPv6 address pools/allocations, first-fit
+        allocation, ledger reconciliation and optional teralab.lock.yaml
+        seeding/agreement). The response includes read-only allocation
+        variables, the allocation section and generated lock document; plan
+        never writes the lock into the working copy. The response is HTTP 200
+        for both valid and invalid projects with `data.valid`,
+        `data.diagnostics` (severity, code, message, sourceFile, fieldPath,
+        resourceId, line), counts, summary, composition/manifest metadata,
+        effective variables, instance tree and lock, and optionally the
         resolved representation. Plan may repeat against the same frozen upload and is
         never consumed; nothing is written and no lab or working copy changes.
       requestBody:
