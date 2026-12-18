@@ -1712,6 +1712,39 @@ try {
   await page.locator('[data-test="open-project-workspace"]').click()
   await page.waitForSelector('[data-test="project-workspace"]')
   await page.waitForFunction(() => document.querySelector('[data-test="project-file-lab.yaml"]') && document.querySelector('[data-test="project-file-devices/r1.yaml"]'))
+  const readWorkspaceLayout = () => page.evaluate(() => {
+    const rect = (element) => {
+      if (!element) return null
+      const box = element.getBoundingClientRect()
+      return { width: box.width, height: box.height, left: box.left, right: box.right, top: box.top, bottom: box.bottom }
+    }
+    const backdrop = document.querySelector('.modal-backdrop')
+    const dialog = document.querySelector('[data-test="project-workspace"]')
+    const treeFile = document.querySelector('.project-tree-file')
+    const closeButton = document.querySelector('[data-test="project-workspace-close"]')
+    const textarea = document.querySelector('[data-test="project-file-content"]')
+    const meta = document.querySelector('.project-workspace-meta')
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      backdrop: rect(backdrop),
+      dialog: rect(dialog),
+      grid: rect(document.querySelector('[data-test="project-workspace-grid"]')),
+      sidebar: rect(document.querySelector('[data-test="project-workspace-sidebar"]')),
+      editorColumn: rect(document.querySelector('[data-test="project-workspace-editor-column"]')),
+      editorPane: rect(document.querySelector('.project-editor-pane')),
+      textarea: rect(textarea),
+      treeFont: treeFile ? Number.parseFloat(getComputedStyle(treeFile).fontSize) : null,
+      treeTransform: treeFile ? getComputedStyle(treeFile).textTransform : null,
+      buttonFont: closeButton ? Number.parseFloat(getComputedStyle(closeButton).fontSize) : null,
+      metaFont: meta ? Number.parseFloat(getComputedStyle(meta).fontSize) : null,
+      editorFont: textarea ? Number.parseFloat(getComputedStyle(textarea).fontSize) : null
+    }
+  })
+  const composedWorkspaceLayout = await readWorkspaceLayout()
+  await page.setViewportSize({ width: 700, height: 900 })
+  const composedWorkspaceSmallLayout = await readWorkspaceLayout()
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.waitForFunction(() => window.innerWidth === 1440 && document.querySelector('[data-test="project-workspace"]'))
   const composedMeta = (await page.locator('[data-test="project-workspace-meta"]').innerText()).replace(/\s+/g, ' ').trim()
   const composedInitialStaleness = await page.locator('[data-test="project-staleness"]').getAttribute('data-state')
   const composedCounts = (await page.locator('[data-test="project-composition-counts"]').innerText()).trim()
@@ -2466,6 +2499,8 @@ try {
     yamlReapplyAfterReapply,
     composedYamlButton,
     composedWorkspaceButton,
+    composedWorkspaceLayout,
+    composedWorkspaceSmallLayout,
     composedMeta,
     composedInitialStaleness,
     composedCounts,
@@ -2748,6 +2783,27 @@ try {
   }
   if (composedYamlButton !== 0 || composedWorkspaceButton !== 1) {
     throw new Error(`composed editor source controls are wrong: yaml=${composedYamlButton} workspace=${composedWorkspaceButton}`)
+  }
+  const ws = composedWorkspaceLayout
+  const wsRatio = ws?.dialog?.width / ws?.backdrop?.width
+  if (!(Math.abs(wsRatio - 0.8) <= 0.015)) {
+    throw new Error(`project workspace width is not 80% of its parent: ratio=${wsRatio} ${JSON.stringify(ws)}`)
+  }
+  if (!(ws.sidebar.width < ws.editorColumn.width / 2) || !(ws.editorPane.width > ws.grid.width * 0.6) || !(ws.textarea.width >= ws.editorPane.width * 0.9)) {
+    throw new Error(`project workspace editor is not dominant: ${JSON.stringify(ws)}`)
+  }
+  if (!(ws.treeFont <= 10.5) || ws.treeTransform !== 'none' || !(ws.buttonFont <= 9.5) || !(ws.metaFont <= 10) || !(ws.editorFont >= 11)) {
+    throw new Error(`project workspace typography is not compact/readable: ${JSON.stringify(ws)}`)
+  }
+  if (ws.dialog.left < 0 || ws.dialog.right > ws.viewport.width || ws.dialog.top < 0 || ws.dialog.bottom > ws.viewport.height) {
+    throw new Error(`project workspace exceeds the desktop viewport: ${JSON.stringify(ws)}`)
+  }
+  const small = composedWorkspaceSmallLayout
+  if (!small || small.dialog.left < 0 || small.dialog.right > small.viewport.width || small.dialog.top < 0 || small.dialog.bottom > small.viewport.height) {
+    throw new Error(`project workspace exceeds the small viewport: ${JSON.stringify(small)}`)
+  }
+  if (!(small.editorColumn.width >= small.dialog.width * 0.8) || !(small.textarea.width >= small.dialog.width * 0.75)) {
+    throw new Error(`project workspace editor is not usable on a small viewport: ${JSON.stringify(small)}`)
   }
   if (!/root lab\.yaml/.test(composedMeta) || !/saved rev 1/.test(composedMeta) || !/applied project rev 1/.test(composedMeta)) {
     throw new Error(`composed workspace metadata is wrong: ${composedMeta}`)

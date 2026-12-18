@@ -12,7 +12,11 @@
       <p v-if="error" class="error project-workspace-error" role="alert" data-test="project-workspace-error">{{ error }}</p>
 
       <template v-if="project">
-        <p class="project-workspace-meta" data-test="project-workspace-meta">
+        <div class="project-workspace-grid" data-test="project-workspace-grid">
+          <aside class="project-workspace-sidebar" data-test="project-workspace-sidebar">
+            <section class="project-meta-panel" aria-label="Project metadata" data-test="project-meta-panel">
+              <h3>Project</h3>
+              <p class="project-workspace-meta" data-test="project-workspace-meta">
           root <strong>{{ project.root || '—' }}</strong>
           · saved rev <strong data-test="project-saved-revision">{{ project.projectRevision }}</strong>
           <span v-if="project.projectHash" class="mono"> · saved sha256:{{ short(project.projectHash) }}</span>
@@ -27,10 +31,10 @@
           data-test="project-staleness"
           :data-state="staleness.state"
           role="status"
-        >{{ stalenessMessage }}</p>
+              >{{ stalenessMessage }}</p>
+            </section>
 
-        <div class="project-workspace-grid">
-          <section class="project-files-pane" aria-label="Project files">
+            <section class="project-files-pane" aria-label="Project files">
             <h3>Files</h3>
             <ul v-if="!project.files?.length" class="hint"><li>No files.</li></ul>
             <ProjectFileTree
@@ -49,9 +53,11 @@
                 <button type="submit" data-test="project-add-file-save" :disabled="busy || !newPath.trim()">Add file</button>
               </form>
             </div>
-          </section>
+            </section>
+          </aside>
 
-          <section class="project-editor-pane" aria-label="Project file editor">
+          <div class="project-workspace-editor-column" data-test="project-workspace-editor-column">
+            <section class="project-editor-pane" aria-label="Project file editor">
             <template v-if="selectedPath">
               <h3>
                 <code data-test="project-selected-path">{{ selectedPath }}</code>
@@ -86,10 +92,9 @@
               </div>
             </template>
             <p v-else class="hint">Select a file to view its source.</p>
-          </section>
-        </div>
+            </section>
 
-        <div class="row project-workspace-actions">
+            <div class="row project-workspace-actions" data-test="project-workspace-actions">
           <button type="button" class="ghost" :disabled="busy" data-test="project-workspace-close" @click="close">Close</button>
           <button
             v-if="canEdit"
@@ -190,6 +195,8 @@
             </div>
           </div>
         </section>
+          </div>
+        </div>
       </template>
     </div>
   </div>
@@ -520,25 +527,177 @@ watch(() => props.refreshKey, async () => {
 </script>
 
 <style scoped>
-.project-workspace { width: min(1100px, 96vw); max-height: 92vh; overflow: auto; }
-.project-workspace-meta { color: var(--muted); font: 500 11px/1.5 var(--mono); }
-.project-staleness { margin: 8px 0; padding: 6px 9px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; }
+.project-workspace {
+  width: 80%;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 16px 18px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.project-workspace h2 { margin-bottom: 0; }
+.project-workspace h3 {
+  margin: 0 0 6px;
+  font: 650 10px/1.2 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+.project-workspace h4 {
+  margin: 0 0 4px;
+  font: 650 9px/1.2 var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+.project-workspace > .hint { margin: 0; font-size: 11px; line-height: 1.45; }
+.project-workspace button,
+.project-workspace .button {
+  padding: 4px 7px;
+  min-height: 24px;
+  font: 600 9px/1.2 var(--mono);
+  letter-spacing: 0.08em;
+  white-space: normal;
+  text-align: center;
+}
+.project-workspace button:focus-visible,
+.project-workspace .button:focus-visible,
+.project-workspace input:focus-visible,
+.project-workspace textarea:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+.project-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(160px, 220px) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  min-width: 0;
+}
+.project-workspace-sidebar { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.project-meta-panel,
+.project-files-pane,
+.project-editor-pane,
+.project-workspace-validation,
+.project-composition-section {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 9px;
+  min-width: 0;
+  background: rgba(7, 10, 24, 0.35);
+}
+.project-meta-panel { background: rgba(18, 26, 56, 0.35); }
+.project-workspace-meta {
+  margin: 0;
+  color: var(--muted);
+  font: 500 9px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+}
+.project-staleness {
+  margin: 6px 0 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.4;
+}
 .project-staleness.staleness-source_newer,
 .project-staleness.staleness-canvas_newer,
 .project-staleness.staleness-both { color: var(--amber); border-color: rgba(255, 190, 80, 0.45); }
-.project-workspace-grid { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(0, 2.4fr); gap: 14px; margin-top: 10px; }
-.project-tree { list-style: none; margin: 0; padding-left: 12px; }
-.project-tree > li { margin: 2px 0; }
-.project-tree-file { background: none; border: 0; padding: 2px 4px; color: inherit; cursor: pointer; font: 500 11px/1.4 var(--mono); }
-.project-tree-file.selected { color: var(--cyan); text-decoration: underline; }
-.project-tree-dir { font: 500 11px/1.4 var(--mono); color: var(--muted); }
-.project-file-text { width: 100%; min-height: 260px; font: 12px/1.45 var(--mono); resize: vertical; }
-.project-file-actions { margin-top: 6px; gap: 6px; flex-wrap: wrap; }
-.project-workspace-actions { margin-top: 12px; gap: 8px; flex-wrap: wrap; }
-.project-add-form { display: grid; gap: 6px; margin-top: 8px; }
-.project-composition-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.project-instance-tree { list-style: none; padding-left: 0; }
-.project-instance-tree li { margin: 2px 0; font-size: 11px; }
-.project-resolved-preview pre { max-height: 240px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-deep); font: 11px/1.4 var(--mono); }
+.project-workspace-editor-column {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.project-editor-pane { display: flex; flex-direction: column; gap: 6px; flex: 1 1 auto; }
+.project-editor-pane h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 0;
+  font-size: 10px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.project-editor-pane h3 code { font: 600 10px/1.3 var(--mono); overflow-wrap: anywhere; }
+.project-file-text {
+  width: 100%;
+  min-height: clamp(300px, 48vh, 620px);
+  flex: 1 1 auto;
+  padding: 8px 10px;
+  font: 12px/1.5 var(--mono);
+  resize: vertical;
+}
+.project-workspace .project-file-actions { gap: 5px; margin-top: 0; flex-wrap: wrap; }
+.project-workspace .project-workspace-actions {
+  margin-top: 0;
+  gap: 5px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.project-add-form { display: grid; gap: 3px; margin-top: 6px; }
+.project-add-form input,
+.project-add-form textarea { padding: 4px 6px; font-size: 10px; }
+.project-workspace .project-add-form textarea { min-height: 54px; }
+.project-workspace-validation h3,
+.project-composition-section h3 { margin-bottom: 4px; }
+.project-diagnostics { margin: 4px 0; padding-left: 16px; font-size: 10px; line-height: 1.45; }
+.project-workspace .project-counts { margin: 4px 0; font-size: 10px; color: var(--muted); }
+.project-composition-section p {
+  margin: 3px 0;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.project-composition-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.project-instance-tree { list-style: none; margin: 0; padding-left: 0; }
+.project-instance-tree li {
+  margin: 1px 0;
+  font-size: 10px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.project-resolved-preview pre {
+  max-height: 240px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg-deep);
+  font: 10px/1.4 var(--mono);
+}
 .project-export-link { text-decoration: none; }
+.project-workspace .lab-table th,
+.project-workspace .lab-table td { padding: 5px 6px; font-size: 10px; }
+.project-workspace .project-allocation-ledger code { font-size: 9px; }
+@media (max-width: 900px) {
+  .project-workspace-grid { grid-template-columns: minmax(0, 1fr); }
+  .project-workspace-sidebar {
+    display: grid;
+    grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr);
+    align-items: start;
+  }
+  .project-files-pane { max-height: 170px; overflow: auto; }
+}
+@media (max-width: 720px) {
+  .project-workspace {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    padding: 12px;
+  }
+  .project-workspace-sidebar { grid-template-columns: minmax(0, 1fr); }
+  .project-files-pane { max-height: 150px; }
+  .project-composition-columns { grid-template-columns: minmax(0, 1fr); }
+  .project-file-text { min-height: 42vh; }
+}
 </style>

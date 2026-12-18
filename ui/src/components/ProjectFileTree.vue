@@ -32,3 +32,29 @@ defineProps({
 })
 defineEmits(['select'])
 </script>
+
+<style scoped>
+.project-tree { list-style: none; margin: 0; padding-left: 10px; }
+.project-tree > li { margin: 1px 0; }
+.project-tree-file {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  min-height: 0;
+  padding: 1px 3px;
+  color: inherit;
+  cursor: pointer;
+  justify-content: flex-start;
+  text-transform: none;
+  letter-spacing: 0;
+  font: 500 10px/1.35 var(--mono);
+}
+.project-tree-file:hover:not(:disabled) {
+  box-shadow: none;
+  color: var(--cyan);
+  text-decoration: underline;
+}
+.project-tree-file.selected { color: var(--cyan); text-decoration: underline; }
+.project-tree-dir { font: 600 10px/1.35 var(--mono); color: var(--muted); }
+.project-tree-dir strong { font-weight: 600; }
+</style>

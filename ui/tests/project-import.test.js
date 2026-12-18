@@ -3,6 +3,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 vi.mock('@vue-flow/core', async () => {
@@ -550,6 +552,62 @@ describe('ProjectWorkspacePanel stored project workspace', () => {
     wrapper.unmount()
   })
 
+  it('uses an 80% wide editor-dominant workspace with compact controls and tree labels', async () => {
+    const wrapper = mount(ProjectWorkspacePanel, {
+      props: { open: true, labId: 'lab1', revision: 1, nodeStates: { 1: 'stopped' } }
+    })
+    await flushPromises()
+    const dialog = wrapper.find('[data-test="project-workspace"]')
+    expect(dialog.classes()).toEqual(expect.arrayContaining(['modal', 'project-workspace']))
+    const grid = wrapper.find('[data-test="project-workspace-grid"]').element
+    expect(grid.children).toHaveLength(2)
+    const sidebar = grid.children[0]
+    const editorColumn = grid.children[1]
+    expect(sidebar.classList.contains('project-workspace-sidebar')).toBe(true)
+    expect(editorColumn.classList.contains('project-workspace-editor-column')).toBe(true)
+    expect(sidebar.querySelector('[data-test="project-meta-panel"]')).not.toBeNull()
+    expect(sidebar.querySelector('[data-test="project-workspace-meta"]')).not.toBeNull()
+    expect(sidebar.querySelector('[data-test="project-staleness"]')).not.toBeNull()
+    expect(sidebar.querySelector('[data-test="project-files-pane"], .project-files-pane')).not.toBeNull()
+    expect(sidebar.querySelector('.project-tree-file')).not.toBeNull()
+    expect(editorColumn.querySelector('.project-editor-pane')).not.toBeNull()
+    const textarea = editorColumn.querySelector('[data-test="project-file-content"]')
+    expect(textarea).not.toBeNull()
+    expect(textarea.classList.contains('project-file-text')).toBe(true)
+    expect(sidebar.contains(textarea)).toBe(false)
+    expect(editorColumn.querySelector('[data-test="project-workspace-actions"]')).not.toBeNull()
+    expect(editorColumn.querySelector('[data-test="project-composition"]')).not.toBeNull()
+    // Primary controls remain real keyboard-accessible buttons/links.
+    for (const selector of [
+      '[data-test="project-add-file-toggle"]',
+      '[data-test="project-save-draft"]',
+      '[data-test="project-delete-file"]',
+      '[data-test="project-replace-folder"]',
+      '[data-test="project-validate-saved"]',
+      '[data-test="project-apply-saved"]',
+      '[data-test="project-workspace-close"]'
+    ]) {
+      expect(wrapper.find(selector).element.tagName).toBe('BUTTON')
+    }
+    expect(wrapper.find('[data-test="project-export-lab"]').element.tagName).toBe('A')
+
+    const panelSource = readFileSync(resolve(process.cwd(), 'src/components/ProjectWorkspacePanel.vue'), 'utf8')
+    expect(panelSource).toContain('width: 80%;')
+    expect(panelSource).toContain('max-width: calc(100vw - 24px);')
+    expect(panelSource).toMatch(/grid-template-columns:\s*minmax\(160px,\s*220px\)\s*minmax\(0,\s*1fr\)/)
+    expect(panelSource).toContain('.project-workspace button,')
+    expect(panelSource).toContain('.project-workspace .button')
+    expect(panelSource).toContain('font: 600 9px/1.2 var(--mono);')
+    expect(panelSource).toContain('.project-workspace-editor-column')
+    expect(panelSource).toContain('min-height: clamp(300px, 48vh, 620px);')
+    expect(panelSource).toContain('@media (max-width: 900px)')
+    expect(panelSource).toContain('@media (max-width: 720px)')
+    const treeSource = readFileSync(resolve(process.cwd(), 'src/components/ProjectFileTree.vue'), 'utf8')
+    expect(treeSource).toContain('font: 500 10px/1.35 var(--mono);')
+    expect(treeSource).toContain('text-transform: none;')
+    wrapper.unmount()
+  })
+
   it('adds and deletes files with the current revision and handles stale-save conflicts', async () => {
     const wrapper = mount(ProjectWorkspacePanel, {
       props: { open: true, labId: 'lab1', revision: 1, nodeStates: {} }
@@ -680,6 +738,7 @@ describe('ProjectWorkspacePanel stored project workspace', () => {
     await viewer.setProps({ open: true, refreshKey: 1 })
     await flushPromises()
     expect(viewer.find('[data-test="project-staleness"]').attributes('data-state')).toBe('canvas_newer')
+    expect(viewer.find('[data-test="project-workspace-editor-column"] .project-editor-pane').exists()).toBe(true)
     expect(viewer.find('[data-test="project-file-content"]').attributes('readonly')).toBeDefined()
     expect(viewer.find('[data-test="project-save-draft"]').exists()).toBe(false)
     expect(viewer.find('[data-test="project-add-file-toggle"]').exists()).toBe(false)
