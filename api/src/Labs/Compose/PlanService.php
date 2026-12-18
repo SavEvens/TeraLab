@@ -17,9 +17,10 @@ use TeraLab\Api\Templates\TemplateRepository;
 /**
  * Transport-neutral composition planner for the flat v2 envelope.
  *
- * M3 adds scoped variables, authority selectors, derived typed values,
- * restricted interpolation and config rendering before the ordinary LabService
- * payload plus composition metadata is produced.
+ * M4 expands nested topology instances, resolves cross-topology links,
+ * applies full-tree variables/selectors, renders typed fields and configs,
+ * and flattens the result into the ordinary LabService payload plus
+ * composition metadata.
  */
 final class PlanService
 {
@@ -89,7 +90,8 @@ final class PlanService
                 );
             }
             $manifest = new ProjectManifest($snapshot);
-            $loaded = $this->loader->loadProject($snapshot, $rootPath, $manifest);
+            $budget = CompositionBudget::default();
+            $loaded = $this->loader->loadProject($snapshot, $rootPath, $manifest, $budget);
 
             return $this->flatten(
                 $snapshot,
@@ -98,6 +100,7 @@ final class PlanService
                 $manifest,
                 $previousNodeIds,
                 $trustPreviousIds,
+                $budget,
             );
         } catch (ComposeException $exception) {
             return ResolvedPlan::invalid($exception->diagnostics);
@@ -119,163 +122,550 @@ final class PlanService
         ProjectManifest $manifestTracker,
         ?array $previousNodeIds,
         bool $trustPreviousIds,
+        CompositionBudget $budget,
     ): ResolvedPlan {
         $sourceFile = (string) $loaded['sourceFile'];
         $rootFile = (string) ($loaded['rootFile'] ?? $rootPath);
         $metadataRaw = $loaded['metadata'];
         $resourceId = (string) $metadataRaw['id'];
-        $devicesRaw = $loaded['devices'];
-        $links = $loaded['links'];
-        $networksRaw = $loaded['networks'];
-        $topologyMetadataRaw = is_array($loaded['topologyMetadata'] ?? null)
-            ? $loaded['topologyMetadata']
-            : $metadataRaw;
-        $topologyResourceId = (string) ($topologyMetadataRaw['id'] ?? $resourceId);
+        $rootInstance = $loaded['rootInstance'] ?? null;
+        if (!$rootInstance instanceof TopologyInstance) {
+            throw ComposeException::error('invalid_plan', 'The project did not produce a root topology instance.', $rootFile);
+        }
+        $layoutOptions = $loaded['layout'];
 
-        $engine = new VariableEngine();
+        $deviceMaps = [];
+        $childMaps = [];
+        $this->indexTree($rootInstance, $deviceMaps, $childMaps);
+
+        $engine = new VariableEngine(null, $budget);
         $labScope = null;
         if ($loaded['kind'] === 'Lab') {
             $labScope = $engine->addScope('Lab', [], $resourceId, $rootFile, null);
-            $topologyScope = $engine->addScope('Topology', [], $topologyResourceId, $sourceFile, $labScope);
-        } else {
-            $topologyScope = $engine->addScope('Topology', [], $topologyResourceId, $sourceFile, null);
+            if (isset($loaded['lab_variables_source_file']) && is_string($loaded['lab_variables_source_file'])) {
+                $engine->addVariables(
+                    $labScope,
+                    $loaded['lab_variables'] ?? null,
+                    (string) ($loaded['lab_variables_field_path'] ?? 'variables'),
+                    $loaded['lab_variables_source_file'],
+                    $resourceId,
+                );
+            }
         }
-        foreach ($devicesRaw as $index => $device) {
+        /** @var array<int, VariableScope> $topologyScopes */
+        $topologyScopes = [];
+        /** @var array<array-key, VariableScope> $deviceScopes */
+        $deviceScopes = [];
+        $rootScope = $this->buildScopes($rootInstance, $labScope, $engine, $topologyScopes, $deviceScopes);
+        $engine->resolve();
+        $resolvedVariables = $engine->resolvedValueMap();
+
+        $renderedTopologyMetadata = [];
+        $this->renderTopologyMetadataTree($rootInstance, $engine, $topologyScopes, $renderedTopologyMetadata);
+        if ($loaded['kind'] === 'Lab') {
+            $metadata = $this->renderMetadata(
+                $metadataRaw,
+                'Lab',
+                $labScope,
+                $engine,
+                $rootFile,
+                $resourceId,
+                [],
+            );
+        } else {
+            $metadata = $renderedTopologyMetadata[spl_object_id($rootInstance)];
+        }
+
+        $renderedNetworks = [];
+        $renderedLinks = [];
+        $this->renderNetworksTree($rootInstance, $engine, $topologyScopes, $renderedNetworks);
+        $this->renderLinksTree($rootInstance, $engine, $topologyScopes, $renderedLinks);
+
+        $deviceRecords = [];
+        $this->renderDevicesTree(
+            $rootInstance,
+            $engine,
+            $deviceScopes,
+            $sourceFile,
+            $budget,
+            $deviceRecords,
+        );
+
+        $networksPayload = [];
+        $networkIdsByInstance = [];
+        $instanceNetworks = [];
+        $attachments = [];
+        $resolvedLinks = [];
+        $linkCount = 0;
+        $generatedNetworks = 0;
+        $globalLinkOrdinal = 0;
+        $this->processInstanceGraph(
+            $rootInstance,
+            $renderedNetworks,
+            $renderedLinks,
+            $deviceMaps,
+            $childMaps,
+            $networksPayload,
+            $networkIdsByInstance,
+            $instanceNetworks,
+            $attachments,
+            $resolvedLinks,
+            $linkCount,
+            $generatedNetworks,
+            $globalLinkOrdinal,
+        );
+
+        $logicalIds = [];
+        foreach ($deviceRecords as $record) {
+            $logicalIds[] = $record['pathKey'];
+        }
+        $nodeIds = $this->ids->assign(
+            $logicalIds,
+            $trustPreviousIds ? $previousNodeIds : null,
+        );
+
+        // Check generated interface budgets before materializing any nodes.
+        $interfaceCounts = [];
+        foreach ($deviceRecords as $record) {
+            $pathKey = (string) $record['pathKey'];
+            $ports = $attachments[$pathKey] ?? [];
+            $highest = $ports === [] ? -1 : max(array_keys($ports));
+            $count = max((int) $record['properties']['ports'], $highest + 1);
+            $budget->addGeneratedInterfaces(
+                $count,
+                $pathKey,
+                (string) $record['sourceFile'],
+                (string) ($record['entryFieldPath'] ?? 'devices'),
+                $pathKey,
+            );
+            $interfaceCounts[$pathKey] = $count;
+        }
+
+        $nodes = [];
+        $instances = [];
+        foreach ($deviceRecords as $record) {
+            $path = $record['path'];
+            $pathKey = (string) $record['pathKey'];
+            $spec = $record['properties'];
+            $count = (int) $interfaceCounts[$pathKey];
+            $ports = $attachments[$pathKey] ?? [];
+            $interfaces = [];
+            for ($index = 0; $index < $count; $index++) {
+                $interfaces[] = [
+                    'id' => $index,
+                    'name' => $this->interfaces->interfaceName((string) $spec['kind'], $index),
+                    'type' => 'ethernet',
+                    'network_id' => $ports[$index] ?? '',
+                ];
+            }
+            $node = [
+                'id' => $nodeIds[$pathKey],
+                'name' => $record['name'],
+                'type' => $spec['kind'],
+                'template' => $spec['template'],
+                'icon' => $spec['icon'],
+                'image' => $spec['image'],
+                'console' => $spec['console'],
+                'cpu' => $spec['cpu'],
+                'ram' => $spec['ram'],
+                'serial' => $spec['serial'],
+                'nvram' => $spec['nvram'],
+                'delay' => $spec['delay'],
+                'config' => $record['config'],
+                'interfaces' => $interfaces,
+                'attributes' => [],
+            ];
+            $position = is_array($record['position']) ? $record['position'] : [];
+            foreach (['left', 'top'] as $axis) {
+                if (isset($position[$axis])) {
+                    $node[$axis] = $position[$axis];
+                }
+            }
+            foreach (['iso', 'kernel', 'initrd', 'append', 'platform', 'nic', 'machine', 'uuid'] as $field) {
+                if (isset($spec[$field]) && is_string($spec[$field]) && $spec[$field] !== '') {
+                    $node[$field] = $spec[$field];
+                }
+            }
+            if (isset($spec['sat']) && is_int($spec['sat']) && $spec['sat'] !== -1) {
+                $node['sat'] = $spec['sat'];
+            }
+            $nodes[] = $node;
+            $topology = $record['topology'];
+            $instances[] = [
+                'id' => $record['id'],
+                'path' => $pathKey,
+                'pathSegments' => $path->segments(),
+                'topologyPath' => $topology->pathLabel(),
+                'topologyPathSegments' => $topology->pathSegments,
+                'topologyDefinitionId' => $topology->definitionId,
+                'name' => $record['name'],
+                'template' => $spec['template'],
+                'type' => $spec['kind'],
+                'storedNodeId' => $nodeIds[$pathKey],
+                'sourceFile' => $record['sourceFile'],
+                'definitionSource' => $record['definitionSource'],
+                'definitionId' => $record['definitionId'],
+                'metadata' => $record['metadata'],
+                'properties' => $spec,
+                'configFragments' => $record['config_fragments'],
+            ];
+        }
+
+        if ($layoutOptions['root'] !== null) {
+            $rootName = null;
+            foreach ($deviceRecords as $record) {
+                if ((string) $record['pathKey'] === $layoutOptions['root']) {
+                    $rootName = $record['name'];
+                    break;
+                }
+            }
+            if ($rootName === null) {
+                foreach ($deviceRecords as $record) {
+                    if ($record['id'] === $layoutOptions['root'] || $record['name'] === $layoutOptions['root']) {
+                        $rootName = $record['name'];
+                        break;
+                    }
+                }
+            }
+            if ($rootName === null) {
+                throw ComposeException::error(
+                    'unknown_layout_root',
+                    'The layout root "' . $layoutOptions['root'] . '" is not a declared device.',
+                    $loaded['kind'] === 'Lab' ? $rootFile : $sourceFile,
+                    'layout.root',
+                    $resourceId,
+                );
+            }
+            $layoutOptions['root'] = $rootName;
+        }
+        [$nodes, $networksPayload] = $this->layout->apply($nodes, $networksPayload, $layoutOptions);
+
+        $deviceSummariesByInstance = [];
+        foreach ($deviceRecords as $record) {
+            $recordTopology = $record['topology'];
+            $oid = spl_object_id($recordTopology);
+            $deviceSummariesByInstance[$oid][] = [
+                'id' => $record['id'],
+                'path' => (string) $record['pathKey'],
+                'pathSegments' => $record['path']->segments(),
+                'topologyPath' => $recordTopology->pathLabel(),
+                'definitionId' => $record['definitionId'],
+                'definitionSource' => $record['definitionSource'],
+                'sourceFile' => $record['sourceFile'],
+                'storedNodeId' => $nodeIds[(string) $record['pathKey']],
+            ];
+        }
+        $instanceTree = $this->buildInstanceTree(
+            $rootInstance,
+            $renderedTopologyMetadata,
+            $deviceSummariesByInstance,
+            $instanceNetworks,
+            $snapshot,
+        );
+
+        $payload = [
+            'name' => $metadata['name'],
+            'description' => $metadata['description'] ?? '',
+            'body' => '',
+            'tags' => $metadata['tags'] ?? [],
+            'nodes' => $nodes,
+            'networks' => $networksPayload,
+        ];
+        $author = $metadata['author'] ?? null;
+        if (is_string($author) && $author !== '') {
+            $payload['author'] = $author;
+        }
+        $counts = [
+            'nodes' => count($nodes),
+            'networks' => count($networksPayload),
+            'links' => $linkCount,
+        ];
+        $rootSha = $snapshot->sha256($rootFile) ?? hash('sha256', (string) $snapshot->content($rootFile));
+        $manifest = $manifestTracker->entries();
+        $composition = [
+            'version' => 1,
+            'api_version' => V2Document::API_VERSION,
+            'kind' => $loaded['kind'],
+            'definition_id' => $resourceId,
+            'root' => $rootFile,
+            'topology_definition_id' => $rootInstance->definitionId,
+            'topology_source' => $loaded['topologySource'] ?? null,
+            'source' => [
+                'kind' => 'yaml',
+                'name' => basename($rootFile),
+                'path' => $rootFile,
+                'sha256' => $rootSha,
+            ],
+            'manifest' => $manifest,
+            'node_ids' => $nodeIds,
+        ];
+
+        return ResolvedPlan::valid(
+            (string) $loaded['kind'],
+            $metadata,
+            $counts,
+            $instances,
+            $resolvedLinks,
+            $payload,
+            $nodeIds,
+            $composition,
+            $manifest,
+            allocations: [],
+            diagnostics: [],
+            variables: $resolvedVariables,
+            instanceTree: $instanceTree,
+        );
+    }
+
+    /**
+     * @param array<int, array<string, array<string, mixed>>> $deviceMaps
+     * @param array<int, array<string, TopologyInstance>> $childMaps
+     */
+    private function indexTree(TopologyInstance $instance, array &$deviceMaps, array &$childMaps): void
+    {
+        $oid = spl_object_id($instance);
+        $deviceMaps[$oid] = [];
+        foreach ($instance->devices as $device) {
+            $deviceMaps[$oid][(string) $device['id']] = $device;
+        }
+        $childMaps[$oid] = [];
+        foreach ($instance->children as $child) {
+            if ($child->instanceId !== null) {
+                $childMaps[$oid][$child->instanceId] = $child;
+            }
+        }
+        foreach ($instance->children as $child) {
+            $this->indexTree($child, $deviceMaps, $childMaps);
+        }
+    }
+
+    /**
+     * @param array<int, VariableScope> $topologyScopes
+     * @param array<array-key, VariableScope> $deviceScopes
+     */
+    private function buildScopes(
+        TopologyInstance $instance,
+        ?VariableScope $parent,
+        VariableEngine $engine,
+        array &$topologyScopes,
+        array &$deviceScopes,
+    ): VariableScope {
+        $scope = $engine->addScope(
+            'Topology',
+            $instance->pathSegments,
+            $instance->definitionId,
+            $instance->sourceFile,
+            $parent,
+        );
+        $oid = spl_object_id($instance);
+        $topologyScopes[$oid] = $scope;
+
+        if ($parent !== null && $instance->instanceId !== null) {
             $engine->registerResourceId(
-                $topologyScope,
+                $parent,
+                $instance->instanceId,
+                'Topology',
+                $instance->parentSourceFile ?? $parent->sourceFile,
+                $instance->instanceFieldPath ?? 'topologies',
+            );
+            $engine->addInstanceVariables(
+                $parent,
+                $instance->instanceId,
+                $instance->instanceVariables,
+                $instance->instanceVariablesFieldPath ?? 'variables',
+                $instance->instanceVariablesSourceFile ?? $parent->sourceFile,
+                $instance->instanceVariablesResourceId ?? $parent->resourceId,
+            );
+        }
+
+        foreach ($instance->devices as $device) {
+            $engine->registerResourceId(
+                $scope,
                 (string) $device['id'],
                 'Device',
-                (string) $device['sourceFile'],
-                'devices[' . $index . ']',
+                (string) ($device['sourceFile'] ?? $instance->sourceFile),
+                (string) ($device['entry_field_path'] ?? 'devices'),
             );
         }
-        foreach (array_keys($networksRaw) as $networkKey) {
+        foreach (array_keys($instance->networks) as $key) {
             $engine->registerResourceId(
-                $topologyScope,
-                (string) $networkKey,
+                $scope,
+                (string) $key,
                 'Network',
-                $sourceFile,
-                'networks.' . (string) $networkKey,
+                $instance->sourceFile,
+                'networks.' . (string) $key,
             );
         }
-        if ($labScope !== null) {
-            $engine->addVariables(
-                $labScope,
-                $loaded['lab_variables'] ?? null,
-                (string) ($loaded['lab_variables_field_path'] ?? 'variables'),
-                (string) ($loaded['lab_variables_source_file'] ?? $rootFile),
-                $resourceId,
-            );
-        }
+
         $engine->addVariables(
-            $topologyScope,
-            $loaded['topology_variables'] ?? null,
-            (string) ($loaded['topology_variables_field_path'] ?? 'variables'),
-            (string) ($loaded['topology_variables_source_file'] ?? $sourceFile),
-            $topologyResourceId,
+            $scope,
+            $instance->rawVariables,
+            $instance->variablesFieldPath,
+            $instance->variablesSourceFile,
+            $instance->definitionId,
         );
-        $deviceScopes = [];
-        foreach ($devicesRaw as $index => $device) {
-            $deviceId = (string) $device['id'];
+
+        foreach ($instance->devices as $device) {
+            $devicePath = $device['path'];
+            $label = $devicePath->render();
             $deviceScope = $engine->addScope(
                 'Device',
-                array_merge($topologyScope->pathSegments, [$deviceId]),
-                $deviceId,
+                $devicePath->segments(),
+                (string) $device['id'],
                 (string) ($device['variables_source_file'] ?? $device['sourceFile']),
-                $topologyScope,
+                $scope,
             );
             $engine->addVariables(
                 $deviceScope,
                 $device['raw_variables'] ?? null,
-                (string) ($device['variables_field_path'] ?? ('devices[' . $index . '].variables')),
+                (string) ($device['variables_field_path'] ?? ('devices.' . (string) $device['id'] . '.variables')),
                 (string) ($device['variables_source_file'] ?? $device['sourceFile']),
-                $deviceId,
+                (string) $device['id'],
             );
-            $deviceScopes[$deviceId] = $deviceScope;
+            $deviceScopes[$label] = $deviceScope;
         }
-        $engine->resolve();
-        $resolvedVariables = $engine->resolvedValueMap();
 
-        $metadata = $this->renderMetadata(
-            $metadataRaw,
-            (string) $loaded['kind'],
-            $labScope ?? $topologyScope,
+        foreach ($instance->children as $child) {
+            $this->buildScopes($child, $scope, $engine, $topologyScopes, $deviceScopes);
+        }
+
+        return $scope;
+    }
+
+    /**
+     * @param array<int, VariableScope> $topologyScopes
+     * @param array<int, array<string, mixed>> $rendered
+     */
+    private function renderTopologyMetadataTree(
+        TopologyInstance $instance,
+        VariableEngine $engine,
+        array $topologyScopes,
+        array &$rendered,
+    ): void {
+        $oid = spl_object_id($instance);
+        $rendered[$oid] = $this->renderMetadata(
+            $instance->metadataRaw,
+            'Topology',
+            $topologyScopes[$oid],
             $engine,
-            $rootFile,
-            $resourceId,
+            $instance->sourceFile,
+            $instance->definitionId,
             [],
         );
-        if (is_array($loaded['topologyMetadata'] ?? null)) {
-            $this->renderMetadata(
-                $topologyMetadataRaw,
-                'Topology',
-                $topologyScope,
-                $engine,
-                $sourceFile,
-                $topologyResourceId,
-                [],
-            );
+        foreach ($instance->children as $child) {
+            $this->renderTopologyMetadataTree($child, $engine, $topologyScopes, $rendered);
         }
+    }
 
-        $networks = $networksRaw;
-        foreach ($networks as $key => &$options) {
-            if (!is_array($options) || !is_string($options['name'] ?? null) || !str_contains((string) $options['name'], '{{')) {
-                continue;
+    /**
+     * @param array<int, VariableScope> $topologyScopes
+     * @param array<int, array<string, array<string, mixed>>> $rendered
+     */
+    private function renderNetworksTree(
+        TopologyInstance $instance,
+        VariableEngine $engine,
+        array $topologyScopes,
+        array &$rendered,
+    ): void {
+        $oid = spl_object_id($instance);
+        $scope = $topologyScopes[$oid];
+        $networks = [];
+        foreach ($instance->networks as $key => $options) {
+            $options = $options;
+            if (is_string($options['name'] ?? null) && str_contains((string) $options['name'], '{{')) {
+                $fieldPath = 'networks.' . (string) $key . '.name';
+                $renderedName = trim($engine->renderText(
+                    (string) $options['name'],
+                    $scope,
+                    $instance->sourceFile,
+                    $fieldPath,
+                    (string) $key,
+                ));
+                if ($renderedName === '') {
+                    $renderedName = (string) $key;
+                }
+                $this->assertRenderedText(
+                    $renderedName,
+                    'Network "' . $key . '" name',
+                    $instance->sourceFile,
+                    $fieldPath,
+                    (string) $key,
+                    LabLimits::MAX_NAME_BYTES,
+                );
+                $options['name'] = $renderedName;
             }
-            $renderedName = $engine->renderText(
-                (string) $options['name'],
-                $topologyScope,
-                $sourceFile,
-                'networks.' . (string) $key . '.name',
-                (string) $key,
-            );
-            $renderedName = trim($renderedName);
-            if ($renderedName === '') {
-                $renderedName = (string) $key;
-            }
-            $this->assertRenderedText(
-                $renderedName,
-                'Network "' . $key . '" name',
-                $sourceFile,
-                'networks.' . (string) $key . '.name',
-                (string) $key,
-                LabLimits::MAX_NAME_BYTES,
-            );
-            $options['name'] = $renderedName;
+            $networks[(string) $key] = $options;
         }
-        unset($options);
-
-        foreach ($links as $index => &$link) {
-            if (!is_array($link) || !is_string($link['name'] ?? null) || !str_contains((string) $link['name'], '{{')) {
-                continue;
-            }
-            $renderedName = trim($engine->renderText(
-                (string) $link['name'],
-                $topologyScope,
-                $sourceFile,
-                'links[' . $index . '].name',
-                $topologyResourceId,
-            ));
-            if ($renderedName === '') {
-                $link['name'] = null;
-                continue;
-            }
-            $this->assertRenderedText(
-                $renderedName,
-                'Link ' . ($index + 1) . ' name',
-                $sourceFile,
-                'links[' . $index . '].name',
-                $topologyResourceId,
-                LabLimits::MAX_NAME_BYTES,
-            );
-            $link['name'] = $renderedName;
+        $rendered[$oid] = $networks;
+        foreach ($instance->children as $child) {
+            $this->renderNetworksTree($child, $engine, $topologyScopes, $rendered);
         }
-        unset($link);
+    }
 
-        $renderedDevices = [];
-        foreach ($devicesRaw as $index => $device) {
+    /**
+     * @param array<int, VariableScope> $topologyScopes
+     * @param array<int, list<array<string, mixed>>> $rendered
+     */
+    private function renderLinksTree(
+        TopologyInstance $instance,
+        VariableEngine $engine,
+        array $topologyScopes,
+        array &$rendered,
+    ): void {
+        $oid = spl_object_id($instance);
+        $scope = $topologyScopes[$oid];
+        $links = [];
+        foreach ($instance->links as $index => $link) {
+            $copy = $link;
+            if (is_string($copy['name'] ?? null) && str_contains((string) $copy['name'], '{{')) {
+                $fieldPath = 'links[' . $index . '].name';
+                $renderedName = trim($engine->renderText(
+                    (string) $copy['name'],
+                    $scope,
+                    $instance->sourceFile,
+                    $fieldPath,
+                    $instance->definitionId,
+                ));
+                if ($renderedName === '') {
+                    $copy['name'] = null;
+                } else {
+                    $this->assertRenderedText(
+                        $renderedName,
+                        'Link ' . ($index + 1) . ' name',
+                        $instance->sourceFile,
+                        $fieldPath,
+                        $instance->definitionId,
+                        LabLimits::MAX_NAME_BYTES,
+                    );
+                    $copy['name'] = $renderedName;
+                }
+            }
+            $links[] = $copy;
+        }
+        $rendered[$oid] = $links;
+        foreach ($instance->children as $child) {
+            $this->renderLinksTree($child, $engine, $topologyScopes, $rendered);
+        }
+    }
+
+    /**
+     * @param array<array-key, VariableScope> $deviceScopes
+     * @param list<array<string, mixed>> $records
+     */
+    private function renderDevicesTree(
+        TopologyInstance $instance,
+        VariableEngine $engine,
+        array $deviceScopes,
+        string $rootSourceFile,
+        CompositionBudget $budget,
+        array &$records,
+    ): void {
+        foreach ($instance->devices as $index => $device) {
             $deviceId = (string) $device['id'];
-            $deviceScope = $deviceScopes[$deviceId];
+            $path = $device['path'];
+            $pathKey = $path->render();
+            $deviceScope = $deviceScopes[$pathKey];
+            $entryFieldPath = (string) ($device['entry_field_path'] ?? ('devices[' . $index . ']'));
             $metadataSourceFile = is_string($device['definitionSource'] ?? null)
                 ? (string) $device['definitionSource']
                 : (string) $device['sourceFile'];
@@ -306,7 +696,7 @@ final class PlanService
                 $field = (string) $field;
                 $origin = $propertySources[$field] ?? [
                     'sourceFile' => (string) $device['sourceFile'],
-                    'fieldPath' => 'devices[' . $index . '].' . $field,
+                    'fieldPath' => $entryFieldPath . '.' . $field,
                     'resourceId' => $deviceId,
                 ];
                 if ($field === 'template') {
@@ -351,7 +741,7 @@ final class PlanService
                 : (string) $device['sourceFile'];
             $resolveBasePath = is_string($device['definitionSource'] ?? null)
                 ? 'device'
-                : 'devices[' . $index . ']';
+                : $entryFieldPath;
             try {
                 $spec = $this->deviceResolver->resolveProperties(
                     $deviceId,
@@ -395,33 +785,76 @@ final class PlanService
                         1,
                     );
                 },
-                (string) ($device['config_declaring_file'] ?? $sourceFile),
+                (string) ($device['config_declaring_file'] ?? $rootSourceFile),
                 (string) ($device['config_field_path'] ?? 'config'),
                 $deviceId,
             );
+            $budget->addRenderedConfigBytes(
+                strlen((string) $renderedConfig['config']),
+                (string) ($device['config_declaring_file'] ?? $rootSourceFile),
+                (string) ($device['config_field_path'] ?? 'config'),
+                $pathKey,
+            );
 
-            $renderedDevices[] = [
+            $records[] = [
                 'id' => $deviceId,
                 'name' => (string) $deviceMetadata['name'],
                 'metadata' => $deviceMetadata,
-                'path' => $device['path'],
+                'path' => $path,
+                'pathKey' => $pathKey,
+                'topology' => $instance,
                 'properties' => $spec,
                 'config' => $renderedConfig['config'],
                 'config_fragments' => $renderedConfig['fragments'],
                 'position' => $device['position'] ?? [],
                 'sourceFile' => $device['sourceFile'],
+                'entryFieldPath' => $entryFieldPath,
                 'definitionSource' => $device['definitionSource'] ?? null,
                 'definitionId' => $device['definitionId'] ?? null,
             ];
         }
+        foreach ($instance->children as $child) {
+            $this->renderDevicesTree($child, $engine, $deviceScopes, $rootSourceFile, $budget, $records);
+        }
+    }
 
-        $networksPayload = [];
-        $networkIds = [];
-        foreach ($networks as $key => $options) {
-            $id = (string) (count($networksPayload) + 1);
-            $networkIds[(string) $key] = $id;
+    /**
+     * Process a topology instance depth-first: declared networks, its own
+     * generated link networks in declaration order, then child instances.
+     *
+     * @param array<int, array<string, array<string, mixed>>> $renderedNetworks
+     * @param array<int, list<array<string, mixed>>> $renderedLinks
+     * @param array<int, array<string, array<string, mixed>>> $deviceMaps
+     * @param array<int, array<string, TopologyInstance>> $childMaps
+     * @param list<array<string, mixed>> $networksPayload
+     * @param array<int, array<string, string>> $networkIdsByInstance
+     * @param array<int, list<array<string, mixed>>> $instanceNetworks
+     * @param array<string, array<int, string>> $attachments
+     * @param list<array<string, mixed>> $resolvedLinks
+     */
+    private function processInstanceGraph(
+        TopologyInstance $instance,
+        array $renderedNetworks,
+        array $renderedLinks,
+        array $deviceMaps,
+        array $childMaps,
+        array &$networksPayload,
+        array &$networkIdsByInstance,
+        array &$instanceNetworks,
+        array &$attachments,
+        array &$resolvedLinks,
+        int &$linkCount,
+        int &$generatedNetworks,
+        int &$globalLinkOrdinal,
+    ): void {
+        $oid = spl_object_id($instance);
+        $scopeLabel = $instance->pathLabel();
+        $instanceNetworks[$oid] = [];
+        foreach (($renderedNetworks[$oid] ?? []) as $key => $options) {
+            $flatId = (string) (count($networksPayload) + 1);
+            $networkIdsByInstance[$oid][(string) $key] = $flatId;
             $network = [
-                'id' => $id,
+                'id' => $flatId,
                 'name' => $options['name'],
                 'type' => $options['type'],
                 'attributes' => $options['attributes'],
@@ -441,213 +874,339 @@ final class PlanService
                 }
             }
             $networksPayload[] = $network;
+            $instanceNetworks[$oid][] = [
+                'key' => (string) $key,
+                'flatNetworkId' => $flatId,
+                'kind' => 'declared',
+                'name' => (string) $options['name'],
+            ];
         }
 
-        $attachments = [];
-        $linkCount = 0;
-        $generatedNetworks = 0;
-        $resolvedLinks = [];
-        foreach ($links as $index => $link) {
-            $ordinal = $index + 1;
-            $endpoints = $link['endpoints'];
-            $first = $endpoints[0];
-            $second = $endpoints[1];
+        foreach (($renderedLinks[$oid] ?? []) as $index => $link) {
+            $globalLinkOrdinal++;
+            $ordinal = $globalLinkOrdinal;
+            $endpoints = [];
+            foreach (($link['endpoints'] ?? []) as $endpointIndex => $endpoint) {
+                $endpoints[] = $this->resolveLinkEndpoint(
+                    $instance,
+                    $endpoint,
+                    $index,
+                    (int) $endpointIndex,
+                    $networkIdsByInstance,
+                    $deviceMaps,
+                    $childMaps,
+                );
+            }
+            $first = $endpoints[0] ?? null;
+            $second = $endpoints[1] ?? null;
+            if (!is_array($first) || !is_array($second)) {
+                throw ComposeException::error(
+                    'invalid_link',
+                    'Link ' . ($index + 1) . ': endpoints must resolve to two endpoints.',
+                    $instance->sourceFile,
+                    'links[' . $index . '].endpoints',
+                    $instance->definitionId,
+                );
+            }
+            if ($first['kind'] === 'network' && $second['kind'] === 'network') {
+                throw ComposeException::error(
+                    'invalid_link',
+                    'Link ' . ($index + 1) . ': network-to-network links are not supported.',
+                    $instance->sourceFile,
+                    'links[' . $index . '].endpoints',
+                    $instance->definitionId,
+                );
+            }
+            if ($first['kind'] === 'device'
+                && $second['kind'] === 'device'
+                && $first['device'] === $second['device']
+            ) {
+                throw ComposeException::error(
+                    'self_link',
+                    'Link ' . ($index + 1) . ': a device cannot link to itself.',
+                    $instance->sourceFile,
+                    'links[' . $index . '].endpoints',
+                    (string) $first['device'],
+                );
+            }
+            $originalEndpoints = [];
+            foreach (($link['endpoints'] ?? []) as $rawEndpoint) {
+                $originalEndpoints[] = $this->originalLinkEndpoint($rawEndpoint);
+            }
             if ($first['kind'] === 'device' && $second['kind'] === 'device') {
                 $generatedNetworks++;
-                $flatId = (string) (count($networkIds) + $generatedNetworks);
+                $flatId = (string) (count($networksPayload) + 1);
+                $generatedName = is_string($link['name'] ?? null) && $link['name'] !== ''
+                    ? $link['name']
+                    : 'link-' . $generatedNetworks;
                 $networksPayload[] = [
                     'id' => $flatId,
-                    'name' => $link['name'] ?? ('link-' . $generatedNetworks),
+                    'name' => $generatedName,
                     'type' => 'bridge',
                     'attributes' => [],
                 ];
-                $this->attach($attachments, $first, $flatId, $sourceFile, 'links[' . $index . ']', $resourceId);
-                $this->attach($attachments, $second, $flatId, $sourceFile, 'links[' . $index . ']', $resourceId);
+                $instanceNetworks[$oid][] = [
+                    'key' => null,
+                    'flatNetworkId' => $flatId,
+                    'kind' => 'generated',
+                    'name' => $generatedName,
+                    'linkOrdinal' => $ordinal,
+                ];
+                $this->attach(
+                    $attachments,
+                    $first,
+                    $flatId,
+                    $instance->sourceFile,
+                    'links[' . $index . ']',
+                    $instance->definitionId,
+                );
+                $this->attach(
+                    $attachments,
+                    $second,
+                    $flatId,
+                    $instance->sourceFile,
+                    'links[' . $index . ']',
+                    $instance->definitionId,
+                );
                 $linkCount += 2;
                 $resolvedLinks[] = [
                     'ordinal' => $ordinal,
-                    'scope' => '',
+                    'localOrdinal' => $index + 1,
+                    'scope' => $scopeLabel,
+                    'scopeSegments' => $instance->pathSegments,
+                    'declaringDefinitionId' => $instance->definitionId,
+                    'declaringSourceFile' => $instance->sourceFile,
                     'kind' => 'device-device',
                     'flatNetworkId' => $flatId,
-                    'endpoints' => [$this->linkEndpoint($first), $this->linkEndpoint($second)],
+                    'networkOwnerScope' => $scopeLabel,
+                    'generatedNetwork' => true,
+                    'endpoints' => [
+                        $this->resolvedLinkEndpoint($first),
+                        $this->resolvedLinkEndpoint($second),
+                    ],
+                    'originalEndpoints' => $originalEndpoints,
                 ];
                 continue;
             }
             $deviceEndpoint = $first['kind'] === 'device' ? $first : $second;
             $networkEndpoint = $first['kind'] === 'network' ? $first : $second;
-            $flatId = $networkIds[$networkEndpoint['network']];
-            $this->attach($attachments, $deviceEndpoint, $flatId, $sourceFile, 'links[' . $index . ']', $resourceId);
+            $flatId = (string) $networkEndpoint['flatNetworkId'];
+            $this->attach(
+                $attachments,
+                $deviceEndpoint,
+                $flatId,
+                $instance->sourceFile,
+                'links[' . $index . ']',
+                $instance->definitionId,
+            );
             $linkCount++;
             $resolvedLinks[] = [
                 'ordinal' => $ordinal,
-                'scope' => '',
+                'localOrdinal' => $index + 1,
+                'scope' => $scopeLabel,
+                'scopeSegments' => $instance->pathSegments,
+                'declaringDefinitionId' => $instance->definitionId,
+                'declaringSourceFile' => $instance->sourceFile,
                 'kind' => 'device-network',
                 'flatNetworkId' => $flatId,
-                'endpoints' => [$this->linkEndpoint($first), $this->linkEndpoint($second)],
+                'networkOwnerScope' => $scopeLabel,
+                'generatedNetwork' => false,
+                'endpoints' => [
+                    $this->resolvedLinkEndpoint($first),
+                    $this->resolvedLinkEndpoint($second),
+                ],
+                'originalEndpoints' => $originalEndpoints,
             ];
         }
 
-        $logicalIds = [];
-        foreach ($renderedDevices as $device) {
-            $logicalIds[] = $device['path']->render();
+        foreach ($instance->children as $child) {
+            $this->processInstanceGraph(
+                $child,
+                $renderedNetworks,
+                $renderedLinks,
+                $deviceMaps,
+                $childMaps,
+                $networksPayload,
+                $networkIdsByInstance,
+                $instanceNetworks,
+                $attachments,
+                $resolvedLinks,
+                $linkCount,
+                $generatedNetworks,
+                $globalLinkOrdinal,
+            );
         }
-        $nodeIds = $this->ids->assign(
-            $logicalIds,
-            $trustPreviousIds ? $previousNodeIds : null,
-        );
+    }
 
-        $nodes = [];
-        $instances = [];
-        $generatedTotal = 0;
-        $generatedBound = LabLimits::maxGeneratedInterfaces(YamlReader::MAX_YAML_BYTES);
-        foreach ($renderedDevices as $device) {
-            $deviceId = (string) $device['id'];
-            $path = $device['path'];
-            $pathKey = $path->render();
-            $spec = $device['properties'];
-            $ports = $attachments[$deviceId] ?? [];
-            $highest = $ports === [] ? -1 : max(array_keys($ports));
-            $count = max((int) $spec['ports'], $highest + 1);
-            if ($count > $generatedBound || $count > $generatedBound - $generatedTotal) {
+    /**
+     * @param array<string, mixed> $endpoint
+     * @param array<int, array<string, string>> $networkIdsByInstance
+     * @param array<int, array<string, array<string, mixed>>> $deviceMaps
+     * @param array<int, array<string, TopologyInstance>> $childMaps
+     * @return array<string, mixed>
+     */
+    private function resolveLinkEndpoint(
+        TopologyInstance $instance,
+        array $endpoint,
+        int $linkIndex,
+        int $endpointIndex,
+        array $networkIdsByInstance,
+        array $deviceMaps,
+        array $childMaps,
+    ): array {
+        if (($endpoint['kind'] ?? null) === 'network') {
+            $key = (string) $endpoint['network'];
+            $flatId = $networkIdsByInstance[spl_object_id($instance)][$key] ?? null;
+            if ($flatId === null) {
                 throw ComposeException::error(
-                    'interface_limit',
-                    'Device "' . $deviceId . '": too many interfaces to generate from ports/links.',
-                    $sourceFile,
-                    'devices',
-                    $deviceId,
+                    'unknown_reference',
+                    'Link ' . ($linkIndex + 1) . ': network "' . $key . '" is not declared in this topology instance.',
+                    $instance->sourceFile,
+                    (string) ($endpoint['fieldPath'] ?? ('links[' . $linkIndex . '].endpoints[' . $endpointIndex . '].network')),
+                    $key,
                 );
             }
-            $generatedTotal += (int) $count;
-            $interfaces = [];
-            for ($index = 0; $index < $count; $index++) {
-                $interfaces[] = [
-                    'id' => $index,
-                    'name' => $this->interfaces->interfaceName((string) $spec['kind'], $index),
-                    'type' => 'ethernet',
-                    'network_id' => $ports[$index] ?? '',
-                ];
-            }
-            $node = [
-                'id' => $nodeIds[$pathKey],
-                'name' => $device['name'],
-                'type' => $spec['kind'],
-                'template' => $spec['template'],
-                'icon' => $spec['icon'],
-                'image' => $spec['image'],
-                'console' => $spec['console'],
-                'cpu' => $spec['cpu'],
-                'ram' => $spec['ram'],
-                'serial' => $spec['serial'],
-                'nvram' => $spec['nvram'],
-                'delay' => $spec['delay'],
-                'config' => $device['config'],
-                'interfaces' => $interfaces,
-                'attributes' => [],
-            ];
-            $position = is_array($device['position']) ? $device['position'] : [];
-            foreach (['left', 'top'] as $axis) {
-                if (isset($position[$axis])) {
-                    $node[$axis] = $position[$axis];
-                }
-            }
-            foreach (['iso', 'kernel', 'initrd', 'append', 'platform', 'nic', 'machine', 'uuid'] as $field) {
-                if (isset($spec[$field]) && is_string($spec[$field]) && $spec[$field] !== '') {
-                    $node[$field] = $spec[$field];
-                }
-            }
-            if (isset($spec['sat']) && is_int($spec['sat']) && $spec['sat'] !== -1) {
-                $node['sat'] = $spec['sat'];
-            }
-            $nodes[] = $node;
-            $instances[] = [
-                'id' => $deviceId,
-                'path' => $pathKey,
-                'pathSegments' => $path->segments(),
-                'name' => $device['name'],
-                'template' => $spec['template'],
-                'type' => $spec['kind'],
-                'storedNodeId' => $nodeIds[$pathKey],
-                'sourceFile' => $device['sourceFile'],
-                'definitionSource' => $device['definitionSource'],
-                'definitionId' => $device['definitionId'],
-                'metadata' => $device['metadata'],
-                'configFragments' => $device['config_fragments'],
+
+            return [
+                'kind' => 'network',
+                'network' => $key,
+                'flatNetworkId' => $flatId,
+                'scope' => $instance->pathLabel(),
+                'scopeSegments' => $instance->pathSegments,
             ];
         }
-
-        $layoutOptions = $loaded['layout'];
-        if ($layoutOptions['root'] !== null) {
-            $rootName = null;
-            foreach ($renderedDevices as $device) {
-                if ($device['id'] === $layoutOptions['root'] || $device['name'] === $layoutOptions['root']) {
-                    $rootName = $device['name'];
-                    break;
-                }
-            }
-            if ($rootName === null) {
+        $segments = is_array($endpoint['deviceSegments'] ?? null) ? $endpoint['deviceSegments'] : [];
+        $deviceRef = (string) ($endpoint['deviceRef'] ?? implode('.', $segments));
+        $fieldPath = (string) ($endpoint['deviceFieldPath'] ?? ($endpoint['fieldPath'] ?? ('links[' . $linkIndex . '].endpoints[' . $endpointIndex . ']')));
+        $current = $instance;
+        $count = count($segments);
+        for ($i = 0; $i < $count - 1; $i++) {
+            $child = $childMaps[spl_object_id($current)][$segments[$i]] ?? null;
+            if (!$child instanceof TopologyInstance) {
                 throw ComposeException::error(
-                    'unknown_layout_root',
-                    'The layout root "' . $layoutOptions['root'] . '" is not a declared device.',
-                    $sourceFile,
-                    'layout.root',
-                    $resourceId,
+                    'unknown_reference',
+                    'Link ' . ($linkIndex + 1) . ': device "' . $deviceRef
+                        . '" is not declared below topology instance "' . $instance->pathLabel() . '".',
+                    $instance->sourceFile,
+                    $fieldPath,
+                    $deviceRef,
                 );
             }
-            $layoutOptions['root'] = $rootName;
+            $current = $child;
         }
-        [$nodes, $networksPayload] = $this->layout->apply($nodes, $networksPayload, $layoutOptions);
-
-        $payload = [
-            'name' => $metadata['name'],
-            'description' => $metadata['description'] ?? '',
-            'body' => '',
-            'tags' => $metadata['tags'] ?? [],
-            'nodes' => $nodes,
-            'networks' => $networksPayload,
-        ];
-        $author = $metadata['author'] ?? null;
-        if (is_string($author) && $author !== '') {
-            $payload['author'] = $author;
+        $localId = $count > 0 ? (string) $segments[$count - 1] : '';
+        $device = $deviceMaps[spl_object_id($current)][$localId] ?? null;
+        if (!is_array($device)) {
+            throw ComposeException::error(
+                'unknown_reference',
+                'Link ' . ($linkIndex + 1) . ': device "' . $deviceRef
+                    . '" is not declared below topology instance "' . $instance->pathLabel() . '".',
+                $instance->sourceFile,
+                $fieldPath,
+                $deviceRef,
+            );
         }
-        $counts = [
-            'nodes' => count($nodes),
-            'networks' => count($networksPayload),
-            'links' => $linkCount,
-        ];
-        $rootSha = $snapshot->sha256($rootFile) ?? hash('sha256', (string) $snapshot->content($rootFile));
-        $manifest = $manifestTracker->entries();
-        $composition = [
-            'version' => 1,
-            'api_version' => V2Document::API_VERSION,
-            'kind' => $loaded['kind'],
-            'definition_id' => $resourceId,
-            'root' => $rootFile,
-            'topology_definition_id' => $topologyMetadataRaw['id'] ?? null,
-            'topology_source' => $loaded['topologySource'] ?? null,
-            'source' => [
-                'kind' => 'yaml',
-                'name' => basename($rootFile),
-                'path' => $rootFile,
-                'sha256' => $rootSha,
-            ],
-            'manifest' => $manifest,
-            'node_ids' => $nodeIds,
-        ];
+        $path = $device['path'];
+        /** @var ResourcePath $path */
+        $full = $path->render();
 
-        return ResolvedPlan::valid(
-            (string) $loaded['kind'],
-            $metadata,
-            $counts,
-            $instances,
-            $resolvedLinks,
-            $payload,
-            $nodeIds,
-            $composition,
-            $manifest,
-            allocations: [],
-            diagnostics: [],
-            variables: $resolvedVariables,
-        );
+        return [
+            'kind' => 'device',
+            'device' => $full,
+            'devicePathSegments' => $path->segments(),
+            'interface' => (string) $endpoint['interface'],
+            'port' => (int) $endpoint['port'],
+            'portName' => (string) ($endpoint['portName'] ?? $endpoint['interface']),
+            'declaredDevice' => $deviceRef,
+            'declaredScope' => $instance->pathLabel(),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $endpoint
+     * @return array<string, mixed>
+     */
+    private function originalLinkEndpoint(array $endpoint): array
+    {
+        if (($endpoint['kind'] ?? null) === 'network') {
+            return ['kind' => 'network', 'network' => $endpoint['network']];
+        }
+
+        return [
+            'kind' => 'device',
+            'device' => (string) ($endpoint['deviceRef'] ?? ''),
+            'interface' => (string) ($endpoint['interface'] ?? ''),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $endpoint
+     * @return array<string, mixed>
+     */
+    private function resolvedLinkEndpoint(array $endpoint): array
+    {
+        if ($endpoint['kind'] === 'network') {
+            return [
+                'kind' => 'network',
+                'network' => $endpoint['network'],
+                'flatNetworkId' => $endpoint['flatNetworkId'],
+                'scope' => $endpoint['scope'],
+                'scopeSegments' => $endpoint['scopeSegments'],
+            ];
+        }
+
+        return [
+            'kind' => 'device',
+            'device' => $endpoint['device'],
+            'devicePathSegments' => $endpoint['devicePathSegments'],
+            'interface' => $endpoint['interface'],
+            'port' => $endpoint['port'],
+            'declaredDevice' => $endpoint['declaredDevice'],
+            'declaredScope' => $endpoint['declaredScope'],
+        ];
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $renderedMetadata
+     * @param array<int, list<array<string, mixed>>> $deviceSummariesByInstance
+     * @param array<int, list<array<string, mixed>>> $instanceNetworks
+     * @return array<string, mixed>
+     */
+    private function buildInstanceTree(
+        TopologyInstance $instance,
+        array $renderedMetadata,
+        array $deviceSummariesByInstance,
+        array $instanceNetworks,
+        ProjectSnapshot $snapshot,
+    ): array {
+        $oid = spl_object_id($instance);
+        $children = [];
+        foreach ($instance->children as $child) {
+            $children[] = $this->buildInstanceTree(
+                $child,
+                $renderedMetadata,
+                $deviceSummariesByInstance,
+                $instanceNetworks,
+                $snapshot,
+            );
+        }
+
+        return [
+            'id' => $instance->instanceId,
+            'instanceId' => $instance->instanceId,
+            'path' => $instance->pathLabel(),
+            'pathSegments' => $instance->pathSegments,
+            'kind' => 'Topology',
+            'definitionId' => $instance->definitionId,
+            'sourceFile' => $instance->sourceFile,
+            'sourceSha256' => $snapshot->sha256($instance->sourceFile),
+            'parentSourceFile' => $instance->parentSourceFile,
+            'instanceFieldPath' => $instance->instanceFieldPath,
+            'metadata' => $renderedMetadata[$oid],
+            'devices' => $deviceSummariesByInstance[$oid] ?? [],
+            'networks' => $instanceNetworks[$oid] ?? [],
+            'children' => $children,
+        ];
     }
 
     /**
@@ -907,23 +1466,5 @@ final class PlanService
             );
         }
         $attachments[$deviceId][$port] = $networkId;
-    }
-
-    /**
-     * @param array<string, mixed> $endpoint
-     * @return array<string, mixed>
-     */
-    private function linkEndpoint(array $endpoint): array
-    {
-        if ($endpoint['kind'] === 'network') {
-            return ['kind' => 'network', 'network' => $endpoint['network']];
-        }
-
-        return [
-            'kind' => 'device',
-            'device' => $endpoint['device'],
-            'interface' => $endpoint['interface'],
-            'port' => $endpoint['port'],
-        ];
     }
 }

@@ -25,6 +25,7 @@ final class ResolvedPlan
      * @param list<array<string, mixed>> $manifest
      * @param list<array<string, mixed>> $allocations
      * @param array<string, string|int|bool> $variables
+     * @param array<string, mixed> $instanceTree
      */
     private function __construct(
         public readonly bool $valid,
@@ -40,6 +41,7 @@ final class ResolvedPlan
         public readonly array $manifest,
         public readonly array $allocations,
         public readonly array $variables,
+        public readonly array $instanceTree,
     ) {
     }
 
@@ -54,6 +56,7 @@ final class ResolvedPlan
             '',
             [],
             ['nodes' => 0, 'networks' => 0, 'links' => 0],
+            [],
             [],
             [],
             [],
@@ -77,6 +80,7 @@ final class ResolvedPlan
      * @param list<array<string, mixed>> $allocations
      * @param list<Diagnostic> $diagnostics
      * @param array<string, string|int|bool> $variables
+     * @param array<string, mixed> $instanceTree
      */
     public static function valid(
         string $kind,
@@ -91,6 +95,7 @@ final class ResolvedPlan
         array $allocations = [],
         array $diagnostics = [],
         array $variables = [],
+        array $instanceTree = [],
     ): self {
         return new self(
             true,
@@ -106,6 +111,7 @@ final class ResolvedPlan
             $manifest,
             $allocations,
             $variables,
+            $instanceTree,
         );
     }
 
@@ -146,6 +152,7 @@ final class ResolvedPlan
             'instances' => $this->instances,
             'allocations' => $this->allocations,
             'variables' => $this->variables,
+            'instance_tree' => $this->instanceTree,
             'manifest' => $this->manifest,
         ];
         if ($includeResolved && $this->valid) {
@@ -160,6 +167,7 @@ final class ResolvedPlan
                 'instances' => $this->instances,
                 'allocations' => $this->allocations,
                 'variables' => $this->variables,
+                'instance_tree' => $this->instanceTree,
                 'manifest' => $this->manifest,
             ];
         }

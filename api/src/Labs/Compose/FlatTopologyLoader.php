@@ -10,22 +10,24 @@ use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Labs\LabLimits;
 
 /**
- * Strict loader for flat v2 project documents: a Lab envelope referencing one
- * root Topology source, or a root Topology document, with inline or
- * Device-file-backed devices, local networks, structured links and config
- * fragments. Variable blocks are loaded raw for PlanService to resolve; nested
- * topologies and IPAM are rejected until their milestones.
+ * Strict loader and recursive instance expander for flat v2 project documents:
+ * a Lab envelope referencing one root Topology source, or a root Topology
+ * document, with child topology instances, inline or Device-file-backed
+ * devices, local networks, structured links and config fragments.
  */
 final class FlatTopologyLoader
 {
+    public const MAX_NESTING_DEPTH = 16;
+
     private const LAB_FIELDS = ['apiVersion', 'kind', 'metadata', 'layout', 'topology', 'variables'];
-    private const TOPOLOGY_FIELDS = ['apiVersion', 'kind', 'metadata', 'devices', 'networks', 'links', 'variables'];
+    private const TOPOLOGY_FIELDS = ['apiVersion', 'kind', 'metadata', 'variables', 'topologies', 'devices', 'networks', 'links'];
     private const TOPOLOGY_SOURCE_FIELDS = ['source'];
+    private const TOPOLOGY_INSTANCE_FIELDS = ['id', 'source', 'variables', 'address_assignments'];
 
     private const UNSUPPORTED_FIELDS = [
-        'address_pools' => 'IP address pools are not supported in this milestone.',
-        'address_allocations' => 'Address allocations are not supported in this milestone.',
-        'topologies' => 'Nested topologies are not supported in this milestone.',
+        'address_pools' => 'IP address pools are not supported until M5.',
+        'address_allocations' => 'Address allocations are not supported until M5.',
+        'address_assignments' => 'Address assignments are not supported until M5.',
     ];
 
     private const OVERRIDE_FIELDS = [
@@ -40,9 +42,13 @@ final class FlatTopologyLoader
     private readonly NetworkOptionsResolver $networks;
     private readonly InterfaceGrammar $interfaces;
     private readonly ConfigResolver $configResolver;
+    private CompositionBudget $budget;
 
     /** @var array<string, array<string, mixed>> device definition path => loaded result */
     private array $deviceCache = [];
+
+    /** @var array<string, array<string, mixed>> topology definition path => parsed result */
+    private array $topologyCache = [];
 
     public function __construct(
         NodeSpecResolver $nodes,
@@ -63,6 +69,7 @@ final class FlatTopologyLoader
             );
         }
         $this->interfaces = $interfaces ?? new InterfaceGrammar();
+        $this->budget = CompositionBudget::default();
     }
 
     /**
@@ -81,9 +88,15 @@ final class FlatTopologyLoader
     /**
      * @return array<string, mixed>
      */
-    public function loadProject(ProjectSnapshot $snapshot, string $rootFile, ProjectManifest $manifest): array
-    {
+    public function loadProject(
+        ProjectSnapshot $snapshot,
+        string $rootFile,
+        ProjectManifest $manifest,
+        ?CompositionBudget $budget = null,
+    ): array {
         $this->deviceCache = [];
+        $this->topologyCache = [];
+        $this->budget = $budget ?? CompositionBudget::default();
         $manifest->mark($rootFile);
         $yaml = $snapshot->content($rootFile);
         if ($yaml === null) {
@@ -109,18 +122,42 @@ final class FlatTopologyLoader
             return $this->loadLab($document, $rootFile, $snapshot, $manifest);
         }
 
-        $loaded = $this->loadTopologyDocument($document, $rootFile, $snapshot, $manifest);
-        $loaded['rootFile'] = $rootFile;
-        $loaded['topologyMetadata'] = $loaded['metadata'];
-        $loaded['topologySource'] = ['path' => $rootFile, 'sha256' => $snapshot->sha256($rootFile)];
-        $loaded['topology_variables'] = $loaded['variables'] ?? null;
-        $loaded['topology_variables_source_file'] = $rootFile;
-        $loaded['topology_variables_field_path'] = 'variables';
-        $loaded['lab_variables'] = null;
-        $loaded['lab_variables_source_file'] = null;
-        $loaded['lab_variables_field_path'] = 'variables';
+        $definition = $this->loadTopologyDefinition(
+            $rootFile,
+            $snapshot,
+            $manifest,
+            ['sourceFile' => $rootFile, 'fieldPath' => 'kind', 'resourceId' => null],
+            $document,
+        );
+        $rootInstance = $this->instantiateTopology(
+            $definition,
+            [],
+            null,
+            null,
+            null,
+            null,
+            'root',
+            $definition['definitionId'],
+            [$rootFile],
+            $snapshot,
+            $manifest,
+        );
 
-        return $loaded;
+        return [
+            'apiVersion' => V2Document::API_VERSION,
+            'kind' => 'Topology',
+            'sourceFile' => $rootFile,
+            'rootFile' => $rootFile,
+            'metadata' => $definition['metadata'],
+            'layout' => ['mode' => 'tree', 'root' => null, 'spacing' => 240],
+            'definitionId' => $definition['definitionId'],
+            'topologyMetadata' => $definition['metadata'],
+            'topologySource' => ['path' => $rootFile, 'sha256' => $snapshot->sha256($rootFile)],
+            'lab_variables' => null,
+            'lab_variables_source_file' => null,
+            'lab_variables_field_path' => 'variables',
+            'rootInstance' => $rootInstance,
+        ];
     }
 
     /**
@@ -182,53 +219,95 @@ final class FlatTopologyLoader
         }
         $topologyPath = $snapshot->resolveReference($sourceFile, $source, 'topology.source', $resourceId);
         $manifest->mark($topologyPath);
-        $topologyYaml = $snapshot->content($topologyPath);
-        if ($topologyYaml === null) {
-            throw ComposeException::error(
-                'file_not_found',
-                'Referenced topology file "' . $source . '" was not found.',
-                $sourceFile,
-                'topology.source',
-                $resourceId,
-            );
+        $definition = $this->loadTopologyDefinition(
+            $topologyPath,
+            $snapshot,
+            $manifest,
+            ['sourceFile' => $sourceFile, 'fieldPath' => 'topology.source', 'resourceId' => $resourceId],
+        );
+        $rootInstance = $this->instantiateTopology(
+            $definition,
+            [],
+            null,
+            null,
+            null,
+            null,
+            'root',
+            $definition['definitionId'],
+            [$topologyPath],
+            $snapshot,
+            $manifest,
+        );
+
+        return [
+            'apiVersion' => V2Document::API_VERSION,
+            'kind' => 'Lab',
+            'sourceFile' => $topologyPath,
+            'rootFile' => $sourceFile,
+            'metadata' => $metadata,
+            'layout' => $layout,
+            'definitionId' => $resourceId,
+            'topologyMetadata' => $definition['metadata'],
+            'topologySource' => ['path' => $topologyPath, 'sha256' => $snapshot->sha256($topologyPath)],
+            'lab_variables' => $document['variables'] ?? null,
+            'lab_variables_source_file' => $sourceFile,
+            'lab_variables_field_path' => 'variables',
+            'rootInstance' => $rootInstance,
+        ];
+    }
+
+    /**
+     * @param array{sourceFile: string, fieldPath: string, resourceId: ?string} $context
+     * @param array<string, mixed>|null $parsedDocument
+     * @return array<string, mixed>
+     */
+    private function loadTopologyDefinition(
+        string $path,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+        array $context,
+        ?array $parsedDocument = null,
+    ): array {
+        if (isset($this->topologyCache[$path])) {
+            return $this->topologyCache[$path];
         }
-        $topologyDocument = V2Document::parseYaml($topologyYaml, $topologyPath);
-        $topologyEnvelope = V2Document::envelope($topologyDocument, $topologyPath);
-        if ($topologyEnvelope['kind'] !== 'Topology') {
+        $manifest->mark($path);
+        if ($parsedDocument === null) {
+            $yaml = $snapshot->content($path);
+            if ($yaml === null) {
+                throw ComposeException::error(
+                    'file_not_found',
+                    'Topology definition "' . $path . '" was not found.',
+                    $context['sourceFile'],
+                    $context['fieldPath'] !== '' ? $context['fieldPath'] : null,
+                    $context['resourceId'],
+                );
+            }
+            $parsedDocument = V2Document::parseYaml($yaml, $path);
+        }
+        $envelope = V2Document::envelope($parsedDocument, $path);
+        if ($envelope['kind'] !== 'Topology') {
             throw ComposeException::error(
                 'wrong_kind',
-                'topology.source must reference a Topology document.',
-                $sourceFile,
-                'topology.source',
-                $resourceId,
+                $context['fieldPath'] === 'kind'
+                    ? 'Expected a Topology document.'
+                    : 'topology.source must reference a Topology document.',
+                $context['sourceFile'],
+                $context['fieldPath'] !== '' ? $context['fieldPath'] : null,
+                $context['resourceId'],
             );
         }
-        $loaded = $this->loadTopologyDocument($topologyDocument, $topologyPath, $snapshot, $manifest);
-        $topologyMetadata = $loaded['metadata'];
-        $loaded['topology_variables'] = $loaded['variables'] ?? null;
-        $loaded['topology_variables_source_file'] = $topologyPath;
-        $loaded['topology_variables_field_path'] = 'variables';
-        $loaded['lab_variables'] = $document['variables'] ?? null;
-        $loaded['lab_variables_source_file'] = $sourceFile;
-        $loaded['lab_variables_field_path'] = 'variables';
-        $loaded['kind'] = 'Lab';
-        $loaded['metadata'] = $metadata;
-        $loaded['layout'] = $layout;
-        $loaded['rootFile'] = $sourceFile;
-        $loaded['sourceFile'] = $topologyPath;
-        $loaded['definitionId'] = $resourceId;
-        $loaded['topologyMetadata'] = $topologyMetadata;
-        $loaded['topologySource'] = ['path' => $topologyPath, 'sha256' => $snapshot->sha256($topologyPath)];
-        $loaded['apiVersion'] = V2Document::API_VERSION;
+        $definition = $this->parseTopologyDefinition($parsedDocument, $path, $snapshot, $manifest);
+        $this->topologyCache[$path] = $definition;
 
-        return $loaded;
+        return $definition;
     }
 
     /**
      * @param array<string, mixed> $document
      * @return array<string, mixed>
      */
-    private function loadTopologyDocument(
+    private function parseTopologyDefinition(
         array $document,
         string $sourceFile,
         ProjectSnapshot $snapshot,
@@ -260,15 +339,39 @@ final class FlatTopologyLoader
         }
         $metadata = V2Document::metadata($document, 'Topology', $sourceFile);
         $resourceId = (string) $metadata['id'];
-        $devices = $this->parseDevices($document['devices'] ?? null, $sourceFile, $resourceId, $snapshot, $manifest);
-        $deviceIds = [];
+        $topologies = $this->parseTopologyInstances(
+            $document['topologies'] ?? null,
+            $sourceFile,
+            $resourceId,
+            $snapshot,
+        );
+        $hasTopologies = $topologies !== [];
+        $devices = $this->parseDevices(
+            $document['devices'] ?? null,
+            $sourceFile,
+            $resourceId,
+            $snapshot,
+            $manifest,
+            $hasTopologies,
+        );
+        $topologyIds = [];
+        foreach ($topologies as $entry) {
+            $topologyIds[$entry['id']] = $entry;
+        }
         foreach ($devices as $device) {
-            $deviceIds[$device['id']] = true;
+            if (isset($topologyIds[$device['id']])) {
+                throw ComposeException::error(
+                    'duplicate_id',
+                    'Local id "' . $device['id'] . '" is used by both a device and a topology instance.',
+                    $sourceFile,
+                    ($device['entry_field_path'] ?? 'devices') . '.id',
+                    $device['id'],
+                );
+            }
         }
         $networks = $this->parseNetworks($document['networks'] ?? null, $sourceFile, $resourceId);
         $links = $this->parseLinks(
             $document['links'] ?? null,
-            $deviceIds,
             array_fill_keys(array_keys($networks), true),
             $sourceFile,
             $resourceId,
@@ -279,15 +382,232 @@ final class FlatTopologyLoader
             'kind' => 'Topology',
             'sourceFile' => $sourceFile,
             'metadata' => $metadata,
-            'layout' => ['mode' => 'tree', 'root' => null, 'spacing' => 240],
+            'definitionId' => $resourceId,
+            'variables' => $document['variables'] ?? null,
+            'topologies' => $topologies,
             'devices' => $devices,
             'networks' => $networks,
             'links' => $links,
-            'topologyMetadata' => $metadata,
-            'definitionId' => $resourceId,
-            'topologySource' => ['path' => $sourceFile, 'sha256' => $snapshot->sha256($sourceFile)],
-            'variables' => $document['variables'] ?? null,
         ];
+    }
+
+    /**
+     * @return list<array{id: string, source: string, sourceFile: string, variables: mixed, entry_field_path: string}>
+     */
+    private function parseTopologyInstances(
+        mixed $value,
+        string $sourceFile,
+        string $resourceId,
+        ProjectSnapshot $snapshot,
+    ): array {
+        if ($value === null) {
+            return [];
+        }
+        if (!is_array($value) || !array_is_list($value) || $value === []) {
+            throw ComposeException::error(
+                'invalid_type',
+                'topologies must be a non-empty list of topology instances.',
+                $sourceFile,
+                'topologies',
+                $resourceId,
+            );
+        }
+        $instances = [];
+        $seen = [];
+        foreach ($value as $index => $entry) {
+            $basePath = 'topologies[' . $index . ']';
+            $entry = V2Document::requireMapping(
+                $entry,
+                'Each topology instance must be a mapping.',
+                $sourceFile,
+                $basePath,
+                $resourceId,
+            );
+            V2Document::assertKnownFields(
+                $entry,
+                self::TOPOLOGY_INSTANCE_FIELDS,
+                $sourceFile,
+                $basePath,
+                $resourceId,
+                'Topology instance ' . ($index + 1),
+            );
+            $id = $entry['id'] ?? null;
+            if (!ComposeIdentifier::isValid($id)) {
+                throw ComposeException::error(
+                    'invalid_identifier',
+                    'Topology instance id must be a short identifier using letters, digits, "_" and "-".',
+                    $sourceFile,
+                    $basePath . '.id',
+                    $resourceId,
+                );
+            }
+            /** @var string $id */
+            if (isset($seen[$id])) {
+                throw ComposeException::error(
+                    'duplicate_id',
+                    'Duplicate topology instance id "' . $id . '".',
+                    $sourceFile,
+                    $basePath . '.id',
+                    $id,
+                );
+            }
+            $seen[$id] = true;
+            if (array_key_exists('address_assignments', $entry)) {
+                V2Document::unsupportedField(
+                    'address_assignments',
+                    $sourceFile,
+                    $basePath . '.address_assignments',
+                    $id,
+                    'Address assignments are not supported until M5.',
+                );
+            }
+            $source = $entry['source'] ?? null;
+            if (!is_string($source) || trim($source) === '') {
+                throw ComposeException::error(
+                    'invalid_type',
+                    'Topology instance "' . $id . '": source must be a relative topology file path.',
+                    $sourceFile,
+                    $basePath . '.source',
+                    $id,
+                );
+            }
+            $sourceFileRef = $snapshot->resolveReference(
+                $sourceFile,
+                $source,
+                $basePath . '.source',
+                $id,
+            );
+            $instances[] = [
+                'id' => $id,
+                'source' => $source,
+                'sourceFile' => $sourceFileRef,
+                'variables' => $entry['variables'] ?? null,
+                'entry_field_path' => $basePath,
+            ];
+        }
+
+        return $instances;
+    }
+
+    /**
+     * @param array<string, mixed> $definition
+     * @param list<string> $pathSegments
+     * @param list<string> $stack
+     */
+    private function instantiateTopology(
+        array $definition,
+        array $pathSegments,
+        mixed $instanceVariables,
+        ?string $instanceVariablesSourceFile,
+        ?string $instanceVariablesFieldPath,
+        ?string $instanceVariablesResourceId,
+        ?string $instanceId,
+        string $resourceIdForErrors,
+        array $stack,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): TopologyInstance {
+        $sourceFile = (string) $definition['sourceFile'];
+        $contextField = $instanceId === null ? 'topologies' : 'topologies';
+        $this->budget->addTopologyInstance(
+            $sourceFile,
+            $contextField,
+            $instanceId ?? $resourceIdForErrors,
+        );
+
+        $devices = [];
+        foreach ($definition['devices'] as $device) {
+            $entryPath = is_string($device['entry_field_path'] ?? null)
+                ? (string) $device['entry_field_path']
+                : 'devices';
+            $this->budget->addDeviceInstance(
+                (string) ($device['sourceFile'] ?? $sourceFile),
+                $entryPath,
+                (string) $device['id'],
+            );
+            $copy = $device;
+            $copy['path'] = ResourcePath::of(array_merge($pathSegments, [(string) $device['id']]));
+            $copy['topology_path_segments'] = $pathSegments;
+            $devices[] = $copy;
+        }
+        foreach (array_keys($definition['networks']) as $key) {
+            $this->budget->addObject('network', $sourceFile, 'networks.' . (string) $key, (string) $key);
+        }
+        foreach ($definition['links'] as $index => $link) {
+            $this->budget->addObject('link', $sourceFile, 'links[' . $index . ']', $resourceIdForErrors);
+        }
+
+        $instantiatedChildren = [];
+        foreach ($definition['topologies'] as $childEntry) {
+            $childId = (string) $childEntry['id'];
+            $childSource = (string) $childEntry['sourceFile'];
+            $childPath = array_merge($pathSegments, [$childId]);
+            $childFieldPath = (string) $childEntry['entry_field_path'] . '.source';
+            if (in_array($childSource, $stack, true)) {
+                $chain = array_merge($stack, [$childSource]);
+                throw ComposeException::error(
+                    'topology_cycle',
+                    'Topology reference cycle: ' . implode(' → ', $chain) . '.',
+                    $sourceFile,
+                    $childFieldPath,
+                    $childId,
+                );
+            }
+            if (count($childPath) > self::MAX_NESTING_DEPTH) {
+                $chain = array_merge($stack, [$childSource]);
+                throw ComposeException::error(
+                    'nesting_limit',
+                    'Topology nesting exceeds the maximum depth of ' . self::MAX_NESTING_DEPTH . ': '
+                        . implode(' → ', $chain) . '.',
+                    $sourceFile,
+                    $childFieldPath,
+                    $childId,
+                );
+            }
+            $childDefinition = $this->loadTopologyDefinition(
+                $childSource,
+                $snapshot,
+                $manifest,
+                ['sourceFile' => $sourceFile, 'fieldPath' => $childFieldPath, 'resourceId' => $childId],
+            );
+            $childInstance = $this->instantiateTopology(
+                $childDefinition,
+                $childPath,
+                $childEntry['variables'] ?? null,
+                $sourceFile,
+                (string) $childEntry['entry_field_path'] . '.variables',
+                $resourceIdForErrors,
+                $childId,
+                $childDefinition['definitionId'],
+                array_merge($stack, [$childSource]),
+                $snapshot,
+                $manifest,
+            );
+            $instantiatedChildren[] = $childInstance;
+        }
+
+        return new TopologyInstance(
+            instanceId: $instanceId,
+            pathSegments: $pathSegments,
+            sourceFile: $sourceFile,
+            definitionId: (string) $definition['definitionId'],
+            metadataRaw: $definition['metadata'],
+            rawVariables: $definition['variables'],
+            variablesSourceFile: $sourceFile,
+            variablesFieldPath: 'variables',
+            instanceVariables: $instanceVariables,
+            instanceVariablesSourceFile: $instanceVariablesSourceFile,
+            instanceVariablesFieldPath: $instanceVariablesFieldPath,
+            instanceVariablesResourceId: $instanceVariablesResourceId,
+            devices: $devices,
+            networks: $definition['networks'],
+            links: $definition['links'],
+            children: $instantiatedChildren,
+            parentSourceFile: $instanceVariablesSourceFile,
+            instanceFieldPath: $instanceVariablesFieldPath === null
+                ? null
+                : preg_replace('/\.variables\z/', '', $instanceVariablesFieldPath),
+        );
     }
 
     private function assertUniqueDefinitionIds(ProjectSnapshot $snapshot): void
@@ -364,8 +684,12 @@ final class FlatTopologyLoader
         string $resourceId,
         ProjectSnapshot $snapshot,
         ProjectManifest $manifest,
+        bool $hasTopologies,
     ): array {
         if ($value === null) {
+            if ($hasTopologies) {
+                return [];
+            }
             throw ComposeException::error('missing_field', 'devices is required.', $sourceFile, 'devices', $resourceId);
         }
         if (!is_array($value) || !array_is_list($value) || $value === []) {
@@ -571,6 +895,7 @@ final class FlatTopologyLoader
 
         return [
             'id' => $id,
+            'entry_field_path' => $basePath,
             'name' => $name,
             'name_source' => [
                 'sourceFile' => $devicePath,
@@ -653,6 +978,7 @@ final class FlatTopologyLoader
 
         return [
             'id' => $id,
+            'entry_field_path' => $basePath,
             'name' => $name,
             'name_source' => [
                 'sourceFile' => $sourceFile,
@@ -733,13 +1059,11 @@ final class FlatTopologyLoader
     }
 
     /**
-     * @param array<string, bool> $deviceIds
      * @param array<string, bool> $networkIds
      * @return list<array{endpoints: list<array<string, mixed>>, name: ?string}>
      */
     private function parseLinks(
         mixed $value,
-        array $deviceIds,
         array $networkIds,
         string $sourceFile,
         string $resourceId,
@@ -807,7 +1131,6 @@ final class FlatTopologyLoader
                     $endpoint,
                     $ordinal,
                     $basePath . '.endpoints[' . $endpointIndex . ']',
-                    $deviceIds,
                     $networkIds,
                     $sourceFile,
                     $resourceId,
@@ -824,14 +1147,14 @@ final class FlatTopologyLoader
             }
             if ($resolved[0]['kind'] === 'device'
                 && $resolved[1]['kind'] === 'device'
-                && $resolved[0]['device'] === $resolved[1]['device']
+                && $resolved[0]['deviceSegments'] === $resolved[1]['deviceSegments']
             ) {
                 throw ComposeException::error(
                     'self_link',
                     'Link ' . $ordinal . ': a device cannot link to itself.',
                     $sourceFile,
                     $basePath . '.endpoints',
-                    (string) $resolved[0]['device'],
+                    (string) $resolved[0]['deviceRef'],
                 );
             }
             $links[] = ['endpoints' => $resolved, 'name' => $name];
@@ -841,7 +1164,6 @@ final class FlatTopologyLoader
     }
 
     /**
-     * @param array<string, bool> $deviceIds
      * @param array<string, bool> $networkIds
      * @return array<string, mixed>
      */
@@ -849,7 +1171,6 @@ final class FlatTopologyLoader
         mixed $endpoint,
         int $ordinal,
         string $fieldPath,
-        array $deviceIds,
         array $networkIds,
         string $sourceFile,
         string $resourceId,
@@ -901,7 +1222,11 @@ final class FlatTopologyLoader
                 );
             }
 
-            return ['kind' => 'network', 'network' => $network];
+            return [
+                'kind' => 'network',
+                'network' => $network,
+                'fieldPath' => $fieldPath . '.network',
+            ];
         }
         V2Document::assertKnownFields(
             $endpoint,
@@ -912,22 +1237,16 @@ final class FlatTopologyLoader
             'Link ' . $ordinal . ' endpoint',
         );
         $device = $endpoint['device'] ?? null;
-        if (!is_string($device) || !ComposeIdentifier::isValid($device)) {
+        $deviceSegments = is_string($device)
+            ? $this->parseDeviceReference($device)
+            : null;
+        if ($deviceSegments === null) {
             throw ComposeException::error(
                 'invalid_link_endpoint',
                 'Link ' . $ordinal . ': device endpoint needs a valid device id and interface.',
                 $sourceFile,
                 $fieldPath . '.device',
                 $resourceId,
-            );
-        }
-        if (!isset($deviceIds[$device])) {
-            throw ComposeException::error(
-                'unknown_reference',
-                'Link ' . $ordinal . ': device "' . $device . '" is not declared.',
-                $sourceFile,
-                $fieldPath . '.device',
-                $device,
             );
         }
         $interface = $endpoint['interface'] ?? null;
@@ -937,7 +1256,7 @@ final class FlatTopologyLoader
                 'Link ' . $ordinal . ': interface must be text.',
                 $sourceFile,
                 $fieldPath . '.interface',
-                $device,
+                (string) $device,
             );
         }
         $port = $this->interfaces->portIndex($interface);
@@ -947,17 +1266,38 @@ final class FlatTopologyLoader
                 'Link ' . $ordinal . ': Device "' . $device . '": interface "' . $interface . '" cannot be parsed.',
                 $sourceFile,
                 $fieldPath . '.interface',
-                $device,
+                (string) $device,
             );
         }
 
         return [
             'kind' => 'device',
-            'device' => $device,
+            'deviceSegments' => $deviceSegments,
+            'deviceRef' => (string) $device,
             'interface' => $interface,
             'port' => $port,
             'portName' => $interface,
+            'fieldPath' => $fieldPath,
+            'deviceFieldPath' => $fieldPath . '.device',
+            'interfaceFieldPath' => $fieldPath . '.interface',
         ];
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    private function parseDeviceReference(string $reference): ?array
+    {
+        if ($reference === '') {
+            return null;
+        }
+        $segments = explode('.', $reference);
+        foreach ($segments as $segment) {
+            if (!ComposeIdentifier::isValid($segment)) {
+                return null;
+            }
+        }
+        return $segments;
     }
 
     private function assertDisplayName(string $name, string $sourceFile, string $fieldPath, string $resourceId): void

@@ -10,9 +10,9 @@ namespace TeraLab\Api\Labs\Compose;
  * Scoped variable tree, authority precedence, derived-value dependency graph
  * and single-pass template renderer.
  *
- * M3 supports the flat Lab -> root Topology -> devices hierarchy while keeping
- * scopes path-addressed so M4 child topology instances can reuse the same
- * model. Allocation bindings can be declared read-only ahead of M5.
+ * M4 supports the arbitrary Lab -> Topology instance -> Device scope tree,
+ * including child-instance variable shorthand assignments. Allocation bindings
+ * can be declared read-only ahead of M5.
  */
 final class VariableEngine
 {
@@ -29,11 +29,13 @@ final class VariableEngine
     private array $stack = [];
 
     private readonly TemplateParser $parser;
+    private readonly ?CompositionBudget $budget;
     private bool $resolved = false;
 
-    public function __construct(?TemplateParser $parser = null)
+    public function __construct(?TemplateParser $parser = null, ?CompositionBudget $budget = null)
     {
         $this->parser = $parser ?? new TemplateParser();
+        $this->budget = $budget;
     }
 
     /**
@@ -95,6 +97,7 @@ final class VariableEngine
                 );
             }
             $fieldPath = $fieldPathBase . '.' . $key;
+            $this->budget?->addObject('variable', $sourceFile, $fieldPath, $resourceId);
             $isSelector = str_contains($key, '.') || str_contains($key, '*');
             if ($scope->kind === 'Device') {
                 if ($isSelector) {
@@ -133,6 +136,7 @@ final class VariableEngine
                 $scope->addSelector([
                     'key' => $key,
                     'segments' => $pattern['segments'],
+                    'baseSegments' => [],
                     'wildcard' => $pattern['wildcard'],
                     'value' => $rawValue,
                     'sourceFile' => $sourceFile,
@@ -165,6 +169,91 @@ final class VariableEngine
     }
 
     /**
+     * Add an instance `variables` shorthand block. It contributes assignments
+     * to the parent topology authority under the child instance's path:
+     * simple keys target child-topology variables and dotted/wildcard keys
+     * target declared device variables below that instance.
+     */
+    public function addInstanceVariables(
+        VariableScope $authority,
+        string $instanceId,
+        mixed $rawVariables,
+        string $fieldPathBase,
+        string $sourceFile,
+        string $resourceId,
+    ): void {
+        if ($rawVariables === null) {
+            return;
+        }
+        if (!is_array($rawVariables) || ($rawVariables !== [] && array_is_list($rawVariables))) {
+            throw ComposeException::error(
+                'invalid_type',
+                'Instance variables must be a mapping of variable assignments.',
+                $sourceFile,
+                $fieldPathBase,
+                $resourceId,
+            );
+        }
+        foreach ($rawVariables as $key => $rawValue) {
+            if (!is_string($key)) {
+                throw ComposeException::error(
+                    'invalid_variable_name',
+                    'Variable keys must be text.',
+                    $sourceFile,
+                    $fieldPathBase,
+                    $resourceId,
+                );
+            }
+            $fieldPath = $fieldPathBase . '.' . $key;
+            $this->budget?->addObject('instance variable assignment', $sourceFile, $fieldPath, $resourceId);
+            $this->assertRawShape($rawValue, $sourceFile, $fieldPath, $resourceId);
+            $hasWildcard = str_contains($key, '*');
+            $hasDot = str_contains($key, '.');
+            if ($hasWildcard || $hasDot) {
+                $pattern = $this->parseSelector($key, $sourceFile, $fieldPath, $resourceId);
+                if ($pattern['wildcard']) {
+                    $authority->addSelector([
+                        'key' => $key,
+                        'segments' => $pattern['segments'],
+                        'baseSegments' => [$instanceId],
+                        'wildcard' => true,
+                        'value' => $rawValue,
+                        'sourceFile' => $sourceFile,
+                        'fieldPath' => $fieldPath,
+                        'resourceId' => $resourceId,
+                        'line' => null,
+                    ]);
+                    continue;
+                }
+                $authority->addSelector([
+                    'key' => $key,
+                    'segments' => array_merge([$instanceId], $pattern['segments']),
+                    'baseSegments' => [],
+                    'wildcard' => false,
+                    'value' => $rawValue,
+                    'sourceFile' => $sourceFile,
+                    'fieldPath' => $fieldPath,
+                    'resourceId' => $resourceId,
+                    'line' => null,
+                ]);
+                continue;
+            }
+            $this->assertVariableName($key, $sourceFile, $fieldPath, $resourceId);
+            $authority->addSelector([
+                'key' => $key,
+                'segments' => [$instanceId, $key],
+                'baseSegments' => [],
+                'wildcard' => false,
+                'value' => $rawValue,
+                'sourceFile' => $sourceFile,
+                'fieldPath' => $fieldPath,
+                'resourceId' => $resourceId,
+                'line' => null,
+            ]);
+        }
+    }
+
+    /**
      * Bind a read-only variable binding using the future allocation hook shape.
      * No M3 source syntax creates these; M5 IPAM will call this before resolve.
      */
@@ -182,6 +271,7 @@ final class VariableEngine
                 $scope->resourceId,
             );
         }
+        $this->budget?->addObject('variable binding', $scope->sourceFile, 'variables.' . $name, $scope->resourceId);
         $definition = new VariableDefinition(
             $name,
             $scope,
@@ -390,22 +480,23 @@ final class VariableEngine
                 }
                 $suffix = $selector['segments'];
                 $suffixCount = count($suffix);
+                $baseSegments = $selector['baseSegments'];
+                $prefix = array_merge($authority->pathSegments, $baseSegments);
                 foreach ($this->byAddress as $address => $node) {
                     if ($node->scope->kind !== 'Device' || !$authority->isAncestorOrSelf($node->scope)) {
                         continue;
                     }
                     $nodeAddress = $node->addressSegments();
-                    $authoritySegments = $authority->pathSegments;
-                    if (array_slice($nodeAddress, 0, count($authoritySegments)) !== $authoritySegments) {
+                    if (array_slice($nodeAddress, 0, count($prefix)) !== $prefix) {
                         continue;
                     }
-                    $relative = array_slice($nodeAddress, count($authoritySegments));
+                    $relative = array_slice($nodeAddress, count($prefix));
                     if (count($relative) < $suffixCount || array_slice($relative, -$suffixCount) !== $suffix) {
                         continue;
                     }
                     $candidates[$address][] = [
                         'authority' => $authority,
-                        'specificity' => $suffixCount,
+                        'specificity' => $suffixCount + count($baseSegments),
                         'raw' => $selector['value'],
                         'sourceFile' => $selector['sourceFile'],
                         'fieldPath' => $selector['fieldPath'],
@@ -621,6 +712,11 @@ final class VariableEngine
         $name = (string) ($token['variable'] ?? '');
         $offset = (int) ($token['offset'] ?? 0);
         $line = $lineBase === null ? null : $lineBase + substr_count(substr($template, 0, $offset), "\n");
+        try {
+            $this->budget?->addVariableOperation($sourceFile, $fieldPath, $resourceId, $line);
+        } catch (ComposeException $exception) {
+            throw $this->withContext($exception, $sourceFile, $fieldPath, $resourceId, $line);
+        }
         $current = $scope;
         $definition = null;
         while ($current !== null) {

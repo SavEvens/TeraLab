@@ -983,14 +983,18 @@ rejected with `422` before a lab is created. YAML nesting is capped at 32
 levels and collection aliases at 128, so anchors cannot expand without bound.
 
 The `apiVersion: teralab.io/v2` envelope is dispatched through the composition
-plan layer: a Lab envelope references one Topology source, devices may be inline
-or `source` references to reusable Device files, and startup config fragments
-may be inline or relative source files. Scoped variables, exact/wildcard
-authority selectors, typed substitution (including CIDR operations) and
-variable-rendered startup configs are resolved during planning; resolved
-variable values appear in `variables` (and `resolved.variables` with
-`includeResolved`). Existing schema 1 documents keep their exact compiler
-output, and `POST /api/v2/labs/validate` remains schema 1-compatible.
+plan layer: a Lab envelope references one Topology source, Topologies may
+instantiate child `topologies` recursively with repeated sources, devices may be
+inline or `source` references to reusable Device files, and startup config
+fragments may be inline or relative source files. Scoped variables,
+exact/wildcard authority selectors (including child-instance variable
+shorthand), typed substitution (including CIDR operations), variable-rendered
+startup configs, cross-topology links, depth/budget limits and full-tree
+provenance are resolved during planning; resolved variable values appear in
+`variables`, the topology tree in `instance_tree`, and resolved links include
+declaring-scope/original-endpoint provenance. Existing schema 1 documents keep
+their exact compiler output, and `POST /api/v2/labs/validate` remains schema
+1-compatible.
 `POST /api/v2/projects/plan` accepts `{files, root?}`, `{yaml, filename?}`,
 `{uploadId, root?}`, or `{labId, projectRevision}` and returns structured
 diagnostics, counts, composition metadata and optional resolved output without

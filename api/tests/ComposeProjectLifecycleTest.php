@@ -224,6 +224,67 @@ final class ComposeProjectLifecycleTest extends TestCase
         self::assertArrayHasKey('source', $stored['extensions']);
     }
 
+    public function testNestedTopologyWorkingCopyApplyPreservesStableNodeIds(): void
+    {
+        $files = function (array $instances): array {
+            $root = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: nested-root}\ntopologies:\n";
+            foreach ($instances as $id) {
+                $root .= "  - {id: " . $id . ", source: ./leaf.yaml}\n";
+            }
+            return [
+                'lab.yaml' => "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: nested-life, name: Nested Life}\ntopology: {source: ./topologies/root.yaml}\n",
+                'topologies/root.yaml' => $root,
+                'topologies/leaf.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: nested-leaf}\ndevices:\n  - {id: R1, name: Node, template: vpcs}\n",
+            ];
+        };
+        $lab = $this->service->importComposedProject(
+            ProjectSnapshot::fromMap($files(['T1', 'T2']), 'lab.yaml'),
+            null,
+            'editor',
+            'editor-id',
+            false,
+        );
+        $labId = (string) $lab['id'];
+        $path = $this->config->labsDir . '/' . $lab['path'];
+        $stored = $this->parser->parse($path);
+        self::assertSame(
+            ['T1.R1' => '1', 'T2.R1' => '2'],
+            $stored['extensions']['compose']['node_ids'],
+        );
+        self::assertSame(['1', '2'], array_column($stored['node_list'], 'id'));
+
+        $nestedManifest = $this->store->manifest($labId);
+        self::assertFileExists($this->config->projectStoreDir . '/' . $labId . '/files/topologies/leaf.yaml');
+        $this->store->replace(
+            $labId,
+            ProjectSnapshot::fromMap($files(['T2', 'T1', 'T3']), 'lab.yaml'),
+            'lab.yaml',
+            (int) $nestedManifest['projectRevision'],
+        );
+        $applied = $this->service->applySavedProject($labId, 2, 1, 'editor-id', false);
+        self::assertSame(2, $applied['revision']);
+        $stored = $this->parser->parse($path);
+        self::assertSame(
+            ['T2.R1' => '2', 'T1.R1' => '1', 'T3.R1' => '3'],
+            $stored['extensions']['compose']['node_ids'],
+        );
+        self::assertSame(['2', '1', '3'], array_column($stored['node_list'], 'id'));
+
+        $this->store->replace(
+            $labId,
+            ProjectSnapshot::fromMap($files(['T2', 'T3', 'T4']), 'lab.yaml'),
+            'lab.yaml',
+            2,
+        );
+        $this->service->applySavedProject($labId, 3, 2, 'editor-id', false);
+        $stored = $this->parser->parse($path);
+        self::assertSame(
+            ['T2.R1' => '2', 'T3.R1' => '3', 'T4.R1' => '4'],
+            $stored['extensions']['compose']['node_ids'],
+        );
+        self::assertSame(['2', '3', '4'], array_column($stored['node_list'], 'id'));
+    }
+
     public function testBackupRestoreIncludesWorkingCopyStore(): void
     {
         $lab = $this->service->importComposedProject($this->snapshot('v1'), null, 'editor', 'editor-id', false);

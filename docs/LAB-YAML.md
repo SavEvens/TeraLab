@@ -43,9 +43,10 @@ layout and one `topology.source`; the root Topology contains inline devices or
 links; Device/instance configs can come from inline or relative source files.
 
 M3 adds scoped variables, authority selectors, typed substitution, CIDR
-operations and config rendering as described below. Pools/allocations, nested
-`topologies` and the remaining IPAM features remain rejected until later
-milestones.
+operations and config rendering as described below. M4 adds recursive child
+`topologies` instances, instance-scoped variable shorthand, cross-topology
+links, budget/depth limits and full-tree provenance. Pools/allocations and the
+remaining IPAM features remain rejected until M5.
 
 ```yaml
 # lab.yaml
@@ -212,14 +213,95 @@ resolved plan exposes effective variable values by fully qualified address in
 `variables` and `resolved.variables`; allocation-bound variables are designed as
 read-only selector targets for the M5 IPAM hook.
 
+### Nested topologies and cross-topology links
+
+A Topology document may declare child topology instances in a top-level
+`topologies` list:
+
+```yaml
+apiVersion: teralab.io/v2
+kind: Topology
+metadata:
+  id: root-topology
+variables:
+  "*.site": root-site
+topologies:
+  - id: T1
+    source: ./topologies/spine.yaml
+    variables:
+      domain: a.example          # targets T1's topology-scope variable
+      SP1.hostname: SPINE-1A     # targets device T1.SP1.hostname
+      "*.ntp_server": 10.0.0.1   # wildcard only below T1
+  - id: T2
+    source: ./topologies/spine.yaml
+devices:
+  - id: R1
+    template: iol
+links:
+  - endpoints:
+      - {device: R1, interface: Ethernet0/0}
+      - "T1.SP1:Ethernet0/1"
+```
+
+Each child instance entry has `id`, `source` and optional `variables`;
+`address_assignments`, `address_pools` and `address_allocations` are rejected
+as unsupported until M5. The child `variables` block is an assignment shorthand
+in the parent authority under that instance's path: simple keys target the
+child topology scope, dotted keys target declared devices below the instance,
+and leading wildcards target only declared device variables in that instance's
+subtree. It never creates declarations and follows the same exact/undeclared,
+shadowing, namespace and outer-authority precedence rules as other selectors.
+
+The root topology has an empty path, so root devices are `R1`; a child topology
+instance `T1` with device `SP1` has the fully qualified device ID `T1.SP1`, and
+nested instances extend the dotted path. Each topology instance has its own
+scope, variables, devices, networks and links; the same `source` file may be
+instantiated repeatedly without mutating the definition. Local namespaces
+contain variable names, child topology IDs, device IDs and network IDs, and
+collisions are errors. A variable may not shadow an ancestor variable.
+
+Expansion is recursive and cached per resolved file path. Cycles are detected
+by file path on the current expansion stack and reported with the path chain;
+sibling reuse of one source is legal. Maximum topology nesting depth is 16.
+Plan-level budgets derived from the existing input limits bound object counts,
+topology and device instances, generated interfaces, rendered config bytes,
+variable operations and future allocation hooks; exceeding a budget fails
+before materialization. Duplicate definition IDs across files, missing files,
+wrong kinds and path escapes are errors.
+
+Links are owned by the declaring topology instance. Device endpoints are
+relative to that instance and may descend through child instances using dotted
+paths (`T1.SP1`, `mid.sub.D1`); shorthand `"T1.SP1:Ethernet0/0"` is accepted
+because IDs contain no dots or colons. Links may never walk upward or through
+siblings, and a parent cannot attach a child-declared network directly.
+Device + device links create an isolated segment owned by the declaring
+instance; device + network attaches to a network declared in that same
+instance. Interface conflicts are checked globally after flattening, including
+spelling variants such as `e0/0`, `Ethernet0/0`, `eth0` and `0`. Device + device
+segments are named `link-N` unless `name` is given.
+
+Networks receive deterministic flat numeric IDs in depth-first instance order:
+declared networks first, then generated link segments in declaration order.
+Interface arrays are materialized with the existing count rule
+`max(ports, highest attached index + 1)` under the existing generation bounds.
+The resolved plan exposes `instance_tree` (definition IDs, source paths,
+rendered topology metadata, devices, networks and children), device `instances`
+with full paths and resolved properties, `links` with declaring scope/original
+endpoints/resolved endpoints and flat network IDs, and `variables` by fully
+qualified address. Stable `node_ids` map the full dotted device path to the
+stored runtime node ID, so reordering or inserting topology instances preserves
+surviving devices and removed devices remain wipe targets.
+
 ### Links and networks
 
 Structured link endpoints use `{device, interface}` or `{network}`; the
-`"device:interface"` shorthand is also accepted. Device + device links create
-one isolated bridge segment (named `link-N` unless `name` is given), while
-device + network attaches the interface to a declared network. Duplicate
-attachments, self-links, network-to-network links, unknown references and
-invalid interface names are errors.
+`"device:interface"` shorthand is also accepted, including descendant device
+paths such as `"T1.SP1:Ethernet0/0"` in M4. Device + device links create one
+isolated bridge segment (named `link-N` unless `name` is given), while
+device + network attaches the interface to a network declared in the same
+topology instance. Duplicate attachments, self-links, network-to-network links,
+upward/sibling references, parent references to child networks, unknown
+references and invalid interface names are errors.
 
 ### Project snapshots, staged uploads and planning
 
@@ -257,8 +339,9 @@ and apply consume it only after success.
 `{uploadId, root?, includeResolved?}` or `{labId, projectRevision,
 includeResolved?}`. It returns `valid`, structured `diagnostics` with a stable
 shape (`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId`,
-`line`), counts, summary, composition/manifest and optionally the resolved
-payload/nodes/networks/links. Planning writes nothing.
+`line`), counts, summary, composition/manifest, effective `variables`,
+`instance_tree` and optionally the resolved payload/nodes/networks/links.
+Planning writes nothing.
 
 `POST /api/v2/labs/import` accepts multipart single-file `.unl`/YAML or JSON
 `{uploadId, root?}`; `POST /api/v2/labs/{id}/apply` accepts `{yaml, filename?,
@@ -310,10 +393,10 @@ There is no ZIP/project-archive option or fallback. Composed labs show a
 composition notice/badge; schema 1 paste/validate/YAML panel behavior is
 unchanged.
 
-### Current limitations (through M3)
+### Current limitations (through M4)
 
-- Nested `topologies`, IPAM pools/allocations and lock files are intentionally
-  rejected until M4–M5.
+- IPAM pools/allocations, `address_assignments` and lock files are
+  intentionally rejected until M5.
 - Project file/draft editing endpoints and the full project workspace UI arrive
   in M6; the planner provides the private working-copy store, lifecycle hooks
   and exact saved-revision plan/apply hooks.

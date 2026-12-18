@@ -537,7 +537,7 @@ components:
           description: "Include the resolved payload/nodes/networks/links representation"
     ComposePlanResult:
       type: object
-      required: [valid, diagnostics, counts, summary, composition, instances, allocations, variables, manifest]
+      required: [valid, diagnostics, counts, summary, composition, instances, allocations, variables, instance_tree, manifest]
       properties:
         valid: { type: boolean }
         diagnostics:
@@ -560,6 +560,10 @@ components:
               - { type: string }
               - { type: integer }
               - { type: boolean }
+        instance_tree:
+          type: object
+          additionalProperties: true
+          description: "Expanded root topology instance tree with definition/source provenance, devices, networks and children"
         manifest:
           type: array
           items: { type: object, additionalProperties: true }
@@ -1552,14 +1556,16 @@ paths:
         `{uploadId, root?, includeResolved?}` for a completed staged upload, or
         `{labId, projectRevision, includeResolved?}` for a saved working copy,
         and plans the flat v2 Lab/root Topology project through the
-        transport-neutral plan service (Lab topology.source, Device source
-        references and instance overrides, inline/external rendered config
-        fragments, scoped variables and authority selectors). Nested topologies
-        and IPAM remain rejected with structured diagnostics. The response is
-        HTTP 200 for both valid and invalid
-        projects with `data.valid`, `data.diagnostics` (severity, code,
-        message, sourceFile, fieldPath, resourceId, line), counts, summary,
-        composition/manifest metadata, effective variables and optionally the
+        transport-neutral plan service (Lab topology.source, recursive child
+        topology instances with repeated sources, Device source references and
+        instance overrides, inline/external rendered config fragments, scoped
+        variables and authority selectors, cross-topology links and stable
+        nested node IDs). IPAM pools/allocations and instance
+        address_assignments remain rejected as unsupported until M5. The
+        response is HTTP 200 for both valid and invalid projects with
+        `data.valid`, `data.diagnostics` (severity, code, message, sourceFile,
+        fieldPath, resourceId, line), counts, summary, composition/manifest
+        metadata, effective variables and instance tree, and optionally the
         resolved representation. Plan may repeat against the same frozen upload and is
         never consumed; nothing is written and no lab or working copy changes.
       requestBody:

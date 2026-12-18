@@ -346,9 +346,9 @@ final class ComposePlanServiceTest extends TestCase
                 'unsupported_feature',
                 'address_pools',
             ],
-            'nested topologies unsupported' => [
+            'empty topologies list rejected' => [
                 "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ntopologies: []\ndevices:\n  - {id: A, $validDevice}\n",
-                'unsupported_feature',
+                'invalid_type',
                 'topologies',
             ],
             'sourced device missing file' => [

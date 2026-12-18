@@ -15,7 +15,7 @@ final class VariableScope
     /** @var array<string, VariableDefinition> */
     private array $variables = [];
 
-    /** @var list<array{key: string, segments: list<string>, wildcard: bool, value: mixed, sourceFile: string, fieldPath: string, resourceId: string, line: ?int}> */
+    /** @var list<array{key: string, segments: list<string>, baseSegments: list<string>, wildcard: bool, value: mixed, sourceFile: string, fieldPath: string, resourceId: string, line: ?int}> */
     private array $selectors = [];
 
     /** @var array<string, array{kind: string, sourceFile: string, fieldPath: string}> */
@@ -57,7 +57,7 @@ final class VariableScope
     }
 
     /**
-     * @param array{key: string, segments: list<string>, wildcard: bool, value: mixed, sourceFile: string, fieldPath: string, resourceId: string, line: ?int} $selector
+     * @param array{key: string, segments: list<string>, baseSegments: list<string>, wildcard: bool, value: mixed, sourceFile: string, fieldPath: string, resourceId: string, line: ?int} $selector
      */
     public function addSelector(array $selector): void
     {
@@ -65,7 +65,7 @@ final class VariableScope
     }
 
     /**
-     * @return list<array{key: string, segments: list<string>, wildcard: bool, value: mixed, sourceFile: string, fieldPath: string, resourceId: string, line: ?int}>
+     * @return list<array{key: string, segments: list<string>, baseSegments: list<string>, wildcard: bool, value: mixed, sourceFile: string, fieldPath: string, resourceId: string, line: ?int}>
      */
     public function selectors(): array
     {
