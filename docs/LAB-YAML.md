@@ -12,7 +12,8 @@ for a canvas-built lab.
 YAML can reach a lab in four ways:
 
 - **Labs → Import** — choose or drag a `.yaml`/`.yml` file (the same button
-  accepts `.unl`).
+  accepts `.unl`), or use **Import project** to upload a project folder through
+  the staged upload flow.
 - **Create project → From YAML** — paste YAML, validate it, optionally choose a
   folder, and create the lab.
 - **`POST /api/v2/labs/import`** — multipart upload with a `.yaml`/`.yml` file.
@@ -33,44 +34,111 @@ A second, distinct authoring envelope uses `apiVersion: teralab.io/v2` with a
 resource `kind` (`Lab`, `Topology`, or `Device`). It is not implicit migration:
 schema 1 files keep their existing compiler, `extensions.source` provenance and
 byte-identical payloads. The v2 envelope is flat: there is no `spec` wrapper,
-and inline device entries carry their properties directly beside `id`.
+and inline device entries carry their properties directly beside `id`. Unknown
+fields are always errors.
 
-The first milestone supports single-file flat Lab/root Topology projects with
-inline devices, local networks and spatial links. External `source` references,
-`variables`, nested `topologies`, `address_pools`/allocations, config fragments
-and standalone Device files are rejected with structured diagnostics; later
-milestones add them. Unknown fields are always errors.
+M2 supports multi-file project snapshots: a Lab envelope contributes metadata,
+layout and one `topology.source`; the root Topology contains inline devices or
+`source` references to reusable Device files, local networks and structured
+links; Device/instance configs can come from inline or relative source files.
+Variables, pools/allocations, nested `topologies` and the remaining IPAM
+features are rejected until later milestones.
 
 ```yaml
+# lab.yaml
 apiVersion: teralab.io/v2
 kind: Lab
 metadata:
-  id: flat-example
-  name: Flat example
+  id: enterprise-network
+  name: Enterprise Network
 layout:
   mode: grid
   spacing: 200
+topology:
+  source: ./topologies/root.yaml
+```
+
+```yaml
+# topologies/root.yaml
+apiVersion: teralab.io/v2
+kind: Topology
+metadata:
+  id: root-topology
 devices:
   - id: R1
-    name: Core Router
-    template: iol
-    ram: 768
-    ports: 2
-  - id: PC1
+    source: ../devices/core-r1.yaml
+    overrides:
+      ram: 2048
+      config:
+        startup:
+          - source: ./configs/r1-site.cfg
+  - id: SW1
+    name: Access Switch
     template: vpcs
 networks:
-  lan:
-    name: Access LAN
+  lan-a:
+    name: Branch LAN
 links:
   - endpoints:
-      - device: R1
-        interface: Ethernet0/1
-      - network: lan
-  - endpoints:
-      - device: PC1
-        interface: eth0
-      - network: lan
+      - {device: R1, interface: Ethernet0/1}
+      - {device: SW1, interface: eth0}
 ```
+
+```yaml
+# devices/core-r1.yaml
+apiVersion: teralab.io/v2
+kind: Device
+metadata:
+  id: core-r1
+  name: CORE-R1
+template: iol
+ram: 1024
+ports: 4
+```
+
+A root Topology document may also be planned directly (`kind: Topology` with
+`devices`, `networks`, `links`). A Lab must not duplicate topology content with
+top-level `devices`/`networks`/`links`: it carries metadata, `layout` and
+`topology.source` only.
+
+### Devices, sources and instance overrides
+
+Device files use flat top-level properties (`template`, `image`, `cpu`, `ram`,
+`ports`, `console`, `serial`, `nvram`, `delay`, `icon`, `iso`, `kernel`,
+`initrd`, `append`, `platform`, `nic`, `machine`, `uuid`, `sat`, `config`) and
+metadata (`id`, `name`, `description`, `annotations`, `provenance`). `template`
+is required and must name an existing appliance template. Device metadata ID is
+the definition identity; filename and display name are not identity. Two files
+with the same kind + metadata ID in one project are an error, and one Device
+definition can be reused by several topology entries.
+
+A sourced topology entry has `id`, `source` and optional `overrides`; `source`
+cannot be combined with direct properties. `overrides` accepts device value
+properties plus `position` and `config`; `template` is not overridable. Inline
+entries use the same direct device properties with `id`/`name` and may not set
+`source` or `overrides`. Unknown fields are errors.
+
+Source references resolve relative to the declaring YAML file; `..` is allowed
+only while it remains inside the project snapshot. Absolute paths, URL schemes,
+backslashes, NULs and escaping the project root are errors.
+
+### Config fragments
+
+`config.startup` accepts one fragment or an ordered list. Each fragment is
+either `{source: ./file.cfg}` or `{inline: "..."}` (not both). Paths resolve
+relative to the declaring file: a Device definition's config relative to the
+Device file, an inline entry relative to its topology file, and
+`overrides.config` relative to the overriding topology file. Fragment contents
+must be UTF-8 text; fragments are concatenated in order with one newline
+separator and the final startup string must fit the existing 64 KiB per-node
+cap. An override `config` replaces the definition's startup source.
+
+`postStart` is rejected as unsupported. Config text is opaque; TeraLab does not
+parse or execute platform syntax, and engine behavior for the single stored
+startup string is unchanged. The resolved plan records each fragment's path,
+SHA-256 and result reference, never its raw contents.
+
+### Links and networks
 
 Structured link endpoints use `{device, interface}` or `{network}`; the
 `"device:interface"` shorthand is also accepted. Device + device links create
@@ -79,28 +147,103 @@ device + network attaches the interface to a declared network. Duplicate
 attachments, self-links, network-to-network links, unknown references and
 invalid interface names are errors.
 
-Use `POST /api/v2/projects/plan` (editor role and CSRF) to validate/plan without
-writing. It accepts `{root?, files, includeResolved?}` as a logical
-path → UTF-8 map, or a single `{yaml, filename?}` document. The response
-contains `valid`, structured `diagnostics` with a stable shape
-(`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId`,
-`line`), `counts`, summary counts and composition metadata; `includeResolved`
-adds the flattened payload/nodes/networks/links. `POST /api/v2/labs/import` and
-`POST /api/v2/labs/{id}/apply` accept the same flat v2 YAML and keep all
-existing policy, role, revision and stopped-lab guards. Applying schema 1 over
-a composed lab clears the composition metadata and emits a
+### Project snapshots, staged uploads and planning
+
+Project input is an immutable snapshot: a root plus logical forward-slash
+path → UTF-8 text map. Inputs are a completed staged upload, JSON
+`{root?, files}`, or a saved lab working copy. Project archives (ZIP/TAR/etc.)
+are not accepted by any input and are never extracted; archive extensions and
+magic bytes are rejected. Limits are 256 files, 10 MB per file and 10 MB total
+source bytes.
+
+Staged upload endpoints (editor role, CSRF, owner-bound):
+
+- `POST /api/v2/project-uploads` creates a session and returns `id`, `limits`
+  and `expiresAt`.
+- `PUT /api/v2/project-uploads/{id}/files?path=<encoded-relative-path>` uploads
+  one regular file as `application/octet-stream`. Send `X-Content-SHA256` for
+  integrity/idempotency. Retrying identical path/content is idempotent;
+  conflicting content is `409`; traversal, archives, invalid UTF-8 and limits
+  fail without changing existing content.
+- `GET /api/v2/project-uploads/{id}` inspects files, bytes and, after
+  completion, bounded Lab-header `rootCandidates`. It does not validate.
+- `POST /api/v2/project-uploads/{id}/complete` verifies blob integrity and
+  freezes the session; it is idempotent and rejects later file writes.
+- `DELETE /api/v2/project-uploads/{id}` aborts and removes the session.
+
+Sessions expire after the configured TTL (`TERALAB_PROJECT_UPLOAD_TTL`, default
+3600 seconds); expired/incomplete/foreign sessions cannot be planned, imported
+or applied. Root selection scans bounded YAML headers for `kind: Lab`: exactly
+one becomes the root, otherwise supply `root` explicitly. Root discovery does
+not validate the project. Plan can be repeated against a frozen upload; import
+and apply consume it only after success.
+
+`POST /api/v2/projects/plan` (editor, CSRF) accepts exactly one of
+`{root?, files, includeResolved?}`, `{yaml, filename?}`,
+`{uploadId, root?, includeResolved?}` or `{labId, projectRevision,
+includeResolved?}`. It returns `valid`, structured `diagnostics` with a stable
+shape (`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId`,
+`line`), counts, summary, composition/manifest and optionally the resolved
+payload/nodes/networks/links. Planning writes nothing.
+
+`POST /api/v2/labs/import` accepts multipart single-file `.unl`/YAML or JSON
+`{uploadId, root?}`; `POST /api/v2/labs/{id}/apply` accepts `{yaml, filename?,
+revision?}` (schema 1 or single-file v2), `{uploadId, root?, revision?}` or
+`{projectRevision, revision?}` for the saved working copy. Existing policy,
+role, host-network, revision and stopped-lab guards all run on the final
+payload. A single-file multipart v2 import or direct v2 apply also stores a
+one-file working copy.
+
+### Stored project working copy and composition metadata
+
+Import and successful apply retain the complete accepted source tree and
+manifest in a private per-lab store outside `labsDir` and the `.unl`
+(`TERALAB_PROJECT_STORE_DIR`, default `<data_dir>/projects`). The manifest
+records monotonically increasing `projectRevision`, root, file list with
+SHA-256/bytes and a deterministic snapshot hash. There is no source history:
+replacement is atomic and deletes superseded trees; startup/maintenance cleanup
+removes crash orphans. Failed validation/apply leaves the saved draft and
+compiled lab untouched.
+
+Composed labs store `extensions.compose` in the `.unl` instead of raw source.
+It records the v2 kind/definition id, root and topology source, applied source
+SHA-256, used-file manifest, stable node-ID mapping (`node_ids`: logical device
+path → stored numeric node ID), applied lab revision, applied project revision
+and project hash. Ordinary export, snapshot and duplicate preserve it; duplicate
+copies the working copy under the new lab UUID; trash/restore retain it;
+permanent deletion removes it; backups include it; snapshot restore leaves the
+current source stale relative to the restored compiled topology. Applying
+schema 1 over a composed lab deletes the stored working copy, clears
+`extensions.compose`, restores the schema 1 source marker and emits a
 `compose_metadata_cleared` warning.
 
-Composed labs store `extensions.compose` in the `.unl` instead of embedding raw
-source. It records the v2 kind/definition id, source file path + SHA-256, used
-file manifest, stable node-ID mapping (`node_ids`: logical device path → stored
-numeric node ID) and the lab revision it applied to; ordinary export, snapshot
-and duplicate preserve it. On apply, surviving logical devices keep their
-stored node IDs across reordering, insertion and display-name changes, removed
-devices are wiped by their old ID, and new devices receive unused numeric IDs.
-The exception is conservative fallback: if a canvas save or other change made
-the stored lab stale relative to the last composed apply, the old mapping is
-not trusted and the ordinary id → name wipe-on-change protection applies.
+On apply, surviving logical devices keep their stored node IDs across reordering,
+insertion and display-name changes, removed devices are wiped by their old ID,
+and new devices receive unused numeric IDs. The exception is conservative
+fallback: if a canvas save or other change made the stored lab stale relative to
+the last composed apply, the old mapping is not trusted and the ordinary
+id → name wipe-on-change protection applies.
+
+### UI import flow
+
+Labs → Import still accepts a single `.unl`/`.yaml`/`.yml` file; **Import
+project** opens the staged folder flow with a directory picker (and directory
+drop where supported). Files upload individually to a temporary session with
+aggregate progress, failed-file retry and abort; Validate stays disabled until
+every file uploads and the session is frozen. Ambiguous/no-Lab roots show a
+root chooser before Validate; structured diagnostics show file/field details.
+There is no ZIP/project-archive option or fallback. Composed labs show a
+composition notice/badge; schema 1 paste/validate/YAML panel behavior is
+unchanged.
+
+### M2 limitations
+
+- Variables/substitution, nested `topologies`, IPAM pools/allocations and lock
+  files are intentionally rejected until M3–M5.
+- Project file/draft editing endpoints and the full project workspace UI arrive
+  in M6; M2 provides the private working-copy store, lifecycle hooks and exact
+  saved-revision plan/apply hooks.
+- `postStart` configs and project archive import remain unsupported.
 
 ## Quick start
 

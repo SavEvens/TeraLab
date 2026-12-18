@@ -140,6 +140,9 @@ export function startMockServer(port = 8099) {
   let guestCount = 0
   let lastValidate = null
   let lastYamlApply = null
+  let projectUploads = new Map()
+  let projectUploadCount = 0
+  let projectImportCount = 0
   let lastDemoSweep = null
   // Host-network fixtures. The allowlist, agent reachability and bridge state
   // are switches so the mock can exercise the picker/start error states without
@@ -935,8 +938,191 @@ export function startMockServer(port = 8099) {
       lastMove = { id, folder }
       return send(response, 200, { status: 'success', data: target })
     }
+    if (path === '/api/v2/project-uploads' && request.method === 'POST') {
+      const id = (++projectUploadCount).toString(16).padStart(32, 'a')
+      projectUploads.set(id, { id, files: new Map(), completed: false, expiresAt: Math.floor(Date.now() / 1000) + 3600 })
+      return send(response, 201, {
+        status: 'success',
+        data: {
+          id,
+          completed: false,
+          frozen: false,
+          created_at: Math.floor(Date.now() / 1000),
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          expiresAt: new Date((Math.floor(Date.now() / 1000) + 3600) * 1000).toISOString(),
+          limits: { maxFiles: 256, maxFileBytes: 10485760, maxTotalBytes: 10485760 },
+          files: [],
+          file_count: 0,
+          bytes: 0,
+          rootCandidates: [],
+          manifest_hash: null
+        }
+      })
+    }
+    const uploadFilesMatch = /^\/api\/v2\/project-uploads\/([^/]+)\/files$/.exec(path)
+    if (request.method === 'PUT' && uploadFilesMatch) {
+      const id = decodeURIComponent(uploadFilesMatch[1])
+      const session = projectUploads.get(id)
+      if (!session) return send(response, 404, { message: 'Project upload not found.' })
+      if (session.completed) return send(response, 409, { message: 'The project upload is complete and frozen.' })
+      const filePath = url.searchParams.get('path') || ''
+      const raw = await rawBody(request)
+      const bytes = Buffer.byteLength(raw)
+      session.files.set(filePath, raw)
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          path: filePath,
+          sha256: 'a'.repeat(64),
+          bytes,
+          file_count: session.files.size,
+          total_bytes: [...session.files.values()].reduce((sum, value) => sum + Buffer.byteLength(value), 0),
+          idempotent: false
+        }
+      })
+    }
+    const uploadCompleteMatch = /^\/api\/v2\/project-uploads\/([^/]+)\/complete$/.exec(path)
+    if (request.method === 'POST' && uploadCompleteMatch) {
+      const id = decodeURIComponent(uploadCompleteMatch[1])
+      const session = projectUploads.get(id)
+      if (!session) return send(response, 404, { message: 'Project upload not found.' })
+      session.completed = true
+      const files = [...session.files.entries()].map(([filePath, contents]) => ({
+        path: filePath, sha256: 'a'.repeat(64), bytes: Buffer.byteLength(contents)
+      }))
+      const rootCandidates = [...session.files.entries()]
+        .filter(([filePath, contents]) => /\.ya?ml$/i.test(filePath) && /^kind:\s*Lab\s*$/m.test(contents))
+        .map(([filePath]) => filePath)
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          id,
+          completed: true,
+          frozen: true,
+          created_at: Math.floor(Date.now() / 1000),
+          expires_at: session.expiresAt,
+          expiresAt: new Date(session.expiresAt * 1000).toISOString(),
+          completed_at: Math.floor(Date.now() / 1000),
+          limits: { maxFiles: 256, maxFileBytes: 10485760, maxTotalBytes: 10485760 },
+          files,
+          file_count: files.length,
+          bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+          rootCandidates,
+          manifest_hash: 'b'.repeat(64)
+        }
+      })
+    }
+    const uploadMatch = /^\/api\/v2\/project-uploads\/([^/]+)$/.exec(path)
+    if (uploadMatch) {
+      const id = decodeURIComponent(uploadMatch[1])
+      const session = projectUploads.get(id)
+      if (!session) return send(response, 404, { message: 'Project upload not found.' })
+      if (request.method === 'DELETE') {
+        projectUploads.delete(id)
+        return send(response, 200, { status: 'success', data: { id, deleted: true } })
+      }
+      if (request.method === 'GET') {
+        const files = [...session.files.entries()].map(([filePath, contents]) => ({
+          path: filePath, sha256: 'a'.repeat(64), bytes: Buffer.byteLength(contents)
+        }))
+        const rootCandidates = session.completed
+          ? [...session.files.entries()]
+            .filter(([filePath, contents]) => /\.ya?ml$/i.test(filePath) && /^kind:\s*Lab\s*$/m.test(contents))
+            .map(([filePath]) => filePath)
+          : []
+        return send(response, 200, {
+          status: 'success',
+          data: {
+            id,
+            completed: session.completed,
+            frozen: session.completed,
+            created_at: Math.floor(Date.now() / 1000),
+            expires_at: session.expiresAt,
+            expiresAt: new Date(session.expiresAt * 1000).toISOString(),
+            completed_at: session.completed ? Math.floor(Date.now() / 1000) : null,
+            limits: { maxFiles: 256, maxFileBytes: 10485760, maxTotalBytes: 10485760 },
+            files,
+            file_count: files.length,
+            bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+            rootCandidates,
+            manifest_hash: session.completed ? 'b'.repeat(64) : null
+          }
+        })
+      }
+    }
+    if (path === '/api/v2/projects/plan' && request.method === 'POST') {
+      const input = await body(request)
+      const session = projectUploads.get(String(input.uploadId || ''))
+      if (input.uploadId && (!session || !session.completed)) {
+        return send(response, 409, { message: 'The project upload is not complete.' })
+      }
+      const candidates = session
+        ? [...session.files.entries()]
+          .filter(([filePath, contents]) => /\.ya?ml$/i.test(filePath) && /^kind:\s*Lab\s*$/m.test(contents))
+          .map(([filePath]) => filePath)
+        : []
+      const root = input.root || (candidates.length === 1 ? candidates[0] : '')
+      if (!root) {
+        return send(response, 200, {
+          data: {
+            valid: false,
+            diagnostics: [{
+              severity: 'error', code: candidates.length > 1 ? 'root_ambiguous' : 'root_required',
+              message: 'Choose a project root explicitly.', sourceFile: null, fieldPath: null,
+              resourceId: null, line: null
+            }],
+            counts: { nodes: 0, networks: 0, links: 0 }
+          }
+        })
+      }
+      return send(response, 200, {
+        data: {
+          valid: true,
+          diagnostics: [],
+          counts: { nodes: 1, networks: 0, links: 0 },
+          summary: { kind: 'Lab', id: 'project', nodes: 1, networks: 0, links: 0 },
+          composition: { kind: 'Lab', definition_id: 'project', project_revision: 1, root },
+          instances: [],
+          allocations: [],
+          manifest: []
+        }
+      })
+    }
     if (path === '/api/v2/labs/import' && request.method === 'POST') {
       const raw = await rawBody(request)
+      if (raw.trim().startsWith('{')) {
+        let input = {}
+        try { input = JSON.parse(raw) } catch {}
+        const session = projectUploads.get(String(input.uploadId || ''))
+        if (!session || !session.completed) {
+          return send(response, 409, { message: 'The project upload is not complete.' })
+        }
+        projectUploads.delete(String(input.uploadId))
+        const imported = {
+          ...lab,
+          id: `projectlab${++projectImportCount}`,
+          name: 'Imported Project',
+          owner: 'user1',
+          owner_username: ownerUsername('user1'),
+          path: 'Imported-Project.unl',
+          revision: 1,
+          format: 'teralab-2',
+          running: false,
+          running_nodes: 0,
+          nodes: 1,
+          networks: 0,
+          node_list: lab.node_list,
+          network_list: [],
+          extensions: {
+            compose: {
+              kind: 'Lab', definition_id: 'project', applied_revision: 1,
+              project_revision: 1, project_hash: 'c'.repeat(64), node_ids: {}
+            }
+          }
+        }
+        createdLabs.push(imported)
+        return send(response, 201, { status: 'success', data: imported, meta: { warnings: [] } })
+      }
       if (/filename="[^"]+\.ya?ml"/i.test(raw) || /(?:^|\r?\n)schema:\s*1\s*(?:\r?\n|$)/.test(raw)) {
         const name = yamlName(raw) || 'YAML Lab'
         const counts = yamlCounts(raw)

@@ -718,7 +718,12 @@ legacy hash.
 | DELETE | `/api/v2/labs/{id}` | Wipe a stopped lab's runtime, then trash it |
 | POST | `/api/v2/labs/import` | Import a `.unl` or YAML lab (multipart `file`) |
 | POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing |
-| POST | `/api/v2/projects/plan` | Plan/validate a flat `teralab.io/v2` Lab or root Topology (no writes) |
+| POST | `/api/v2/projects/plan` | Plan/validate a flat `teralab.io/v2` project (no writes) |
+| POST | `/api/v2/project-uploads` | Create an owner-bound staged project upload session |
+| PUT | `/api/v2/project-uploads/{id}/files` | Upload one project file into a staged session |
+| GET | `/api/v2/project-uploads/{id}` | Inspect staged file list/limits/root candidates (no validation) |
+| POST | `/api/v2/project-uploads/{id}/complete` | Freeze a staged project upload into an immutable snapshot |
+| DELETE | `/api/v2/project-uploads/{id}` | Abort/remove a staged project upload session |
 | GET | `/api/v2/labs/{id}/export` | Export a `.unl` |
 | POST | `/api/v2/labs/{id}/duplicate` | Copy topology into a new lab |
 | POST | `/api/v2/labs/{id}/move` | Move a lab to another folder (`{folder}`) |
@@ -978,13 +983,20 @@ rejected with `422` before a lab is created. YAML nesting is capped at 32
 levels and collection aliases at 128, so anchors cannot expand without bound.
 
 The `apiVersion: teralab.io/v2` envelope is dispatched through the composition
-plan layer for the flat Lab/root Topology subset (inline devices, local
-networks and links). Existing schema 1 documents keep their exact compiler
-output, and `POST /api/v2/labs/validate` remains schema 1-compatible.
-`POST /api/v2/projects/plan` accepts JSON `{root?, files, includeResolved?}` or
-a single `{yaml, filename?}` document and returns structured diagnostics,
-counts, composition metadata and optional resolved output without writing
-anything. See [`LAB-YAML.md`](LAB-YAML.md#composed-v2-yaml-flat-envelope).
+plan layer: a Lab envelope references one Topology source, devices may be inline
+or `source` references to reusable Device files, and startup config fragments
+may be inline or relative source files. Existing schema 1 documents keep their
+exact compiler output, and `POST /api/v2/labs/validate` remains schema
+1-compatible. `POST /api/v2/projects/plan` accepts `{files, root?}`,
+`{yaml, filename?}`, `{uploadId, root?}`, or `{labId, projectRevision}` and
+returns structured diagnostics, counts, composition metadata and optional
+resolved output without writing anything. Project uploads use temporary
+owner-bound staged sessions (`POST /api/v2/project-uploads` and related
+endpoints), are frozen only after every file uploads, contain no archive/ZIP
+input support, and are consumed by successful import/apply. Import/apply retain
+the source tree in a private per-lab working-copy store and record applied
+project revision/hash plus stable node-ID mapping in `extensions.compose`. See
+[`LAB-YAML.md`](LAB-YAML.md#composed-v2-yaml-flat-envelope).
 
 `POST /api/v2/labs/validate` (editor role, CSRF) is a dry run. It compiles and
 resolves templates but writes nothing:

@@ -483,3 +483,38 @@ describe('unauthorized notification', () => {
     expect(unauthorized).not.toHaveBeenCalled()
   })
 })
+
+describe('project upload and plan API wrappers', () => {
+  it('posts staged upload, plan, import and apply payloads to the documented endpoints', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ data: {} })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.createProjectUpload()
+    await api.completeProjectUpload('a'.repeat(32))
+    await api.abortProjectUpload('a'.repeat(32))
+    await api.planProject({ uploadId: 'a'.repeat(32), root: 'lab.yaml' })
+    await api.importProjectUpload('a'.repeat(32), 'lab.yaml')
+    await api.applyLabProject('lab 1', { uploadId: 'a'.repeat(32), revision: 3 })
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v2/project-uploads')
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+    expect(fetchMock.mock.calls[1][0]).toBe(`/api/v2/project-uploads/${'a'.repeat(32)}/complete`)
+    expect(fetchMock.mock.calls[2][0]).toBe(`/api/v2/project-uploads/${'a'.repeat(32)}`)
+    expect(fetchMock.mock.calls[2][1].method).toBe('DELETE')
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/v2/projects/plan')
+    expect(JSON.parse(fetchMock.mock.calls[3][1].body)).toEqual({
+      uploadId: 'a'.repeat(32),
+      root: 'lab.yaml'
+    })
+    expect(fetchMock.mock.calls[4][0]).toBe('/api/v2/labs/import')
+    expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual({
+      uploadId: 'a'.repeat(32),
+      root: 'lab.yaml'
+    })
+    expect(fetchMock.mock.calls[5][0]).toBe('/api/v2/labs/lab%201/apply')
+    expect(JSON.parse(fetchMock.mock.calls[5][1].body)).toEqual({
+      uploadId: 'a'.repeat(32),
+      revision: 3
+    })
+  })
+})

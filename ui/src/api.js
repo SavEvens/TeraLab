@@ -118,6 +118,70 @@ export async function uploadImageWithProgress(form, onProgress) {
   }
 }
 
+async function sha256Hex(file) {
+  try {
+    if (!globalThis.crypto?.subtle || typeof file.arrayBuffer !== 'function') return ''
+    const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+    return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return ''
+  }
+}
+
+function uploadProjectAttempt(id, filePath, file, token, sha, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', `/api/v2/project-uploads/${encodeURIComponent(id)}/files?path=${encodeURIComponent(filePath)}`)
+    xhr.withCredentials = true
+    xhr.setRequestHeader('Accept', 'application/json')
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    if (token) xhr.setRequestHeader('X-CSRF-Token', token)
+    if (sha) xhr.setRequestHeader('X-Content-SHA256', sha)
+    if (xhr.upload) {
+      xhr.upload.onprogress = (event) => {
+        if (typeof onProgress === 'function') {
+          onProgress({ loaded: event.loaded, total: event.lengthComputable ? event.total : file.size })
+        }
+      }
+    }
+    xhr.onerror = () => reject(new ApiError(0, 'Network error during project file upload'))
+    xhr.onload = () => {
+      let data = null
+      try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) {
+        if (typeof onProgress === 'function') onProgress({ loaded: file.size, total: file.size })
+        resolve(data)
+        return
+      }
+      reject(errorFromResponse(xhr.status, xhr.responseText))
+    }
+    xhr.send(file)
+  })
+}
+
+async function uploadProjectFile(id, filePath, file, onProgress) {
+  const sha = await sha256Hex(file)
+  let token = csrfToken
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      return await uploadProjectAttempt(id, filePath, file, token, sha, onProgress)
+    } catch (exception) {
+      if (attempt > 0 || !isCsrfRejection(exception)) {
+        notifyUnauthorized('/project-uploads', exception.status)
+        throw exception
+      }
+      let refreshed = ''
+      try {
+        refreshed = await refreshCsrfToken()
+      } catch {
+        throw exception
+      }
+      if (!refreshed) throw exception
+      token = refreshed
+    }
+  }
+}
+
 export function setCsrf(token) {
   csrfToken = token || ''
 }
@@ -214,6 +278,17 @@ export const api = {
     form.append('file', file)
     return request('/labs/import', { method: 'POST', body: form })
   },
+  createProjectUpload: () => request('/project-uploads', { method: 'POST' }),
+  projectUpload: (id) => request(`/project-uploads/${encodeURIComponent(id)}`),
+  uploadProjectFile: (id, filePath, file, onProgress) => uploadProjectFile(id, filePath, file, onProgress),
+  completeProjectUpload: (id) => request(`/project-uploads/${encodeURIComponent(id)}/complete`, { method: 'POST' }),
+  abortProjectUpload: (id) => request(`/project-uploads/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  planProject: (payload) => request('/projects/plan', { method: 'POST', body: payload }),
+  importProjectUpload: (uploadId, root) => request('/labs/import', {
+    method: 'POST',
+    body: root ? { uploadId, root } : { uploadId }
+  }),
+  applyLabProject: (id, payload) => request(`/labs/${encodeURIComponent(id)}/apply`, { method: 'POST', body: payload }),
   validateLabYaml: (payload) => request('/labs/validate', { method: 'POST', body: payload }),
   applyLabYaml: (id, payload) => request(`/labs/${encodeURIComponent(id)}/apply`, { method: 'POST', body: payload }),
   exportLab: (id) => request(`/labs/${encodeURIComponent(id)}/export`, { raw: true }),

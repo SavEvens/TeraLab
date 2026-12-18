@@ -41,8 +41,16 @@ final class Config
         public readonly string $capturePath = '/ws/capture',
         public readonly string $captureStreamPath = '/capture/stream',
         public readonly string $captureExchangePath = '/api/v2/capture/desktop/exchange',
+        ?string $projectStagingDir = null,
+        ?string $projectStoreDir = null,
+        public readonly int $projectUploadTtl = 3600,
     ) {
+        $this->projectStagingDir = $projectStagingDir ?? $dataDir . '/project-uploads';
+        $this->projectStoreDir = $projectStoreDir ?? $dataDir . '/projects';
     }
+
+    public readonly string $projectStagingDir;
+    public readonly string $projectStoreDir;
 
     public static function fromEnvironment(): self
     {
@@ -139,6 +147,18 @@ final class Config
             captureStreamPath: self::env(
                 'TERALAB_CAPTURE_STREAM_PATH',
                 self::stringValue($values, 'capture_stream_path', '/capture/stream'),
+            ),
+            projectStagingDir: self::env(
+                'TERALAB_PROJECT_STAGING_DIR',
+                self::stringValue($values, 'project_staging_dir', $dataDir . '/project-uploads'),
+            ),
+            projectStoreDir: self::env(
+                'TERALAB_PROJECT_STORE_DIR',
+                self::stringValue($values, 'project_store_dir', $dataDir . '/projects'),
+            ),
+            projectUploadTtl: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_TTL',
+                self::intValue($values, 'project_upload_ttl', 3600),
             ),
         );
     }

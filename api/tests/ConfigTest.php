@@ -180,6 +180,31 @@ PHP);
         }
     }
 
+    public function testProjectStoresDefaultToPrivateDataSubdirectories(): void
+    {
+        $defaults = Config::forTests('/tmp/teralab-root', '/tmp/teralab-data');
+        self::assertSame('/tmp/teralab-data/project-uploads', $defaults->projectStagingDir);
+        self::assertSame('/tmp/teralab-data/projects', $defaults->projectStoreDir);
+        self::assertSame(3600, $defaults->projectUploadTtl);
+
+        putenv('TERALAB_CONFIG=/nonexistent/teralab-config.php');
+        putenv('TERALAB_DATA_DIR=/var/tmp/teralab-data');
+        putenv('TERALAB_PROJECT_STAGING_DIR=/var/tmp/teralab-staging');
+        putenv('TERALAB_PROJECT_STORE_DIR=/var/tmp/teralab-projects');
+        putenv('TERALAB_PROJECT_UPLOAD_TTL=120');
+        try {
+            $config = Config::fromEnvironment();
+            self::assertSame('/var/tmp/teralab-staging', $config->projectStagingDir);
+            self::assertSame('/var/tmp/teralab-projects', $config->projectStoreDir);
+            self::assertSame(120, $config->projectUploadTtl);
+        } finally {
+            putenv('TERALAB_DATA_DIR');
+            putenv('TERALAB_PROJECT_STAGING_DIR');
+            putenv('TERALAB_PROJECT_STORE_DIR');
+            putenv('TERALAB_PROJECT_UPLOAD_TTL');
+        }
+    }
+
     public function testForTestsCarriesTrustedProxies(): void
     {
         $config = Config::forTests('/tmp/teralab-root', '/tmp/teralab-data', ['10.0.0.0/8']);

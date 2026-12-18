@@ -19,10 +19,12 @@
         Import lab
         <input type="file" accept=".unl,.yaml,.yml,application/xml,application/yaml,text/yaml" hidden @change="importLab" />
       </label>
+      <button class="ghost project-import-open" data-test="open-project-import" @click="openProjectImport()">Import project</button>
       <button class="ghost" @click="load">Refresh</button>
       <button class="ghost" @click="toggleTrash">Trash ({{ trashLoaded ? trash.length : '…' }})</button>
     </div>
-    <p v-if="dragging" class="drop-hint">Drop a `.unl`, `.yaml`, or `.yml` file to import it</p>
+    <p v-if="dragging" class="drop-hint">Drop a `.unl`, `.yaml`, or `.yml` file, or a project folder</p>
+    <p v-if="detectedFormat" class="detected-format import-detected">Detected format: {{ detectedFormat }}</p>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
@@ -36,6 +38,7 @@
             <td>
               <router-link :to="`/labs/${lab.id}`">{{ lab.name }}</router-link>
               <span class="badge format" :title="`Lab file format: ${lab.format || 'unknown'}`">{{ formatLabel(lab.format) }}</span>
+              <span v-if="lab.composed" class="badge composed-badge" title="Composed YAML v2 project">Composed</span>
               <small>{{ lab.path }}</small>
             </td>
             <td>{{ lab.owner_username || '—' }}</td>
@@ -211,6 +214,14 @@
       </div>
     </div>
 
+    <ProjectImportDialog
+      :open="projectImportOpen"
+      mode="import"
+      :initial-files="projectInitialFiles"
+      @close="closeProjectImport"
+      @imported="onProjectImported"
+    />
+
     <section v-if="showTrash" class="trash">
       <h2>Trash</h2>
       <p class="hint">Deleted labs are kept for 30 days and can be restored.</p>
@@ -243,6 +254,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
+import ProjectImportDialog from '../components/ProjectImportDialog.vue'
 import { session } from '../stores/session'
 import { notify } from '../stores/toasts'
 
@@ -268,6 +280,9 @@ const nameInput = ref(null)
 const yamlInput = ref(null)
 const error = ref('')
 const importReport = ref([])
+const detectedFormat = ref('')
+const projectImportOpen = ref(false)
+const projectInitialFiles = ref([])
 const stopping = ref(new Set())
 let refreshTimer = null
 const yamlCountsLabel = computed(() => {
@@ -577,6 +592,7 @@ async function exportLab(lab) {
 
 async function importFile(file) {
   if (!file) return
+  detectedFormat.value = /\.unl$/i.test(file.name || '') ? 'UNL lab file' : 'YAML lab file'
   try {
     const response = await api.importLab(file)
     const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
@@ -604,13 +620,88 @@ async function importLab(event) {
 
 async function dropImport(event) {
   dragging.value = false
+  try {
+    const projectFiles = await droppedProjectFiles(event)
+    if (projectFiles) {
+      openProjectImport(projectFiles)
+      return
+    }
+  } catch {}
   const file = event.dataTransfer?.files?.[0]
   if (!file) return
   if (!/\.(unl|ya?ml)$/i.test(file.name || '')) {
-    error.value = 'Only .unl, .yaml, or .yml files can be imported.'
+    error.value = 'Only .unl, .yaml, or .yml files, or a project folder, can be imported.'
     return
   }
   await importFile(file)
+}
+
+function openProjectImport(initialFiles = []) {
+  projectInitialFiles.value = Array.isArray(initialFiles) ? initialFiles : []
+  projectImportOpen.value = true
+}
+
+function closeProjectImport() {
+  projectImportOpen.value = false
+  projectInitialFiles.value = []
+}
+
+async function onProjectImported(response) {
+  projectImportOpen.value = false
+  projectInitialFiles.value = []
+  const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
+  importReport.value = warnings
+  notify('success', warnings.length ? `Project imported with ${warnings.length} warning(s)` : 'Project imported')
+  await load()
+}
+
+async function readEntryFile(entry) {
+  return new Promise((resolve, reject) => {
+    entry.file((file) => resolve(file), (error) => reject(error))
+  })
+}
+
+async function readEntryDirectory(entry, prefix = '') {
+  const reader = entry.createReader()
+  const entries = []
+  const readBatch = () => new Promise((resolve, reject) => {
+    reader.readEntries((batch) => resolve(batch), (error) => reject(error))
+  })
+  while (true) {
+    const batch = await readBatch()
+    if (!batch.length) break
+    entries.push(...batch)
+  }
+  const files = []
+  for (const child of entries) {
+    if (child.isDirectory) {
+      files.push(...await readEntryDirectory(child, `${prefix}${child.name}/`))
+    } else if (child.isFile) {
+      const file = await readEntryFile(child)
+      files.push({ file, path: `${prefix}${file.name}` })
+    }
+  }
+  return files
+}
+
+async function droppedProjectFiles(event) {
+  const items = Array.from(event.dataTransfer?.items || [])
+  if (!items.some((item) => typeof item.webkitGetAsEntry === 'function')) return null
+  const collected = []
+  let hasDirectory = false
+  for (const item of items) {
+    if (item.kind !== 'file') continue
+    const entry = item.webkitGetAsEntry()
+    if (!entry) continue
+    if (entry.isDirectory) {
+      hasDirectory = true
+      collected.push(...await readEntryDirectory(entry))
+    } else if (entry.isFile) {
+      const file = await readEntryFile(entry)
+      collected.push({ file, path: file.name })
+    }
+  }
+  return hasDirectory && collected.length ? collected : null
 }
 
 onMounted(() => {

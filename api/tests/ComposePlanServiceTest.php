@@ -47,18 +47,27 @@ final class ComposePlanServiceTest extends TestCase
 
     public function testFlatLabWithInlineDevicesNetworksLinksAndLayout(): void
     {
-        $yaml = <<<'YAML'
+        $labYaml = <<<'YAML'
         apiVersion: teralab.io/v2
         kind: Lab
         metadata:
           id: enterprise-network
           name: Enterprise Network
-          description: Flat M1 lab
+          description: Flat lab
           author: TeraLab contributors
           tags: [v2, flat]
         layout:
           mode: grid
           spacing: 200
+        topology:
+          source: ./topologies/root.yaml
+        YAML;
+        $topologyYaml = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata:
+          id: flat-root
+          name: Flat root
         devices:
           - id: R1
             name: Core Router 1
@@ -90,14 +99,18 @@ final class ComposePlanServiceTest extends TestCase
                 interface: eth0
               - network: lan-a
         YAML;
-        $plan = $this->planner->planYaml($yaml, 'lab.yaml');
+        $snapshot = ProjectSnapshot::fromMap([
+            'lab.yaml' => $labYaml,
+            'topologies/root.yaml' => $topologyYaml,
+        ]);
+        $plan = $this->planner->plan($snapshot);
 
         self::assertTrue($plan->valid);
         self::assertSame([], $plan->diagnostics);
         self::assertSame(['nodes' => 3, 'networks' => 3, 'links' => 4], $plan->counts);
         self::assertSame('Lab', $plan->kind);
         self::assertSame('Enterprise Network', $plan->payload['name']);
-        self::assertSame('Flat M1 lab', $plan->payload['description']);
+        self::assertSame('Flat lab', $plan->payload['description']);
         self::assertSame('TeraLab contributors', $plan->payload['author']);
         self::assertSame(['v2', 'flat'], $plan->payload['tags']);
         self::assertSame(['R1' => '1', 'R2' => '2', 'R3' => '3'], $plan->nodeIds);
@@ -129,8 +142,14 @@ final class ComposePlanServiceTest extends TestCase
         self::assertSame('Lab', $composition['kind']);
         self::assertSame('enterprise-network', $composition['definition_id']);
         self::assertSame('lab.yaml', $composition['source']['path']);
-        self::assertSame(hash('sha256', $yaml), $composition['source']['sha256']);
+        self::assertSame('lab.yaml', $composition['root']);
+        self::assertSame('flat-root', $composition['topology_definition_id']);
+        self::assertSame(hash('sha256', $labYaml), $composition['source']['sha256']);
         self::assertSame(['R1' => '1', 'R2' => '2', 'R3' => '3'], $composition['node_ids']);
+        self::assertSame([
+            ['path' => 'lab.yaml', 'sha256' => hash('sha256', $labYaml)],
+            ['path' => 'topologies/root.yaml', 'sha256' => hash('sha256', $topologyYaml)],
+        ], $plan->manifest);
         self::assertSame('Core Router 1', $plan->instances[0]['name']);
         self::assertSame('R1', $plan->instances[0]['path']);
 
@@ -265,7 +284,7 @@ final class ComposePlanServiceTest extends TestCase
         foreach ([
             "bogus: 1" => ['unknown_field', 'bogus'],
             "variables: {hostname: x}" => ['unsupported_feature', 'variables'],
-            "config: {startup: []}" => ['unsupported_feature', 'config'],
+            "config: {postStart: []}" => ['unsupported_feature', 'config.postStart'],
         ] as $extra => [$code, $field]) {
             $yaml = "apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: core-r1}\ntemplate: iol\n" . $extra . "\n";
             $error = $this->deviceError($loader, $yaml);
@@ -273,6 +292,19 @@ final class ComposePlanServiceTest extends TestCase
             self::assertSame('devices/core-r1.yaml', $error->sourceFile);
             self::assertSame($field, $error->fieldPath, $extra);
         }
+
+        $withConfig = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Device
+        metadata: {id: core-r1}
+        template: vpcs
+        config:
+          startup:
+            - inline: |
+                hostname CORE
+        YAML;
+        $configured = $loader->load($withConfig, 'devices/core-r1.yaml');
+        self::assertSame('inline', $configured['config']['startup'][0]['kind']);
 
         $spec = "apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: x}\nspec:\n  template: iol\n";
         self::assertSame('unsupported_wrapper', $this->deviceError($loader, $spec)->code);
@@ -322,10 +354,20 @@ final class ComposePlanServiceTest extends TestCase
                 'unsupported_feature',
                 'topologies',
             ],
-            'sourced device unsupported' => [
+            'sourced device missing file' => [
                 "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ndevices:\n  - {id: A, source: ./a.yaml}\n",
-                'unsupported_feature',
+                'file_not_found',
                 'devices[0].source',
+            ],
+            'sourced device with direct property' => [
+                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ndevices:\n  - {id: A, source: ./a.yaml, template: vpcs}\n",
+                'invalid_device_entry',
+                'devices[0].template',
+            ],
+            'lab inline devices rejected' => [
+                "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: lab, name: L}\ndevices:\n  - {id: A, template: vpcs}\n",
+                'unknown_field',
+                'devices',
             ],
             'invalid device id' => [
                 "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ndevices:\n  - {id: A.B, $validDevice}\n",
@@ -383,9 +425,14 @@ final class ComposePlanServiceTest extends TestCase
                 'networks.lan.bogus',
             ],
             'lab missing name' => [
-                "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: lab}\ndevices:\n  - {id: A, $validDevice}\n",
+                "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: lab}\ntopology: {source: ./missing.yaml}\n",
                 'missing_field',
                 'metadata.name',
+            ],
+            'lab missing topology source' => [
+                "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: lab, name: L}\n",
+                'missing_field',
+                'topology',
             ],
             'topology layout rejected' => [
                 "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\nlayout: {mode: grid}\ndevices:\n  - {id: A, $validDevice}\n",
@@ -465,14 +512,20 @@ final class ComposePlanServiceTest extends TestCase
             self::assertSame('invalid_file_content', $exception->diagnostic()->code);
         }
 
+        $topologyYaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: t}\ndevices:\n  - {id: A, template: vpcs}\n";
+        $labYaml = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: l, name: L}\ntopology:\n  source: ./topologies/root.yaml\n";
         $snapshot = ProjectSnapshot::fromMap([
             'devices/d1.yaml' => "apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: d1}\ntemplate: vpcs\n",
-            'lab.yaml' => "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: l, name: L}\ndevices:\n  - {id: A, template: vpcs}\n",
+            'topologies/root.yaml' => $topologyYaml,
+            'lab.yaml' => $labYaml,
         ]);
         self::assertSame('lab.yaml', $snapshot->findRoot());
         $plan = $this->planner->plan($snapshot);
         self::assertTrue($plan->valid);
-        self::assertSame([['path' => 'lab.yaml', 'sha256' => $snapshot->sha256('lab.yaml')]], $plan->manifest);
+        self::assertSame([
+            ['path' => 'lab.yaml', 'sha256' => $snapshot->sha256('lab.yaml')],
+            ['path' => 'topologies/root.yaml', 'sha256' => $snapshot->sha256('topologies/root.yaml')],
+        ], $plan->manifest);
 
         $ambiguous = ProjectSnapshot::fromMap([
             'a.yaml' => "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: a, name: A}\ndevices:\n  - {id: A, template: vpcs}\n",

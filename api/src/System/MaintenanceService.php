@@ -10,6 +10,8 @@ use PDO;
 use Throwable;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\BusyRetry;
+use TeraLab\Api\Labs\Compose\ProjectUploadStore;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use TeraLab\Api\Labs\LabService;
 
 /**
@@ -103,6 +105,8 @@ final class MaintenanceService
             'jobs_deleted' => 0,
             'snapshots_deleted' => 0,
             'trash_deleted' => 0,
+            'project_uploads_deleted' => 0,
+            'project_orphans_deleted' => 0,
         ];
 
         BusyRetry::retry(function () use (
@@ -148,6 +152,8 @@ final class MaintenanceService
         if ($this->labs !== null) {
             $summary['trash_deleted'] = $this->labs->purgeExpiredTrash();
         }
+        $summary['project_uploads_deleted'] = (new ProjectUploadStore($this->config))->cleanupExpired();
+        $summary['project_orphans_deleted'] = (new ProjectWorkingCopyStore($this->config))->cleanupOrphans();
         $this->writeLastRun($now);
 
         return $summary;

@@ -1057,13 +1057,10 @@ final class LabApiTest extends TestCase
         $this->writeBuiltinTemplate('vpcs');
         $beforeLabs = count($this->json($this->request('GET', '/api/v2/labs'))['data']);
         $beforeFiles = glob($this->root . '/labs/*.unl') ?: [];
-        $yaml = <<<'YAML'
+        $topology = <<<'YAML'
         apiVersion: teralab.io/v2
-        kind: Lab
-        metadata:
-          id: plan-lab
-          name: Plan Lab
-          author: API test
+        kind: Topology
+        metadata: {id: plan-root}
         devices:
           - id: R1
             name: Router 1
@@ -1080,9 +1077,22 @@ final class LabApiTest extends TestCase
               - {device: PC1, interface: eth0}
               - {network: lan}
         YAML;
+        $labYaml = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Lab
+        metadata:
+          id: plan-lab
+          name: Plan Lab
+          author: API test
+        topology:
+          source: ./topologies/root.yaml
+        YAML;
 
         $plan = $this->request('POST', '/api/v2/projects/plan', [
-            'files' => ['lab.yaml' => $yaml],
+            'files' => [
+                'lab.yaml' => $labYaml,
+                'topologies/root.yaml' => $topology,
+            ],
         ]);
         self::assertSame(200, $plan->getStatusCode(), (string) $plan->getBody());
         $data = $this->json($plan)['data'];
@@ -1094,8 +1104,25 @@ final class LabApiTest extends TestCase
         self::assertSame($beforeLabs, count($this->json($this->request('GET', '/api/v2/labs'))['data']));
         self::assertSame($beforeFiles, glob($this->root . '/labs/*.unl') ?: []);
 
+        $singleTopology = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: flat-root, name: Flat Root}
+        devices:
+          - {id: R1, name: Router 1, template: vpcs}
+          - {id: PC1, template: vpcs}
+        networks:
+          lan: {}
+        links:
+          - endpoints:
+              - {device: R1, interface: eth0}
+              - {network: lan}
+          - endpoints:
+              - {device: PC1, interface: eth0}
+              - {network: lan}
+        YAML;
         $withResolved = $this->request('POST', '/api/v2/projects/plan', [
-            'yaml' => $yaml,
+            'yaml' => $singleTopology,
             'filename' => 'flat.yaml',
             'includeResolved' => true,
         ]);
@@ -1106,7 +1133,7 @@ final class LabApiTest extends TestCase
         self::assertSame(['R1' => '1', 'PC1' => '2'], $resolved['resolved']['node_ids']);
 
         $invalid = $this->request('POST', '/api/v2/projects/plan', [
-            'files' => ['lab.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: bad}\nspec: {}\n"],
+            'yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: bad}\nspec: {}\n",
         ]);
         self::assertSame(200, $invalid->getStatusCode(), (string) $invalid->getBody());
         $bad = $this->json($invalid)['data'];
@@ -1124,11 +1151,11 @@ final class LabApiTest extends TestCase
             'files' => ['../escape.yaml' => 'x'],
         ])->getStatusCode());
         self::assertSame(422, $this->request('POST', '/api/v2/projects/plan', [
-            'yaml' => $yaml,
-            'files' => ['lab.yaml' => $yaml],
+            'yaml' => $topology,
+            'files' => ['topologies/root.yaml' => $topology],
         ])->getStatusCode());
         self::assertSame(422, $this->request('POST', '/api/v2/projects/plan', [
-            'yaml' => $yaml,
+            'yaml' => $topology,
             'includeResolved' => 'yes',
         ])->getStatusCode());
     }

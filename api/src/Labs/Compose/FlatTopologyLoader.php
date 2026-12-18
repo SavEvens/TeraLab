@@ -10,23 +10,29 @@ use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Labs\LabLimits;
 
 /**
- * Strict loader for a single-file flat v2 Lab or root Topology document.
- *
- * M1 supports inline devices, local networks and structured links only;
- * external references, variables, nested topology and IPAM fields are
- * rejected explicitly rather than ignored.
+ * Strict loader for flat v2 project documents: a Lab envelope referencing one
+ * root Topology source, or a root Topology document, with inline or
+ * Device-file-backed devices, local networks, structured links and config
+ * fragments. Variables, nested topologies and IPAM are rejected until their
+ * milestones.
  */
 final class FlatTopologyLoader
 {
-    private const LAB_FIELDS = ['apiVersion', 'kind', 'metadata', 'layout', 'devices', 'networks', 'links'];
+    private const LAB_FIELDS = ['apiVersion', 'kind', 'metadata', 'layout', 'topology'];
     private const TOPOLOGY_FIELDS = ['apiVersion', 'kind', 'metadata', 'devices', 'networks', 'links'];
+    private const TOPOLOGY_SOURCE_FIELDS = ['source'];
 
     private const UNSUPPORTED_FIELDS = [
         'variables' => 'variables are not supported in this milestone.',
         'address_pools' => 'IP address pools are not supported in this milestone.',
         'address_allocations' => 'Address allocations are not supported in this milestone.',
-        'topology' => 'External topology sources are not supported in this milestone.',
         'topologies' => 'Nested topologies are not supported in this milestone.',
+    ];
+
+    private const OVERRIDE_FIELDS = [
+        'image', 'ram', 'cpu', 'ports', 'console', 'serial', 'nvram', 'delay', 'icon',
+        'iso', 'kernel', 'initrd', 'append', 'platform', 'nic', 'machine', 'uuid', 'sat',
+        'position', 'config',
     ];
 
     private readonly YamlReader $reader;
@@ -34,21 +40,25 @@ final class FlatTopologyLoader
     private readonly DeviceLoader $devices;
     private readonly NetworkOptionsResolver $networks;
     private readonly InterfaceGrammar $interfaces;
+    private readonly ConfigResolver $configResolver;
+
+    /** @var array<string, array<string, mixed>> device definition path => loaded result */
+    private array $deviceCache = [];
 
     public function __construct(
         NodeSpecResolver $nodes,
         ?LayoutPlanner $layoutPlanner = null,
         ?NetworkOptionsResolver $networks = null,
         ?InterfaceGrammar $interfaces = null,
+        ?ConfigResolver $configResolver = null,
     ) {
         $this->reader = new YamlReader();
         $this->layoutPlanner = $layoutPlanner ?? new LayoutPlanner(new \TeraLab\Api\Labs\LabYamlLayout(), $this->reader);
-        $this->devices = new DeviceLoader($nodes);
+        $this->configResolver = $configResolver ?? new ConfigResolver();
+        $this->devices = new DeviceLoader($nodes, $this->configResolver);
         if ($networks !== null) {
             $this->networks = $networks;
         } else {
-            // NodeSpecResolver owns the same TemplateRepository/policies.
-            // Network options need IconPolicy; build from the template root.
             $this->networks = new NetworkOptionsResolver(
                 new \TeraLab\Api\Policy\IconPolicy($nodes->root()),
             );
@@ -57,56 +67,189 @@ final class FlatTopologyLoader
     }
 
     /**
-     * @return array{
-     *   apiVersion: string,
-     *   kind: string,
-     *   sourceFile: string,
-     *   metadata: array<string, mixed>,
-     *   layout: array{mode: string, root: ?string, spacing: int},
-     *   devices: list<array{id: string, name: string, path: ResourcePath, properties: array<string, mixed>}>,
-     *   networks: array<string, array<string, mixed>>,
-     *   links: list<array{endpoints: list<array<string, mixed>>, name: ?string}>
-     * }
+     * Backwards-compatible single-file entry point used by M1 callers/tests.
+     *
+     * @return array<string, mixed>
      */
     public function load(string $yaml, string $sourceFile = 'lab.yaml'): array
     {
-        $document = V2Document::parseYaml($yaml, $sourceFile);
-        $envelope = V2Document::envelope($document, $sourceFile);
+        $snapshot = ProjectSnapshot::fromSingleYaml($yaml, $sourceFile);
+        $manifest = new ProjectManifest($snapshot);
+
+        return $this->loadProject($snapshot, (string) $snapshot->root(), $manifest);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function loadProject(ProjectSnapshot $snapshot, string $rootFile, ProjectManifest $manifest): array
+    {
+        $this->deviceCache = [];
+        $manifest->mark($rootFile);
+        $yaml = $snapshot->content($rootFile);
+        if ($yaml === null) {
+            throw ComposeException::error(
+                'root_not_found',
+                'Project root "' . $rootFile . '" is not present in the project.',
+                $rootFile,
+            );
+        }
+        $this->assertUniqueDefinitionIds($snapshot);
+        $document = V2Document::parseYaml($yaml, $rootFile);
+        $envelope = V2Document::envelope($document, $rootFile);
         $kind = $envelope['kind'];
         if ($kind === 'Device') {
             throw ComposeException::error(
                 'unsupported_root_kind',
                 'A Device document cannot be planned or imported as a lab.',
-                $sourceFile,
+                $rootFile,
                 'kind',
             );
         }
+        if ($kind === 'Lab') {
+            return $this->loadLab($document, $rootFile, $snapshot, $manifest);
+        }
+
+        $loaded = $this->loadTopologyDocument($document, $rootFile, $snapshot, $manifest);
+        $loaded['rootFile'] = $rootFile;
+        $loaded['topologyMetadata'] = $loaded['metadata'];
+        $loaded['topologySource'] = ['path' => $rootFile, 'sha256' => $snapshot->sha256($rootFile)];
+
+        return $loaded;
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @return array<string, mixed>
+     */
+    private function loadLab(
+        array $document,
+        string $sourceFile,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): array {
         foreach (self::UNSUPPORTED_FIELDS as $field => $message) {
             if (array_key_exists($field, $document)) {
                 V2Document::unsupportedField($field, $sourceFile, $field, null, $message);
             }
         }
-        $known = $kind === 'Lab' ? self::LAB_FIELDS : self::TOPOLOGY_FIELDS;
-        V2Document::assertKnownFields($document, $known, $sourceFile, '', null, 'Document');
-        $metadata = V2Document::metadata($document, $kind, $sourceFile);
+        V2Document::assertKnownFields($document, self::LAB_FIELDS, $sourceFile, '', null, 'Document');
+        $metadata = V2Document::metadata($document, 'Lab', $sourceFile);
         $resourceId = (string) $metadata['id'];
-
         $layout = ['mode' => 'tree', 'root' => null, 'spacing' => 240];
-        if ($kind === 'Lab') {
-            try {
-                $layout = $this->layoutPlanner->options($document['layout'] ?? null);
-            } catch (HttpException $exception) {
-                throw ComposeException::error(
-                    'invalid_layout',
-                    $exception->getMessage(),
-                    $sourceFile,
-                    'layout',
-                    $resourceId,
-                );
+        try {
+            $layout = $this->layoutPlanner->options($document['layout'] ?? null);
+        } catch (HttpException $exception) {
+            throw ComposeException::error(
+                'invalid_layout',
+                $exception->getMessage(),
+                $sourceFile,
+                'layout',
+                $resourceId,
+            );
+        }
+        if (!array_key_exists('topology', $document)) {
+            throw ComposeException::error(
+                'missing_field',
+                'topology is required for a Lab document.',
+                $sourceFile,
+                'topology',
+                $resourceId,
+            );
+        }
+        $topologyRef = V2Document::requireMapping(
+            $document['topology'],
+            'topology must be a mapping with a source path.',
+            $sourceFile,
+            'topology',
+            $resourceId,
+        );
+        V2Document::assertKnownFields($topologyRef, self::TOPOLOGY_SOURCE_FIELDS, $sourceFile, 'topology', $resourceId, 'topology');
+        $source = $topologyRef['source'] ?? null;
+        if (!is_string($source) || trim($source) === '') {
+            throw ComposeException::error(
+                'missing_field',
+                'topology.source must be a relative path to a Topology document.',
+                $sourceFile,
+                'topology.source',
+                $resourceId,
+            );
+        }
+        $topologyPath = $snapshot->resolveReference($sourceFile, $source, 'topology.source', $resourceId);
+        $manifest->mark($topologyPath);
+        $topologyYaml = $snapshot->content($topologyPath);
+        if ($topologyYaml === null) {
+            throw ComposeException::error(
+                'file_not_found',
+                'Referenced topology file "' . $source . '" was not found.',
+                $sourceFile,
+                'topology.source',
+                $resourceId,
+            );
+        }
+        $topologyDocument = V2Document::parseYaml($topologyYaml, $topologyPath);
+        $topologyEnvelope = V2Document::envelope($topologyDocument, $topologyPath);
+        if ($topologyEnvelope['kind'] !== 'Topology') {
+            throw ComposeException::error(
+                'wrong_kind',
+                'topology.source must reference a Topology document.',
+                $sourceFile,
+                'topology.source',
+                $resourceId,
+            );
+        }
+        $loaded = $this->loadTopologyDocument($topologyDocument, $topologyPath, $snapshot, $manifest);
+        $topologyMetadata = $loaded['metadata'];
+        $loaded['kind'] = 'Lab';
+        $loaded['metadata'] = $metadata;
+        $loaded['layout'] = $layout;
+        $loaded['rootFile'] = $sourceFile;
+        $loaded['sourceFile'] = $topologyPath;
+        $loaded['definitionId'] = $resourceId;
+        $loaded['topologyMetadata'] = $topologyMetadata;
+        $loaded['topologySource'] = ['path' => $topologyPath, 'sha256' => $snapshot->sha256($topologyPath)];
+        $loaded['apiVersion'] = V2Document::API_VERSION;
+
+        return $loaded;
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @return array<string, mixed>
+     */
+    private function loadTopologyDocument(
+        array $document,
+        string $sourceFile,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): array {
+        foreach (self::UNSUPPORTED_FIELDS as $field => $message) {
+            if (array_key_exists($field, $document)) {
+                V2Document::unsupportedField($field, $sourceFile, $field, null, $message);
             }
         }
-
-        $devices = $this->parseDevices($document['devices'] ?? null, $sourceFile, $resourceId);
+        if (array_key_exists('topology', $document)) {
+            V2Document::unsupportedField(
+                'topology',
+                $sourceFile,
+                'topology',
+                null,
+                'External topology sources are only valid in a Lab envelope.',
+            );
+        }
+        V2Document::assertKnownFields($document, self::TOPOLOGY_FIELDS, $sourceFile, '', null, 'Document');
+        $envelope = V2Document::envelope($document, $sourceFile);
+        if ($envelope['kind'] !== 'Topology') {
+            throw ComposeException::error(
+                'wrong_kind',
+                'Expected a Topology document.',
+                $sourceFile,
+                'kind',
+            );
+        }
+        $metadata = V2Document::metadata($document, 'Topology', $sourceFile);
+        $resourceId = (string) $metadata['id'];
+        $devices = $this->parseDevices($document['devices'] ?? null, $sourceFile, $resourceId, $snapshot, $manifest);
         $deviceIds = [];
         foreach ($devices as $device) {
             $deviceIds[$device['id']] = true;
@@ -122,21 +265,94 @@ final class FlatTopologyLoader
 
         return [
             'apiVersion' => $envelope['apiVersion'],
-            'kind' => $kind,
+            'kind' => 'Topology',
             'sourceFile' => $sourceFile,
             'metadata' => $metadata,
-            'layout' => $layout,
+            'layout' => ['mode' => 'tree', 'root' => null, 'spacing' => 240],
             'devices' => $devices,
             'networks' => $networks,
             'links' => $links,
+            'topologyMetadata' => $metadata,
+            'definitionId' => $resourceId,
+            'topologySource' => ['path' => $sourceFile, 'sha256' => $snapshot->sha256($sourceFile)],
         ];
     }
 
-    /**
-     * @return list<array{id: string, name: string, path: ResourcePath, properties: array<string, mixed>}>
-     */
-    private function parseDevices(mixed $value, string $sourceFile, string $resourceId): array
+    private function assertUniqueDefinitionIds(ProjectSnapshot $snapshot): void
     {
+        $seen = [];
+        foreach ($snapshot->paths() as $path) {
+            $lower = strtolower($path);
+            if (!str_ends_with($lower, '.yaml') && !str_ends_with($lower, '.yml')) {
+                continue;
+            }
+            $contents = $snapshot->content($path);
+            if ($contents === null) {
+                continue;
+            }
+            try {
+                $document = $this->reader->parse($contents);
+            } catch (\Throwable) {
+                continue;
+            }
+            if (($document['apiVersion'] ?? null) !== V2Document::API_VERSION) {
+                continue;
+            }
+            $kind = $document['kind'] ?? null;
+            if (!is_string($kind) || !in_array($kind, ['Device', 'Topology'], true)) {
+                continue;
+            }
+            $metadata = $document['metadata'] ?? null;
+            $id = is_array($metadata) ? ($metadata['id'] ?? null) : null;
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+            $key = $kind . ':' . $id;
+            if (isset($seen[$key])) {
+                throw ComposeException::error(
+                    'duplicate_id',
+                    'Duplicate ' . $kind . ' definition id "' . $id . '" in "' . $seen[$key] . '" and "' . $path . '".',
+                    $path,
+                    'metadata.id',
+                    $id,
+                );
+            }
+            $seen[$key] = $path;
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function loadDeviceDefinition(
+        string $path,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): array {
+        if (isset($this->deviceCache[$path])) {
+            return $this->deviceCache[$path];
+        }
+        $manifest->mark($path);
+        $yaml = $snapshot->content($path);
+        if ($yaml === null) {
+            throw ComposeException::error('file_not_found', 'Device definition "' . $path . '" was not found.', $path);
+        }
+        $loaded = $this->devices->load($yaml, $path);
+        $this->deviceCache[$path] = $loaded;
+
+        return $loaded;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function parseDevices(
+        mixed $value,
+        string $sourceFile,
+        string $resourceId,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): array {
         if ($value === null) {
             throw ComposeException::error('missing_field', 'devices is required.', $sourceFile, 'devices', $resourceId);
         }
@@ -155,7 +371,7 @@ final class FlatTopologyLoader
             $basePath = 'devices[' . $index . ']';
             $entry = V2Document::requireMapping(
                 $entry,
-                'Each inline device entry must be a mapping.',
+                'Each device entry must be a mapping.',
                 $sourceFile,
                 $basePath,
                 $resourceId,
@@ -181,17 +397,6 @@ final class FlatTopologyLoader
                 );
             }
             $seen[$id] = true;
-            foreach (['source', 'overrides'] as $field) {
-                if (array_key_exists($field, $entry)) {
-                    V2Document::unsupportedField(
-                        $field,
-                        $sourceFile,
-                        $basePath . '.' . $field,
-                        $id,
-                        'External device references are not supported in this milestone.',
-                    );
-                }
-            }
             if (array_key_exists('variables', $entry)) {
                 V2Document::unsupportedField(
                     'variables',
@@ -201,41 +406,243 @@ final class FlatTopologyLoader
                     'variables are not supported in this milestone.',
                 );
             }
-            $name = $id;
-            if (array_key_exists('name', $entry) && $entry['name'] !== null) {
-                if (!is_string($entry['name'])) {
-                    throw ComposeException::error(
-                        'invalid_type',
-                        'Device name must be text.',
-                        $sourceFile,
-                        $basePath . '.name',
-                        $id,
-                    );
-                }
-                $trimmed = trim($entry['name']);
-                if ($trimmed !== '') {
-                    $name = $trimmed;
-                    $this->assertDisplayName($name, $sourceFile, $basePath . '.name', $id);
-                }
+            if (array_key_exists('source', $entry)) {
+                $devices[] = $this->parseSourcedDevice(
+                    $id,
+                    $entry,
+                    $basePath,
+                    $index,
+                    $sourceFile,
+                    $resourceId,
+                    $snapshot,
+                    $manifest,
+                );
+                continue;
             }
-            $body = $entry;
-            unset($body['id'], $body['name']);
-            $properties = $this->devices->resolveProperties(
-                $id,
-                $body,
-                $sourceFile,
-                $basePath,
-                $id,
-            );
-            $devices[] = [
-                'id' => $id,
-                'name' => $name,
-                'path' => ResourcePath::rootDevice($id),
-                'properties' => $properties,
-            ];
+            if (array_key_exists('overrides', $entry)) {
+                throw ComposeException::error(
+                    'invalid_device_entry',
+                    'Device "' . $id . '": overrides is only valid with source.',
+                    $sourceFile,
+                    $basePath . '.overrides',
+                    $id,
+                );
+            }
+            $devices[] = $this->parseInlineDevice($id, $entry, $basePath, $sourceFile, $snapshot, $manifest);
         }
 
         return $devices;
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     * @return array<string, mixed>
+     */
+    private function parseSourcedDevice(
+        string $id,
+        array $entry,
+        string $basePath,
+        int $index,
+        string $sourceFile,
+        string $resourceId,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): array {
+        $directKeys = array_diff(array_keys($entry), ['id', 'source', 'overrides']);
+        if ($directKeys !== []) {
+            $field = (string) reset($directKeys);
+            throw ComposeException::error(
+                'invalid_device_entry',
+                'Device "' . $id . '": source cannot be combined with direct device properties.',
+                $sourceFile,
+                $basePath . '.' . $field,
+                $id,
+            );
+        }
+        $source = $entry['source'];
+        if (!is_string($source) || trim($source) === '') {
+            throw ComposeException::error(
+                'invalid_type',
+                'Device "' . $id . '": source must be a relative device file path.',
+                $sourceFile,
+                $basePath . '.source',
+                $id,
+            );
+        }
+        $devicePath = $snapshot->resolveReference($sourceFile, $source, $basePath . '.source', $id);
+        $definition = $this->loadDeviceDefinition($devicePath, $snapshot, $manifest);
+        $definitionId = (string) ($definition['id'] ?? '');
+        $definitionMetadata = is_array($definition['metadata'] ?? null) ? $definition['metadata'] : [];
+        $name = is_string($definitionMetadata['name'] ?? null) && $definitionMetadata['name'] !== ''
+            ? (string) $definitionMetadata['name']
+            : $definitionId;
+        $rawBody = is_array($definition['raw_properties'] ?? null) ? $definition['raw_properties'] : [];
+        $baseConfigSpec = is_array($definition['config'] ?? null)
+            ? $definition['config']
+            : ['startup' => []];
+        $position = [];
+        $configSpec = $baseConfigSpec;
+        $configDeclaringFile = $devicePath;
+        $propertyOverrides = false;
+        if (array_key_exists('overrides', $entry) && $entry['overrides'] !== null) {
+            $overrides = V2Document::requireMapping(
+                $entry['overrides'],
+                'Device "' . $id . '": overrides must be a mapping.',
+                $sourceFile,
+                $basePath . '.overrides',
+                $id,
+            );
+            if (array_key_exists('template', $overrides)) {
+                throw ComposeException::error(
+                    'override_not_allowed',
+                    'Device "' . $id . '": template cannot be overridden.',
+                    $sourceFile,
+                    $basePath . '.overrides.template',
+                    $id,
+                );
+            }
+            foreach (array_keys($overrides) as $field) {
+                if (!in_array((string) $field, self::OVERRIDE_FIELDS, true)) {
+                    throw ComposeException::error(
+                        'unknown_field',
+                        'Device "' . $id . '": unknown override field "' . (string) $field . '".',
+                        $sourceFile,
+                        $basePath . '.overrides.' . (string) $field,
+                        $id,
+                    );
+                }
+            }
+            if (array_key_exists('position', $overrides)) {
+                try {
+                    $position = $this->reader->position($overrides['position'], 'Device "' . $id . '"');
+                } catch (HttpException $exception) {
+                    throw ComposeException::error(
+                        'invalid_override',
+                        $exception->getMessage(),
+                        $sourceFile,
+                        $basePath . '.overrides.position',
+                        $id,
+                    );
+                }
+            }
+            if (array_key_exists('config', $overrides)) {
+                $configSpec = $this->configResolver->normalize(
+                    $overrides['config'],
+                    $sourceFile,
+                    $basePath . '.overrides.config',
+                    $id,
+                );
+                $configDeclaringFile = $sourceFile;
+            }
+            $overrideProps = $overrides;
+            unset($overrideProps['position'], $overrideProps['config']);
+            if ($overrideProps !== []) {
+                $propertyOverrides = true;
+                foreach ($overrideProps as $field => $value) {
+                    $rawBody[$field] = $value;
+                }
+            }
+        }
+        if ($propertyOverrides) {
+            $properties = $this->devices->resolveProperties(
+                $id,
+                $rawBody,
+                $sourceFile,
+                $basePath . '.overrides',
+                $id,
+            );
+        } else {
+            $properties = is_array($definition['properties'] ?? null) ? $definition['properties'] : [];
+        }
+        $resolvedConfig = $this->configResolver->resolve(
+            $configSpec,
+            $configDeclaringFile,
+            'devices[' . $index . '].config',
+            $id,
+            $snapshot,
+            $manifest,
+        );
+
+        return [
+            'id' => $id,
+            'name' => $name,
+            'path' => ResourcePath::rootDevice($id),
+            'properties' => $properties,
+            'config' => $resolvedConfig['config'],
+            'config_fragments' => $resolvedConfig['fragments'],
+            'position' => $position,
+            'sourceFile' => $sourceFile,
+            'definitionSource' => $devicePath,
+            'definitionId' => $definitionId,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     * @return array<string, mixed>
+     */
+    private function parseInlineDevice(
+        string $id,
+        array $entry,
+        string $basePath,
+        string $sourceFile,
+        ProjectSnapshot $snapshot,
+        ProjectManifest $manifest,
+    ): array {
+        $name = $id;
+        if (array_key_exists('name', $entry) && $entry['name'] !== null) {
+            if (!is_string($entry['name'])) {
+                throw ComposeException::error(
+                    'invalid_type',
+                    'Device name must be text.',
+                    $sourceFile,
+                    $basePath . '.name',
+                    $id,
+                );
+            }
+            $trimmed = trim($entry['name']);
+            if ($trimmed !== '') {
+                $name = $trimmed;
+                $this->assertDisplayName($name, $sourceFile, $basePath . '.name', $id);
+            }
+        }
+        $rawConfig = $entry['config'] ?? null;
+        $configSpec = $this->configResolver->normalize(
+            $rawConfig,
+            $sourceFile,
+            $basePath . '.config',
+            $id,
+        );
+        $body = $entry;
+        unset($body['id'], $body['name'], $body['config']);
+        $properties = $this->devices->resolveProperties(
+            $id,
+            $body,
+            $sourceFile,
+            $basePath,
+            $id,
+        );
+        $resolvedConfig = $this->configResolver->resolve(
+            $configSpec,
+            $sourceFile,
+            $basePath . '.config',
+            $id,
+            $snapshot,
+            $manifest,
+        );
+
+        return [
+            'id' => $id,
+            'name' => $name,
+            'path' => ResourcePath::rootDevice($id),
+            'properties' => $properties,
+            'config' => $resolvedConfig['config'],
+            'config_fragments' => $resolvedConfig['fragments'],
+            'position' => [],
+            'sourceFile' => $sourceFile,
+            'definitionSource' => null,
+            'definitionId' => null,
+        ];
     }
 
     /**

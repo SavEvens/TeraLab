@@ -109,9 +109,12 @@ Import accepts all three. Save always writes v2.
   also carry a provenance marker here:
   `{"source":{"kind":"yaml","name":"…","sha256":"…","revision":N,"text":"…"}}`.
   The marker stores the full YAML source and drives the editor's YAML source
-  panel; see [`LAB-YAML.md`](LAB-YAML.md#provenance-marker). EVE-NG re-saves
-  drop `<extensions>`, so the marker disappears after an EVE-NG round-trip
-  while the topology and configs survive.
+  panel; see [`LAB-YAML.md`](LAB-YAML.md#provenance-marker). Composed v2 labs
+  instead carry `extensions.compose` with composition metadata, source hashes,
+  applied project revision/hash and the logical-device-path → stored-node-ID
+  mapping; raw source lives in the private per-lab working-copy store. EVE-NG
+  re-saves drop `<extensions>`, so markers and composition metadata disappear
+  after an EVE-NG round-trip while the topology and configs survive.
 
 ## What the engines apply at boot
 

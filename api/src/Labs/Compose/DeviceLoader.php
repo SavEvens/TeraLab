@@ -18,13 +18,18 @@ final class DeviceLoader
         'apiVersion', 'kind', 'metadata',
         'template', 'image', 'ram', 'cpu', 'ports', 'console', 'serial',
         'nvram', 'delay', 'icon', 'iso', 'kernel', 'initrd', 'append',
-        'platform', 'nic', 'machine', 'uuid', 'sat',
+        'platform', 'nic', 'machine', 'uuid', 'sat', 'config',
     ];
 
-    private const UNSUPPORTED_TOP_LEVEL = ['variables', 'config', 'source', 'overrides'];
+    private const UNSUPPORTED_TOP_LEVEL = ['variables', 'source', 'overrides'];
 
-    public function __construct(private readonly NodeSpecResolver $nodes)
-    {
+    private readonly ConfigResolver $configResolver;
+
+    public function __construct(
+        private readonly NodeSpecResolver $nodes,
+        ?ConfigResolver $configResolver = null,
+    ) {
+        $this->configResolver = $configResolver ?? new ConfigResolver();
     }
 
     /**
@@ -34,6 +39,8 @@ final class DeviceLoader
      *   sourceFile: string,
      *   metadata: array<string, mixed>,
      *   id: string,
+     *   raw_properties: array<string, mixed>,
+     *   config: array{startup: list<array{kind: string, value: string}>},
      *   properties: array<string, mixed>
      * }
      */
@@ -43,7 +50,7 @@ final class DeviceLoader
         $envelope = V2Document::envelope($document, $sourceFile);
         if ($envelope['kind'] !== 'Device') {
             throw ComposeException::error(
-                'invalid_kind',
+                'wrong_kind',
                 'A Device document must declare kind: Device.',
                 $sourceFile,
                 'kind',
@@ -65,12 +72,16 @@ final class DeviceLoader
         $metadata = V2Document::metadata($document, 'Device', $sourceFile);
         $body = $document;
         unset($body['apiVersion'], $body['kind'], $body['metadata']);
+        $resourceId = (string) $metadata['id'];
+        $rawConfig = $body['config'] ?? null;
+        unset($body['config']);
+        $configSpec = $this->configResolver->normalize($rawConfig, $sourceFile, 'config', $resourceId);
         $properties = $this->resolveProperties(
-            (string) $metadata['id'],
+            $resourceId,
             $body,
             $sourceFile,
             'device',
-            (string) $metadata['id'],
+            $resourceId,
         );
 
         return [
@@ -78,7 +89,9 @@ final class DeviceLoader
             'kind' => 'Device',
             'sourceFile' => $sourceFile,
             'metadata' => $metadata,
-            'id' => (string) $metadata['id'],
+            'id' => $resourceId,
+            'raw_properties' => $body,
+            'config' => $configSpec,
             'properties' => $properties,
         ];
     }

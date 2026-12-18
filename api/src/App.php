@@ -33,6 +33,7 @@ use TeraLab\Api\Http\Controllers\HostController;
 use TeraLab\Api\Http\Controllers\LabController;
 use TeraLab\Api\Http\Controllers\NetworkController;
 use TeraLab\Api\Http\Controllers\NodeController;
+use TeraLab\Api\Http\Controllers\ProjectUploadController;
 use TeraLab\Api\Http\Controllers\SystemController;
 use TeraLab\Api\Http\Controllers\TemplateController;
 use TeraLab\Api\Http\Controllers\UsersController;
@@ -51,6 +52,8 @@ use TeraLab\Api\Image\LegacyAddonsImporter;
 use TeraLab\Api\Jobs\JobService;
 use TeraLab\Api\Labs\LabLocks;
 use TeraLab\Api\Labs\LabRepository;
+use TeraLab\Api\Labs\Compose\ProjectUploadStore;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use TeraLab\Api\Labs\LabService;
 use TeraLab\Api\Labs\LabYamlCompiler;
 use TeraLab\Api\Labs\UnlParser;
@@ -95,6 +98,14 @@ final class App
             }
         );
         $container->set(UnlParser::class, static fn (): UnlParser => new UnlParser());
+        $container->set(
+            ProjectUploadStore::class,
+            static fn (Config $config): ProjectUploadStore => new ProjectUploadStore($config)
+        );
+        $container->set(
+            ProjectWorkingCopyStore::class,
+            static fn (Config $config): ProjectWorkingCopyStore => new ProjectWorkingCopyStore($config)
+        );
         $container->set(
             LabRepository::class,
             static fn (Config $config, UnlParser $parser): LabRepository => new LabRepository($config->labsDir, $parser)
@@ -241,6 +252,8 @@ final class App
         $bootstrap = new Bootstrap($config, $container->get(Migrator::class));
         $bootstrap->ensureMigrated();
         $container->get(JobService::class)->reconcileIfDue();
+        $container->get(ProjectWorkingCopyStore::class)->cleanupOrphans();
+        $container->get(ProjectUploadStore::class)->cleanupExpired();
         $settings = $container->get(\TeraLab\Api\System\SettingsService::class);
         $legacyV1 = $settings->int('legacy_v1_enabled', 0) === 1;
         $timezone = $settings->string('timezone', 'UTC');
@@ -284,6 +297,26 @@ final class App
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
         $app->post('/api/v2/projects/plan', fn ($request, $response) => $labs->plan($request, $response))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $uploads = $container->get(ProjectUploadController::class);
+        $app->post('/api/v2/project-uploads', fn ($request, $response) => $uploads->create($request, $response))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->put('/api/v2/project-uploads/{id}/files', fn ($request, $response, array $args) => $uploads->put($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->get('/api/v2/project-uploads/{id}', fn ($request, $response, array $args) => $uploads->show($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/project-uploads/{id}/complete', fn ($request, $response, array $args) => $uploads->complete($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->delete('/api/v2/project-uploads/{id}', fn ($request, $response, array $args) => $uploads->delete($request, $response, $args))
             ->add($editorRole())
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));

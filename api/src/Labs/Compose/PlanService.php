@@ -29,6 +29,7 @@ final class PlanService
     private readonly InterfaceGrammar $interfaces;
     private readonly AttachmentChecker $attachments;
     private readonly NodeIdAllocator $ids;
+    private readonly ConfigResolver $configResolver;
 
     public function __construct(
         TemplateRepository $templates,
@@ -41,7 +42,8 @@ final class PlanService
         $this->nodes = new NodeSpecResolver($templates, $resolvedIcons, $resolvedPictures);
         $this->networks = new NetworkOptionsResolver($resolvedIcons);
         $this->layout = new LayoutPlanner($layout ?? new LabYamlLayout());
-        $this->loader = new FlatTopologyLoader($this->nodes, $this->layout, $this->networks);
+        $this->configResolver = new ConfigResolver();
+        $this->loader = new FlatTopologyLoader($this->nodes, $this->layout, $this->networks, null, $this->configResolver);
         $this->interfaces = new InterfaceGrammar();
         $this->attachments = new AttachmentChecker();
         $this->ids = new NodeIdAllocator();
@@ -83,9 +85,17 @@ final class PlanService
                     $rootPath,
                 );
             }
-            $loaded = $this->loader->load($yaml, $rootPath);
+            $manifest = new ProjectManifest($snapshot);
+            $loaded = $this->loader->loadProject($snapshot, $rootPath, $manifest);
 
-            return $this->flatten($snapshot, $rootPath, $loaded, $previousNodeIds, $trustPreviousIds);
+            return $this->flatten(
+                $snapshot,
+                $rootPath,
+                $loaded,
+                $manifest,
+                $previousNodeIds,
+                $trustPreviousIds,
+            );
         } catch (ComposeException $exception) {
             return ResolvedPlan::invalid($exception->diagnostics);
         } catch (HttpException $exception) {
@@ -103,10 +113,12 @@ final class PlanService
         ProjectSnapshot $snapshot,
         string $rootPath,
         array $loaded,
+        ProjectManifest $manifestTracker,
         ?array $previousNodeIds,
         bool $trustPreviousIds,
     ): ResolvedPlan {
         $sourceFile = (string) $loaded['sourceFile'];
+        $rootFile = (string) ($loaded['rootFile'] ?? $rootPath);
         $metadata = $loaded['metadata'];
         $resourceId = (string) $metadata['id'];
         $devices = $loaded['devices'];
@@ -237,10 +249,16 @@ final class PlanService
                 'serial' => $spec['serial'],
                 'nvram' => $spec['nvram'],
                 'delay' => $spec['delay'],
-                'config' => '',
+                'config' => (string) ($device['config'] ?? ''),
                 'interfaces' => $interfaces,
                 'attributes' => [],
             ];
+            $position = is_array($device['position'] ?? null) ? $device['position'] : [];
+            foreach (['left', 'top'] as $axis) {
+                if (isset($position[$axis])) {
+                    $node[$axis] = $position[$axis];
+                }
+            }
             foreach (['iso', 'kernel', 'initrd', 'append', 'platform', 'nic', 'machine', 'uuid'] as $field) {
                 if (isset($spec[$field]) && is_string($spec[$field]) && $spec[$field] !== '') {
                     $node[$field] = $spec[$field];
@@ -258,7 +276,10 @@ final class PlanService
                 'template' => $spec['template'],
                 'type' => $spec['kind'],
                 'storedNodeId' => $nodeIds[$pathKey],
-                'sourceFile' => $sourceFile,
+                'sourceFile' => $device['sourceFile'] ?? $sourceFile,
+                'definitionSource' => $device['definitionSource'] ?? null,
+                'definitionId' => $device['definitionId'] ?? null,
+                'configFragments' => $device['config_fragments'] ?? [],
             ];
         }
 
@@ -301,20 +322,21 @@ final class PlanService
             'networks' => count($networksPayload),
             'links' => $linkCount,
         ];
-        $rootSha = $snapshot->sha256($rootPath) ?? hash('sha256', (string) $snapshot->content($rootPath));
-        $manifest = [[
-            'path' => $rootPath,
-            'sha256' => $rootSha,
-        ]];
+        $rootSha = $snapshot->sha256($rootFile) ?? hash('sha256', (string) $snapshot->content($rootFile));
+        $manifest = $manifestTracker->entries();
+        $topologyMetadata = is_array($loaded['topologyMetadata'] ?? null) ? $loaded['topologyMetadata'] : [];
         $composition = [
             'version' => 1,
             'api_version' => V2Document::API_VERSION,
             'kind' => $loaded['kind'],
             'definition_id' => $resourceId,
+            'root' => $rootFile,
+            'topology_definition_id' => $topologyMetadata['id'] ?? null,
+            'topology_source' => $loaded['topologySource'] ?? null,
             'source' => [
                 'kind' => 'yaml',
-                'name' => basename($rootPath),
-                'path' => $rootPath,
+                'name' => basename($rootFile),
+                'path' => $rootFile,
                 'sha256' => $rootSha,
             ],
             'manifest' => $manifest,

@@ -1,0 +1,529 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 TeraLab contributors -->
+<template>
+  <div v-if="open" class="modal-backdrop" @click.self="close" @keydown.esc="close">
+    <div class="modal project-import" role="dialog" aria-modal="true" aria-labelledby="project-import-title" data-test="project-import-dialog">
+      <h2 id="project-import-title">{{ mode === 'apply' ? 'Apply project folder' : 'Import project folder' }}</h2>
+      <p class="hint">
+        Choose an entire project directory. Files upload individually to a temporary staged session;
+        nothing is validated until every file has uploaded and you choose Validate.
+        Project archives (ZIP/TAR/etc.) are not supported.
+      </p>
+
+      <div class="project-pickers">
+        <button type="button" class="ghost project-folder-button" :disabled="busy" data-test="choose-project-folder" @click="chooseFolder">
+          Choose folder…
+        </button>
+        <input
+          ref="folderInput"
+          type="file"
+          webkitdirectory
+          multiple
+          hidden
+          aria-label="Project folder"
+          data-test="project-folder-input"
+          @change="onFolderChange"
+        />
+        <label class="button project-single-label">
+          Single lab file
+          <input
+            ref="singleInput"
+            type="file"
+            accept=".unl,.yaml,.yml,application/xml,application/yaml,text/yaml"
+            hidden
+            aria-label="Single lab file"
+            data-test="project-single-input"
+            @change="onSingleChange"
+          />
+        </label>
+      </div>
+
+      <p v-if="detectedFormat" class="detected-format" data-test="detected-format">Detected format: {{ detectedFormat }}</p>
+      <p v-if="error" class="error project-error" role="alert">{{ error }}</p>
+
+      <div v-if="selectedFiles.length" class="project-summary" aria-live="polite">
+        <p class="project-counts">
+          {{ progress.uploadedFiles }} / {{ selectedFiles.length }} files
+          · {{ formatBytes(progress.loadedBytes) }} / {{ formatBytes(progress.totalBytes) }}
+          <span v-if="limits">(limits: {{ limits.maxFiles }} files, {{ formatBytes(limits.maxTotalBytes) }})</span>
+        </p>
+        <div class="project-progress" role="progressbar" :aria-valuenow="progressPercent" aria-valuemin="0" aria-valuemax="100">
+          <span :style="{ width: `${progressPercent}%` }"></span>
+        </div>
+        <ul class="project-file-list">
+          <li v-for="entry in selectedFiles" :key="entry.path" :class="{ failed: failedPaths.has(entry.path) }">
+            <code>{{ entry.path }}</code>
+            <span>{{ formatBytes(entry.file.size) }}</span>
+            <span v-if="failedPaths.has(entry.path)" class="err">failed</span>
+          </li>
+        </ul>
+      </div>
+
+      <p v-if="failedFiles.length" class="error project-failed" role="status">
+        {{ failedFiles.length }} file(s) failed to upload. Retry uploads only those files, or abort.
+      </p>
+
+      <div v-if="completed" class="project-completed" role="status">
+        <p class="ok">Project upload complete and frozen ({{ selectedFiles.length }} files).</p>
+        <div v-if="rootOptions.length && needsRoot" class="project-root">
+          <label>Project root file
+            <select v-model="root" aria-label="Project root" data-test="project-root-select" @change="onRootChange">
+              <option value="">Choose root…</option>
+              <option v-for="candidate in rootOptions" :key="candidate" :value="candidate">{{ candidate }}</option>
+            </select>
+          </label>
+          <p v-if="rootCandidates.length === 0" class="hint">No unique Lab document was detected; choose the root YAML file.</p>
+          <p v-else-if="rootCandidates.length > 1" class="hint">Several Lab documents were detected; choose the project root.</p>
+        </div>
+        <p v-else-if="needsRoot && !rootOptions.length" class="hint">No YAML files were found; choose a valid project root.</p>
+      </div>
+
+      <div v-if="validation" class="project-validation" aria-live="polite">
+        <ul v-if="diagnostics.length" class="project-diagnostics" aria-label="Project diagnostics">
+          <li v-for="(diagnostic, index) in diagnostics" :key="index" :class="`diag-${diagnostic.severity}`">
+            <strong>{{ diagnostic.severity }}</strong>
+            <code>{{ diagnostic.code }}</code>
+            <span>{{ diagnostic.message }}</span>
+            <small v-if="diagnosticLocation(diagnostic)">{{ diagnosticLocation(diagnostic) }}</small>
+          </li>
+        </ul>
+        <p v-else-if="validation.valid" class="ok">Valid project</p>
+        <p v-else class="error">The project is not valid.</p>
+        <p v-if="countsLabel" class="project-counts">{{ countsLabel }}</p>
+        <p v-if="compositionLabel" class="project-composition">{{ compositionLabel }}</p>
+      </div>
+
+      <p v-if="busyText" class="project-busy" role="status">{{ busyText }}</p>
+
+      <div class="row">
+        <button type="button" class="ghost" :disabled="busy" data-test="project-close" @click="close">Close</button>
+        <button
+          v-if="sessionId"
+          type="button"
+          class="ghost project-abort"
+          :disabled="committing"
+          data-test="project-abort"
+          @click="abort"
+        >Abort</button>
+        <button
+          v-if="failedFiles.length"
+          type="button"
+          class="ghost project-retry"
+          data-test="project-retry"
+          :disabled="busy"
+          @click="retryFailed"
+        >Retry failed files</button>
+        <button
+          type="button"
+          class="ghost project-validate"
+          data-test="project-validate"
+          :disabled="!canValidate || validating || committing"
+          @click="validateProject"
+        >{{ validating ? 'Validating…' : 'Validate' }}</button>
+        <button
+          type="button"
+          class="project-commit"
+          data-test="project-commit"
+          :disabled="!canCommit || committing"
+          @click="commitProject"
+        >{{ committing ? (mode === 'apply' ? 'Applying…' : 'Importing…') : (mode === 'apply' ? 'Apply project' : 'Import project') }}</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { computed, nextTick, ref, watch } from 'vue'
+import { api } from '../api'
+import { notify } from '../stores/toasts'
+
+const ARCHIVE_EXTENSIONS = [
+  'zip', 'tar', 'gz', 'tgz', 'bz2', 'tbz2', 'xz', 'txz', '7z', 'rar',
+  'jar', 'war', 'ear', 'iso', 'cab', 'zst', 'lz4', 'lzma'
+]
+
+const props = defineProps({
+  open: { type: Boolean, default: false },
+  mode: { type: String, default: 'import' },
+  labId: { type: String, default: '' },
+  revision: { type: Number, default: 0 },
+  initialFiles: { type: Array, default: () => [] }
+})
+const emit = defineEmits(['close', 'imported', 'applied'])
+
+const folderInput = ref(null)
+const singleInput = ref(null)
+const sessionId = ref('')
+const selectedFiles = ref([])
+const limits = ref(null)
+const uploading = ref(false)
+const completed = ref(false)
+const validating = ref(false)
+const committing = ref(false)
+const error = ref('')
+const rootCandidates = ref([])
+const root = ref('')
+const validation = ref(null)
+const failedFiles = ref([])
+const detectedFormat = ref('')
+let aborted = false
+const progress = ref({ uploadedFiles: 0, totalFiles: 0, loadedBytes: 0, totalBytes: 0 })
+
+const failedPaths = computed(() => new Set(failedFiles.value.map((entry) => entry.path)))
+const totalBytes = computed(() => selectedFiles.value.reduce((sum, entry) => sum + entry.file.size, 0))
+const progressPercent = computed(() => {
+  if (!progress.value.totalBytes) return 0
+  return Math.min(100, Math.round((progress.value.loadedBytes / progress.value.totalBytes) * 100))
+})
+const yamlPaths = computed(() => selectedFiles.value
+  .map((entry) => entry.path)
+  .filter((path) => /\.ya?ml$/i.test(path)))
+const rootOptions = computed(() => rootCandidates.value.length ? rootCandidates.value : yamlPaths.value)
+const needsRoot = computed(() => completed.value && rootCandidates.value.length !== 1)
+const canValidate = computed(() => (
+  completed.value &&
+  selectedFiles.value.length > 0 &&
+  failedFiles.value.length === 0 &&
+  !uploading.value &&
+  !validating.value &&
+  !committing.value &&
+  (!needsRoot.value || (root.value !== '' && rootOptions.value.includes(root.value)))
+))
+const canCommit = computed(() => validation.value?.valid === true && !committing.value && !validating.value && !uploading.value)
+const busy = computed(() => uploading.value || validating.value || committing.value)
+const busyText = computed(() => {
+  if (uploading.value) return 'Uploading project files…'
+  if (validating.value) return 'Validating project…'
+  if (committing.value) return props.mode === 'apply' ? 'Applying project…' : 'Importing project…'
+  return ''
+})
+const diagnostics = computed(() => Array.isArray(validation.value?.diagnostics) ? validation.value.diagnostics : [])
+const countsLabel = computed(() => {
+  const counts = validation.value?.counts
+  if (!counts) return ''
+  return `${Number(counts.nodes) || 0} nodes · ${Number(counts.networks) || 0} networks · ${Number(counts.links) || 0} links`
+})
+const compositionLabel = computed(() => {
+  const composition = validation.value?.composition
+  if (!composition || typeof composition !== 'object') return ''
+  const parts = []
+  if (composition.kind) parts.push(`${composition.kind} project`)
+  if (composition.definition_id) parts.push(`id ${composition.definition_id}`)
+  if (composition.project_revision) parts.push(`project rev ${composition.project_revision}`)
+  return parts.length ? `Composition: ${parts.join(' · ')}` : ''
+})
+
+function reset() {
+  sessionId.value = ''
+  selectedFiles.value = []
+  limits.value = null
+  uploading.value = false
+  completed.value = false
+  validating.value = false
+  committing.value = false
+  error.value = ''
+  rootCandidates.value = []
+  root.value = ''
+  validation.value = null
+  failedFiles.value = []
+  detectedFormat.value = ''
+  progress.value = { uploadedFiles: 0, totalFiles: 0, loadedBytes: 0, totalBytes: 0 }
+  aborted = false
+}
+
+watch(() => props.open, async (open) => {
+  if (!open) return
+  reset()
+  await nextTick()
+  if (props.initialFiles.length) await startEntries(props.initialFiles)
+}, { immediate: true })
+
+function formatBytes(bytes) {
+  const value = Number(bytes) || 0
+  if (value >= 1048576) return `${(value / 1048576).toFixed(1)} MB`
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`
+  return `${value} B`
+}
+
+function relativePath(file) {
+  const raw = String(file.webkitRelativePath || file.relativePath || file.name || '')
+  const segments = raw.split('/').filter(Boolean)
+  if (segments.length > 1) segments.shift()
+  return segments.join('/')
+}
+
+function isArchivePath(path) {
+  const extension = String(path).toLowerCase().split('.').pop() || ''
+  return ARCHIVE_EXTENSIONS.includes(extension)
+}
+
+function chooseFolder() {
+  if (busy.value) return
+  folderInput.value?.click()
+}
+
+async function onFolderChange(event) {
+  const files = Array.from(event.target.files || [])
+  event.target.value = ''
+  if (!files.length) return
+  if (files.some((file) => isArchivePath(file.name))) {
+    error.value = 'Project archives are not accepted; select a folder of regular project files.'
+    detectedFormat.value = 'Unsupported archive'
+    return
+  }
+  detectedFormat.value = `Project folder (${files.length} files)`
+  await startEntries(files.map((file) => ({ file, path: relativePath(file) })))
+}
+
+async function onSingleChange(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  const name = file.name || 'lab.yaml'
+  if (isArchivePath(name)) {
+    error.value = 'Project archives are not accepted.'
+    return
+  }
+  detectedFormat.value = /\.unl$/i.test(name) ? 'UNL lab file' : 'YAML lab file'
+  reset()
+  detectedFormat.value = /\.unl$/i.test(name) ? 'UNL lab file' : 'YAML lab file'
+  committing.value = true
+  error.value = ''
+  try {
+    if (props.mode === 'apply') {
+      if (/\.unl$/i.test(name)) {
+        throw new Error('Apply requires a YAML file; .unl files are import-only.')
+      }
+      const text = await file.text()
+      const response = await api.applyLabYaml(props.labId, {
+        yaml: text,
+        filename: name,
+        revision: Number(props.revision)
+      })
+      const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
+      notify('success', warnings.length ? `Project applied with ${warnings.length} warning(s)` : 'Project applied')
+      emit('applied', response?.data || null)
+      emit('close')
+    } else {
+      const response = await api.importLab(file)
+      const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
+      notify('success', warnings.length ? `Lab imported with ${warnings.length} warning(s)` : 'Lab imported')
+      emit('imported', response)
+      emit('close')
+    }
+  } catch (exception) {
+    error.value = exception.message
+  } finally {
+    committing.value = false
+  }
+}
+
+async function startEntries(entries) {
+  reset()
+  const files = []
+  for (const entry of entries) {
+    const file = entry.file || entry
+    const path = entry.path || relativePath(file)
+    if (!file || typeof file.size !== 'number') continue
+    if (!path) {
+      error.value = 'A project file path could not be determined.'
+      return
+    }
+    if (isArchivePath(path)) {
+      error.value = 'Project archives are not accepted; select a folder of regular project files.'
+      detectedFormat.value = 'Unsupported archive'
+      return
+    }
+    files.push({ file, path })
+  }
+  if (!files.length) return
+  selectedFiles.value = files
+  progress.value = {
+    uploadedFiles: 0,
+    totalFiles: files.length,
+    loadedBytes: 0,
+    totalBytes: files.reduce((sum, entry) => sum + entry.file.size, 0)
+  }
+  detectedFormat.value = `Project folder (${files.length} files)`
+  uploading.value = true
+  error.value = ''
+  try {
+    const session = (await api.createProjectUpload())?.data || {}
+    sessionId.value = String(session.id || '')
+    limits.value = session.limits || null
+    if (!sessionId.value) throw new Error('The API did not return an upload session id.')
+    await uploadEntries(files, false)
+  } catch (exception) {
+    uploading.value = false
+    error.value = exception.message
+  }
+}
+
+async function uploadEntries(entries, isRetry) {
+  if (!sessionId.value) return
+  uploading.value = true
+  error.value = ''
+  const total = totalBytes.value
+  let uploadedBytes = total - entries.reduce((sum, entry) => sum + entry.file.size, 0)
+  if (!isRetry) {
+    uploadedBytes = 0
+    progress.value.uploadedFiles = 0
+  }
+  progress.value.loadedBytes = uploadedBytes
+  if (!isRetry) failedFiles.value = []
+  let uploadedCount = isRetry ? Math.max(0, selectedFiles.value.length - failedFiles.value.length) : 0
+  for (const entry of entries) {
+    if (aborted) return
+    const before = uploadedBytes
+    try {
+      await api.uploadProjectFile(sessionId.value, entry.path, entry.file, ({ loaded }) => {
+        progress.value.loadedBytes = Math.min(total, before + Math.min(entry.file.size, Number(loaded) || 0))
+      })
+      uploadedBytes = before + entry.file.size
+      uploadedCount += 1
+      progress.value.loadedBytes = Math.min(total, uploadedBytes)
+      progress.value.uploadedFiles = uploadedCount
+      if (isRetry) {
+        failedFiles.value = failedFiles.value.filter((failed) => failed.path !== entry.path)
+      }
+    } catch (exception) {
+      if (isRetry) {
+        failedFiles.value = failedFiles.value.map((failed) => (
+          failed.path === entry.path ? { ...failed, error: exception.message } : failed
+        ))
+      } else {
+        failedFiles.value.push({ ...entry, error: exception.message })
+      }
+    }
+  }
+  uploading.value = false
+  if (aborted) return
+  if (failedFiles.value.length) {
+    error.value = `${failedFiles.value.length} file(s) failed to upload. Retry or abort.`
+    return
+  }
+  await completeUpload()
+}
+
+async function completeUpload() {
+  try {
+    const response = await api.completeProjectUpload(sessionId.value)
+    const data = response?.data || {}
+    completed.value = true
+    rootCandidates.value = Array.isArray(data.rootCandidates)
+      ? data.rootCandidates.map(String)
+      : []
+    limits.value = data.limits || limits.value
+    root.value = rootCandidates.value.length === 1 ? rootCandidates.value[0] : ''
+    progress.value.uploadedFiles = selectedFiles.value.length
+    progress.value.loadedBytes = totalBytes.value
+    detectedFormat.value = 'Composed YAML v2 project'
+    validation.value = null
+  } catch (exception) {
+    uploading.value = false
+    error.value = exception.message
+  }
+}
+
+async function retryFailed() {
+  if (!failedFiles.value.length || busy.value) return
+  const entries = failedFiles.value.map(({ file, path }) => ({ file, path }))
+  await uploadEntries(entries, true)
+}
+
+function onRootChange() {
+  validation.value = null
+}
+
+async function validateProject() {
+  if (!canValidate.value) return
+  validating.value = true
+  error.value = ''
+  validation.value = null
+  try {
+    const payload = { uploadId: sessionId.value }
+    if (root.value) payload.root = root.value
+    const response = await api.planProject(payload)
+    const data = response?.data || {}
+    validation.value = {
+      valid: data.valid === true,
+      diagnostics: Array.isArray(data.diagnostics) ? data.diagnostics : [],
+      counts: data.counts && typeof data.counts === 'object' ? data.counts : null,
+      composition: data.composition && typeof data.composition === 'object' ? data.composition : null
+    }
+    if (data.valid === true) {
+      const kind = validation.value.composition?.kind
+      detectedFormat.value = kind ? `Composed YAML v2 ${kind} project` : 'Composed YAML v2 project'
+    }
+  } catch (exception) {
+    error.value = exception.message
+    validation.value = null
+  } finally {
+    validating.value = false
+  }
+}
+
+async function commitProject() {
+  if (!canCommit.value) return
+  committing.value = true
+  error.value = ''
+  try {
+    if (props.mode === 'apply') {
+      const payload = {
+        uploadId: sessionId.value,
+        revision: Number(props.revision)
+      }
+      if (root.value) payload.root = root.value
+      const response = await api.applyLabProject(props.labId, payload)
+      const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
+      notify('success', warnings.length ? `Project applied with ${warnings.length} warning(s)` : 'Project applied')
+      emit('applied', response?.data || null)
+    } else {
+      const response = await api.importProjectUpload(sessionId.value, root.value || undefined)
+      const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
+      notify('success', warnings.length ? `Project imported with ${warnings.length} warning(s)` : 'Project imported')
+      emit('imported', response)
+    }
+    emit('close')
+  } catch (exception) {
+    error.value = exception.message
+  } finally {
+    committing.value = false
+  }
+}
+
+async function abort() {
+  if (committing.value) return
+  aborted = true
+  uploading.value = false
+  const id = sessionId.value
+  if (id) {
+    try {
+      await api.abortProjectUpload(id)
+    } catch {}
+  }
+  reset()
+  error.value = 'Project upload aborted.'
+}
+
+async function close() {
+  if (busy.value) return
+  const id = sessionId.value
+  if (id) {
+    try {
+      await api.abortProjectUpload(id)
+    } catch {}
+  }
+  reset()
+  emit('close')
+}
+
+function diagnosticLocation(diagnostic) {
+  const parts = []
+  if (diagnostic.sourceFile) parts.push(diagnostic.sourceFile)
+  if (diagnostic.fieldPath) parts.push(diagnostic.fieldPath)
+  let text = parts.join(':')
+  if (diagnostic.line) text += `:${diagnostic.line}`
+  return text
+}
+</script>

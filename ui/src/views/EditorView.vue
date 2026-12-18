@@ -134,6 +134,7 @@
             <input v-model="labName" class="lab-name" aria-label="Lab name" :title="labName" @input="dirty = true" />
             <span class="badge">rev {{ revision }}</span>
             <span :class="['save-state', { dirty }]">{{ saveLabel }}</span>
+            <span v-if="composeNotice" class="composed-notice" data-test="composed-notice" :title="composeNotice">{{ composeNotice }}</span>
           </div>
           <div class="spacer"></div>
           <div class="ed-actions">
@@ -149,6 +150,13 @@
               title="Edit YAML source"
               @click="yamlPanelOpen = true"
             >YAML</button>
+            <button
+              v-if="!isGuest"
+              class="ghost project-apply-button"
+              data-test="open-project-apply"
+              title="Upload a project folder and apply it"
+              @click="projectApplyOpen = true"
+            >Apply project</button>
             <button class="ghost" @click="run('start')">▶ Start lab</button>
             <button class="ghost" @click="run('stop')">■ Stop lab</button>
             <button class="danger" @click="confirmLabWipe">Wipe lab</button>
@@ -322,6 +330,16 @@
       @close="captureDialog = null"
     />
 
+    <ProjectImportDialog
+      v-if="editorReady"
+      :open="projectApplyOpen"
+      mode="apply"
+      :lab-id="id"
+      :revision="Number(revision)"
+      @close="projectApplyOpen = false"
+      @applied="onYamlApplied"
+    />
+
     <YamlSourcePanel
       v-if="editorReady"
       :open="yamlPanelOpen"
@@ -370,6 +388,7 @@ import AddLinkDialog from '../components/AddLinkDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import CaptureStartDialog from '../components/CaptureStartDialog.vue'
 import YamlSourcePanel from '../components/YamlSourcePanel.vue'
+import ProjectImportDialog from '../components/ProjectImportDialog.vue'
 import TextNode from '../components/TextNode.vue'
 import PictureNode from '../components/PictureNode.vue'
 import { api } from '../api'
@@ -418,6 +437,7 @@ const selected = ref(null)
 const revision = ref(1)
 const labExtensions = ref({})
 const yamlPanelOpen = ref(false)
+const projectApplyOpen = ref(false)
 const labName = ref('')
 const dirty = ref(false)
 const saving = ref(false)
@@ -510,6 +530,19 @@ const selectedNetwork = computed(() => (selected.value?.type === 'network' ? sel
 // The device Inspector never receives a network node; NetworkInspector owns it.
 const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.value))
 const yamlSource = computed(() => labExtensions.value?.source || null)
+const composeMetadata = computed(() => (
+  labExtensions.value?.compose && typeof labExtensions.value.compose === 'object'
+    ? labExtensions.value.compose
+    : null
+))
+const composeNotice = computed(() => {
+  const compose = composeMetadata.value
+  if (!compose) return ''
+  const parts = ['Composed YAML project']
+  if (compose.project_revision) parts.push(`project rev ${compose.project_revision}`)
+  if (compose.applied_revision) parts.push(`applied lab rev ${compose.applied_revision}`)
+  return parts.join(' · ')
+})
 let autosaveTimer = null
 let suppressWatch = true
 // Canonical persisted state at the last successful load/save. Vue Flow adds
@@ -773,6 +806,7 @@ function resetLoad() {
   captureDialog.value = null
   contextMenu.value = null
   yamlPanelOpen.value = false
+  projectApplyOpen.value = false
   showSnapshots.value = false
 }
 
