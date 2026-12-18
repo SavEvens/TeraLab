@@ -1,0 +1,11 @@
+apiVersion: teralab.io/v2
+kind: Device
+metadata:
+  id: edge-r2
+  name: Edge R2
+variables:
+  banner: default-banner
+template: vpcs
+config:
+  startup:
+    - source: ./configs/r2.cfg

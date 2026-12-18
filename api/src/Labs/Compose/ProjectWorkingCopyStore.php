@@ -54,7 +54,7 @@ final class ProjectWorkingCopyStore
         try {
             $existing = $this->readManifestFile($this->labDir($labId));
             $current = $existing === null ? 0 : (int) ($existing['projectRevision'] ?? 0);
-            if ($existing !== null && $expectedProjectRevision !== null && $expectedProjectRevision !== $current) {
+            if ($expectedProjectRevision !== null && $expectedProjectRevision !== $current) {
                 throw new HttpException(409, 'The project was modified by another session.', [
                     'projectRevision' => $current,
                 ]);

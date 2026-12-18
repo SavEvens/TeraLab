@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace TeraLab\Api\Labs\Compose;
 
+use Symfony\Component\Yaml\Yaml;
+
 /**
  * First-class plan result designed to carry later milestones (variables,
  * allocations, nested instances, working-copy provenance) without changing
@@ -132,6 +134,33 @@ final class ResolvedPlan
     }
 
     /**
+     * Canonical single-file resolved YAML export for inspection/download only.
+     * Its kind/marker are intentionally not accepted as authored source input.
+     */
+    public function resolvedYaml(): string
+    {
+        $document = [
+            'apiVersion' => V2Document::API_VERSION,
+            'kind' => 'ResolvedPlan',
+            'resolved' => true,
+            'format' => 'teralab-resolved-v1',
+            'metadata' => $this->metadata,
+            'counts' => $this->counts,
+            'composition' => $this->composition,
+            'variables' => $this->variables,
+            'allocations' => $this->allocations,
+            'links' => $this->links,
+            'instances' => $this->instances,
+            'instance_tree' => $this->instanceTree,
+            'manifest' => $this->manifest,
+            'lock' => $this->lock,
+            'payload' => $this->payload,
+        ];
+
+        return Yaml::dump($document, 6, 2, Yaml::DUMP_MULTI_LINE_LITERAL_BLOCK);
+    }
+
+    /**
      * @return array<string, mixed>
      */
     public function toArray(bool $includeResolved = false): array
@@ -165,6 +194,8 @@ final class ResolvedPlan
         if ($includeResolved && $this->valid) {
             $data['resolved'] = [
                 'kind' => $this->kind,
+                'resolved' => true,
+                'format' => 'teralab-resolved-v1',
                 'metadata' => $this->metadata,
                 'payload' => $this->payload,
                 'nodes' => $this->payload['nodes'] ?? [],
@@ -177,6 +208,7 @@ final class ResolvedPlan
                 'instance_tree' => $this->instanceTree,
                 'lock' => $this->lock,
                 'manifest' => $this->manifest,
+                'yaml' => $this->resolvedYaml(),
             ];
         }
 

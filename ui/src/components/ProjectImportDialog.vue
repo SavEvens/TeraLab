@@ -3,7 +3,7 @@
 <template>
   <div v-if="open" class="modal-backdrop" @click.self="close" @keydown.esc="close">
     <div class="modal project-import" role="dialog" aria-modal="true" aria-labelledby="project-import-title" data-test="project-import-dialog">
-      <h2 id="project-import-title">{{ mode === 'apply' ? 'Apply project folder' : 'Import project folder' }}</h2>
+      <h2 id="project-import-title">{{ mode === 'apply' ? 'Apply project folder' : (mode === 'replace' ? 'Replace project source' : 'Import project folder') }}</h2>
       <p class="hint">
         Choose an entire project directory. Files upload individually to a temporary staged session;
         nothing is validated until every file has uploaded and you choose Validate.
@@ -24,7 +24,7 @@
           data-test="project-folder-input"
           @change="onFolderChange"
         />
-        <label class="button project-single-label">
+        <label v-if="mode !== 'replace'" class="button project-single-label">
           Single lab file
           <input
             ref="singleInput"
@@ -91,7 +91,34 @@
         <p v-else class="error">The project is not valid.</p>
         <p v-if="countsLabel" class="project-counts">{{ countsLabel }}</p>
         <p v-if="compositionLabel" class="project-composition">{{ compositionLabel }}</p>
-        <p v-if="allocationWarning" class="project-composition">{{ allocationWarning }}</p>
+        <p v-if="allocationWarning" class="project-composition" data-test="allocation-warning">{{ allocationWarning }}</p>
+        <div v-if="validation.valid" class="row project-resolved-actions">
+          <button
+            type="button"
+            class="ghost"
+            data-test="project-resolved-preview-button"
+            :disabled="previewing || busy"
+            @click="previewResolved"
+          >{{ previewing ? 'Loading…' : 'Preview resolved' }}</button>
+          <button
+            v-if="resolvedYaml"
+            type="button"
+            class="ghost"
+            data-test="project-download-resolved"
+            @click="downloadResolved"
+          >Download resolved YAML</button>
+          <a
+            v-if="mode === 'apply' && labId"
+            class="button ghost"
+            :href="exportUrl"
+            download
+            data-test="project-export-lab"
+          >Download lab (.unl)</a>
+        </div>
+        <div v-if="resolvedYaml" class="project-resolved-preview" data-test="resolved-preview">
+          <h3>Resolved preview (read-only)</h3>
+          <pre aria-label="Resolved YAML preview">{{ resolvedYaml }}</pre>
+        </div>
       </div>
 
       <p v-if="busyText" class="project-busy" role="status">{{ busyText }}</p>
@@ -127,7 +154,7 @@
           data-test="project-commit"
           :disabled="!canCommit || committing"
           @click="commitProject"
-        >{{ committing ? (mode === 'apply' ? 'Applying…' : 'Importing…') : (mode === 'apply' ? 'Apply project' : 'Import project') }}</button>
+        >{{ committing ? (mode === 'apply' ? 'Applying…' : (mode === 'replace' ? 'Replacing…' : 'Importing…')) : (mode === 'apply' ? 'Apply project' : (mode === 'replace' ? 'Replace source' : 'Import project')) }}</button>
       </div>
     </div>
   </div>
@@ -148,9 +175,10 @@ const props = defineProps({
   mode: { type: String, default: 'import' },
   labId: { type: String, default: '' },
   revision: { type: Number, default: 0 },
+  projectRevision: { type: Number, default: 0 },
   initialFiles: { type: Array, default: () => [] }
 })
-const emit = defineEmits(['close', 'imported', 'applied'])
+const emit = defineEmits(['close', 'imported', 'applied', 'replaced'])
 
 const folderInput = ref(null)
 const singleInput = ref(null)
@@ -160,7 +188,9 @@ const limits = ref(null)
 const uploading = ref(false)
 const completed = ref(false)
 const validating = ref(false)
+const previewing = ref(false)
 const committing = ref(false)
+const resolvedYaml = ref('')
 const error = ref('')
 const rootCandidates = ref([])
 const root = ref('')
@@ -190,12 +220,21 @@ const canValidate = computed(() => (
   !committing.value &&
   (!needsRoot.value || (root.value !== '' && rootOptions.value.includes(root.value)))
 ))
-const canCommit = computed(() => validation.value?.valid === true && !committing.value && !validating.value && !uploading.value)
+const canCommit = computed(() => {
+  if (committing.value || validating.value || uploading.value) return false
+  if (props.mode === 'replace') {
+    return completed.value &&
+      selectedFiles.value.length > 0 &&
+      failedFiles.value.length === 0 &&
+      (!needsRoot.value || (root.value !== '' && rootOptions.value.includes(root.value)))
+  }
+  return validation.value?.valid === true
+})
 const busy = computed(() => uploading.value || validating.value || committing.value)
 const busyText = computed(() => {
   if (uploading.value) return 'Uploading project files…'
   if (validating.value) return 'Validating project…'
-  if (committing.value) return props.mode === 'apply' ? 'Applying project…' : 'Importing project…'
+  if (committing.value) return props.mode === 'apply' ? 'Applying project…' : (props.mode === 'replace' ? 'Replacing project source…' : 'Importing project…')
   return ''
 })
 const diagnostics = computed(() => Array.isArray(validation.value?.diagnostics) ? validation.value.diagnostics : [])
@@ -221,6 +260,7 @@ const allocationWarning = computed(() => {
   if (!Array.isArray(allocations) || allocations.length === 0) return ''
   return 'EVE-NG exports strip allocation history; save the plan lock output as teralab.lock.yaml to restore exact allocations.'
 })
+const exportUrl = computed(() => `/api/v2/labs/${encodeURIComponent(props.labId)}/export`)
 
 function reset() {
   sessionId.value = ''
@@ -229,7 +269,9 @@ function reset() {
   uploading.value = false
   completed.value = false
   validating.value = false
+  previewing.value = false
   committing.value = false
+  resolvedYaml.value = ''
   error.value = ''
   rootCandidates.value = []
   root.value = ''
@@ -289,6 +331,10 @@ async function onSingleChange(event) {
   event.target.value = ''
   if (!file) return
   const name = file.name || 'lab.yaml'
+  if (props.mode === 'replace') {
+    error.value = 'Replace source requires a project folder; single lab files are import/apply only.'
+    return
+  }
   if (isArchivePath(name)) {
     error.value = 'Project archives are not accepted.'
     return
@@ -449,6 +495,7 @@ async function validateProject() {
   validating.value = true
   error.value = ''
   validation.value = null
+  resolvedYaml.value = ''
   try {
     const payload = { uploadId: sessionId.value }
     if (root.value) payload.root = root.value
@@ -458,7 +505,8 @@ async function validateProject() {
       valid: data.valid === true,
       diagnostics: Array.isArray(data.diagnostics) ? data.diagnostics : [],
       counts: data.counts && typeof data.counts === 'object' ? data.counts : null,
-      composition: data.composition && typeof data.composition === 'object' ? data.composition : null
+      composition: data.composition && typeof data.composition === 'object' ? data.composition : null,
+      allocations: Array.isArray(data.allocations) ? data.allocations : []
     }
     if (data.valid === true) {
       const kind = validation.value.composition?.kind
@@ -470,6 +518,43 @@ async function validateProject() {
   } finally {
     validating.value = false
   }
+}
+
+async function previewResolved() {
+  if (previewing.value || busy.value) return
+  previewing.value = true
+  error.value = ''
+  try {
+    const payload = { uploadId: sessionId.value, includeResolved: true }
+    if (root.value) payload.root = root.value
+    const response = await api.planProject(payload)
+    const data = response?.data || {}
+    resolvedYaml.value = typeof data?.resolved?.yaml === 'string' ? data.resolved.yaml : ''
+    if (data.valid === false) {
+      validation.value = {
+        ...(validation.value || {}),
+        valid: false,
+        diagnostics: Array.isArray(data.diagnostics) ? data.diagnostics : []
+      }
+    }
+  } catch (exception) {
+    error.value = exception.message
+  } finally {
+    previewing.value = false
+  }
+}
+
+function downloadResolved() {
+  if (!resolvedYaml.value) return
+  const blob = new Blob([resolvedYaml.value], { type: 'application/yaml;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'resolved-plan.yaml'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
 }
 
 async function commitProject() {
@@ -487,6 +572,15 @@ async function commitProject() {
       const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
       notify('success', warnings.length ? `Project applied with ${warnings.length} warning(s)` : 'Project applied')
       emit('applied', response?.data || null)
+    } else if (props.mode === 'replace') {
+      const payload = {
+        uploadId: sessionId.value,
+        projectRevision: Number(props.projectRevision)
+      }
+      if (root.value) payload.root = root.value
+      const response = await api.replaceLabProject(props.labId, payload)
+      notify('success', 'Project source replaced')
+      emit('replaced', response?.data || null)
     } else {
       const response = await api.importProjectUpload(sessionId.value, root.value || undefined)
       const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
@@ -536,3 +630,8 @@ function diagnosticLocation(diagnostic) {
   return text
 }
 </script>
+
+<style scoped>
+.project-resolved-preview pre { max-height: 240px; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg-deep); font: 11px/1.4 var(--mono); }
+.project-resolved-actions { gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+</style>

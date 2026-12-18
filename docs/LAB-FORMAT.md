@@ -110,15 +110,19 @@ Import accepts all three. Save always writes v2.
   `{"source":{"kind":"yaml","name":"…","sha256":"…","revision":N,"text":"…"}}`.
   The marker stores the full YAML source and drives the editor's YAML source
   panel; see [`LAB-YAML.md`](LAB-YAML.md#provenance-marker). Composed v2 labs
-  instead carry `extensions.compose` with composition metadata, source hashes,
-  applied project revision/hash, the logical-device-path → stored-node-ID
-  mapping and the CIDR allocation ledger (`allocations`); raw source lives in
-  the private per-lab working-copy store. EVE-NG re-saves drop `<extensions>`,
-  so markers, composition metadata and allocation history disappear after an
-  EVE-NG round-trip while the topology and configs survive. Keep the optional
+  instead carry `extensions.compose` with composition metadata (v2 kind,
+  definition IDs, root/topology source provenance, used-file manifest,
+  instance tree, counts, source hashes), applied project revision/hash, the
+  logical-device-path → stored-node-ID mapping and the CIDR allocation ledger
+  (`allocations`); raw source lives in the private per-lab working-copy store
+  outside `labsDir` and is read or edited only through the authorized stored
+  project APIs/workspace. EVE-NG re-saves drop `<extensions>`, so markers,
+  composition metadata and allocation history disappear after an EVE-NG
+  round-trip while the topology and configs survive. Keep the optional
   `teralab.lock.yaml` in the project source working copy to restore exact
   reproducible allocations on the next composed apply without the extension
-  ledger.
+  ledger. The working-copy store is not encrypted and is included in backups;
+  project text can contain configs but must not be used for secrets.
 
 ## What the engines apply at boot
 

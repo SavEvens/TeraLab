@@ -59,7 +59,13 @@ vi.mock('../src/api', () => ({
     abortProjectUpload: vi.fn(),
     planProject: vi.fn(),
     importProjectUpload: vi.fn(),
-    applyLabProject: vi.fn()
+    applyLabProject: vi.fn(),
+    labProject: vi.fn(),
+    labProjectFile: vi.fn(),
+    saveLabProjectFile: vi.fn(),
+    deleteLabProjectFile: vi.fn(),
+    replaceLabProject: vi.fn(),
+    labComposition: vi.fn()
   },
   setCsrf: vi.fn(),
   ApiError: class ApiError extends Error {
@@ -73,6 +79,7 @@ vi.mock('../src/api', () => ({
 
 import { api } from '../src/api'
 import ProjectImportDialog from '../src/components/ProjectImportDialog.vue'
+import ProjectWorkspacePanel from '../src/components/ProjectWorkspacePanel.vue'
 import LabsView from '../src/views/LabsView.vue'
 import EditorView from '../src/views/EditorView.vue'
 import { dismiss, toasts } from '../src/stores/toasts'
@@ -129,7 +136,101 @@ function defaultUploadMocks() {
   })
   api.importProjectUpload.mockResolvedValue({ status: 'success', data: { id: 'newlab', name: 'Imported Project' }, meta: { warnings: [] } })
   api.applyLabProject.mockResolvedValue({ status: 'success', data: { id: 'lab1', revision: 4 }, meta: { warnings: [] } })
+  api.replaceLabProject.mockResolvedValue({ status: 'success', data: composerProject({ projectRevision: 3 }) })
   api.abortProjectUpload.mockResolvedValue({ status: 'success' })
+  api.labProject.mockResolvedValue({ data: composerProject() })
+  api.labComposition.mockResolvedValue({ data: composerComposition() })
+  api.labProjectFile.mockImplementation(async (id, filePath) => ({
+    data: {
+      path: filePath,
+      content: filePath === 'lab.yaml' ? 'kind: Lab\nmetadata: {id: project}\n' : 'apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: r1}\ntemplate: vpcs\n',
+      sha256: 'b'.repeat(64),
+      bytes: 10,
+      projectRevision: 1
+    }
+  }))
+  api.saveLabProjectFile.mockResolvedValue({ data: composerProject({ projectRevision: 2 }) })
+  api.deleteLabProjectFile.mockResolvedValue({ data: composerProject({ projectRevision: 2, fileCount: 1, files: [{ path: 'lab.yaml', sha256: 'a'.repeat(64), bytes: 10 }] }) })
+  api.planProject.mockResolvedValue({
+    data: {
+      valid: true,
+      diagnostics: [],
+      counts: { nodes: 2, networks: 1, links: 1 },
+      summary: { kind: 'Lab', id: 'project', nodes: 2, networks: 1, links: 1 },
+      composition: { kind: 'Lab', definition_id: 'project', project_revision: 1 }
+    }
+  })
+}
+
+function composerProject(overrides = {}) {
+  return {
+    schemaVersion: 1,
+    version: 1,
+    labId: 'lab1',
+    root: 'lab.yaml',
+    projectRevision: 1,
+    projectHash: 'a'.repeat(64),
+    hash: 'a'.repeat(64),
+    files: [
+      { path: 'devices/r1.yaml', sha256: 'b'.repeat(64), bytes: 20 },
+      { path: 'lab.yaml', sha256: 'a'.repeat(64), bytes: 10 }
+    ],
+    fileCount: 2,
+    file_count: 2,
+    totalBytes: 30,
+    fileTree: [
+      {
+        name: 'devices',
+        path: 'devices',
+        type: 'directory',
+        children: [{
+          name: 'r1.yaml',
+          path: 'devices/r1.yaml',
+          type: 'file',
+          sha256: 'b'.repeat(64),
+          bytes: 20,
+          children: []
+        }]
+      },
+      { name: 'lab.yaml', path: 'lab.yaml', type: 'file', sha256: 'a'.repeat(64), bytes: 10, children: [] }
+    ],
+    applied: { lab_revision: 1, project_revision: 1, project_hash: 'a'.repeat(64) },
+    labRevision: 1,
+    staleness: { state: 'current', sourceNewer: false, canvasNewer: false },
+    canEdit: true,
+    permissions: { role: 'admin', canEdit: true },
+    ...overrides
+  }
+}
+
+function composerComposition(overrides = {}) {
+  return {
+    schemaVersion: 1,
+    labId: 'lab1',
+    kind: 'Lab',
+    definition_id: 'project',
+    manifest: [{ path: 'laboratory.yaml' }],
+    applied_manifest: [{ path: 'laboratory.yaml' }],
+    instance_tree: {
+      id: 'root',
+      path: '',
+      definitionId: 'root-topology',
+      children: [{ id: 'T1', path: 'T1', definitionId: 'leaf-topology', children: [] }]
+    },
+    node_ids: { R1: 1 },
+    allocations: [{
+      scope_segments: [],
+      name: 'transit',
+      pool_name: 'lan_subnets',
+      cidr: '10.0.0.0/24'
+    }],
+    project_revision: 1,
+    project_hash: 'a'.repeat(64),
+    applied: { lab_revision: 1, project_revision: 1, project_hash: 'a'.repeat(64) },
+    staleness: { state: 'current' },
+    counts: { nodes: 1, networks: 1, links: 0 },
+    ...overrides
+  }
 }
 
 beforeEach(() => {
@@ -398,5 +499,344 @@ describe('Labs and editor project integration', () => {
     expect(wrapper.find('[data-test="project-import-dialog"]').exists()).toBe(true)
     expect(wrapper.find('input[webkitdirectory]').exists()).toBe(true)
     wrapper.unmount()
+  })
+})
+
+
+describe('ProjectWorkspacePanel stored project workspace', () => {
+  it('shows project metadata, composition, file tree and saves an edited draft', async () => {
+    const wrapper = mount(ProjectWorkspacePanel, {
+      props: { open: true, labId: 'lab1', revision: 1, nodeStates: { 1: 'stopped' } }
+    })
+    await flushPromises()
+    expect(api.labProject).toHaveBeenCalledWith('lab1')
+    expect(api.labComposition).toHaveBeenCalledWith('lab1')
+    const meta = wrapper.find('[data-test="project-workspace-meta"]').text()
+    expect(meta).toContain('lab.yaml')
+    expect(meta).toContain('saved rev 1')
+    expect(meta).toContain('applied project rev 1')
+    expect(wrapper.find('[data-test="project-staleness"]').attributes('data-state')).toBe('current')
+    expect(wrapper.find('[data-test="project-composition-counts"]').text()).toContain('1 nodes · 1 networks · 0 links')
+    expect(wrapper.find('[data-test="project-instance-tree"]').text()).toContain('leaf-topology')
+    expect(wrapper.find('[data-test="project-allocation-ledger"]').text()).toContain('10.0.0.0/24')
+    expect(wrapper.find('[data-test="project-file-lab.yaml"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="project-file-devices/r1.yaml"]').exists()).toBe(true)
+    // Root file is selected initially.
+    expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('lab.yaml')
+    expect(wrapper.find('[data-test="project-file-content"]').element.value).toContain('kind: Lab')
+
+    // Select device file, edit it and save a draft.
+    await wrapper.find('[data-test="project-file-devices/r1.yaml"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('devices/r1.yaml')
+    await wrapper.find('[data-test="project-file-content"]').setValue('apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: r1}\n')
+    expect(wrapper.find('[data-test="project-file-dirty"]').exists()).toBe(true)
+    api.saveLabProjectFile.mockResolvedValueOnce({
+      data: composerProject({
+        projectRevision: 2,
+        staleness: { state: 'source_newer', sourceNewer: true, canvasNewer: false }
+      })
+    })
+    await wrapper.find('[data-test="project-save-draft"]').trigger('click')
+    await flushPromises()
+    expect(api.saveLabProjectFile).toHaveBeenCalledWith('lab1', 'devices/r1.yaml', {
+      content: 'apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: r1}\n',
+      projectRevision: 1
+    })
+    expect(wrapper.find('[data-test="project-saved-revision"]').text()).toBe('2')
+    expect(wrapper.find('[data-test="project-staleness"]').attributes('data-state')).toBe('source_newer')
+    expect(wrapper.find('[data-test="project-staleness"]').text()).toContain('saved source draft is newer')
+    expect(wrapper.find('[data-test="project-file-dirty"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('adds and deletes files with the current revision and handles stale-save conflicts', async () => {
+    const wrapper = mount(ProjectWorkspacePanel, {
+      props: { open: true, labId: 'lab1', revision: 1, nodeStates: {} }
+    })
+    await flushPromises()
+    await wrapper.find('[data-test="project-add-file-toggle"]').trigger('click')
+    await wrapper.find('[data-test="project-new-file-path"]').setValue('configs/new.cfg')
+    await wrapper.find('[data-test="project-new-file-content"]').setValue('hostname R1\n')
+    api.saveLabProjectFile.mockResolvedValueOnce({
+      data: composerProject({
+        projectRevision: 2,
+        file: { path: 'configs/new.cfg', sha256: 'c'.repeat(64), bytes: 11 },
+        files: [
+          ...composerProject().files,
+          { path: 'configs/new.cfg', sha256: 'c'.repeat(64), bytes: 11 }
+        ]
+      })
+    })
+    await wrapper.find('.project-add-form').trigger('submit')
+    await flushPromises()
+    expect(api.saveLabProjectFile).toHaveBeenCalledWith('lab1', 'configs/new.cfg', {
+      content: 'hostname R1\n',
+      projectRevision: 1
+    })
+    expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('configs/new.cfg')
+
+    api.deleteLabProjectFile.mockResolvedValueOnce({
+      data: composerProject({ projectRevision: 3 })
+    })
+    await wrapper.find('[data-test="project-delete-file"]').trigger('click')
+    await flushPromises()
+    expect(api.deleteLabProjectFile).toHaveBeenCalledWith('lab1', 'configs/new.cfg', 2)
+    expect(wrapper.find('[data-test="project-saved-revision"]').text()).toBe('3')
+
+    // Conflict on a subsequent save is shown inline and keeps the draft.
+    await wrapper.find('[data-test="project-file-devices/r1.yaml"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-test="project-file-content"]').setValue('changed locally\n')
+    api.saveLabProjectFile.mockRejectedValueOnce({ status: 409, message: 'The project was modified by another session.' })
+    await wrapper.find('[data-test="project-save-draft"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-workspace-error"]').text()).toContain('changed in another session')
+    expect(wrapper.find('[data-test="project-file-dirty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe('changed locally\n')
+    wrapper.unmount()
+  })
+
+  it('validates the saved revision, shows diagnostics and resolved preview, and gates apply on stopped state', async () => {
+    const wrapper = mount(ProjectWorkspacePanel, {
+      props: { open: true, labId: 'lab1', revision: 1, nodeStates: { 1: 'running' } }
+    })
+    await flushPromises()
+    api.planProject.mockResolvedValueOnce({
+      data: {
+        valid: false,
+        diagnostics: [{
+          severity: 'error',
+          code: 'unknown_template',
+          message: 'Template "missing" does not exist.',
+          sourceFile: 'devices/r1.yaml',
+          fieldPath: 'template',
+          resourceId: 'r1',
+          line: 4
+        }],
+        counts: { nodes: 0, networks: 0, links: 0 }
+      }
+    })
+    await wrapper.find('[data-test="project-validate-saved"]').trigger('click')
+    await flushPromises()
+    expect(api.planProject).toHaveBeenCalledWith({
+      labId: 'lab1',
+      projectRevision: 1,
+      includeResolved: true
+    })
+    const diagnostic = wrapper.find('[data-test="project-diagnostic"]')
+    expect(diagnostic.classes()).toContain('diag-error')
+    expect(diagnostic.text()).toContain('unknown_template')
+    expect(diagnostic.text()).toContain('devices/r1.yaml')
+    expect(diagnostic.text()).toContain('template')
+    expect(diagnostic.text()).toContain('4')
+    expect(wrapper.find('[data-test="project-apply-saved"]').element.disabled).toBe(true)
+
+    api.planProject.mockResolvedValueOnce({
+      data: {
+        valid: true,
+        diagnostics: [],
+        counts: { nodes: 1, networks: 1, links: 0 },
+        resolved: { yaml: 'kind: ResolvedPlan\nresolved: true\n' }
+      }
+    })
+    await wrapper.find('[data-test="project-validate-saved"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="resolved-preview"]').text()).toContain('ResolvedPlan')
+    expect(wrapper.find('[data-test="download-resolved-yaml"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="project-export-lab"]').attributes('href')).toBe('/api/v2/labs/lab1/export')
+    // Running nodes keep Apply disabled.
+    expect(wrapper.find('[data-test="project-apply-saved"]').element.disabled).toBe(true)
+    expect(wrapper.find('[data-test="project-apply-saved"]').attributes('title')).toContain('Stop the lab')
+    await wrapper.setProps({ nodeStates: {} })
+    expect(wrapper.find('[data-test="project-apply-saved"]').element.disabled).toBe(false)
+    await wrapper.find('[data-test="project-apply-saved"]').trigger('click')
+    await flushPromises()
+    expect(api.applyLabProject).toHaveBeenCalledWith('lab1', { projectRevision: 1, revision: 1 })
+    expect(wrapper.emitted('applied')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('shows replace and read-only viewer behavior without mutation controls', async () => {
+    const viewer = mount(ProjectWorkspacePanel, {
+      props: {
+        open: true,
+        labId: 'lab1',
+        revision: 2,
+        nodeStates: {},
+        refreshKey: 0
+      }
+    })
+    await viewer.setProps({})
+    await flushPromises()
+    api.labProject.mockResolvedValueOnce({
+      data: composerProject({
+        canEdit: false,
+        permissions: { role: 'user', canEdit: false },
+        staleness: { state: 'canvas_newer', sourceNewer: false, canvasNewer: true }
+      })
+    })
+    await viewer.find('[data-test="project-workspace-close"]').trigger('click')
+    await viewer.setProps({ open: true, refreshKey: 1 })
+    await flushPromises()
+    expect(viewer.find('[data-test="project-staleness"]').attributes('data-state')).toBe('canvas_newer')
+    expect(viewer.find('[data-test="project-file-content"]').attributes('readonly')).toBeDefined()
+    expect(viewer.find('[data-test="project-save-draft"]').exists()).toBe(false)
+    expect(viewer.find('[data-test="project-add-file-toggle"]').exists()).toBe(false)
+    expect(viewer.find('[data-test="project-delete-file"]').exists()).toBe(false)
+    expect(viewer.find('[data-test="project-validate-saved"]').exists()).toBe(false)
+    expect(viewer.find('[data-test="project-apply-saved"]').exists()).toBe(false)
+    expect(viewer.find('[data-test="project-replace-folder"]').exists()).toBe(false)
+    expect(viewer.find('[data-test="project-export-lab"]').exists()).toBe(true)
+    expect(viewer.find('[data-test="project-file-devices/r1.yaml"]').exists()).toBe(true)
+    viewer.unmount()
+
+    const editor = mount(ProjectWorkspacePanel, {
+      props: { open: true, labId: 'lab1', revision: 2, nodeStates: {} }
+    })
+    await flushPromises()
+    await editor.find('[data-test="project-replace-folder"]').trigger('click')
+    expect(editor.emitted('replace')[0][0]).toEqual({ projectRevision: 1 })
+    editor.unmount()
+  })
+})
+
+describe('ProjectImportDialog replace and resolved preview flows', () => {
+  it('replaces the stored source from a completed folder upload without validation and hides single-file replace', async () => {
+    const wrapper = mount(ProjectImportDialog, {
+      props: { open: true, mode: 'replace', labId: 'lab1', projectRevision: 2 }
+    })
+    await flushPromises()
+    expect(wrapper.find('input[data-test="project-single-input"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="project-import-dialog"]').text()).toContain('Replace project source')
+    expect(api.labProject).not.toHaveBeenCalled()
+    await selectFolder(wrapper, [{ path: 'lab.yaml', contents: 'kind: Lab' }])
+    expect(wrapper.find('[data-test="project-commit"]').text()).toBe('Replace source')
+    expect(wrapper.find('[data-test="project-commit"]').element.disabled).toBe(false)
+    await wrapper.find('[data-test="project-commit"]').trigger('click')
+    await flushPromises()
+    expect(api.replaceLabProject).toHaveBeenCalledWith('lab1', {
+      uploadId: 'upload-1',
+      projectRevision: 2,
+      root: 'lab.yaml'
+    })
+    expect(wrapper.emitted('replaced')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('previews resolved YAML from validate/apply and links the normal lab export', async () => {
+    api.planProject.mockImplementation(async (payload) => ({
+      data: {
+        valid: true,
+        diagnostics: [],
+        counts: { nodes: 2, networks: 1, links: 1 },
+        composition: { kind: 'Lab', definition_id: 'project' },
+        allocations: [{ name: 'transit', cidr: '10.0.0.0/24' }],
+        resolved: payload.includeResolved ? { yaml: 'kind: ResolvedPlan\nresolved: true\n' } : undefined
+      }
+    }))
+    const wrapper = mount(ProjectImportDialog, {
+      props: { open: true, mode: 'apply', labId: 'lab1', revision: 3 }
+    })
+    await flushPromises()
+    await selectFolder(wrapper, [{ path: 'lab.yaml', contents: 'kind: Lab' }])
+    await wrapper.find('[data-test="project-validate"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="allocation-warning"]').text()).toContain('EVE-NG exports strip allocation history')
+    expect(wrapper.find('[data-test="project-export-lab"]').attributes('href')).toBe('/api/v2/labs/lab1/export')
+    await wrapper.find('[data-test="project-resolved-preview-button"]').trigger('click')
+    await flushPromises()
+    expect(api.planProject).toHaveBeenLastCalledWith({
+      uploadId: 'upload-1',
+      includeResolved: true,
+      root: 'lab.yaml'
+    })
+    expect(wrapper.find('[data-test="resolved-preview"]').text()).toContain('ResolvedPlan')
+    expect(wrapper.find('[data-test="project-download-resolved"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('EditorView composed project workspace integration', () => {
+  it('opens the workspace for composed labs and keeps the schema1 YAML flow unchanged', async () => {
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'Composed Lab',
+        revision: 3,
+        node_list: [],
+        network_list: [],
+        extensions: {
+          compose: {
+            kind: 'Lab',
+            definition_id: 'composed',
+            applied_revision: 3,
+            project_revision: 2,
+            node_ids: {}
+          }
+        }
+      }
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/labs/:id', name: 'lab', component: { template: '<div />' } }]
+    })
+    await router.push('/labs/lab1')
+    await router.isReady()
+    const wrapper = mount(EditorView, {
+      props: { id: 'lab1' },
+      global: {
+        plugins: [router],
+        stubs: {
+          RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+          Background: true,
+          Controls: true,
+          MiniMap: true
+        }
+      }
+    })
+    await flushPromises()
+    expect(wrapper.find('.ed-actions .yaml-source-button').exists()).toBe(false)
+    expect(wrapper.find('[data-test="open-project-workspace"]').exists()).toBe(true)
+    await wrapper.find('[data-test="open-project-workspace"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-workspace"]').exists()).toBe(true)
+    // Replace request hands off to the folder dialog instead of mutating directly.
+    await wrapper.find('[data-test="project-replace-folder"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-workspace"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="project-import-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="project-import-dialog"]').text()).toContain('Replace project source')
+    wrapper.unmount()
+
+    api.lab.mockResolvedValue({
+      data: {
+        name: 'Schema One Lab',
+        revision: 2,
+        node_list: [],
+        network_list: [],
+        extensions: {
+          source: { kind: 'yaml', name: 'one.yaml', sha256: 'a'.repeat(64), revision: 2, text: 'schema: 1\n' }
+        }
+      }
+    })
+    const schemaOne = mount(EditorView, {
+      props: { id: 'lab1' },
+      global: {
+        plugins: [router],
+        stubs: {
+          RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+          Background: true,
+          Controls: true,
+          MiniMap: true
+        }
+      }
+    })
+    await flushPromises()
+    expect(schemaOne.find('.ed-actions .yaml-source-button').exists()).toBe(true)
+    expect(schemaOne.find('[data-test="open-project-workspace"]').exists()).toBe(false)
+    await schemaOne.find('.ed-actions .yaml-source-button').trigger('click')
+    await flushPromises()
+    expect(schemaOne.find('.yaml-panel').exists()).toBe(true)
+    schemaOne.unmount()
   })
 })

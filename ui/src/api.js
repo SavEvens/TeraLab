@@ -289,6 +289,18 @@ export const api = {
     body: root ? { uploadId, root } : { uploadId }
   }),
   applyLabProject: (id, payload) => request(`/labs/${encodeURIComponent(id)}/apply`, { method: 'POST', body: payload }),
+  labProject: (id) => request(`/labs/${encodeURIComponent(id)}/project`),
+  labProjectFile: (id, path) => request(`/labs/${encodeURIComponent(id)}/project/files?path=${encodeURIComponent(path)}`),
+  saveLabProjectFile: (id, path, payload) => request(
+    `/labs/${encodeURIComponent(id)}/project/files?path=${encodeURIComponent(path)}`,
+    { method: 'PUT', body: payload }
+  ),
+  deleteLabProjectFile: (id, path, projectRevision) => request(
+    `/labs/${encodeURIComponent(id)}/project/files?path=${encodeURIComponent(path)}&projectRevision=${encodeURIComponent(projectRevision)}`,
+    { method: 'DELETE', body: { projectRevision } }
+  ),
+  replaceLabProject: (id, payload) => request(`/labs/${encodeURIComponent(id)}/project/replace`, { method: 'POST', body: payload }),
+  labComposition: (id) => request(`/labs/${encodeURIComponent(id)}/composition`),
   validateLabYaml: (payload) => request('/labs/validate', { method: 'POST', body: payload }),
   applyLabYaml: (id, payload) => request(`/labs/${encodeURIComponent(id)}/apply`, { method: 'POST', body: payload }),
   exportLab: (id) => request(`/labs/${encodeURIComponent(id)}/export`, { raw: true }),

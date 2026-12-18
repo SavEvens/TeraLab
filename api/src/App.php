@@ -33,6 +33,7 @@ use TeraLab\Api\Http\Controllers\HostController;
 use TeraLab\Api\Http\Controllers\LabController;
 use TeraLab\Api\Http\Controllers\NetworkController;
 use TeraLab\Api\Http\Controllers\NodeController;
+use TeraLab\Api\Http\Controllers\ProjectController;
 use TeraLab\Api\Http\Controllers\ProjectUploadController;
 use TeraLab\Api\Http\Controllers\SystemController;
 use TeraLab\Api\Http\Controllers\TemplateController;
@@ -299,6 +300,25 @@ final class App
         $app->post('/api/v2/projects/plan', fn ($request, $response) => $labs->plan($request, $response))
             ->add($editorRole())
             ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $projects = $container->get(ProjectController::class);
+        $app->get('/api/v2/labs/{id}/project', fn ($request, $response, array $args) => $projects->project($request, $response, $args))
+            ->add($container->get(AuthMiddleware::class));
+        $app->get('/api/v2/labs/{id}/project/files', fn ($request, $response, array $args) => $projects->file($request, $response, $args))
+            ->add($container->get(AuthMiddleware::class));
+        $app->put('/api/v2/labs/{id}/project/files', fn ($request, $response, array $args) => $projects->saveFile($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->delete('/api/v2/labs/{id}/project/files', fn ($request, $response, array $args) => $projects->deleteFile($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/labs/{id}/project/replace', fn ($request, $response, array $args) => $projects->replace($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->get('/api/v2/labs/{id}/composition', fn ($request, $response, array $args) => $projects->composition($request, $response, $args))
             ->add($container->get(AuthMiddleware::class));
         $uploads = $container->get(ProjectUploadController::class);
         $app->post('/api/v2/project-uploads', fn ($request, $response) => $uploads->create($request, $response))

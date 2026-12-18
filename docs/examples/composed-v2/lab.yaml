@@ -1,0 +1,21 @@
+apiVersion: teralab.io/v2
+kind: Lab
+metadata:
+  id: composed-v2-example
+  name: Composed v2 Example
+  description: |
+    A complete v2 project example with reusable Device definitions, variables,
+    authority precedence, a scoped address pool/allocation request and a lock.
+    Replace template images and addresses for your environment before running.
+  author: TeraLab contributors
+  tags: [v2, example]
+variables:
+  # Outer authority (Lab) beats both same-authority exact selectors and inner
+  # topology selectors regardless of specificity. This wildcard wins over the
+  # root topology's R1.ntp_server exact override below.
+  "*.ntp_server": 10.0.0.1
+layout:
+  mode: grid
+  spacing: 200
+topology:
+  source: ./topologies/root.yaml

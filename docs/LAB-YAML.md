@@ -20,13 +20,18 @@ YAML can reach a lab in four ways:
 - **`POST /api/v2/labs/{id}/apply`** — replace an existing stopped lab's
   topology from YAML (see [Apply and staleness](#apply-and-staleness)).
 
-Three complete examples are published in
+Three complete schema 1 examples are published in
 [`docs/examples/`](examples/): an IOL OSPF triangle, a mixed IOL/VPCS lab and
 a two-node FRR eBGP lab. The first two are generic labs with no vendor images
 and no lab-specific content; the FRR example references the published FRR
-container image and includes RFC 8212 BGP policy guidance. They document the
-file format; adapt interface names, image references, and addresses to your
-own images and topology before starting them.
+container image and includes RFC 8212 BGP policy guidance. A complete
+multi-file `teralab.io/v2` example lives in
+[`docs/examples/composed-v2/`](examples/composed-v2/) and plans without
+validation errors: it demonstrates reusable Device definitions, variable
+authority precedence, an address pool/allocation request, rendered inline and
+external startup configs, and a committed `teralab.lock.yaml`. They document
+the file format; adapt interface names, image references, and addresses to
+your own images and topology before starting them.
 
 ## Composed v2 YAML (flat envelope)
 
@@ -173,6 +178,44 @@ Topology / parent, parent beats child). Within one authority, exact beats
 wildcard and a narrower wildcard beats a broader one; conflicting values at
 the same specificity are an error naming both source locations. Topology
 variables are assigned only by explicit selectors, not wildcards.
+
+Precedence is level-first, and only then by specificity within one authority.
+An outer authority beats an inner authority regardless of specificity, so a
+Lab wildcard beats an exact override in the root Topology, which beats a child
+Topology. Within one authority (for example two Lab selectors) exact beats
+wildcard and a narrower wildcard beats a broader one:
+
+```yaml
+# lab.yaml (Lab authority)
+apiVersion: teralab.io/v2
+kind: Lab
+metadata: {id: precedence-example, name: Precedence Example}
+variables:
+  "*.ntp_server": 10.0.0.1     # outer Lab wildcard
+
+# topologies/root.yaml (root Topology authority)
+apiVersion: teralab.io/v2
+kind: Topology
+metadata: {id: root}
+variables:
+  R1.ntp_server: 10.9.9.9      # exact in Root, but inner authority loses
+devices:
+  - id: R1
+    source: ../devices/r1.yaml
+
+# devices/r1.yaml (declaration)
+apiVersion: teralab.io/v2
+kind: Device
+metadata: {id: edge-r1}
+variables:
+  ntp_server: 192.0.2.10
+template: iol
+```
+
+`R1.ntp_server` resolves to `10.0.0.1` from the Lab wildcard. If the Lab block
+were removed, the root exact value `10.9.9.9` would beat a root wildcard; the
+published [`composed-v2` example](examples/composed-v2/) includes this case
+together with an external config asset and a lock file.
 
 Template references use a restricted, non-Turing-complete grammar:
 
@@ -457,7 +500,29 @@ revision?}` (schema 1 or single-file v2), `{uploadId, root?, revision?}` or
 `{projectRevision, revision?}` for the saved working copy. Existing policy,
 role, host-network, revision and stopped-lab guards all run on the final
 payload. A single-file multipart v2 import or direct v2 apply also stores a
-one-file working copy.
+one-file working copy. Applying `{projectRevision, revision?}` compiles
+exactly that saved tree; a stale project revision or lab revision returns
+`409`, and every node must be stopped.
+
+### Resolved export and diagnostics
+
+Every plan returns structured diagnostics with the same stable keys:
+`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId` and
+`line` (null when not applicable). Unparseable YAML/config references carry a
+line number where available; semantic errors identify at least source file and
+field path.
+
+Pass `includeResolved: true` to `/api/v2/projects/plan` to receive a
+`resolved` object in addition to the structured plan: resolved metadata,
+payload/nodes/networks, links, node-ID mapping, instances, allocations,
+variables, instance tree, manifest, lock and a canonical single-file
+`yaml` document. That document is marked `apiVersion: teralab.io/v2`,
+`kind: ResolvedPlan`, `resolved: true` and
+`format: teralab-resolved-v1`. It is a derived inspection/download artifact,
+not authored source: planning it as a project fails with the stable
+`invalid_kind` diagnostic. The editor workspace and import/apply dialog show
+this read-only resolved preview and offer a resolved YAML download alongside
+the ordinary `.unl` lab export link.
 
 ### Stored project working copy and composition metadata
 
@@ -490,6 +555,64 @@ fallback: if a canvas save or other change made the stored lab stale relative to
 the last composed apply, the old mapping is not trusted and the ordinary
 id → name wipe-on-change protection applies.
 
+### Stored project file APIs and workspace
+
+Composed labs expose their stored source through lab-scoped endpoints (the
+same access rules as the lab; reads work for viewers, mutations require the
+editor role and CSRF):
+
+- `GET /api/v2/labs/{id}/project` returns the root, `projectRevision`,
+  project hash, file list/tree, applied revision/hash, lab revision,
+  staleness and `canEdit`/permissions. It never compiles.
+- `GET /api/v2/labs/{id}/project/files?path=<relative-path>` returns one UTF-8
+  source file with its SHA-256, byte count and current revision.
+- `PUT /api/v2/labs/{id}/project/files?path=<relative-path>` atomically adds
+  or replaces a text file and advances `projectRevision` once. Send
+  `{"content": "...", "projectRevision": N}` (or an
+  `application/octet-stream` body with `projectRevision` in the query or
+  `X-Project-Revision` header). It never validates or compiles.
+- `DELETE /api/v2/labs/{id}/project/files?path=<relative-path>` removes one
+  file with the same expected-revision guard and advances the revision once.
+  Emptying the project is rejected.
+- `POST /api/v2/labs/{id}/project/replace` atomically replaces the whole
+  working copy from a completed upload snapshot (`{uploadId, root?,
+  projectRevision}`), advances once, consumes the upload only after success,
+  and never compiles.
+- `GET /api/v2/labs/{id}/composition` (viewer read) returns schema version,
+  applied manifest, instance tree, node-ID mapping, allocations, applied
+  project revision/hash, project summary when present, and staleness.
+
+All mutations require the expected `projectRevision`; a stale value returns
+`409` with `details.projectRevision` set to the current revision. Saved files
+enforce the same path, UTF-8 text, archive-rejection, 256-file, 10 MB-per-file
+and 10 MB-total rules as uploads. There is no project-archive download
+endpoint: read files individually through the API/workspace, or export the
+ordinary topology-only `.unl`. No source history is retained; each save or
+replace atomically deletes the superseded tree.
+
+Staleness has three non-current states: `source_newer` (the saved project
+revision/hash differs from the applied project), `canvas_newer` (the lab
+revision differs from the applied lab revision, including after a snapshot
+restore or canvas save) and `both`; `current` means they agree. Restoring a
+snapshot does not replace source—it leaves the current source stale relative
+to the restored topology. Editing a draft is allowed while nodes run; applying
+a saved revision still requires every node to be stopped. A failed validation
+or apply leaves both the saved draft and the compiled lab untouched.
+
+For a composed lab the editor toolbar shows **Project source** instead of the
+schema 1 **YAML** panel. The workspace presents the file tree, root file,
+saved/applied revision and SHA-256 hashes, staleness, instance tree, resource
+counts and allocation ledger. Editors can open and edit files, save drafts,
+add or delete files, validate the saved revision, replace the working copy
+from a folder upload, preview/download resolved YAML, and apply the saved
+revision when stopped. Viewers get a read-only file view and individual file
+access. Schema 1 labs keep the existing YAML button/panel and flow unchanged.
+
+The project store retains raw source/config assets and is **not encrypted**;
+it is included in backups, and project file APIs expose content to authorized
+lab users. Do not store secrets or credentials in project text. Secret-manager
+substitution is deferred and not supported.
+
 ### UI import flow
 
 Labs → Import still accepts a single `.unl`/`.yaml`/`.yml` file; **Import
@@ -498,17 +621,23 @@ drop where supported). Files upload individually to a temporary session with
 aggregate progress, failed-file retry and abort; Validate stays disabled until
 every file uploads and the session is frozen. Ambiguous/no-Lab roots show a
 root chooser before Validate; structured diagnostics show file/field details.
-There is no ZIP/project-archive option or fallback. Composed labs show a
-composition notice/badge; schema 1 paste/validate/YAML panel behavior is
-unchanged.
+The apply flow keeps the same staged session, can preview the resolved plan,
+and links the normal `.unl` export. There is no ZIP/project-archive option,
+fallback, or download. Composed labs show a composition notice/badge and
+**Project source**; schema 1 paste/validate/YAML panel behavior is unchanged.
+No visual schema editor, drag-and-drop hierarchy editor, or archive workflow
+is provided.
 
-### Current limitations (through M5)
+### Current limitations (through M6)
 
-- Project file/draft editing endpoints and the full project workspace UI arrive
-  in M6; the planner provides the private working-copy store, lifecycle hooks
-  and exact saved-revision plan/apply hooks.
-- `postStart` configs and project archive import remain unsupported.
+- Secret-manager substitution is not supported, and the project working-copy
+  store is not encrypted.
+- Project archive upload/download and visual schema/drag-and-drop hierarchy
+  authoring are deliberately not provided.
+- `postStart` configs remain unsupported.
 - Only CIDR blocks are allocatable; additional resource types remain deferred.
+- CLI/automation (M7) and the deferred extensions/migration tooling (M8) are
+  out of scope for the initial release.
 
 ## Quick start
 
@@ -1189,10 +1318,17 @@ EVE-NG round-trip:
 - the lab remains a normal TeraLab v2 lab and its topology/configs are intact;
 - the provenance marker is gone, so the editor's YAML source panel no longer
   appears;
-- applying or importing YAML again recreates the marker.
+- for a composed v2 lab, `extensions.compose` (stable node-ID mapping,
+  instance tree and allocation ledger) is gone; the private stored project
+  working copy is unaffected, and re-applying it recreates composition
+  metadata, but allocations are only reproducible if the project includes the
+  committed `teralab.lock.yaml`;
+- applying or importing YAML again recreates the marker (or composition
+  metadata for v2).
 
-TeraLab's own export and re-import preserve `<extensions>`, so the marker
-survives a TeraLab round-trip.
+TeraLab's own export and re-import preserve `<extensions>`, so the marker and
+composition metadata survive a TeraLab round-trip. Keep `teralab.lock.yaml`
+in the project for any allocation history that must survive EVE-NG exports.
 
 ## Determinism
 
@@ -1217,7 +1353,8 @@ This release deliberately does not include:
 
 - reverse export (`.unl` → YAML); a lab's YAML source is available only if it
   was imported or applied with a marker;
-- `config_file`, config includes, or multi-file uploads (configs are inline);
+- schema 1 `config_file` and config includes (schema 1 configs stay inline;
+  v2 projects use staged multi-file uploads and config fragments);
 - serial-interface links;
 - text or picture objects;
 - cloud, NAT, OVS or other imported non-bridge types as real host attachments
@@ -1233,8 +1370,10 @@ This release deliberately does not include:
   EVE-NG compatibility.
 - [`API.md`](API.md) — API quick reference, including validate and apply.
 - [`openapi.yaml`](openapi.yaml) — request/response schemas.
+- [`examples/composed-v2/`](examples/composed-v2/) — complete multi-file v2
+  example with precedence, external config, allocation request and lock file.
 - [`examples/ospf-triangle.yaml`](examples/ospf-triangle.yaml),
   [`examples/mixed-iol-vpcs.yaml`](examples/mixed-iol-vpcs.yaml) and
   [`examples/frr-bgp.yaml`](examples/frr-bgp.yaml) — complete, importable
-  examples; the FRR lab shows an eBGP pair with explicit RFC 8212 policy
+  schema 1 examples; the FRR lab shows an eBGP pair with explicit RFC 8212 policy
   guidance.

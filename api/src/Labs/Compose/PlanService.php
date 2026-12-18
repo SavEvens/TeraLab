@@ -464,6 +464,8 @@ final class PlanService
             'manifest' => $manifest,
             'node_ids' => $nodeIds,
             'allocations' => $allocationLedger,
+            'instance_tree' => $instanceTree,
+            'counts' => $counts,
         ];
 
         return ResolvedPlan::valid(

@@ -1697,6 +1697,108 @@ try {
   const yamlSavedNetworkInterface = yamlSavedState.node_list[0]?.interfaces?.[0]?.network_id
   const yamlSavedPeerInterface = yamlSavedState.node_list[1]?.interfaces?.[0]?.network_id
 
+  // Composed project workspace: stored source editing, conflicts, validation
+  // with diagnostics/resolved preview, apply guards, staleness and replace.
+  await fetch(`http://127.0.0.1:${mockPort}/__composed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ running: true })
+  })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 15000 })
+  const composedYamlButton = await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).count()
+  const composedWorkspaceButton = await page.locator('[data-test="open-project-workspace"]').count()
+  await waitForNoModalBackdrop()
+  await page.locator('[data-test="open-project-workspace"]').click()
+  await page.waitForSelector('[data-test="project-workspace"]')
+  await page.waitForFunction(() => document.querySelector('[data-test="project-file-lab.yaml"]') && document.querySelector('[data-test="project-file-devices/r1.yaml"]'))
+  const composedMeta = (await page.locator('[data-test="project-workspace-meta"]').innerText()).replace(/\s+/g, ' ').trim()
+  const composedInitialStaleness = await page.locator('[data-test="project-staleness"]').getAttribute('data-state')
+  const composedCounts = (await page.locator('[data-test="project-composition-counts"]').innerText()).trim()
+  const composedInstanceTree = (await page.locator('[data-test="project-instance-tree"]').innerText()).replace(/\s+/g, ' ').trim()
+  const composedAllocationText = (await page.locator('[data-test="project-allocation-ledger"]').innerText()).replace(/\s+/g, ' ').trim()
+  const composedReplaceButton = await page.locator('[data-test="project-replace-folder"]').count()
+  const composedExportHref = await page.locator('[data-test="project-export-lab"]').getAttribute('href')
+  await page.locator('[data-test="project-file-devices/r1.yaml"]').click()
+  await page.waitForFunction(() => document.querySelector('[data-test="project-selected-path"]')?.textContent.trim() === 'devices/r1.yaml')
+  const composedDraftContent = 'apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: r1, name: R1}\ntemplate: vpcs\n# workspace-draft\n'
+  await page.locator('[data-test="project-file-content"]').fill(composedDraftContent)
+  const composedDirtyVisible = await page.locator('[data-test="project-file-dirty"]').count()
+  await page.locator('[data-test="project-save-draft"]').click()
+  await page.waitForFunction(() => document.querySelector('[data-test="project-saved-revision"]')?.textContent.trim() === '2', null, { timeout: 10000 })
+  const composedSourceStaleness = await page.locator('[data-test="project-staleness"]').getAttribute('data-state')
+  const composedStateAfterSave = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+  const composedSavedRevision = composedStateAfterSave.project?.projectRevision
+  const composedLabRevisionAfterSave = composedStateAfterSave.lab.revision
+
+  // A stale project revision conflict is shown inline and preserves the draft.
+  await fetch(`http://127.0.0.1:${mockPort}/__project-conflict`, { method: 'POST' })
+  await page.locator('[data-test="project-file-content"]').fill('conflicting local draft\n')
+  await page.locator('[data-test="project-save-draft"]').click()
+  await page.waitForFunction(() => /changed in another session/i.test(document.querySelector('[data-test="project-workspace-error"]')?.textContent || ''), null, { timeout: 10000 })
+  const composedConflictError = (await page.locator('[data-test="project-workspace-error"]').innerText()).trim()
+  const composedConflictDraftKept = (await page.locator('[data-test="project-file-content"]').inputValue()) === 'conflicting local draft\n'
+  await page.getByRole('button', { name: 'Reload project' }).click()
+  await page.waitForFunction(() => !document.querySelector('[data-test="project-workspace-error"]'))
+  await page.waitForFunction((expected) => document.querySelector('[data-test="project-file-content"]')?.value === expected, composedDraftContent)
+
+  await page.locator('[data-test="project-validate-saved"]').click()
+  await page.waitForSelector('.project-workspace-validation .ok', { timeout: 10000 })
+  const composedValidationText = (await page.locator('.project-workspace-validation').innerText()).replace(/\s+/g, ' ').trim()
+  const composedResolvedPreview = (await page.locator('[data-test="resolved-preview"]').innerText()).replace(/\s+/g, ' ').trim()
+  const composedDownloadResolved = await page.locator('[data-test="download-resolved-yaml"]').count()
+  const composedApplyDisabledRunning = await page.locator('[data-test="project-apply-saved"]').isDisabled()
+  const composedApplyRunningTitle = await page.locator('[data-test="project-apply-saved"]').getAttribute('title')
+
+  // Stop the node, reload, validate the saved revision and apply it.
+  await fetch(`http://127.0.0.1:${mockPort}/__node-state`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ lab: 'lab1', node: 1, state: 'stopped' })
+  })
+  await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 15000 })
+  await waitForNoModalBackdrop()
+  await page.locator('[data-test="open-project-workspace"]').click()
+  await page.waitForSelector('[data-test="project-workspace"]')
+  await page.waitForFunction(() => document.querySelector('[data-test="project-saved-revision"]')?.textContent.trim() === '2')
+  await page.locator('[data-test="project-validate-saved"]').click()
+  await page.waitForSelector('.project-workspace-validation .ok', { timeout: 10000 })
+  const composedApplyEnabledStopped = await page.locator('[data-test="project-apply-saved"]').isEnabled()
+  await page.locator('[data-test="project-apply-saved"]').click()
+  await page.waitForFunction(() => !document.querySelector('[data-test="project-workspace"]'), null, { timeout: 15000 })
+  await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 15000 })
+  const composedAppliedState = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+  const composedApplyRevision = composedAppliedState.lastComposedApply?.projectRevision
+  const composedAppliedLabRevision = composedAppliedState.lab.revision
+  const composedAppliedExtensionRevision = composedAppliedState.lab.extensions?.compose?.project_revision
+
+  // Reopen: source and canvas agree; replace the working copy from a folder.
+  await waitForNoModalBackdrop()
+  await page.locator('[data-test="open-project-workspace"]').click()
+  await page.waitForSelector('[data-test="project-workspace"]')
+  await page.waitForFunction(() => document.querySelector('[data-test="project-saved-revision"]')?.textContent.trim() === '2')
+  const composedAfterApplyStaleness = await page.locator('[data-test="project-staleness"]').getAttribute('data-state')
+  await page.locator('[data-test="project-replace-folder"]').click()
+  await page.waitForSelector('[data-test="project-import-dialog"]')
+  const composedReplaceSingleFileInput = await page.locator('input[data-test="project-single-input"]').count()
+  const composedReplaceFolderInput = await page.locator('input[data-test="project-folder-input"]').count()
+  const replaceDir = path.join(outDir, `composed-replace-${Date.now()}`)
+  mkdirSync(replaceDir, { recursive: true })
+  writeFileSync(path.join(replaceDir, 'lab.yaml'), 'apiVersion: teralab.io/v2\nkind: Lab\nmetadata:\n  id: replaced\n  name: Replaced Project\ntopology:\n  source: ./topology.yaml\n')
+  await page.locator('input[data-test="project-folder-input"]').setInputFiles(replaceDir)
+  await page.waitForSelector('.project-completed .ok', { timeout: 10000 })
+  await page.locator('[data-test="project-commit"]').click()
+  await page.waitForSelector('[data-test="project-import-dialog"]', { state: 'detached', timeout: 10000 })
+  await page.waitForSelector('[data-test="project-workspace"]', { timeout: 10000 })
+  await page.waitForFunction(() => document.querySelector('[data-test="project-saved-revision"]')?.textContent.trim() === '3', null, { timeout: 10000 })
+  const composedReplacedStaleness = await page.locator('[data-test="project-staleness"]').getAttribute('data-state')
+  const composedReplaceState = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+  const composedReplacedRevision = composedReplaceState.project?.projectRevision
+  const composedReplaceLabRevision = composedReplaceState.lab.revision
+  await page.locator('[data-test="project-workspace-close"]').click()
+  await page.waitForFunction(() => !document.querySelector('[data-test="project-workspace"]'))
+
   await leaveEditor()
   await page.getByRole('link', { name: 'Appliances' }).click()
   await page.waitForURL('**/ui/appliances')
@@ -2360,6 +2462,36 @@ try {
     reappliedUnchanged,
     yamlStaleAfterReapply,
     yamlReapplyAfterReapply,
+    composedYamlButton,
+    composedWorkspaceButton,
+    composedMeta,
+    composedInitialStaleness,
+    composedCounts,
+    composedInstanceTree,
+    composedAllocationText,
+    composedReplaceButton,
+    composedExportHref,
+    composedDirtyVisible,
+    composedSourceStaleness,
+    composedSavedRevision,
+    composedLabRevisionAfterSave,
+    composedConflictError,
+    composedConflictDraftKept,
+    composedValidationText,
+    composedResolvedPreview,
+    composedDownloadResolved,
+    composedApplyDisabledRunning,
+    composedApplyRunningTitle,
+    composedApplyEnabledStopped,
+    composedApplyRevision,
+    composedAppliedLabRevision,
+    composedAppliedExtensionRevision,
+    composedAfterApplyStaleness,
+    composedReplaceSingleFileInput,
+    composedReplaceFolderInput,
+    composedReplacedStaleness,
+    composedReplacedRevision,
+    composedReplaceLabRevision,
     systemHost: systemHost.replace(/\s+/g, ' ').trim().slice(0, 240),
     systemVersionBadges,
     systemPayloadCards,
@@ -2610,6 +2742,43 @@ try {
   if (!(resolvedRevision > appliedRevision)) throw new Error(`resolve apply did not bump the revision: ${appliedRevision} -> ${resolvedRevision}`)
   if (yamlStaleAfterReapply !== 0 || yamlReapplyAfterReapply !== 0) {
     throw new Error(`staleness warning did not clear after re-apply: ${yamlStaleAfterReapply}/${yamlReapplyAfterReapply}`)
+  }
+  if (composedYamlButton !== 0 || composedWorkspaceButton !== 1) {
+    throw new Error(`composed editor source controls are wrong: yaml=${composedYamlButton} workspace=${composedWorkspaceButton}`)
+  }
+  if (!/root lab\.yaml/.test(composedMeta) || !/saved rev 1/.test(composedMeta) || !/applied project rev 1/.test(composedMeta)) {
+    throw new Error(`composed workspace metadata is wrong: ${composedMeta}`)
+  }
+  if (composedInitialStaleness !== 'current') throw new Error(`initial composition staleness is ${composedInitialStaleness}`)
+  if (!/1 nodes · 1 networks · 0 links/.test(composedCounts)) throw new Error(`composition counts are wrong: ${composedCounts}`)
+  if (!/root/.test(composedInstanceTree)) throw new Error(`instance tree missing root: ${composedInstanceTree}`)
+  if (!/10\.0\.0\.0\/24/.test(composedAllocationText)) throw new Error(`allocation ledger missing CIDR: ${composedAllocationText}`)
+  if (composedReplaceButton !== 1) throw new Error('replace source button missing')
+  if (composedExportHref !== '/api/v2/labs/lab1/export') throw new Error(`normal export link wrong: ${composedExportHref}`)
+  if (composedDirtyVisible !== 1) throw new Error('edited project draft did not show dirty state')
+  if (composedSourceStaleness !== 'source_newer') throw new Error(`saved draft staleness is ${composedSourceStaleness}`)
+  if (composedSavedRevision !== 2) throw new Error(`saved project revision is ${composedSavedRevision}`)
+  if (composedLabRevisionAfterSave !== 2) throw new Error(`draft save changed the compiled lab revision: ${composedLabRevisionAfterSave}`)
+  if (!/changed in another session/.test(composedConflictError) || !composedConflictDraftKept) {
+    throw new Error(`project conflict handling is wrong: ${composedConflictError}/${composedConflictDraftKept}`)
+  }
+  if (!/Saved revision is valid/.test(composedValidationText) || !/ResolvedPlan/.test(composedResolvedPreview)) {
+    throw new Error(`saved validation/resolved preview is wrong: ${composedValidationText} / ${composedResolvedPreview}`)
+  }
+  if (composedDownloadResolved !== 1) throw new Error('resolved YAML download button missing')
+  if (!composedApplyDisabledRunning || !/Stop the lab/.test(composedApplyRunningTitle || '')) {
+    throw new Error(`saved apply was not blocked while running: ${composedApplyDisabledRunning}/${composedApplyRunningTitle}`)
+  }
+  if (!composedApplyEnabledStopped) throw new Error('saved apply stayed disabled after stopping the lab')
+  if (composedApplyRevision !== 2 || composedAppliedLabRevision !== 3 || composedAppliedExtensionRevision !== 2) {
+    throw new Error(`saved apply did not compile the exact revision: ${composedApplyRevision}/${composedAppliedLabRevision}/${composedAppliedExtensionRevision}`)
+  }
+  if (composedAfterApplyStaleness !== 'current') throw new Error(`post-apply staleness is ${composedAfterApplyStaleness}`)
+  if (composedReplaceSingleFileInput !== 0 || composedReplaceFolderInput !== 1) {
+    throw new Error(`replace source inputs are wrong: single=${composedReplaceSingleFileInput} folder=${composedReplaceFolderInput}`)
+  }
+  if (composedReplacedRevision !== 3 || composedReplaceLabRevision !== 3 || composedReplacedStaleness !== 'source_newer') {
+    throw new Error(`folder replace did not advance only the source draft: ${composedReplacedRevision}/${composedReplaceLabRevision}/${composedReplacedStaleness}`)
   }
   if (!editorButtons.includes('+ Add link')) throw new Error(`top bar missing + Add link: ${editorButtons}`)
   if (editorButtons.includes('Save') || editorButtons.includes('Validate') || editorButtons.some((text) => /^Align/.test(text))) {

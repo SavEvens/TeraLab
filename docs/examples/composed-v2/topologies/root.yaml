@@ -1,0 +1,33 @@
+apiVersion: teralab.io/v2
+kind: Topology
+metadata:
+  id: composed-root
+variables:
+  # Declared by devices/r1.yaml and devices/r2.yaml respectively.
+  R1.ntp_server: 10.9.9.9
+  "*.banner": composed-v2
+address_pools:
+  lan_subnets:
+    cidr: 10.255.0.0/16
+    default_prefix: 24
+address_allocations:
+  transit:
+    pool: lan_subnets
+    prefix: 24
+devices:
+  - id: R1
+    source: ../devices/r1.yaml
+    overrides:
+      ram: 512
+  - id: R2
+    source: ../devices/r2.yaml
+networks:
+  lan:
+    name: Example LAN
+links:
+  - endpoints:
+      - {device: R1, interface: Ethernet0/0}
+      - {device: R2, interface: eth0}
+  - endpoints:
+      - {device: R1, interface: Ethernet0/1}
+      - {network: lan}

@@ -13,6 +13,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\RouteId;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Labs\Compose\ComposeException;
 use TeraLab\Api\Labs\Compose\Diagnostic;
 use TeraLab\Api\Labs\Compose\PlanService;
 use TeraLab\Api\Labs\Compose\ProjectSnapshot;
@@ -456,22 +457,450 @@ final class LabService
         $loaded = $this->projectWorkingCopyStore()->load($labId, $projectRevision);
         $root = is_string($loaded['manifest']['root'] ?? null) ? $loaded['manifest']['root'] : null;
         $previousAllocations = null;
+        $previousNodeIds = [];
+        $trustPrevious = false;
         try {
             [$lab] = $this->loadById($labId);
             $oldCompose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
             $previousAllocations = is_array($oldCompose['allocations'] ?? null)
                 ? $oldCompose['allocations']
                 : null;
+            if (is_array($oldCompose['node_ids'] ?? null)) {
+                foreach ($oldCompose['node_ids'] as $logicalId => $storedId) {
+                    if (is_string($logicalId) && $logicalId !== '' && is_string($storedId) && $storedId !== '') {
+                        $previousNodeIds[$logicalId] = $storedId;
+                    }
+                }
+            }
+            $trustPrevious = $previousNodeIds !== []
+                && $this->composedMappingTrusted($lab, $oldCompose, $previousNodeIds);
         } catch (HttpException) {
             $previousAllocations = null;
+            $previousNodeIds = [];
+            $trustPrevious = false;
         }
         return $this->composePlanner()->plan(
             $loaded['snapshot'],
             $root,
-            null,
-            false,
+            $previousNodeIds,
+            $trustPrevious,
             $previousAllocations,
         );
+    }
+
+    /**
+     * Read a stored project working copy's manifest and staleness state without
+     * compiling the project.
+     *
+     * @return array<string, mixed>
+     */
+    public function projectSummary(string $id): array
+    {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        $manifest = $this->projectWorkingCopyStore()->manifest($labId);
+        if ($manifest === null) {
+            throw new HttpException(404, 'No stored project working copy exists for this lab.');
+        }
+
+        return $this->projectView($lab, $manifest);
+    }
+
+    /**
+     * Read one stored project source file without compiling.
+     *
+     * @return array<string, mixed>
+     */
+    public function projectFile(string $id, string $path): array
+    {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        try {
+            $logical = ProjectSnapshot::normalizePath($path);
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage());
+        }
+        $loaded = $this->projectWorkingCopyStore()->load($labId);
+        $content = $loaded['snapshot']->content($logical);
+        if ($content === null) {
+            throw new HttpException(404, 'Project file not found.');
+        }
+        $manifest = $loaded['manifest'];
+
+        return [
+            'schemaVersion' => 1,
+            'labId' => $labId,
+            'path' => $logical,
+            'content' => $content,
+            'sha256' => hash('sha256', $content),
+            'bytes' => strlen($content),
+            'projectRevision' => (int) ($manifest['projectRevision'] ?? 0),
+            'root' => is_string($manifest['root'] ?? null) ? $manifest['root'] : null,
+        ];
+    }
+
+    /**
+     * Atomically add/replace one source file in the stored working copy. This
+     * never validates or compiles and never touches the lab file.
+     *
+     * @return array<string, mixed>
+     */
+    public function saveProjectFile(
+        string $id,
+        string $path,
+        string $contents,
+        ?int $expectedProjectRevision,
+    ): array {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        if ($expectedProjectRevision === null || $expectedProjectRevision < 1) {
+            throw new HttpException(422, 'projectRevision is required.');
+        }
+        try {
+            $logical = ProjectSnapshot::normalizePath($path);
+            $manifest = $this->projectWorkingCopyStore()->saveFile(
+                $labId,
+                $logical,
+                $contents,
+                $expectedProjectRevision,
+            );
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        $view = $this->projectView($lab, $manifest);
+        $view['file'] = $this->projectFileEntry($logical, $contents);
+        $view['file']['projectRevision'] = (int) ($manifest['projectRevision'] ?? 0);
+
+        return $view;
+    }
+
+    /**
+     * Delete one source file from the stored working copy without compiling.
+     *
+     * @return array<string, mixed>
+     */
+    public function deleteProjectFile(
+        string $id,
+        string $path,
+        ?int $expectedProjectRevision,
+    ): array {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        if ($expectedProjectRevision === null || $expectedProjectRevision < 1) {
+            throw new HttpException(422, 'projectRevision is required.');
+        }
+        try {
+            $logical = ProjectSnapshot::normalizePath($path);
+            $manifest = $this->projectWorkingCopyStore()->deleteFile(
+                $labId,
+                $logical,
+                $expectedProjectRevision,
+            );
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        $view = $this->projectView($lab, $manifest);
+        $view['deleted'] = ['path' => $logical];
+
+        return $view;
+    }
+
+    /**
+     * Atomically replace the stored working copy with a completed upload
+     * snapshot. This advances projectRevision once and never compiles.
+     *
+     * @return array<string, mixed>
+     */
+    public function replaceProjectFromUpload(
+        string $id,
+        string $uploadId,
+        string $uploadOwnerId,
+        ?string $root,
+        ?int $expectedProjectRevision,
+    ): array {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        if ($expectedProjectRevision === null || $expectedProjectRevision < 1) {
+            throw new HttpException(422, 'projectRevision is required.');
+        }
+        $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
+        $existing = $this->projectWorkingCopyStore()->manifest($labId);
+        $resolvedRoot = null;
+        if ($root !== null) {
+            try {
+                $resolvedRoot = ProjectSnapshot::normalizePath($root);
+            } catch (ComposeException $exception) {
+                throw new HttpException(422, $exception->getMessage());
+            }
+            if (!$snapshot->has($resolvedRoot)) {
+                throw new HttpException(422, 'Project root "' . $resolvedRoot . '" is not present in the uploaded snapshot.');
+            }
+        } else {
+            $existingRoot = is_array($existing) && is_string($existing['root'] ?? null)
+                ? $existing['root']
+                : null;
+            if ($existingRoot !== null && $snapshot->has($existingRoot)) {
+                $resolvedRoot = $existingRoot;
+            } else {
+                $candidates = $snapshot->labRootCandidates();
+                if (count($candidates) === 1) {
+                    $resolvedRoot = $candidates[0];
+                }
+            }
+        }
+        try {
+            $manifest = $this->projectWorkingCopyStore()->replace(
+                $labId,
+                $snapshot,
+                $resolvedRoot,
+                $expectedProjectRevision,
+            );
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        try {
+            $this->projectUploads()->consume($uploadId, $uploadOwnerId);
+        } catch (\Throwable) {
+        }
+
+        return $this->projectView($lab, $manifest);
+    }
+
+    /**
+     * Applied composition metadata and current staleness for a composed lab.
+     *
+     * @return array<string, mixed>
+     */
+    public function composition(string $id): array
+    {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        $compose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        if ($compose === []) {
+            throw new HttpException(404, 'This lab has no composition metadata.');
+        }
+        $manifest = $this->projectWorkingCopyStore()->manifest($labId);
+        $staleness = $this->stalenessFor($lab, $manifest, $compose);
+        $project = $manifest !== null ? $this->projectView($lab, $manifest) : null;
+
+        return [
+            'schemaVersion' => 1,
+            'labId' => $labId,
+            'version' => (int) ($compose['version'] ?? 1),
+            'kind' => $compose['kind'] ?? null,
+            'definition_id' => $compose['definition_id'] ?? null,
+            'root' => $compose['root'] ?? ($manifest['root'] ?? null),
+            'source' => $compose['source'] ?? null,
+            'topology_definition_id' => $compose['topology_definition_id'] ?? null,
+            'topology_source' => $compose['topology_source'] ?? null,
+            'manifest' => $compose['manifest'] ?? [],
+            'applied_manifest' => $compose['manifest'] ?? [],
+            'instance_tree' => $compose['instance_tree'] ?? [],
+            'node_ids' => is_array($compose['node_ids'] ?? null) ? $compose['node_ids'] : [],
+            'allocations' => is_array($compose['allocations'] ?? null) ? $compose['allocations'] : [],
+            'project_revision' => $compose['project_revision'] ?? null,
+            'project_hash' => $compose['project_hash'] ?? null,
+            'applied_revision' => $compose['applied_revision'] ?? null,
+            'project' => $project,
+            'applied' => [
+                'lab_revision' => $compose['applied_revision'] ?? null,
+                'project_revision' => $compose['project_revision'] ?? null,
+                'project_hash' => $compose['project_hash'] ?? null,
+            ],
+            'staleness' => $staleness,
+            'composition' => $compose,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $lab
+     * @param array<string, mixed> $manifest
+     * @return array<string, mixed>
+     */
+    private function projectView(array $lab, array $manifest): array
+    {
+        $compose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        $files = [];
+        $total = 0;
+        foreach ((is_array($manifest['files'] ?? null) ? $manifest['files'] : []) as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $bytes = (int) ($entry['bytes'] ?? 0);
+            $total += $bytes;
+            $files[] = [
+                'path' => (string) ($entry['path'] ?? ''),
+                'sha256' => (string) ($entry['sha256'] ?? ''),
+                'bytes' => $bytes,
+                'size' => $bytes,
+            ];
+        }
+        usort($files, static fn (array $a, array $b): int => strcmp($a['path'], $b['path']));
+        $applied = [
+            'lab_revision' => is_int($compose['applied_revision'] ?? null) ? $compose['applied_revision'] : null,
+            'project_revision' => is_int($compose['project_revision'] ?? null) ? $compose['project_revision'] : null,
+            'project_hash' => is_string($compose['project_hash'] ?? null) ? $compose['project_hash'] : null,
+        ];
+        $projectRevision = (int) ($manifest['projectRevision'] ?? 0);
+        $projectHash = (string) ($manifest['hash'] ?? '');
+        $root = is_string($manifest['root'] ?? null) ? $manifest['root'] : null;
+
+        return [
+            'schemaVersion' => 1,
+            'version' => 1,
+            'labId' => (string) $lab['id'],
+            'root' => $root,
+            'projectRevision' => $projectRevision,
+            'projectHash' => $projectHash,
+            'hash' => $projectHash,
+            'files' => $files,
+            'fileCount' => count($files),
+            'file_count' => count($files),
+            'totalBytes' => $total,
+            'manifest' => $manifest,
+            'fileTree' => $this->buildFileTree($files),
+            'file_tree' => $this->buildFileTree($files),
+            'applied' => $applied,
+            'appliedRevision' => $applied['lab_revision'],
+            'appliedLabRevision' => $applied['lab_revision'],
+            'appliedProjectRevision' => $applied['project_revision'],
+            'appliedProjectHash' => $applied['project_hash'],
+            'labRevision' => (int) ($lab['revision'] ?? 0),
+            'staleness' => $this->stalenessFor($lab, $manifest, $compose),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $lab
+     * @param array<string, mixed>|null $manifest
+     * @param array<string, mixed>|null $compose
+     * @return array<string, mixed>
+     */
+    private function stalenessFor(array $lab, ?array $manifest, ?array $compose = null): array
+    {
+        $compose ??= is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        $hasCompose = $compose !== [];
+        $labRevision = (int) ($lab['revision'] ?? 0);
+        $appliedLabRevision = $hasCompose && is_int($compose['applied_revision'] ?? null)
+            ? $compose['applied_revision']
+            : null;
+        $appliedProjectRevision = $hasCompose && is_int($compose['project_revision'] ?? null)
+            ? $compose['project_revision']
+            : null;
+        $appliedProjectHash = $hasCompose && is_string($compose['project_hash'] ?? null)
+            ? $compose['project_hash']
+            : null;
+        $projectRevision = $manifest !== null ? (int) ($manifest['projectRevision'] ?? 0) : null;
+        $projectHash = $manifest !== null ? (string) ($manifest['hash'] ?? '') : null;
+        $sourceNewer = !$hasCompose
+            || $manifest === null
+            || $appliedProjectRevision === null
+            || $projectRevision !== $appliedProjectRevision
+            || $projectHash !== $appliedProjectHash;
+        $canvasNewer = $hasCompose && $appliedLabRevision !== $labRevision;
+        $both = $sourceNewer && $canvasNewer;
+        $state = $both ? 'both' : ($sourceNewer ? 'source_newer' : ($canvasNewer ? 'canvas_newer' : 'current'));
+
+        return [
+            'sourceNewer' => $sourceNewer,
+            'canvasNewer' => $canvasNewer,
+            'both' => $both,
+            'source_newer' => $sourceNewer,
+            'canvas_newer' => $canvasNewer,
+            'state' => $state,
+            'labRevision' => $labRevision,
+            'appliedLabRevision' => $appliedLabRevision,
+            'projectRevision' => $projectRevision,
+            'appliedProjectRevision' => $appliedProjectRevision,
+            'projectHash' => $projectHash,
+            'appliedProjectHash' => $appliedProjectHash,
+        ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $files
+     * @return list<array<string, mixed>>
+     */
+    private function buildFileTree(array $files): array
+    {
+        $tree = [];
+        foreach ($files as $file) {
+            $path = (string) ($file['path'] ?? '');
+            if ($path === '') {
+                continue;
+            }
+            $segments = explode('/', $path);
+            $cursor = &$tree;
+            foreach ($segments as $index => $segment) {
+                $last = $index === count($segments) - 1;
+                if (!isset($cursor[$segment])) {
+                    $cursor[$segment] = $last
+                        ? [
+                            'name' => $segment,
+                            'path' => $path,
+                            'type' => 'file',
+                            'sha256' => (string) ($file['sha256'] ?? ''),
+                            'bytes' => (int) ($file['bytes'] ?? 0),
+                            'children' => [],
+                        ]
+                        : [
+                            'name' => $segment,
+                            'path' => implode('/', array_slice($segments, 0, $index + 1)),
+                            'type' => 'directory',
+                            'children' => [],
+                        ];
+                }
+                if (!$last) {
+                    $cursor = &$cursor[$segment]['children'];
+                }
+            }
+            unset($cursor);
+        }
+        $sort = function (array $nodes) use (&$sort): array {
+            usort($nodes, static function (array $left, array $right): int {
+                if (($left['type'] ?? '') !== ($right['type'] ?? '')) {
+                    return ($left['type'] ?? '') === 'directory' ? -1 : 1;
+                }
+                return strcmp((string) ($left['name'] ?? ''), (string) ($right['name'] ?? ''));
+            });
+            foreach ($nodes as &$node) {
+                if (($node['type'] ?? '') === 'directory') {
+                    $node['children'] = $sort(is_array($node['children'] ?? null) ? $node['children'] : []);
+                }
+            }
+            unset($node);
+
+            return $nodes;
+        };
+
+        return $sort(array_values($tree));
+    }
+
+    /**
+     * @return array{path: string, sha256: string, bytes: int}
+     */
+    private function projectFileEntry(string $path, string $contents): array
+    {
+        return [
+            'path' => $path,
+            'sha256' => hash('sha256', $contents),
+            'bytes' => strlen($contents),
+        ];
     }
 
     /**

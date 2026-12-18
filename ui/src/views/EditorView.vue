@@ -145,11 +145,18 @@
             <button class="add-network" title="Add network" @click="openNetworkPicker()">+ Add network</button>
             <button class="ghost" @click="openSnapshots">Snapshots</button>
             <button
-              v-if="yamlSource?.text"
+              v-if="yamlSource?.text && !composeMetadata"
               class="ghost yaml-source-button"
               title="Edit YAML source"
               @click="yamlPanelOpen = true"
             >YAML</button>
+            <button
+              v-if="composeMetadata"
+              class="ghost project-workspace-button"
+              data-test="open-project-workspace"
+              title="View or edit the stored project source"
+              @click="projectWorkspaceOpen = true"
+            >Project source</button>
             <button
               v-if="!isGuest"
               class="ghost project-apply-button"
@@ -355,6 +362,29 @@
       @close="yamlPanelOpen = false"
     />
 
+    <ProjectWorkspacePanel
+      v-if="editorReady"
+      :open="projectWorkspaceOpen"
+      :lab-id="id"
+      :revision="Number(revision)"
+      :node-states="nodeStates"
+      :refresh-key="projectWorkspaceRefresh"
+      @applied="onProjectWorkspaceApplied"
+      @replace="openProjectReplace"
+      @close="projectWorkspaceOpen = false"
+    />
+
+    <ProjectImportDialog
+      v-if="editorReady && projectReplaceOpen"
+      :open="projectReplaceOpen"
+      mode="replace"
+      :lab-id="id"
+      :revision="Number(revision)"
+      :project-revision="projectReplaceRevision"
+      @close="projectReplaceOpen = false"
+      @replaced="onProjectReplaced"
+    />
+
     <div v-if="editorReady && conflict && conflictOpen" class="modal-backdrop">
       <div class="modal" role="dialog" aria-modal="true">
         <h2>Save conflict</h2>
@@ -389,6 +419,7 @@ import ContextMenu from '../components/ContextMenu.vue'
 import CaptureStartDialog from '../components/CaptureStartDialog.vue'
 import YamlSourcePanel from '../components/YamlSourcePanel.vue'
 import ProjectImportDialog from '../components/ProjectImportDialog.vue'
+import ProjectWorkspacePanel from '../components/ProjectWorkspacePanel.vue'
 import TextNode from '../components/TextNode.vue'
 import PictureNode from '../components/PictureNode.vue'
 import { api } from '../api'
@@ -438,6 +469,10 @@ const revision = ref(1)
 const labExtensions = ref({})
 const yamlPanelOpen = ref(false)
 const projectApplyOpen = ref(false)
+const projectWorkspaceOpen = ref(false)
+const projectReplaceOpen = ref(false)
+const projectReplaceRevision = ref(0)
+const projectWorkspaceRefresh = ref(0)
 const labName = ref('')
 const dirty = ref(false)
 const saving = ref(false)
@@ -814,6 +849,9 @@ function resetLoad() {
   contextMenu.value = null
   yamlPanelOpen.value = false
   projectApplyOpen.value = false
+  projectWorkspaceOpen.value = false
+  projectReplaceOpen.value = false
+  projectReplaceRevision.value = 0
   showSnapshots.value = false
 }
 
@@ -1860,6 +1898,26 @@ async function reload() {
   autosavePaused.value = false
   // load() re-baselines from the canonical server payload in its finally block.
   await load()
+}
+
+function openProjectReplace({ projectRevision } = {}) {
+  if (!editorReady.value) return
+  projectReplaceRevision.value = Number(projectRevision || 0)
+  projectWorkspaceOpen.value = false
+  projectReplaceOpen.value = true
+}
+
+async function onProjectReplaced() {
+  if (!editorReady.value) return
+  projectReplaceOpen.value = false
+  projectWorkspaceRefresh.value += 1
+  projectWorkspaceOpen.value = true
+}
+
+async function onProjectWorkspaceApplied() {
+  if (!editorReady.value) return
+  projectWorkspaceOpen.value = false
+  await onYamlApplied()
 }
 
 // Apply bumps the revision on the server. Reuse the reload path instead of
