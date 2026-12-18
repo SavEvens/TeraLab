@@ -1,0 +1,160 @@
+<?php
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 TeraLab contributors
+
+declare(strict_types=1);
+
+namespace TeraLab\Api\Labs\Compose;
+
+/**
+ * First-class plan result designed to carry later milestones (variables,
+ * allocations, nested instances, working-copy provenance) without changing
+ * the existing LabService payload contract.
+ */
+final class ResolvedPlan
+{
+    /**
+     * @param list<Diagnostic> $diagnostics
+     * @param array<string, mixed> $metadata
+     * @param array{nodes: int, networks: int, links: int} $counts
+     * @param list<array<string, mixed>> $instances
+     * @param list<array<string, mixed>> $links
+     * @param array<string, mixed> $payload
+     * @param array<string, string> $nodeIds
+     * @param array<string, mixed> $composition
+     * @param list<array<string, mixed>> $manifest
+     * @param list<array<string, mixed>> $allocations
+     */
+    private function __construct(
+        public readonly bool $valid,
+        public readonly array $diagnostics,
+        public readonly string $kind,
+        public readonly array $metadata,
+        public readonly array $counts,
+        public readonly array $instances,
+        public readonly array $links,
+        public readonly array $payload,
+        public readonly array $nodeIds,
+        public readonly array $composition,
+        public readonly array $manifest,
+        public readonly array $allocations,
+    ) {
+    }
+
+    /**
+     * @param list<Diagnostic> $diagnostics
+     */
+    public static function invalid(array $diagnostics): self
+    {
+        return new self(
+            false,
+            $diagnostics,
+            '',
+            [],
+            ['nodes' => 0, 'networks' => 0, 'links' => 0],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $metadata
+     * @param array{nodes: int, networks: int, links: int} $counts
+     * @param list<array<string, mixed>> $instances
+     * @param list<array<string, mixed>> $links
+     * @param array<string, mixed> $payload
+     * @param array<string, string> $nodeIds
+     * @param array<string, mixed> $composition
+     * @param list<array<string, mixed>> $manifest
+     * @param list<array<string, mixed>> $allocations
+     * @param list<Diagnostic> $diagnostics
+     */
+    public static function valid(
+        string $kind,
+        array $metadata,
+        array $counts,
+        array $instances,
+        array $links,
+        array $payload,
+        array $nodeIds,
+        array $composition,
+        array $manifest,
+        array $allocations = [],
+        array $diagnostics = [],
+    ): self {
+        return new self(
+            true,
+            $diagnostics,
+            $kind,
+            $metadata,
+            $counts,
+            $instances,
+            $links,
+            $payload,
+            $nodeIds,
+            $composition,
+            $manifest,
+            $allocations,
+        );
+    }
+
+    public function firstError(): ?Diagnostic
+    {
+        foreach ($this->diagnostics as $diagnostic) {
+            if ($diagnostic->isError()) {
+                return $diagnostic;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function toArray(bool $includeResolved = false): array
+    {
+        $data = [
+            'valid' => $this->valid,
+            'diagnostics' => array_map(
+                static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                $this->diagnostics,
+            ),
+            'counts' => $this->counts,
+            'summary' => [
+                'kind' => $this->kind !== '' ? $this->kind : null,
+                'id' => $this->metadata['id'] ?? null,
+                'name' => $this->metadata['name'] ?? null,
+                'nodes' => $this->counts['nodes'],
+                'networks' => $this->counts['networks'],
+                'links' => $this->counts['links'],
+                'instances' => count($this->instances),
+                'allocations' => count($this->allocations),
+            ],
+            'composition' => $this->composition,
+            'instances' => $this->instances,
+            'allocations' => $this->allocations,
+            'manifest' => $this->manifest,
+        ];
+        if ($includeResolved && $this->valid) {
+            $data['resolved'] = [
+                'kind' => $this->kind,
+                'metadata' => $this->metadata,
+                'payload' => $this->payload,
+                'nodes' => $this->payload['nodes'] ?? [],
+                'networks' => $this->payload['networks'] ?? [],
+                'links' => $this->links,
+                'node_ids' => $this->nodeIds,
+                'instances' => $this->instances,
+                'allocations' => $this->allocations,
+                'manifest' => $this->manifest,
+            ];
+        }
+
+        return $data;
+    }
+}

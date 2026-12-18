@@ -27,6 +27,81 @@ container image and includes RFC 8212 BGP policy guidance. They document the
 file format; adapt interface names, image references, and addresses to your
 own images and topology before starting them.
 
+## Composed v2 YAML (flat envelope)
+
+A second, distinct authoring envelope uses `apiVersion: teralab.io/v2` with a
+resource `kind` (`Lab`, `Topology`, or `Device`). It is not implicit migration:
+schema 1 files keep their existing compiler, `extensions.source` provenance and
+byte-identical payloads. The v2 envelope is flat: there is no `spec` wrapper,
+and inline device entries carry their properties directly beside `id`.
+
+The first milestone supports single-file flat Lab/root Topology projects with
+inline devices, local networks and spatial links. External `source` references,
+`variables`, nested `topologies`, `address_pools`/allocations, config fragments
+and standalone Device files are rejected with structured diagnostics; later
+milestones add them. Unknown fields are always errors.
+
+```yaml
+apiVersion: teralab.io/v2
+kind: Lab
+metadata:
+  id: flat-example
+  name: Flat example
+layout:
+  mode: grid
+  spacing: 200
+devices:
+  - id: R1
+    name: Core Router
+    template: iol
+    ram: 768
+    ports: 2
+  - id: PC1
+    template: vpcs
+networks:
+  lan:
+    name: Access LAN
+links:
+  - endpoints:
+      - device: R1
+        interface: Ethernet0/1
+      - network: lan
+  - endpoints:
+      - device: PC1
+        interface: eth0
+      - network: lan
+```
+
+Structured link endpoints use `{device, interface}` or `{network}`; the
+`"device:interface"` shorthand is also accepted. Device + device links create
+one isolated bridge segment (named `link-N` unless `name` is given), while
+device + network attaches the interface to a declared network. Duplicate
+attachments, self-links, network-to-network links, unknown references and
+invalid interface names are errors.
+
+Use `POST /api/v2/projects/plan` (editor role and CSRF) to validate/plan without
+writing. It accepts `{root?, files, includeResolved?}` as a logical
+path → UTF-8 map, or a single `{yaml, filename?}` document. The response
+contains `valid`, structured `diagnostics` with a stable shape
+(`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId`,
+`line`), `counts`, summary counts and composition metadata; `includeResolved`
+adds the flattened payload/nodes/networks/links. `POST /api/v2/labs/import` and
+`POST /api/v2/labs/{id}/apply` accept the same flat v2 YAML and keep all
+existing policy, role, revision and stopped-lab guards. Applying schema 1 over
+a composed lab clears the composition metadata and emits a
+`compose_metadata_cleared` warning.
+
+Composed labs store `extensions.compose` in the `.unl` instead of embedding raw
+source. It records the v2 kind/definition id, source file path + SHA-256, used
+file manifest, stable node-ID mapping (`node_ids`: logical device path → stored
+numeric node ID) and the lab revision it applied to; ordinary export, snapshot
+and duplicate preserve it. On apply, surviving logical devices keep their
+stored node IDs across reordering, insertion and display-name changes, removed
+devices are wiped by their old ID, and new devices receive unused numeric IDs.
+The exception is conservative fallback: if a canvas save or other change made
+the stored lab stale relative to the last composed apply, the old mapping is
+not trusted and the ordinary id → name wipe-on-change protection applies.
+
 ## Quick start
 
 ```yaml

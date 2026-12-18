@@ -718,6 +718,7 @@ legacy hash.
 | DELETE | `/api/v2/labs/{id}` | Wipe a stopped lab's runtime, then trash it |
 | POST | `/api/v2/labs/import` | Import a `.unl` or YAML lab (multipart `file`) |
 | POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing |
+| POST | `/api/v2/projects/plan` | Plan/validate a flat `teralab.io/v2` Lab or root Topology (no writes) |
 | GET | `/api/v2/labs/{id}/export` | Export a `.unl` |
 | POST | `/api/v2/labs/{id}/duplicate` | Copy topology into a new lab |
 | POST | `/api/v2/labs/{id}/move` | Move a lab to another folder (`{folder}`) |
@@ -975,6 +976,15 @@ The YAML input cap and the compiled `.unl` cap are separate. The input cap is
 source. A YAML under 10 MB that would serialize to a `.unl` over 10 MB is
 rejected with `422` before a lab is created. YAML nesting is capped at 32
 levels and collection aliases at 128, so anchors cannot expand without bound.
+
+The `apiVersion: teralab.io/v2` envelope is dispatched through the composition
+plan layer for the flat Lab/root Topology subset (inline devices, local
+networks and links). Existing schema 1 documents keep their exact compiler
+output, and `POST /api/v2/labs/validate` remains schema 1-compatible.
+`POST /api/v2/projects/plan` accepts JSON `{root?, files, includeResolved?}` or
+a single `{yaml, filename?}` document and returns structured diagnostics,
+counts, composition metadata and optional resolved output without writing
+anything. See [`LAB-YAML.md`](LAB-YAML.md#composed-v2-yaml-flat-envelope).
 
 `POST /api/v2/labs/validate` (editor role, CSRF) is a dry run. It compiles and
 resolves templates but writes nothing:

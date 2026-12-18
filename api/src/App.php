@@ -283,6 +283,10 @@ final class App
             ->add($editorRole())
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/projects/plan', fn ($request, $response) => $labs->plan($request, $response))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
         $app->get('/api/v2/labs/trash', fn ($request, $response) => $labs->trash($request, $response))
             ->add($container->get(AuthMiddleware::class));
         $app->delete('/api/v2/labs/trash/{id}', fn ($request, $response, array $args) => $labs->purge($request, $response, $args))

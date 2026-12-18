@@ -13,6 +13,11 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\RouteId;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Labs\Compose\Diagnostic;
+use TeraLab\Api\Labs\Compose\PlanService;
+use TeraLab\Api\Labs\Compose\ProjectSnapshot;
+use TeraLab\Api\Labs\Compose\ResolvedPlan;
+use TeraLab\Api\Labs\Compose\YamlEnvelopeDetector;
 use TeraLab\Api\Policy\IconPolicy;
 use TeraLab\Api\Policy\PicturePolicy;
 use TeraLab\Api\Snapshots\SnapshotRepository;
@@ -76,6 +81,8 @@ final class LabService
         private readonly ?SettingsService $settings = null,
     ) {
     }
+
+    private ?PlanService $composePlanner = null;
 
     /** @var array<string, array<string, string>> Template id => resolved QEMU spec fields. */
     private array $templateOptions = [];
@@ -335,6 +342,32 @@ final class LabService
         ?string $ownerId = null,
         bool $isAdmin = false,
     ): array {
+        if (YamlEnvelopeDetector::isV2($contents)) {
+            $plan = $this->composePlanner()->planYaml($contents, $filename);
+            if (!$plan->valid) {
+                throw $this->planFailure($plan);
+            }
+            $payload = $plan->payload;
+            $networks = is_array($payload['networks'] ?? null) ? $payload['networks'] : [];
+            $this->uplinkPolicy()->assertAdminOnly($networks, $isAdmin, 'yaml.import');
+            $this->demoGuard?->assertNoHostNetworks($ownerId, $networks);
+            $yamlAuthor = $payload['author'] ?? null;
+            $effectiveAuthor = is_string($yamlAuthor) && $yamlAuthor !== '' ? $yamlAuthor : $author;
+            $composition = $plan->composition;
+            $composition['applied_revision'] = 1;
+
+            // A v2 import is a composed lab: no raw source is embedded in the
+            // .unl (M2 adds the private working-copy store), only metadata,
+            // manifest and the stable node-ID mapping.
+            return $this->create(
+                $payload,
+                $effectiveAuthor,
+                $ownerId,
+                ['compose' => $composition],
+                $isAdmin,
+                false,
+            );
+        }
         $compiled = $this->yamlCompiler()->compile($contents, $filename);
         $payload = $compiled['payload'];
         $networks = is_array($payload['networks'] ?? null) ? $payload['networks'] : [];
@@ -364,6 +397,32 @@ final class LabService
     public function validateYaml(string $contents, string $filename = 'lab.yaml'): array
     {
         $emptyCounts = ['nodes' => 0, 'networks' => 0, 'links' => 0];
+        if (YamlEnvelopeDetector::isV2($contents)) {
+            $plan = $this->composePlanner()->planYaml($contents, $filename);
+            if (!$plan->valid) {
+                return [
+                    'valid' => false,
+                    'errors' => array_map(
+                        static fn (Diagnostic $diagnostic): string => $diagnostic->message,
+                        $plan->diagnostics,
+                    ),
+                    'warnings' => [],
+                    'counts' => $emptyCounts,
+                ];
+            }
+            $synthetic = [
+                'node_list' => $plan->payload['nodes'] ?? [],
+                'network_list' => $plan->payload['networks'] ?? [],
+                'warnings' => [],
+            ];
+
+            return [
+                'valid' => true,
+                'errors' => [],
+                'warnings' => $this->warningsFor($synthetic),
+                'counts' => $plan->counts,
+            ];
+        }
         try {
             $compiled = $this->yamlCompiler()->compile($contents, $filename);
         } catch (HttpException $exception) {
@@ -422,6 +481,18 @@ final class LabService
         $this->assertApplyStopped($lab);
 
         $sourceName = $this->sourceName($lab, $filename);
+        if (YamlEnvelopeDetector::isV2($contents)) {
+            return $this->applyComposedYaml(
+                $lab,
+                $path,
+                $contents,
+                $sourceName,
+                $revision,
+                $oldNetworks,
+                $userId,
+                $isAdmin,
+            );
+        }
         $compiled = $this->yamlCompiler()->compile($contents, $sourceName);
         $payload = $compiled['payload'];
         [$nodes, $networks] = $this->pruneLinks(
@@ -474,6 +545,8 @@ final class LabService
             $lab['attributes']['tags'] = $tags;
         }
         $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
+        $hadCompose = array_key_exists('compose', $extensions);
+        unset($extensions['compose']);
         $extensions['source'] = [
             'kind' => 'yaml',
             'name' => $sourceName,
@@ -495,8 +568,207 @@ final class LabService
                 'message' => 'Node ids no longer map to the same names; all previous node run state was wiped.',
             ];
         }
+        if ($hadCompose) {
+            $lab['warnings'][] = [
+                'type' => 'compose_metadata_cleared',
+                'message' => 'Applying schema 1 YAML cleared the composed lab metadata; the stable node identity mapping was removed.',
+            ];
+        }
 
         return $this->metadata($lab, $path);
+    }
+
+    /**
+     * Replace a lab from a flat v2 Lab/root Topology document, preserving
+     * stored node IDs for surviving logical devices when ownership is unambiguous.
+     *
+     * @param array<string, mixed> $lab
+     * @param list<array<string, mixed>> $oldNetworks
+     * @return array<string, mixed>
+     */
+    private function applyComposedYaml(
+        array $lab,
+        string $path,
+        string $contents,
+        string $sourceName,
+        int $revision,
+        array $oldNetworks,
+        ?string $userId,
+        bool $isAdmin,
+    ): array {
+        $oldCompose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        $previousNodeIds = [];
+        if (is_array($oldCompose['node_ids'] ?? null)) {
+            foreach ($oldCompose['node_ids'] as $logicalId => $storedId) {
+                if (is_string($logicalId) && $logicalId !== '' && is_string($storedId) && $storedId !== '') {
+                    $previousNodeIds[$logicalId] = $storedId;
+                }
+            }
+        }
+        $trustPrevious = $previousNodeIds !== []
+            && $this->composedMappingTrusted($lab, $oldCompose, $previousNodeIds);
+        $plan = $this->composePlanner()->planYaml(
+            $contents,
+            $sourceName,
+            $previousNodeIds,
+            $trustPrevious,
+        );
+        if (!$plan->valid) {
+            throw $this->planFailure($plan);
+        }
+        $payload = $plan->payload;
+        [$nodes, $networks] = $this->pruneLinks(
+            $this->normalizeNodes($payload['nodes'] ?? []),
+            $this->normalizeNetworks($payload['networks'] ?? []),
+        );
+        $this->demoGuard?->assertCanAuthor($userId, $nodes, (string) $lab['id']);
+        $this->uplinkPolicy()->assertAdminOnly($networks, $isAdmin, 'yaml.apply');
+        $this->uplinkPolicy()->assertSave($oldNetworks, $networks, $isAdmin);
+        $this->demoGuard?->assertNoHostNetworks(
+            isset($lab['attributes']['owner']) && is_string($lab['attributes']['owner'])
+                ? $lab['attributes']['owner']
+                : $userId,
+            $networks,
+        );
+        $this->assertNodeTemplatePolicy($nodes, $isAdmin);
+
+        $oldRuns = [];
+        foreach ($this->engineNodes($lab) as $node) {
+            $oldRuns[(string) $node['id']] = (string) ($node['name'] ?? $node['id']);
+        }
+        $newRuns = [];
+        foreach ($nodes as $node) {
+            if (!in_array((string) ($node['type'] ?? 'qemu'), self::ENGINES, true)) {
+                continue;
+            }
+            $newRuns[(string) $node['id']] = (string) ($node['name'] ?? $node['id']);
+        }
+
+        $revision++;
+        $lab['name'] = self::labName($payload['name'] ?? $lab['name']);
+        $lab['description'] = $this->text($payload['description'] ?? '', 'description', LabLimits::MAX_DESCRIPTION_BYTES);
+        $lab['body'] = $this->text($payload['body'] ?? '', 'body', LabLimits::MAX_BODY_BYTES);
+        $yamlAuthor = $payload['author'] ?? null;
+        if (is_string($yamlAuthor) && $yamlAuthor !== '') {
+            $lab['author'] = $yamlAuthor;
+        }
+        $lab['node_list'] = $nodes;
+        $lab['network_list'] = $networks;
+        if (!is_array($lab['attributes'] ?? null)) {
+            $lab['attributes'] = [];
+        }
+        $tags = $this->tags($payload['tags'] ?? []);
+        if ($tags === '') {
+            unset($lab['attributes']['tags']);
+        } else {
+            $lab['attributes']['tags'] = $tags;
+        }
+        $composition = $plan->composition;
+        $composition['applied_revision'] = $revision;
+        $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
+        unset($extensions['source']);
+        $extensions['compose'] = $composition;
+        $lab['extensions'] = $extensions;
+        $lab['revision'] = $revision;
+        $lab['attributes']['updated_at'] = gmdate('c');
+
+        $lab = $this->write($path, $lab, $userId, (string) $lab['id']);
+        if ($trustPrevious) {
+            $newLogical = $plan->nodeIds;
+            $oldEngineIds = array_fill_keys(array_keys($oldRuns), true);
+            $surviving = [];
+            foreach ($previousNodeIds as $logicalId => $oldStoredId) {
+                if (isset($newLogical[$logicalId]) && $newLogical[$logicalId] === $oldStoredId) {
+                    $surviving[$oldStoredId] = true;
+                }
+            }
+            foreach (array_keys($oldRuns) as $oldStoredId) {
+                $oldStoredId = (string) $oldStoredId;
+                if (isset($oldEngineIds[$oldStoredId]) && !isset($surviving[$oldStoredId])) {
+                    $this->stopAndWipeRunState((string) $lab['id'], $oldStoredId);
+                }
+            }
+        } else {
+            $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns);
+            if (!$mappingPreserved && $oldRuns !== []) {
+                $lab['warnings'][] = [
+                    'type' => 'run_state_reset',
+                    'message' => 'Node ids no longer map to the same names; all previous node run state was wiped.',
+                ];
+            }
+        }
+
+        return $this->metadata($lab, $path);
+    }
+
+    /**
+     * The previous compose mapping is trusted only when the lab revision is
+     * still the composed apply revision and the stored nodes exactly match the
+     * mapped stored IDs. Any canvas save, snapshot restore or manual edit makes
+     * the mapping conservative-stale.
+     *
+     * @param array<string, mixed> $lab
+     * @param array<string, mixed> $oldCompose
+     * @param array<string, string> $mapping
+     */
+    private function composedMappingTrusted(array $lab, array $oldCompose, array $mapping): bool
+    {
+        $appliedRevision = $oldCompose['applied_revision'] ?? null;
+        if (!is_int($appliedRevision) || $appliedRevision !== (int) $lab['revision']) {
+            return false;
+        }
+        $mappedIds = [];
+        foreach ($mapping as $storedId) {
+            if (isset($mappedIds[$storedId])) {
+                return false;
+            }
+            $mappedIds[$storedId] = true;
+        }
+        $currentIds = [];
+        foreach ($this->labNodes($lab) as $node) {
+            $id = (string) ($node['id'] ?? '');
+            if ($id === '' || isset($currentIds[$id])) {
+                return false;
+            }
+            $currentIds[$id] = true;
+        }
+        if (count($currentIds) !== count($mappedIds)) {
+            return false;
+        }
+        foreach (array_keys($currentIds) as $id) {
+            if (!isset($mappedIds[(string) $id])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function planFailure(ResolvedPlan $plan): HttpException
+    {
+        $diagnostic = $plan->firstError();
+        $message = $diagnostic === null ? 'The composed project is invalid.' : $diagnostic->message;
+
+        return new HttpException(422, $message, [
+            'diagnostics' => array_map(
+                static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                $plan->diagnostics,
+            ),
+        ]);
+    }
+
+    /**
+     * Transport-neutral plan entry point used by the JSON plan route.
+     *
+     * @param array<string, string>|null $previousNodeIds
+     */
+    public function planSnapshot(
+        ProjectSnapshot $snapshot,
+        ?string $root = null,
+        ?array $previousNodeIds = null,
+        bool $trustPreviousIds = false,
+    ): ResolvedPlan {
+        return $this->composePlanner()->plan($snapshot, $root, $previousNodeIds, $trustPreviousIds);
     }
 
     /**
@@ -680,6 +952,11 @@ final class LabService
         $lab['id'] = $this->uuid();
         $lab['name'] = self::labName($lab['name'] . ' copy');
         $lab['revision'] = 1;
+        if (is_array($lab['extensions']['compose'] ?? null)) {
+            // The duplicate starts at revision 1 with the copied topology and
+            // identity map, so its composition marker is current for the new lab.
+            $lab['extensions']['compose']['applied_revision'] = 1;
+        }
         $lab['attributes']['owner'] = $ownerId;
         $lab['attributes']['created_at'] = gmdate('c');
         $lab['attributes']['updated_at'] = gmdate('c');
@@ -2392,6 +2669,11 @@ final class LabService
         $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
         $source = is_array($extensions['source'] ?? null) ? $extensions['source'] : [];
         $name = $source['name'] ?? '';
+        if (!is_string($name) || trim($name) === '') {
+            $compose = is_array($extensions['compose'] ?? null) ? $extensions['compose'] : [];
+            $composeSource = is_array($compose['source'] ?? null) ? $compose['source'] : [];
+            $name = $composeSource['name'] ?? '';
+        }
         if (is_string($name) && trim($name) !== '') {
             return $this->safeSourceName($name);
         }
@@ -2419,6 +2701,15 @@ final class LabService
     private function yamlCompiler(): LabYamlCompiler
     {
         return $this->yamlCompiler ?? new LabYamlCompiler($this->templates ?? new TemplateRepository($this->config));
+    }
+
+    private function composePlanner(): PlanService
+    {
+        return $this->composePlanner ??= new PlanService(
+            $this->templates ?? new TemplateRepository($this->config),
+            $this->icons,
+            $this->pictures,
+        );
     }
 
     private function policy(): NodeTemplatePolicy

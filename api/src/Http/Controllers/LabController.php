@@ -15,6 +15,8 @@ use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\Json;
 use TeraLab\Api\Http\RequestIp;
 use TeraLab\Api\Jobs\JobService;
+use TeraLab\Api\Labs\Compose\ComposeException;
+use TeraLab\Api\Labs\Compose\ProjectSnapshot;
 use TeraLab\Api\Labs\LabLocks;
 use TeraLab\Api\Labs\LabRepository;
 use TeraLab\Api\Labs\LabService;
@@ -252,6 +254,79 @@ final class LabController
         );
 
         return Json::response($response, ['status' => 'success', 'data' => $result]);
+    }
+
+    public function plan(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        $user = $this->access->user($request);
+        $this->access->requireRole($user, 'editor');
+        $body = Json::body($request, self::YAML_BODY_BYTES);
+        $allowed = ['yaml', 'filename', 'files', 'root', 'includeResolved'];
+        foreach (array_keys($body) as $field) {
+            if (!in_array($field, $allowed, true)) {
+                throw new HttpException(422, 'Unknown field "' . (string) $field . '".');
+            }
+        }
+        $includeResolved = $body['includeResolved'] ?? false;
+        if (!is_bool($includeResolved)) {
+            throw new HttpException(422, 'includeResolved must be a boolean.');
+        }
+        $hasYaml = array_key_exists('yaml', $body);
+        $hasFiles = array_key_exists('files', $body);
+        if ($hasYaml && $hasFiles) {
+            throw new HttpException(422, 'Provide either yaml or files, not both.');
+        }
+        $root = $body['root'] ?? null;
+        if ($root !== null && !is_string($root)) {
+            throw new HttpException(422, 'root must be text.');
+        }
+        try {
+            if ($hasYaml) {
+                $yaml = $body['yaml'];
+                if (!is_string($yaml)) {
+                    throw new HttpException(422, 'yaml must be text.');
+                }
+                $filename = $body['filename'] ?? 'lab.yaml';
+                if (!is_string($filename)) {
+                    throw new HttpException(422, 'filename must be text.');
+                }
+                $snapshot = ProjectSnapshot::fromSingleYaml($yaml, $filename);
+                $root = null;
+            } elseif ($hasFiles) {
+                if (!is_array($body['files'])) {
+                    throw new HttpException(422, 'files must be a mapping of relative paths to file contents.');
+                }
+                $snapshot = ProjectSnapshot::fromMap($body['files'], $root);
+            } else {
+                throw new HttpException(422, 'yaml or files is required.');
+            }
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn ($diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        $plan = $this->service->planSnapshot($snapshot, $root);
+        $data = $plan->toArray($includeResolved);
+        $target = is_array($plan->manifest[0] ?? null) && is_string($plan->manifest[0]['path'] ?? null)
+            ? $plan->manifest[0]['path']
+            : 'lab.yaml';
+        $this->audit->log(
+            (string) $user['id'],
+            $this->ip($request),
+            'lab.plan',
+            $this->auditFilename($target),
+            'success',
+            [
+                'valid' => $data['valid'],
+                'nodes' => $data['counts']['nodes'],
+                'networks' => $data['counts']['networks'],
+            ],
+        );
+
+        return Json::response($response, ['status' => 'success', 'data' => $data]);
     }
 
     /**

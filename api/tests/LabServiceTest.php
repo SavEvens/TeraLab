@@ -2399,6 +2399,238 @@ final class LabServiceTest extends TestCase
         }
     }
 
+    public function testComposeApplyPreservesStableNodeIdsAcrossReorderInsertionAndRename(): void
+    {
+        $this->template('vpcs', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/vpcs.yaml'));
+        $service = $this->service();
+        $first = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: flat-lab}
+        devices:
+          - {id: A, name: Alpha, template: vpcs}
+          - {id: B, name: Beta, template: vpcs}
+          - {id: C, name: Gamma, template: vpcs}
+        YAML;
+        $imported = $service->importYaml($first, 'first.yaml', 'editor', 'editor-id', false);
+        $labID = (string) $imported['id'];
+        $path = $this->config->labsDir . '/' . $imported['path'];
+        $stored = $this->parser->parse($path);
+        self::assertSame(['A' => '1', 'B' => '2', 'C' => '3'], $stored['extensions']['compose']['node_ids']);
+        self::assertSame('Topology', $stored['extensions']['compose']['kind']);
+        self::assertSame(1, $stored['extensions']['compose']['applied_revision']);
+        self::assertArrayNotHasKey('source', $stored['extensions']);
+
+        // Reorder, insert D, and rename B's display name. Surviving logical
+        // devices keep their stored IDs and no run state is wiped.
+        $this->calls = [];
+        $second = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: flat-lab}
+        devices:
+          - {id: C, name: Gamma, template: vpcs}
+          - {id: A, name: Alpha, template: vpcs}
+          - {id: D, name: Delta, template: vpcs}
+          - {id: B, name: Beta Renamed, template: vpcs}
+        YAML;
+        $applied = $service->applyYaml($labID, $second, 'second.yaml', 1, 'editor-id', false);
+        self::assertSame(2, $applied['revision']);
+        $stored = $this->parser->parse($path);
+        self::assertSame(
+            ['C' => '3', 'A' => '1', 'D' => '4', 'B' => '2'],
+            $stored['extensions']['compose']['node_ids'],
+        );
+        self::assertSame(['3', '1', '4', '2'], array_column($stored['node_list'], 'id'));
+        self::assertSame(
+            ['Gamma', 'Alpha', 'Delta', 'Beta Renamed'],
+            array_column($stored['node_list'], 'name'),
+        );
+        self::assertSame([], array_values(array_unique($this->stopWipeIDs())));
+        self::assertNotContains('run_state_reset', array_column($applied['warnings'], 'type'));
+
+        // Removing A wipes only its old stored id; the new device E receives
+        // an unused id that does not immediately reuse the removed id 1.
+        $this->calls = [];
+        $third = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: flat-lab}
+        devices:
+          - {id: C, name: Gamma, template: vpcs}
+          - {id: E, name: Echo, template: vpcs}
+          - {id: D, name: Delta, template: vpcs}
+          - {id: B, name: Beta Renamed, template: vpcs}
+        YAML;
+        $service->applyYaml($labID, $third, 'third.yaml', 2, 'editor-id', false);
+        $stored = $this->parser->parse($path);
+        self::assertSame(
+            ['C' => '3', 'E' => '5', 'D' => '4', 'B' => '2'],
+            $stored['extensions']['compose']['node_ids'],
+        );
+        self::assertSame(
+            [$this->agentID(['id' => $labID], '1')],
+            array_values(array_unique($this->stopWipeIDs())),
+        );
+    }
+
+    public function testStaleCanvasFallsBackToConservativeNodeIdHandling(): void
+    {
+        $this->template('vpcs', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/vpcs.yaml'));
+        $service = $this->service();
+        $yaml = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: stale}
+        devices:
+          - {id: R1, name: Router 1, template: vpcs}
+          - {id: R2, name: Router 2, template: vpcs}
+        YAML;
+        $imported = $service->importYaml($yaml, 'stale.yaml', 'editor', 'editor-id', false);
+        $labID = (string) $imported['id'];
+        $path = $this->config->labsDir . '/' . $imported['path'];
+
+        // A canvas save swaps the stored id -> name mapping and bumps the
+        // revision; the previous compose mapping is no longer trustworthy.
+        $service->save($labID, [
+            'revision' => 1,
+            'nodes' => [
+                $this->node('1', 'Router 2', 'vpcs', '', []),
+                $this->node('2', 'Router 1', 'vpcs', '', []),
+            ],
+        ], 1, 'editor-id', false);
+
+        $this->calls = [];
+        $applied = $service->applyYaml($labID, $yaml, 'stale.yaml', 2, 'editor-id', false);
+        self::assertSame(3, $applied['revision']);
+        self::assertContains('run_state_reset', array_column($applied['warnings'], 'type'));
+        self::assertSame(
+            [
+                $this->agentID(['id' => $labID], '1'),
+                $this->agentID(['id' => $labID], '2'),
+            ],
+            array_values(array_unique($this->stopWipeIDs())),
+        );
+        $stored = $this->parser->parse($path);
+        self::assertSame(['R1' => '1', 'R2' => '2'], $stored['extensions']['compose']['node_ids']);
+        self::assertSame(3, $stored['extensions']['compose']['applied_revision']);
+    }
+
+    public function testSchemaOneAndV2ApplyTransitionsManageComposeMetadata(): void
+    {
+        $this->template('vpcs', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/vpcs.yaml'));
+        $service = $this->service();
+        $v1 = <<<'YAML'
+        schema: 1
+        name: Transition
+        defaults: {template: vpcs}
+        nodes:
+          A: {}
+          B: {}
+        YAML;
+        $v2 = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: transition, name: Transition}
+        devices:
+          - {id: A, name: A, template: vpcs}
+          - {id: B, name: B, template: vpcs}
+        YAML;
+        $lab = $service->importYaml($v1, 'one.yaml', 'editor', 'editor-id', false);
+        $labID = (string) $lab['id'];
+        $path = $this->config->labsDir . '/' . $lab['path'];
+        $stored = $this->parser->parse($path);
+        self::assertArrayHasKey('source', $stored['extensions']);
+        self::assertArrayNotHasKey('compose', $stored['extensions']);
+
+        // v1 -> v2 creates composition metadata and removes the schema 1
+        // source marker; same-order nodes keep their stored ids.
+        $service->applyYaml($labID, $v2, 'two.yaml', 1, 'editor-id', false);
+        $stored = $this->parser->parse($path);
+        self::assertArrayHasKey('compose', $stored['extensions']);
+        self::assertArrayNotHasKey('source', $stored['extensions']);
+        self::assertSame(['A' => '1', 'B' => '2'], $stored['extensions']['compose']['node_ids']);
+        self::assertSame(['1', '2'], array_column($stored['node_list'], 'id'));
+
+        // v2 -> v1 clears composition metadata with a warning and restores the
+        // schema 1 source marker.
+        $applied = $service->applyYaml($labID, $v1, 'three.yaml', 2, 'editor-id', false);
+        self::assertContains('compose_metadata_cleared', array_column($applied['warnings'], 'type'));
+        $stored = $this->parser->parse($path);
+        self::assertArrayNotHasKey('compose', $stored['extensions']);
+        self::assertSame('three.yaml', $stored['extensions']['source']['name']);
+        self::assertSame(3, $stored['extensions']['source']['revision']);
+    }
+
+    public function testComposeExtensionsSurviveExportSnapshotRestoreAndDuplicate(): void
+    {
+        $this->insertUser('editor-id', 'editor', 0, time() + 3600);
+        $this->template('vpcs', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/vpcs.yaml'));
+        $service = $this->service(null, new SnapshotRepository($this->pdo));
+        $yaml = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: survive, name: Survive}
+        devices:
+          - {id: A, template: vpcs}
+          - {id: B, template: vpcs}
+        networks: {lan: {}}
+        links:
+          - endpoints:
+              - {device: A, interface: eth0}
+              - {network: lan}
+        YAML;
+        $lab = $service->importYaml($yaml, 'survive.yaml', 'editor', 'editor-id', false);
+        $labID = (string) $lab['id'];
+
+        $export = $service->export($labID);
+        self::assertStringContainsString('<extensions format="2">', $export['xml']);
+        $reimported = $this->parser->parseXml($export['xml']);
+        self::assertSame(['A' => '1', 'B' => '2'], $reimported['extensions']['compose']['node_ids']);
+        self::assertSame('survive', $reimported['extensions']['compose']['definition_id']);
+
+        $snapshot = $service->createSnapshot($labID, 'composed', 'editor-id');
+        $restored = $service->restoreSnapshot($labID, (string) $snapshot['id'], 'editor-id', false);
+        self::assertSame(2, $restored['revision']);
+        $stored = $this->parser->parse($this->config->labsDir . '/' . $restored['path']);
+        self::assertSame(['A' => '1', 'B' => '2'], $stored['extensions']['compose']['node_ids']);
+
+        $copy = $service->duplicate($labID, 'editor-id', false);
+        self::assertNotSame($labID, $copy['id']);
+        $copied = $this->parser->parse($this->config->labsDir . '/' . $copy['path']);
+        self::assertSame(['A' => '1', 'B' => '2'], $copied['extensions']['compose']['node_ids']);
+        self::assertSame(1, $copied['extensions']['compose']['applied_revision']);
+    }
+
+    public function testValidateYamlSupportsV2EnvelopeWithoutWriting(): void
+    {
+        $this->template('vpcs', (string) file_get_contents(dirname(__DIR__) . '/templates/builtin/vpcs.yaml'));
+        $service = $this->service();
+        $before = glob($this->config->labsDir . '/*.unl') ?: [];
+        $yaml = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: dry, name: Dry}
+        devices:
+          - {id: A, template: vpcs, image: absent.bin}
+        YAML;
+        $result = $service->validateYaml($yaml, 'dry.yaml');
+        self::assertTrue($result['valid']);
+        self::assertSame([], $result['errors']);
+        self::assertSame(['nodes' => 1, 'networks' => 0, 'links' => 0], $result['counts']);
+        self::assertContains('image_unmapped', array_column($result['warnings'], 'type'));
+        self::assertSame($before, glob($this->config->labsDir . '/*.unl') ?: []);
+
+        $invalid = $service->validateYaml(
+            "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: bad}\ndevices:\n  - {id: A, template: nope}\n",
+            'bad.yaml',
+        );
+        self::assertFalse($invalid['valid']);
+        self::assertNotEmpty($invalid['errors']);
+        self::assertStringContainsString('nope', (string) $invalid['errors'][0]);
+        self::assertSame(['nodes' => 0, 'networks' => 0, 'links' => 0], $invalid['counts']);
+    }
+
     private function demoGuard(): DemoGuard
     {
         return new DemoGuard(

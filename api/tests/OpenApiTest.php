@@ -48,6 +48,7 @@ final class OpenApiTest extends TestCase
             '/api/v2/labs/{id}/wipe',
             '/api/v2/labs/{id}/export',
             '/api/v2/labs/import',
+            '/api/v2/projects/plan',
             '/api/v2/labs/{id}/nodes/{node}/console',
             '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures',
             '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}',

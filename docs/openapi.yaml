@@ -473,6 +473,72 @@ components:
             warnings:
               type: array
               items: { $ref: '#/components/schemas/LabYamlWarning' }
+    ComposeDiagnostic:
+      type: object
+      required: [severity, code, message, sourceFile, fieldPath, resourceId, line]
+      properties:
+        severity: { type: string, enum: [error, warning] }
+        code: { type: string, description: "Stable diagnostic code" }
+        message: { type: string }
+        sourceFile: { type: string, nullable: true }
+        fieldPath: { type: string, nullable: true }
+        resourceId: { type: string, nullable: true }
+        line: { type: integer, nullable: true }
+    ComposePlanRequest:
+      type: object
+      description: |
+        Flat teralab.io/v2 project plan input. Provide either `files` (a
+        logical path -> UTF-8 text map, optionally with `root`) or a single
+        `yaml` document. The plan is read-only: it writes no lab and changes
+        no project state.
+      properties:
+        files:
+          type: object
+          additionalProperties: { type: string }
+          description: "Logical relative path -> file content; max 256 files and 10 MB total"
+        root:
+          type: string
+          description: "Logical root path; optional when one YAML file or one Lab document is unambiguous"
+        yaml:
+          type: string
+          description: "Single YAML document alternative to files"
+        filename:
+          type: string
+          description: "Logical name used for single YAML diagnostics; defaults to lab.yaml"
+        includeResolved:
+          type: boolean
+          default: false
+          description: "Include the resolved payload/nodes/networks/links representation"
+    ComposePlanResult:
+      type: object
+      required: [valid, diagnostics, counts, summary, composition, instances, allocations, manifest]
+      properties:
+        valid: { type: boolean }
+        diagnostics:
+          type: array
+          items: { $ref: '#/components/schemas/ComposeDiagnostic' }
+        counts: { $ref: '#/components/schemas/LabYamlCounts' }
+        summary: { type: object, additionalProperties: true }
+        composition: { type: object, additionalProperties: true }
+        instances:
+          type: array
+          items: { type: object, additionalProperties: true }
+        allocations:
+          type: array
+          items: { type: object, additionalProperties: true }
+        manifest:
+          type: array
+          items: { type: object, additionalProperties: true }
+        resolved:
+          type: object
+          additionalProperties: true
+          description: "Present when includeResolved is true and valid is true"
+    ComposePlanResponse:
+      type: object
+      required: [status, data]
+      properties:
+        status: { type: string }
+        data: { $ref: '#/components/schemas/ComposePlanResult' }
     User:
       type: object
       description: |
@@ -1273,6 +1339,35 @@ paths:
         '403': { description: Editor role or CSRF required }
         '413': { description: Request body too large }
         '422': { description: "Missing/non-string yaml, or non-text filename" }
+  /api/v2/projects/plan:
+    post:
+      tags: [labs]
+      summary: Plan and validate a flat teralab.io/v2 project (no writes)
+      description: |
+        Requires the editor role and CSRF. Accepts JSON `{root?, files,
+        includeResolved?}` or a single `{yaml, filename?}` document and plans
+        the flat v2 Lab or root Topology through the transport-neutral plan
+        service. M1 supports inline devices, local networks and links; external
+        references, variables, nesting and IPAM are rejected with structured
+        diagnostics. The response is HTTP 200 for both valid and invalid
+        projects with `data.valid`, `data.diagnostics` (severity, code,
+        message, sourceFile, fieldPath, resourceId, line), counts, summary,
+        composition metadata and optionally the resolved representation.
+        Nothing is written and no lab is created or modified.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ComposePlanRequest' }
+      responses:
+        '200':
+          description: Plan result (valid or invalid project)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ComposePlanResponse' }
+        '403': { description: Editor role or CSRF required }
+        '413': { description: Request body too large }
+        '422': { description: "Missing/invalid request fields, invalid files map/path, or unsupported request shape" }
   /api/v2/labs/trash:
     get:
       tags: [labs]
