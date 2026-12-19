@@ -60,13 +60,35 @@ final class Config
         public readonly int $mcpMaxFileBytes = 262144,
         public readonly int $mcpRateLimitMax = 120,
         public readonly int $mcpRateLimitWindow = 60,
+        public readonly bool $aiEnabled = false,
+        mixed $aiProviders = [],
+        mixed $aiMcpServers = [],
+        public readonly int $aiRequestTimeout = 30,
+        public readonly int $aiMaxContextBytes = 65536,
+        public readonly int $aiMaxMessageBytes = 4096,
+        public readonly int $aiMaxOutputTokens = 1024,
+        public readonly int $aiGenerateMaxFiles = 16,
+        public readonly int $aiGenerateMaxFileBytes = 16384,
+        public readonly int $aiGenerateMaxTotalBytes = 32768,
+        public readonly int $aiGenerateMaxPromptBytes = 65536,
+        public readonly int $aiGenerateMaxOutputTokens = 2048,
+        public readonly int $aiGenerateMaxRevisions = 3,
     ) {
         $this->projectStagingDir = $projectStagingDir ?? $dataDir . '/project-uploads';
         $this->projectStoreDir = $projectStoreDir ?? $dataDir . '/projects';
+        $this->aiProviders = self::normalizeServiceEntries($aiProviders);
+        $this->aiMcpServers = array_values(array_filter(
+            self::normalizeServiceEntries($aiMcpServers),
+            static fn (array $entry): bool => $entry['id'] !== 'builtin',
+        ));
     }
 
     public readonly string $projectStagingDir;
     public readonly string $projectStoreDir;
+    /** @var list<array{id: string, label: string, url: string, models: list<string>}> */
+    public readonly array $aiProviders;
+    /** @var list<array{id: string, label: string, url: string, models: list<string>}> */
+    public readonly array $aiMcpServers;
 
     public static function fromEnvironment(): self
     {
@@ -224,6 +246,52 @@ final class Config
                 'TERALAB_MCP_RATE_LIMIT_WINDOW',
                 self::intValue($values, 'mcp_rate_limit_window', 60),
             ),
+            aiEnabled: self::boolEnv(
+                'TERALAB_AI_ENABLED',
+                self::boolValue($values, 'ai_enabled', false),
+            ),
+            aiProviders: self::serviceEntriesFrom($values, 'ai_providers', 'TERALAB_AI_PROVIDERS'),
+            aiMcpServers: self::serviceEntriesFrom($values, 'ai_mcp_servers', 'TERALAB_AI_MCP_SERVERS'),
+            aiRequestTimeout: self::intEnv(
+                'TERALAB_AI_REQUEST_TIMEOUT',
+                self::intValue($values, 'ai_request_timeout_seconds', 30),
+            ),
+            aiMaxContextBytes: self::intEnv(
+                'TERALAB_AI_MAX_CONTEXT_BYTES',
+                self::intValue($values, 'ai_max_context_bytes', 65536),
+            ),
+            aiMaxMessageBytes: self::intEnv(
+                'TERALAB_AI_MAX_MESSAGE_BYTES',
+                self::intValue($values, 'ai_max_message_bytes', 4096),
+            ),
+            aiMaxOutputTokens: self::intEnv(
+                'TERALAB_AI_MAX_OUTPUT_TOKENS',
+                self::intValue($values, 'ai_max_output_tokens', 1024),
+            ),
+            aiGenerateMaxFiles: self::intEnv(
+                'TERALAB_AI_GENERATE_MAX_FILES',
+                self::intValue($values, 'ai_generate_max_files', 16),
+            ),
+            aiGenerateMaxFileBytes: self::intEnv(
+                'TERALAB_AI_GENERATE_MAX_FILE_BYTES',
+                self::intValue($values, 'ai_generate_max_file_bytes', 16384),
+            ),
+            aiGenerateMaxTotalBytes: self::intEnv(
+                'TERALAB_AI_GENERATE_MAX_TOTAL_BYTES',
+                self::intValue($values, 'ai_generate_max_total_bytes', 32768),
+            ),
+            aiGenerateMaxPromptBytes: self::intEnv(
+                'TERALAB_AI_GENERATE_MAX_PROMPT_BYTES',
+                self::intValue($values, 'ai_generate_max_prompt_bytes', 65536),
+            ),
+            aiGenerateMaxOutputTokens: self::intEnv(
+                'TERALAB_AI_GENERATE_MAX_OUTPUT_TOKENS',
+                self::intValue($values, 'ai_generate_max_output_tokens', 2048),
+            ),
+            aiGenerateMaxRevisions: self::intEnv(
+                'TERALAB_AI_GENERATE_MAX_REVISIONS',
+                self::intValue($values, 'ai_generate_max_revisions', 3),
+            ),
         );
     }
 
@@ -250,6 +318,19 @@ final class Config
         ?int $mcpMaxFileBytes = null,
         ?int $mcpRateLimitMax = null,
         ?int $mcpRateLimitWindow = null,
+        ?bool $aiEnabled = null,
+        mixed $aiProviders = [],
+        mixed $aiMcpServers = [],
+        ?int $aiRequestTimeout = null,
+        ?int $aiMaxContextBytes = null,
+        ?int $aiMaxMessageBytes = null,
+        ?int $aiMaxOutputTokens = null,
+        ?int $aiGenerateMaxFiles = null,
+        ?int $aiGenerateMaxFileBytes = null,
+        ?int $aiGenerateMaxTotalBytes = null,
+        ?int $aiGenerateMaxPromptBytes = null,
+        ?int $aiGenerateMaxOutputTokens = null,
+        ?int $aiGenerateMaxRevisions = null,
     ): self {
         return new self(
             root: $root,
@@ -278,6 +359,19 @@ final class Config
             mcpMaxFileBytes: $mcpMaxFileBytes ?? 262144,
             mcpRateLimitMax: $mcpRateLimitMax ?? 120,
             mcpRateLimitWindow: $mcpRateLimitWindow ?? 60,
+            aiEnabled: $aiEnabled ?? false,
+            aiProviders: $aiProviders,
+            aiMcpServers: $aiMcpServers,
+            aiRequestTimeout: $aiRequestTimeout ?? 30,
+            aiMaxContextBytes: $aiMaxContextBytes ?? 65536,
+            aiMaxMessageBytes: $aiMaxMessageBytes ?? 4096,
+            aiMaxOutputTokens: $aiMaxOutputTokens ?? 1024,
+            aiGenerateMaxFiles: $aiGenerateMaxFiles ?? 16,
+            aiGenerateMaxFileBytes: $aiGenerateMaxFileBytes ?? 16384,
+            aiGenerateMaxTotalBytes: $aiGenerateMaxTotalBytes ?? 32768,
+            aiGenerateMaxPromptBytes: $aiGenerateMaxPromptBytes ?? 65536,
+            aiGenerateMaxOutputTokens: $aiGenerateMaxOutputTokens ?? 2048,
+            aiGenerateMaxRevisions: $aiGenerateMaxRevisions ?? 3,
         );
     }
 
@@ -393,6 +487,164 @@ final class Config
         }
 
         return implode(',', $entries);
+    }
+
+    /**
+     * @param array<string, mixed> $values
+     */
+    private static function serviceEntriesFrom(array $values, string $key, string $envKey): mixed
+    {
+        $env = getenv($envKey);
+        if (is_string($env) && trim($env) !== '') {
+            return $env;
+        }
+
+        return $values[$key] ?? [];
+    }
+
+    /**
+     * Normalize administrator-approved AI provider or MCP server entries.
+     *
+     * Accepts a comma-separated URL list (environment), a list of URL strings
+     * or entry maps, or an id => URL map from the config file. Invalid URLs,
+     * credentials in URLs, wildcards and duplicates are ignored.
+     *
+     * @return list<array{id: string, label: string, url: string, models: list<string>}>
+     */
+    private static function normalizeServiceEntries(mixed $raw): array
+    {
+        $items = [];
+        if (is_string($raw)) {
+            foreach (explode(',', $raw) as $part) {
+                if (trim($part) !== '') {
+                    $items[] = ['url' => trim($part)];
+                }
+            }
+        } elseif (is_array($raw)) {
+            if (array_is_list($raw)) {
+                foreach ($raw as $item) {
+                    if (is_string($item)) {
+                        $items[] = ['url' => trim($item)];
+                    } elseif (is_array($item)) {
+                        $items[] = $item;
+                    }
+                }
+            } else {
+                foreach ($raw as $key => $value) {
+                    if (is_string($value)) {
+                        $items[] = ['id' => is_string($key) ? $key : '', 'url' => trim($value)];
+                    } elseif (is_array($value)) {
+                        if (!isset($value['id']) && is_string($key)) {
+                            $value['id'] = $key;
+                        }
+                        $items[] = $value;
+                    }
+                }
+            }
+        }
+
+        $entries = [];
+        $seenIds = [];
+        $seenUrls = [];
+        foreach ($items as $item) {
+            $url = self::normalizeServiceUrl($item['url'] ?? null);
+            if ($url === null) {
+                continue;
+            }
+            $rawId = $item['id'] ?? null;
+            if (is_string($rawId) && trim($rawId) !== '') {
+                $id = trim($rawId);
+                if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z/', $id) !== 1) {
+                    continue;
+                }
+            } else {
+                $id = $url;
+            }
+            if (isset($seenIds[$id]) || isset($seenUrls[$url])) {
+                continue;
+            }
+            $label = $item['label'] ?? null;
+            if (!is_string($label) || trim($label) === '' || strlen(trim($label)) > 120
+                || preg_match('/[\x00-\x1F\x7F]/', $label) === 1
+            ) {
+                $label = self::serviceLabel($url);
+            } else {
+                $label = trim($label);
+            }
+            $models = [];
+            if (is_array($item['models'] ?? null)) {
+                foreach ($item['models'] as $model) {
+                    if (!is_string($model)) {
+                        continue;
+                    }
+                    $model = trim($model);
+                    if ($model === '' || strlen($model) > 128
+                        || preg_match('//u', $model) !== 1
+                        || preg_match('/[\x00-\x1F\x7F]/', $model) === 1
+                    ) {
+                        continue;
+                    }
+                    if (!in_array($model, $models, true)) {
+                        $models[] = $model;
+                    }
+                    if (count($models) >= 64) {
+                        break;
+                    }
+                }
+            }
+            $seenIds[$id] = true;
+            $seenUrls[$url] = true;
+            $entries[] = ['id' => $id, 'label' => $label, 'url' => $url, 'models' => $models];
+        }
+
+        return $entries;
+    }
+
+    private static function normalizeServiceUrl(mixed $value): ?string
+    {
+        if (!is_string($value)) {
+            return null;
+        }
+        $url = trim($value);
+        if ($url === '' || strlen($url) > 512 || preg_match('//u', $url) !== 1
+            || preg_match('/[\x00-\x20\x7F]/', $url) === 1
+        ) {
+            return null;
+        }
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            return null;
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        if (!in_array($scheme, ['https', 'http'], true) || $host === ''
+            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])
+        ) {
+            return null;
+        }
+        if ($scheme === 'http' && !in_array($host, ['localhost', '127.0.0.1', '[::1]', '::1'], true)) {
+            return null;
+        }
+        $port = isset($parts['port']) ? (int) $parts['port'] : null;
+        $path = (string) ($parts['path'] ?? '');
+        if ($path !== '' && preg_match('//u', $path) !== 1) {
+            return null;
+        }
+        $path = rtrim($path, '/');
+
+        return $scheme . '://' . $host . ($port !== null ? ':' . $port : '') . $path;
+    }
+
+    private static function serviceLabel(string $url): string
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            return $url;
+        }
+        $host = (string) ($parts['host'] ?? $url);
+        $path = (string) ($parts['path'] ?? '');
+
+        return $host . ($path !== '' ? $path : '');
     }
 
     /**

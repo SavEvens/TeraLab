@@ -15,6 +15,9 @@
       </button>
       <router-link to="/labs" class="brand">TeraLab</router-link>
       <div class="spacer"></div>
+      <router-link v-if="session.user" to="/ai-settings" class="topbar-link" aria-label="AI and MCP settings">
+        AI &amp; MCP
+      </router-link>
       <span v-if="session.user" class="user">{{ session.user.username }} · {{ session.user.role }}</span>
       <button v-if="session.user" class="ghost icon" title="Log out" aria-label="Log out" @click="doLogout">⏻</button>
     </header>

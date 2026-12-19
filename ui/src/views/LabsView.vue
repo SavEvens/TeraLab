@@ -16,6 +16,7 @@
     <div class="toolbar">
       <button @click="openCreate">Create project</button>
       <button class="project-import-open" data-test="open-project-import" @click="openProjectImport()">Import lab</button>
+      <button class="ghost generate-lab-open" data-test="open-generate-lab" @click="generateOpen = true">Generate a Lab</button>
       <button class="ghost" @click="load">Refresh</button>
       <button class="ghost" @click="toggleTrash">Trash ({{ trashLoaded ? trash.length : '…' }})</button>
     </div>
@@ -223,6 +224,13 @@
       @imported="onProjectImported"
     />
 
+    <AiGenerateLabDialog
+      :open="generateOpen"
+      @close="generateOpen = false"
+      @imported="onGeneratedLabImported"
+      @open-lab="openGeneratedLab"
+    />
+
     <section v-if="showTrash" class="trash">
       <h2>Trash</h2>
       <p class="hint">Deleted labs are kept for 30 days and can be restored.</p>
@@ -256,6 +264,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import ProjectImportDialog from '../components/ProjectImportDialog.vue'
+import AiGenerateLabDialog from '../components/AiGenerateLabDialog.vue'
 import { labFormatLabel, labYamlBadge, labYamlProvenance } from '../lab-formats'
 import { collectDroppedProjectEntries } from '../project-upload'
 import { session } from '../stores/session'
@@ -286,6 +295,7 @@ const importReport = ref([])
 const projectImportOpen = ref(false)
 const projectInitialFiles = ref([])
 const projectInitialSingleFile = ref(null)
+const generateOpen = ref(false)
 const stopping = ref(new Set())
 let refreshTimer = null
 const yamlCountsLabel = computed(() => {
@@ -642,6 +652,16 @@ async function onProjectImported(response) {
   const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
   importReport.value = warnings
   await load()
+}
+
+async function onGeneratedLabImported() {
+  await refreshLabs().catch(() => {})
+}
+
+function openGeneratedLab(labId) {
+  if (!labId) return
+  generateOpen.value = false
+  router.push({ name: 'editor', params: { id: labId } })
 }
 
 onMounted(() => {

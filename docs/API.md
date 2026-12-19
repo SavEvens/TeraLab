@@ -9,6 +9,33 @@ session cookie and `X-CSRF-Token` (returned by setup, login, guest entry, and
 `/auth/me`). The legacy v1 adapter is **disabled by default**; see
 [v1 compatibility](#v1-compatibility).
 
+## AI assistant and AI & MCP settings
+
+The optional read-only editor assistant is disabled by default. See
+[AI-ASSISTANT.md](AI-ASSISTANT.md) for administrator-approved model/MCP
+configuration, write-only session-scoped credentials, exact saved-revision
+pinning, read-only MCP tool boundaries, context exclusions and the API routes
+`/api/v2/ai/settings`, `/api/v2/ai/test`,
+`/api/v2/labs/{id}/ai/assistant` and `/api/v2/labs/{id}/ai/context`.
+
+The Labs list **Generate a Lab** workflow uses the same foundation with a
+write-capable token and editor role: `/api/v2/ai/generate/chat`, proposal
+preview/source/revise/import/discard endpoints under
+`/api/v2/ai/generate/proposals/{id}`. Proposals stay inert until exact
+proposal/manifest hashes are confirmed, imports are idempotent and reconciled
+on timeout, and the resulting lab is stopped with its editable YAML project
+working copy. See [AI-ASSISTANT.md](AI-ASSISTANT.md#generate-a-lab-labs-list).
+
+The editor AI Assistant also offers **Inject a Fault** practice challenges for
+labs with a fresh composed `teralab.io/v2` working copy:
+`/api/v2/labs/{id}/ai/faults/options`, `/api/v2/labs/{id}/ai/faults/preview`
+and `/api/v2/ai/faults/proposals/{id}` (preview/reveal/files/import/discard).
+Faults are deterministic allowlisted recipe/line transformations applied to a
+separate stopped practice copy; the source lab and its working copy are never
+mutated. Review mode shows exact changes before confirmation; Surprise mode
+hides recipe/target/change details until an explicit reveal and never sends or
+logs them. See [AI-ASSISTANT.md](AI-ASSISTANT.md#inject-a-fault-editor-practice-challenges).
+
 ## Health
 
 `GET /api/v2/health` is public. It answers 200 with `status`, `version`,
@@ -619,7 +646,8 @@ by this route:
     "snapshots_deleted": 1,
     "trash_deleted": 0,
     "project_uploads_deleted": 2,
-    "project_orphans_deleted": 1
+    "project_orphans_deleted": 1,
+    "ai_proposals_deleted": 0
   }
 }
 ```

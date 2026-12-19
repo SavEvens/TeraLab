@@ -167,6 +167,14 @@
             <button class="ghost" @click="run('start')">▶ Start lab</button>
             <button class="ghost" @click="run('stop')">■ Stop lab</button>
             <button class="danger" @click="confirmLabWipe">Wipe lab</button>
+            <button
+              class="ghost ai-assistant-button"
+              type="button"
+              data-test="open-assistant"
+              :aria-expanded="assistantOpen"
+              aria-controls="ai-assistant-drawer"
+              @click="assistantOpen = !assistantOpen"
+            >AI Assistant</button>
           </div>
         </div>
 
@@ -374,6 +382,40 @@
       @close="projectWorkspaceOpen = false"
     />
 
+    <AiAssistantDrawer
+      v-if="editorReady && assistantOpen"
+      :lab-id="id"
+      :lab-name="labName"
+      :revision="Number(revision)"
+      :dirty="dirty"
+      :saving="assistantSaving"
+      @close="assistantOpen = false"
+      @open-settings="assistantSettingsOpen = true"
+      @save-and-refresh="saveAndRefreshAssistant"
+      @open-fault="faultDialogOpen = true"
+    />
+
+    <AiFaultChallengeDialog
+      v-if="editorReady && faultDialogOpen"
+      :open="faultDialogOpen"
+      :lab-id="id"
+      :lab-name="labName"
+      :revision="Number(revision)"
+      @close="faultDialogOpen = false"
+      @open-lab="openFaultPracticeLab"
+    />
+
+    <div v-if="editorReady && assistantSettingsOpen" class="modal-backdrop" @click.self="assistantSettingsOpen = false">
+      <div class="modal ai-settings-dialog" role="dialog" aria-modal="true" aria-label="AI and MCP settings">
+        <div class="row ai-settings-dialog-head">
+          <h2>AI &amp; MCP settings</h2>
+          <span class="spacer"></span>
+          <button type="button" class="ghost" @click="assistantSettingsOpen = false">Close</button>
+        </div>
+        <AiSettingsPanel embedded />
+      </div>
+    </div>
+
     <ProjectImportDialog
       v-if="editorReady && projectReplaceOpen"
       :open="projectReplaceOpen"
@@ -420,6 +462,9 @@ import CaptureStartDialog from '../components/CaptureStartDialog.vue'
 import YamlSourcePanel from '../components/YamlSourcePanel.vue'
 import ProjectImportDialog from '../components/ProjectImportDialog.vue'
 import ProjectWorkspacePanel from '../components/ProjectWorkspacePanel.vue'
+import AiAssistantDrawer from '../components/AiAssistantDrawer.vue'
+import AiFaultChallengeDialog from '../components/AiFaultChallengeDialog.vue'
+import AiSettingsPanel from '../components/AiSettingsPanel.vue'
 import TextNode from '../components/TextNode.vue'
 import PictureNode from '../components/PictureNode.vue'
 import { api } from '../api'
@@ -513,6 +558,10 @@ const bulkAction = ref('start')
 const nodeStates = ref({})
 const contextMenu = ref(null)
 const captureDialog = ref(null)
+const assistantOpen = ref(false)
+const assistantSettingsOpen = ref(false)
+const assistantSaving = ref(false)
+const faultDialogOpen = ref(false)
 const zoom = computed(() => Math.round(((viewport.value?.zoom ?? 1)) * 100))
 // The canvas is interactive while any one interaction is enabled. The control
 // button mirrors that state so its name describes the action it will perform.
@@ -847,6 +896,10 @@ function resetLoad() {
   attachDialog.value = null
   captureDialog.value = null
   contextMenu.value = null
+  assistantOpen.value = false
+  assistantSettingsOpen.value = false
+  assistantSaving.value = false
+  faultDialogOpen.value = false
   yamlPanelOpen.value = false
   projectApplyOpen.value = false
   projectWorkspaceOpen.value = false
@@ -1891,6 +1944,25 @@ async function save({ silent = false } = {}) {
   }
 }
 
+async function saveAndRefreshAssistant() {
+  if (!editorReady.value || assistantSaving.value) return
+  assistantSaving.value = true
+  try {
+    const saved = await save({ silent: true })
+    if (saved) notify('success', `Assistant context refreshed at revision ${revision.value}`)
+  } catch {
+    // save() already surfaced the conflict or request error.
+  } finally {
+    assistantSaving.value = false
+  }
+}
+
+function openFaultPracticeLab(labId) {
+  if (!labId) return
+  faultDialogOpen.value = false
+  router.push({ name: 'editor', params: { id: String(labId) } })
+}
+
 async function reload() {
   if (!editorReady.value) return
   conflict.value = null
@@ -2067,6 +2139,15 @@ function restoreViewport() {
 
 function keydown(event) {
   if (!editorReady.value) return
+  if (event.key === 'Escape' && faultDialogOpen.value) return
+  if (event.key === 'Escape' && assistantSettingsOpen.value) {
+    assistantSettingsOpen.value = false
+    return
+  }
+  if (event.key === 'Escape' && assistantOpen.value) {
+    assistantOpen.value = false
+    return
+  }
   const target = event.target
   if (target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   if (event.key === 'Escape' && contextMenu.value) {
@@ -2162,6 +2243,14 @@ function syncUnloadGuard() {
 }
 
 watch(dirty, syncUnloadGuard)
+
+watch(() => props.id, (next, previous) => {
+  if (!next || next === previous) return
+  faultDialogOpen.value = false
+  assistantSettingsOpen.value = false
+  assistantOpen.value = false
+  if (!dirty.value) load()
+})
 
 onMounted(() => {
   load()
