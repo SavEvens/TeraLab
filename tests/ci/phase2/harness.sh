@@ -611,6 +611,43 @@ TAR
 	done
 }
 
+# p2_build_deb_payload_bin DIR creates a build-deb PATH that uses the real
+# rsync (so payload exclude patterns are exercised, not approximated) and a
+# composer fake that installs a production runtime package under phpstan/ plus
+# an excluded dev tool. The fake autoload classmap points only at the runtime
+# package, matching composer --no-dev.
+p2_build_deb_payload_bin() {
+	local dir="$1"
+	p2_build_deb_full_bin "$dir"
+	# Use the real rsync so build-deb's exclude patterns are exercised as
+	# written; the other tools remain deterministic fakes.
+	rm -f "$dir/rsync"
+	cat >"$dir/composer" <<'COMPOSER'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+mkdir -p vendor/phpstan/phpdoc-parser/src/Parser vendor/phpstan/phpstan
+cat > vendor/autoload.php <<'PHP'
+<?php
+return new class {
+    public function getClassMap(): array
+    {
+        return [
+            'PHPStan\\PhpDocParser\\Parser\\TypeParser' => __DIR__ . '/phpstan/phpdoc-parser/src/Parser/TypeParser.php',
+        ];
+    }
+};
+PHP
+cat > vendor/phpstan/phpdoc-parser/src/Parser/TypeParser.php <<'PHP'
+<?php
+namespace PHPStan\PhpDocParser\Parser;
+final class TypeParser {}
+PHP
+: > vendor/phpstan/phpstan/phpstan.phar
+exit 0
+COMPOSER
+	chmod 0755 "$dir/composer"
+}
+
 p2_run_build_deb() {
 	local bin="$1" repo="$2" out="$3"
 	shift 3
