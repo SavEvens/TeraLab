@@ -18,6 +18,7 @@ use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class DockerImagesApiTest extends TestCase
@@ -285,7 +286,7 @@ final class DockerImagesApiTest extends TestCase
         $statement->execute([
             ':id' => bin2hex(random_bytes(16)),
             ':username' => $username,
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => $role,
             ':now' => time(),
         ]);

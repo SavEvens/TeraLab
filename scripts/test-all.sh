@@ -15,6 +15,25 @@ set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
+now_ms() {
+	if [ -n "${EPOCHREALTIME:-}" ]; then
+		local value="${EPOCHREALTIME/,/.}"
+		printf '%d\n' "$(( ${value%.*} * 1000 + 10#${value#*.} / 1000 ))"
+	else
+		printf '%s000\n' "$(date +%s)"
+	fi
+}
+
+format_elapsed() {
+	local elapsed_ms="${1:-0}"
+	if [ "$elapsed_ms" -lt 0 ] 2>/dev/null; then
+		elapsed_ms=0
+	fi
+	printf '%d.%03ds' "$((elapsed_ms / 1000))" "$((elapsed_ms % 1000))"
+}
+
+SCRIPT_START_MS="$(now_ms)"
+
 # Project toolchains are installed under the owner's home on the build host.
 PATH="$HOME/.local/go/bin:$HOME/.local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
@@ -118,12 +137,14 @@ FAIL=0
 SUITE_IDS=()
 SUITE_STATUS=()
 SUITE_DETAILS=()
+SUITE_MS=()
 
 record() {
-	local status="$1" id="$2" detail="$3"
+	local status="$1" id="$2" detail="$3" elapsed="${4:-}"
 	SUITE_IDS+=("$id")
 	SUITE_STATUS+=("$status")
 	SUITE_DETAILS+=("$detail")
+	SUITE_MS+=("$elapsed")
 }
 
 WORK_PARENT="${TERALAB_TEST_TMP:-${TMPDIR:-/tmp}}"
@@ -174,36 +195,123 @@ run_argv() {
 	local id="$1" desc="$2" workdir="$3"
 	shift 3
 	local log="$WORK/logs/${id//[^A-Za-z0-9_.-]/_}.log"
-	local rc=0
+	local rc=0 started elapsed
+	started="$(now_ms)"
 	printf '\n== %s: %s ==\n' "$id" "$desc"
 	if [ "$workdir" = "." ]; then
 		( cd "$ROOT" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
 	else
 		( cd "$ROOT/$workdir" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
 	fi
+	elapsed=$(( $(now_ms) - started ))
 	if [ "$rc" -eq 0 ]; then
-		record PASS "$id" "$desc"
+		record PASS "$id" "$desc" "$elapsed"
 	else
 		printf '\n-- %s failed (exit %d); last log lines: --\n' "$id" "$rc" >&2
 		tail -n 40 "$log" >&2 || true
-		record FAIL "$id" "$desc"
+		record FAIL "$id" "$desc" "$elapsed"
 		FAIL=1
 	fi
+	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$elapsed")"
+}
+
+# Parse PHPUnit's JUnit report for timing only, never printing XML, failure
+# bodies, or system output. The raw report lives in the temporary work
+# directory and is removed after this summary; a diagnostic failure must not
+# change the api/test suite result.
+report_phpunit_timing() {
+	local report="$1"
+	[ -f "$report" ] || return 0
+	if ! python3 - "$report" <<'PY'
+import math
+import sys
+import xml.etree.ElementTree as ET
+
+
+def clean(value, limit=160):
+    text = "".join(
+        ch if ch.isprintable() and ch not in "\r\n\t" else "?"
+        for ch in str(value)
+    )
+    return text[:limit] if text else "?"
+
+
+def number(value):
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(parsed) or parsed < 0:
+        return 0.0
+    return parsed
+
+
+path = sys.argv[1]
+try:
+    root = ET.parse(path).getroot()
+except (OSError, ET.ParseError):
+    print("JUnit report is missing, unreadable, or invalid", file=sys.stderr)
+    raise SystemExit(1)
+
+cases = []
+for element in root.iter():
+    if element.tag.rsplit("}", 1)[-1] != "testcase":
+        continue
+    class_name = element.attrib.get("class") or element.attrib.get("classname") or ""
+    name = element.attrib.get("name") or ""
+    seconds = number(element.attrib.get("time"))
+    cases.append((clean(class_name, 120), clean(name, 120), seconds))
+
+if not cases:
+    print("-- api/test PHPUnit timing: no test cases recorded in JUnit report")
+    raise SystemExit(0)
+
+total = sum(seconds for _class, _name, seconds in cases)
+print(f"-- api/test PHPUnit timing: {len(cases)} tests, {total:.3f}s test time")
+
+by_class = {}
+for class_name, _name, seconds in cases:
+    key = class_name or "(unknown class)"
+    count, elapsed = by_class.get(key, (0, 0.0))
+    by_class[key] = (count + 1, elapsed + seconds)
+
+print("-- api/test slowest classes (top 8):")
+for class_name, (count, elapsed) in sorted(
+    by_class.items(), key=lambda item: (-item[1][1], item[0])
+)[:8]:
+    print(f"--   {class_name}: {elapsed:.3f}s ({count} tests)")
+
+print("-- api/test slowest tests (top 8):")
+for class_name, name, seconds in sorted(
+    cases, key=lambda item: (-item[2], item[0], item[1])
+)[:8]:
+    label = f"{class_name}::{name}" if class_name else name
+    print(f"--   {label}: {seconds:.3f}s")
+PY
+	then
+		printf -- '-- api/test timing summary unavailable (could not parse JUnit report) --\n' >&2
+	fi
+	return 0
 }
 
 run_argv_retry() {
 	local id="$1" desc="$2" workdir="$3"
 	shift 3
 	local log="$WORK/logs/${id//[^A-Za-z0-9_.-]/_}.log"
-	local rc=0 attempt=1
+	local rc=0 attempt=1 total_elapsed=0 started elapsed
 	while [ "$attempt" -le 2 ]; do
 		rc=0
+		started="$(now_ms)"
 		printf '\n== %s: %s (attempt %d) ==\n' "$id" "$desc" "$attempt"
 		if [ "$workdir" = "." ]; then
 			( cd "$ROOT" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
 		else
 			( cd "$ROOT/$workdir" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
 		fi
+		elapsed=$(( $(now_ms) - started ))
+		total_elapsed=$((total_elapsed + elapsed))
+		printf -- '-- %s attempt %d elapsed: %s (exit %d) --\n' \
+			"$id" "$attempt" "$(format_elapsed "$elapsed")" "$rc"
 		[ "$rc" -eq 0 ] && break
 		if [ "$attempt" -eq 1 ]; then
 			printf '\n-- %s failed (exit %d); retrying once to distinguish a flake (plan 07 risk 9.7) --\n' "$id" "$rc" >&2
@@ -212,19 +320,20 @@ run_argv_retry() {
 		attempt=$((attempt + 1))
 	done
 	if [ "$rc" -eq 0 ]; then
-		record PASS "$id" "$desc"
+		record PASS "$id" "$desc" "$total_elapsed"
 	else
 		printf '\n-- %s failed twice (exit %d); last log lines: --\n' "$id" "$rc" >&2
 		tail -n 40 "$log" >&2 || true
-		record FAIL "$id" "$desc"
+		record FAIL "$id" "$desc" "$total_elapsed"
 		FAIL=1
 	fi
+	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$total_elapsed")"
 }
 
 skip_suite() {
 	local id="$1" desc="$2" reason="$3"
 	printf '\n== %s: SKIP: %s ==\n' "$id" "$reason"
-	record SKIP "$id" "$reason"
+	record SKIP "$id" "$reason" ""
 }
 
 # The install-permission checker is read-only, but /var/lib/teralab is
@@ -264,25 +373,29 @@ run_go_suite() {
 
 run_gofmt_for() {
 	local module="$1" id="$2" description="$3"
-	local log="$WORK/logs/${id//\//_}.log" rc=0 files=""
+	local log="$WORK/logs/${id//\//_}.log" rc=0 files="" started elapsed
+	started="$(now_ms)"
 	printf '\n== %s: %s ==\n' "$id" "$description"
 	files="$( cd "$ROOT/$module" && gofmt -l . )" || rc=$?
+	elapsed=$(( $(now_ms) - started ))
 	if [ "$rc" -eq 0 ] && [ -z "$files" ]; then
-		record PASS "$id" "$description"
-		return 0
+		record PASS "$id" "$description" "$elapsed"
+	else
+		if [ -n "$files" ]; then
+			printf 'unformatted files:\n%s\n' "$files" >&2
+		fi
+		printf 'gofmt failed (exit %d)\n' "$rc" >&2
+		record FAIL "$id" "$description" "$elapsed"
+		FAIL=1
 	fi
-	if [ -n "$files" ]; then
-		printf 'unformatted files:\n%s\n' "$files" >&2
-	fi
-	printf 'gofmt failed (exit %d)\n' "$rc" >&2
-	record FAIL "$id" "$description"
-	FAIL=1
+	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$elapsed")"
 }
 
 run_helper_builds() {
 	local id="helper/build" description="Capture helper cross-platform builds"
 	local log="$WORK/logs/helper_build.log" rc=0
-	local target os arch output name
+	local target os arch output name started elapsed
+	started="$(now_ms)"
 	printf '\n== %s: %s ==\n' "$id" "$description"
 	for target in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
 		os="${target%/*}"
@@ -301,14 +414,16 @@ run_helper_builds() {
 			break
 		fi
 	done
+	elapsed=$(( $(now_ms) - started ))
 	if [ "$rc" -eq 0 ]; then
-		record PASS "$id" "$description"
+		record PASS "$id" "$description" "$elapsed"
 	else
 		printf 'helper cross-platform builds failed; last log lines: --\n' >&2
 		tail -n 40 "$log" >&2 || true
-		record FAIL "$id" "$description"
+		record FAIL "$id" "$description" "$elapsed"
 		FAIL=1
 	fi
+	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$elapsed")"
 }
 
 run_argv "policy/artifact" "tracked-file artifact policy" . ./scripts/check-artifact-policy.sh --tracked
@@ -318,7 +433,11 @@ run_argv "php/lint" "PHP syntax for tracked files" . ./scripts/php-lint.sh
 run_argv "api/validate" "Composer metadata" api composer validate --no-check-publish
 run_argv "api/lint" "API PHP lint" api composer lint
 run_argv "api/stan" "API PHPStan level 6" api ./vendor/bin/phpstan analyse --no-progress -c "$WORK/phpstan.neon"
-run_argv "api/test" "API PHPUnit" api composer test -- --cache-directory "$WORK/phpunit-cache" --do-not-cache-result
+run_argv "api/test" "API PHPUnit" api composer test -- \
+	--cache-directory "$WORK/phpunit-cache" --do-not-cache-result \
+	--log-junit "$WORK/phpunit-junit.xml"
+report_phpunit_timing "$WORK/phpunit-junit.xml"
+rm -f -- "$WORK/phpunit-junit.xml"
 run_argv "api/audit" "API dependency advisories" api composer audit --locked --no-interaction
 run_gofmt_for agent go/fmt "Go formatting"
 run_argv "go/vet" "Go vet" agent go vet ./...
@@ -402,14 +521,18 @@ else
 	run_argv "install/perms" "install permission matrix (read-only)" . ./scripts/check-install-perms.sh
 fi
 
-printf '\n%-6s %-22s %s\n' RESULT SUITE DETAIL
-printf '%-6s %-22s %s\n' ------ ---------------------- ------------------------------
+printf '\n%-6s %-22s %-10s %s\n' RESULT SUITE ELAPSED DETAIL
+printf '%-6s %-22s %-10s %s\n' ------ ---------------------- ---------- ------------------------------
 passed=0
 failed=0
 skipped=0
 for index in "${!SUITE_IDS[@]}"; do
 	status="${SUITE_STATUS[$index]}"
-	printf '%-6s %-22s %s\n' "$status" "${SUITE_IDS[$index]}" "${SUITE_DETAILS[$index]}"
+	elapsed_display="-"
+	if [ -n "${SUITE_MS[$index]}" ]; then
+		elapsed_display="$(format_elapsed "${SUITE_MS[$index]}")"
+	fi
+	printf '%-6s %-22s %-10s %s\n' "$status" "${SUITE_IDS[$index]}" "$elapsed_display" "${SUITE_DETAILS[$index]}"
 	case "$status" in
 		PASS) passed=$((passed + 1)) ;;
 		FAIL) failed=$((failed + 1)) ;;
@@ -418,6 +541,8 @@ for index in "${!SUITE_IDS[@]}"; do
 done
 printf '\nSummary: %d passed, %d failed, %d skipped (%d total)\n' \
 	"$passed" "$failed" "$skipped" "${#SUITE_IDS[@]}"
+TOTAL_ELAPSED=$(( $(now_ms) - SCRIPT_START_MS ))
+printf 'Total elapsed: %s\n' "$(format_elapsed "$TOTAL_ELAPSED")"
 
 if [ "$FAIL" -ne 0 ]; then
 	printf 'test-all: FAILED\n' >&2

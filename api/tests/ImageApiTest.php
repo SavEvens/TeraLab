@@ -17,6 +17,7 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class ImageApiTest extends TestCase
@@ -451,7 +452,7 @@ final class ImageApiTest extends TestCase
         $statement->execute([
             ':id' => bin2hex(random_bytes(16)),
             ':username' => 'editor',
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => 'editor',
             ':now' => time(),
         ]);
@@ -563,7 +564,7 @@ final class ImageApiTest extends TestCase
         $statement->execute([
             ':id' => 'guest-image',
             ':username' => 'guest-image',
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => 'editor',
             ':expiration' => time() + 600,
             ':guest' => 1,

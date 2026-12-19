@@ -532,4 +532,15 @@ for block in "$publish_blocks"/*.sh; do
 done
 pass "publish-release run blocks are valid shell"
 
+# 11. test-all timing, retry-attempt timing, and PHPUnit JUnit timing
+# diagnostics run against the phase 7 fake toolchain in a temp fixture.
+timing_test_out="$WORK/test-all-timing.out"
+if bash "$REPO/tests/ci/test-all-timing-test.sh" >"$timing_test_out" 2>&1; then
+	cat "$timing_test_out" || true
+	pass "test-all timing, retry attempt timing, and JUnit diagnostics"
+else
+	cat "$timing_test_out" >&2 || true
+	fail "test-all timing, retry attempt timing, and JUnit diagnostics"
+fi
+
 printf 'workflow tool tests: PASS\n'

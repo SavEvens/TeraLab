@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Database\Migrator;
+use TeraLab\Api\Tests\Support\PasswordHash;
 
 final class MigrationTest extends TestCase
 {
@@ -62,7 +63,7 @@ final class MigrationTest extends TestCase
             "INSERT INTO users (id, username, email, name, password_hash, role, expiration, created_at, updated_at) "
             . "VALUES ('admin-one', 'admin-one', 'admin@example.test', 'Admin', 'argon-hash', 'admin', -1, {$now}, {$now})"
         );
-        $legacy = password_hash('random-imported-password', PASSWORD_ARGON2ID);
+        $legacy = PasswordHash::forFixture('random-imported-password');
         $statement = $this->pdo->prepare(
             'INSERT INTO users '
             . '(id, username, password_hash, legacy_password_hash, role, expiration, guest, created_at, updated_at) '

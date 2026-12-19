@@ -23,6 +23,7 @@ use TeraLab\Api\Database\Migrator;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\System\DemoPolicy;
 use TeraLab\Api\System\SettingsService;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class DemoSettingsTest extends TestCase
@@ -741,7 +742,7 @@ final class DemoSettingsTest extends TestCase
         $statement->execute([
             ':id' => $id,
             ':username' => $username,
-            ':password_hash' => password_hash(self::OTHER_PASSWORD, PASSWORD_ARGON2ID, [
+            ':password_hash' => PasswordHash::forFixture(self::OTHER_PASSWORD, [
                 'memory_cost' => 65536,
                 'time_cost' => 3,
                 'threads' => 2,

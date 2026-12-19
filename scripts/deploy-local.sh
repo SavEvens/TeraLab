@@ -143,6 +143,23 @@ log() {
 	printf 'deploy-local: %s\n' "$*"
 }
 
+now_ms() {
+	if [ -n "${EPOCHREALTIME:-}" ]; then
+		local value="${EPOCHREALTIME/,/.}"
+		printf '%d\n' "$(( ${value%.*} * 1000 + 10#${value#*.} / 1000 ))"
+	else
+		printf '%s000\n' "$(date +%s)"
+	fi
+}
+
+format_elapsed() {
+	local elapsed_ms="${1:-0}"
+	if [ "$elapsed_ms" -lt 0 ] 2>/dev/null; then
+		elapsed_ms=0
+	fi
+	printf '%d.%03ds' "$((elapsed_ms / 1000))" "$((elapsed_ms % 1000))"
+}
+
 need_value() {
 	if [ "$#" -lt 2 ] || [ -z "$2" ]; then
 		printf 'deploy-local: %s requires a value\n\n' "$1" >&2
@@ -805,6 +822,7 @@ rc=0
 trap 'rc=$?; trap - ERR; record_failure "unexpected failure (status $rc)"; exit "$rc"' ERR
 trap 'interrupted INT 130' INT
 trap 'interrupted TERM 143' TERM
+DEPLOY_START_MS="$(now_ms)"
 
 # ---------------------------------------------------------------------------
 # Preflight
@@ -906,16 +924,24 @@ if [ "$SKIP_TESTS" -eq 1 ]; then
 	log "skipping scripts/test-all.sh as requested; this deploy cannot gate a merge"
 else
 	log "running scripts/test-all.sh as $SOURCE_OWNER"
-	run_as_owner bash "$SOURCE/scripts/test-all.sh" \
-		|| die "the local test gate failed; no host changes were made"
+	GATE_START_MS="$(now_ms)"
+	if ! run_as_owner bash "$SOURCE/scripts/test-all.sh"; then
+		log "test gate elapsed: $(format_elapsed "$(( $(now_ms) - GATE_START_MS ))")"
+		die "the local test gate failed; no host changes were made"
+	fi
+	log "test gate elapsed: $(format_elapsed "$(( $(now_ms) - GATE_START_MS ))")"
 	TESTS_RAN=1
 	TESTS_SKIPPED=0
 fi
 
 log "building the Debian package as $SOURCE_OWNER"
 BUILD_START="$(date +%s)"
-run_as_owner "$SOURCE/packaging/teralab/build-deb.sh" --output "$SOURCE/dist" \
-	|| die "the package build failed"
+BUILD_START_MS="$(now_ms)"
+if ! run_as_owner "$SOURCE/packaging/teralab/build-deb.sh" --output "$SOURCE/dist"; then
+	log "package build elapsed: $(format_elapsed "$(( $(now_ms) - BUILD_START_MS ))")"
+	die "the package build failed"
+fi
+log "package build elapsed: $(format_elapsed "$(( $(now_ms) - BUILD_START_MS ))")"
 
 DEB_VERSION="${VERSION#v}"
 case "$DEB_VERSION" in
@@ -1069,6 +1095,7 @@ write_stamp \
 	|| die "cannot write the deploy stamp"
 
 MIRROR="$EVIDENCE_DIR/deploy-$COMMIT.json"
+log "deploy elapsed: $(format_elapsed "$(( $(now_ms) - DEPLOY_START_MS ))")"
 log "deploy stamp: $STAMP"
 log "evidence mirror: $MIRROR"
 printf '\ndeploy-local: PASS\n'

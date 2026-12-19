@@ -17,6 +17,7 @@ use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\System\SettingsService;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
 
@@ -291,7 +292,7 @@ final class DemoGuardApiTest extends TestCase
         $statement->execute([
             ':id' => $id,
             ':username' => $id,
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => 'editor',
             ':expiration' => time() + 3600,
             ':guest' => 1,

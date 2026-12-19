@@ -30,6 +30,25 @@ set -Eeuo pipefail
 # Keep Python bytecode out of the checkout.
 export PYTHONDONTWRITEBYTECODE=1
 
+now_ms() {
+	if [ -n "${EPOCHREALTIME:-}" ]; then
+		local value="${EPOCHREALTIME/,/.}"
+		printf '%d\n' "$(( ${value%.*} * 1000 + 10#${value#*.} / 1000 ))"
+	else
+		printf '%s000\n' "$(date +%s)"
+	fi
+}
+
+format_elapsed() {
+	local elapsed_ms="${1:-0}"
+	if [ "$elapsed_ms" -lt 0 ] 2>/dev/null; then
+		elapsed_ms=0
+	fi
+	printf '%d.%03ds' "$((elapsed_ms / 1000))" "$((elapsed_ms % 1000))"
+}
+
+SCRIPT_START_MS="$(now_ms)"
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INVENTORY="$HERE/inventory.tsv"
 
@@ -218,10 +237,11 @@ PY
 
 run_phase() {
 	local phase="$1"
-	local dir log rc=0 total failed skipped minimum
+	local dir log rc=0 total failed skipped minimum started elapsed
 	dir="$(phase_dir "$phase")"
 	log="$WORK/phase-$phase.log"
 	: >"$log"
+	started="$(now_ms)"
 	printf '\n# phase %s\n' "$phase"
 	set +e
 	bash "$dir/run.sh" 2>&1 | tee -a "$log"
@@ -235,6 +255,7 @@ run_phase() {
 	failed="${failed:-0}"
 	skipped="${skipped:-0}"
 	executed=$((total - skipped))
+	elapsed=$(( $(now_ms) - started ))
 	printf '# phase %s: %s cases, %s failed, %s skipped' "$phase" "$total" "$failed" "$skipped"
 	if minimum="$(phase_minimum "$phase")"; then
 		printf ' (minimum %s executed)' "$minimum"
@@ -250,6 +271,7 @@ run_phase() {
 '
 		fi
 	fi
+	printf '# phase %s elapsed: %s\n' "$phase" "$(format_elapsed "$elapsed")"
 	PHASE_TOTAL=$((PHASE_TOTAL + total))
 	PHASE_FAILED=$((PHASE_FAILED + failed))
 	[ "$rc" -eq 0 ] || PHASE_RC=1
@@ -310,6 +332,7 @@ done <<<"$PHASES"
 
 printf '\n# summary: %s cases, %s failed across phase(s) %s\n' \
 	"$PHASE_TOTAL" "$PHASE_FAILED" "$(printf '%s' "$PHASES" | tr '\n' ' ')"
+printf '# total elapsed: %s\n' "$(format_elapsed "$(( $(now_ms) - SCRIPT_START_MS ))")"
 if [ "$PHASE_RC" -ne 0 ] || [ "$PHASE_FAILED" -ne 0 ]; then
 	printf 'run-all: FAILED\n' >&2
 	exit 1

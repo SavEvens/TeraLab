@@ -16,6 +16,7 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class CaptureControllerTest extends TestCase
@@ -1140,7 +1141,7 @@ final class CaptureControllerTest extends TestCase
         $statement->execute([
             ':id' => $id,
             ':username' => $username,
-            ':password_hash' => password_hash(self::USER_PASSWORD, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture(self::USER_PASSWORD),
             ':role' => $role,
             ':now' => time(),
         ]);

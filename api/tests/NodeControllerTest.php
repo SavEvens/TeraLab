@@ -15,6 +15,7 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class NodeControllerTest extends TestCase
@@ -96,7 +97,7 @@ final class NodeControllerTest extends TestCase
         )->execute([
             ':id' => 'other-user',
             ':username' => 'other-user',
-            ':password_hash' => password_hash(self::USER_PASSWORD, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture(self::USER_PASSWORD),
             ':role' => 'editor',
             ':now' => time(),
         ]);
