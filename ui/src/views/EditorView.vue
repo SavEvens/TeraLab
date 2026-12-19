@@ -134,6 +134,7 @@
             <input v-model="labName" class="lab-name" aria-label="Lab name" :title="labName" @input="dirty = true" />
             <span class="badge">rev {{ revision }}</span>
             <span :class="['save-state', { dirty }]">{{ saveLabel }}</span>
+            <span v-if="composeNotice" class="composed-notice" data-test="composed-notice" :title="composeNoticeTitle">{{ composeNotice }}</span>
           </div>
           <div class="spacer"></div>
           <div class="ed-actions">
@@ -144,11 +145,25 @@
             <button class="add-network" title="Add network" @click="openNetworkPicker()">+ Add network</button>
             <button class="ghost" @click="openSnapshots">Snapshots</button>
             <button
-              v-if="yamlSource?.text"
+              v-if="yamlSource?.text && !composeMetadata"
               class="ghost yaml-source-button"
               title="Edit YAML source"
               @click="yamlPanelOpen = true"
             >YAML</button>
+            <button
+              v-if="composeMetadata"
+              class="ghost project-workspace-button"
+              data-test="open-project-workspace"
+              title="View or edit the stored project source"
+              @click="projectWorkspaceOpen = true"
+            >Project source</button>
+            <button
+              v-if="!isGuest"
+              class="ghost project-apply-button"
+              data-test="open-project-apply"
+              title="Upload a project folder and apply it"
+              @click="projectApplyOpen = true"
+            >Apply project</button>
             <button class="ghost" @click="run('start')">▶ Start lab</button>
             <button class="ghost" @click="run('stop')">■ Stop lab</button>
             <button class="danger" @click="confirmLabWipe">Wipe lab</button>
@@ -322,6 +337,16 @@
       @close="captureDialog = null"
     />
 
+    <ProjectImportDialog
+      v-if="editorReady"
+      :open="projectApplyOpen"
+      mode="apply"
+      :lab-id="id"
+      :revision="Number(revision)"
+      @close="projectApplyOpen = false"
+      @applied="onYamlApplied"
+    />
+
     <YamlSourcePanel
       v-if="editorReady"
       :open="yamlPanelOpen"
@@ -335,6 +360,29 @@
       :host-network-admin-only="hostActionRestricted"
       @applied="onYamlApplied"
       @close="yamlPanelOpen = false"
+    />
+
+    <ProjectWorkspacePanel
+      v-if="editorReady"
+      :open="projectWorkspaceOpen"
+      :lab-id="id"
+      :revision="Number(revision)"
+      :node-states="nodeStates"
+      :refresh-key="projectWorkspaceRefresh"
+      @applied="onProjectWorkspaceApplied"
+      @replace="openProjectReplace"
+      @close="projectWorkspaceOpen = false"
+    />
+
+    <ProjectImportDialog
+      v-if="editorReady && projectReplaceOpen"
+      :open="projectReplaceOpen"
+      mode="replace"
+      :lab-id="id"
+      :revision="Number(revision)"
+      :project-revision="projectReplaceRevision"
+      @close="projectReplaceOpen = false"
+      @replaced="onProjectReplaced"
     />
 
     <div v-if="editorReady && conflict && conflictOpen" class="modal-backdrop">
@@ -370,6 +418,8 @@ import AddLinkDialog from '../components/AddLinkDialog.vue'
 import ContextMenu from '../components/ContextMenu.vue'
 import CaptureStartDialog from '../components/CaptureStartDialog.vue'
 import YamlSourcePanel from '../components/YamlSourcePanel.vue'
+import ProjectImportDialog from '../components/ProjectImportDialog.vue'
+import ProjectWorkspacePanel from '../components/ProjectWorkspacePanel.vue'
 import TextNode from '../components/TextNode.vue'
 import PictureNode from '../components/PictureNode.vue'
 import { api } from '../api'
@@ -418,6 +468,11 @@ const selected = ref(null)
 const revision = ref(1)
 const labExtensions = ref({})
 const yamlPanelOpen = ref(false)
+const projectApplyOpen = ref(false)
+const projectWorkspaceOpen = ref(false)
+const projectReplaceOpen = ref(false)
+const projectReplaceRevision = ref(0)
+const projectWorkspaceRefresh = ref(0)
 const labName = ref('')
 const dirty = ref(false)
 const saving = ref(false)
@@ -510,6 +565,26 @@ const selectedNetwork = computed(() => (selected.value?.type === 'network' ? sel
 // The device Inspector never receives a network node; NetworkInspector owns it.
 const inspectorNode = computed(() => (selectedNetwork.value ? null : selected.value))
 const yamlSource = computed(() => labExtensions.value?.source || null)
+const composeMetadata = computed(() => (
+  labExtensions.value?.compose && typeof labExtensions.value.compose === 'object'
+    ? labExtensions.value.compose
+    : null
+))
+const composeNotice = computed(() => {
+  const compose = composeMetadata.value
+  if (!compose) return ''
+  const parts = ['Composed YAML project']
+  if (compose.project_revision) parts.push(`project rev ${compose.project_revision}`)
+  if (compose.applied_revision) parts.push(`applied lab rev ${compose.applied_revision}`)
+  if (Array.isArray(compose.allocations) && compose.allocations.length) {
+    parts.push(`${compose.allocations.length} allocations`)
+  }
+  return parts.join(' · ')
+})
+const composeNoticeTitle = computed(() => {
+  if (!composeNotice.value) return ''
+  return `${composeNotice.value} · EVE-NG exports strip allocation history; keep teralab.lock.yaml in the project to restore exact allocations.`
+})
 let autosaveTimer = null
 let suppressWatch = true
 // Canonical persisted state at the last successful load/save. Vue Flow adds
@@ -773,6 +848,10 @@ function resetLoad() {
   captureDialog.value = null
   contextMenu.value = null
   yamlPanelOpen.value = false
+  projectApplyOpen.value = false
+  projectWorkspaceOpen.value = false
+  projectReplaceOpen.value = false
+  projectReplaceRevision.value = 0
   showSnapshots.value = false
 }
 
@@ -1819,6 +1898,26 @@ async function reload() {
   autosavePaused.value = false
   // load() re-baselines from the canonical server payload in its finally block.
   await load()
+}
+
+function openProjectReplace({ projectRevision } = {}) {
+  if (!editorReady.value) return
+  projectReplaceRevision.value = Number(projectRevision || 0)
+  projectWorkspaceOpen.value = false
+  projectReplaceOpen.value = true
+}
+
+async function onProjectReplaced() {
+  if (!editorReady.value) return
+  projectReplaceOpen.value = false
+  projectWorkspaceRefresh.value += 1
+  projectWorkspaceOpen.value = true
+}
+
+async function onProjectWorkspaceApplied() {
+  if (!editorReady.value) return
+  projectWorkspaceOpen.value = false
+  await onYamlApplied()
 }
 
 // Apply bumps the revision on the server. Reuse the reload path instead of

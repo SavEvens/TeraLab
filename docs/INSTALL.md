@@ -1587,8 +1587,10 @@ sudo scripts/live-diagnostics.sh       # read-only host report
 ```
 
 `deploy-local.sh` refuses path overrides outside `--dry-run`, stops the
-services to take one consistent backup under `/var/backups`, reinstalls the
-artifact with `--force-confold`, and runs the post-install checks (services,
+services to take one consistent backup under `/var/backups` (including the
+persistent per-lab project working-copy store `$DATA/projects`; transient
+`$DATA/project-uploads` sessions are TTL-scoped transfer state and deliberately
+excluded), reinstalls the artifact with `--force-confold`, and runs the post-install checks (services,
 health/version, UI, closed setup, security headers, install permissions,
 `/opt/teralab` ownership, dpkg version). On success it writes
 `live-deploy.json` and `deploy-<commit>.json` in the evidence directory

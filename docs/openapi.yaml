@@ -370,6 +370,15 @@ components:
         running: { type: boolean }
         running_nodes: { type: integer }
         format: { type: string, enum: [legacy, eve-ng, teralab-2] }
+        composed: { type: boolean, description: "True when the lab carries extensions.compose (list rows)" }
+        yaml_kind:
+          type: [string, 'null']
+          enum: [simple, composed, null]
+          description: |
+            YAML provenance for list rows: simple for schema-1
+            extensions.source provenance, composed for extensions.compose
+            project/working-copy provenance, or null for canvas/EVE/legacy
+            non-YAML labs.
         warnings:
           type: array
           items:
@@ -449,7 +458,13 @@ components:
         data: { $ref: '#/components/schemas/LabYamlValidation' }
     LabYamlApplyRequest:
       type: object
-      required: [yaml]
+      description: |
+        Provide exactly one of `yaml` (schema 1 or single-file v2), a completed
+        staged `uploadId`, a JSON `{files, root?}` logical-path map, or a saved
+        working-copy `projectRevision`. Project input uses the same immutable
+        snapshot validation, path/limit rules, policy checks and stopped-lab
+        guards as import; valid applies update the `.unl` and working copy
+        transactionally.
       properties:
         yaml:
           type: string
@@ -457,10 +472,25 @@ components:
         filename:
           type: string
           description: "Optional provenance file name; when omitted the existing name is kept"
+        uploadId:
+          type: string
+          pattern: '^[a-f0-9]{32}$'
+          description: "Completed staged project upload id; consumed only after a successful apply"
+        files:
+          type: object
+          additionalProperties: { type: string }
+          description: "Logical relative path -> UTF-8 content map for a flat teralab.io/v2 project"
+        root:
+          type: string
+          description: "Optional explicit project root for uploadId or files"
+        projectRevision:
+          type: integer
+          minimum: 1
+          description: "Apply this exact saved working-copy revision; conflicts return 409"
         revision:
           type: integer
           minimum: 1
-          description: "Optional expected revision; a mismatch returns 409"
+          description: "Optional expected lab revision; a mismatch returns 409"
     LabYamlApplyResponse:
       type: object
       required: [status, data]
@@ -473,6 +503,390 @@ components:
             warnings:
               type: array
               items: { $ref: '#/components/schemas/LabYamlWarning' }
+    ComposeDiagnostic:
+      type: object
+      required: [severity, code, message, sourceFile, fieldPath, resourceId, line]
+      properties:
+        severity: { type: string, enum: [error, warning] }
+        code: { type: string, description: "Stable diagnostic code" }
+        message: { type: string }
+        sourceFile: { type: string, nullable: true }
+        fieldPath: { type: string, nullable: true }
+        resourceId: { type: string, nullable: true }
+        line: { type: integer, nullable: true }
+    ComposePlanRequest:
+      type: object
+      description: |
+        Flat teralab.io/v2 project plan input. Provide exactly one of `files`
+        (a logical path -> UTF-8 text map, optionally with `root`), a single
+        `yaml` document, a completed staged `uploadId`, or a saved working
+        copy reference `{labId, projectRevision}`. The plan is read-only: it
+        writes no lab and changes no project state.
+      properties:
+        files:
+          type: object
+          additionalProperties: { type: string }
+          description: "Logical relative path -> file content; max 256 files and 10 MB total"
+        root:
+          type: string
+          description: "Logical root path; optional when a staged project has one unique Lab header"
+        yaml:
+          type: string
+          description: "Single YAML document alternative to files; schema 1 or flat v2 root Topology/Lab"
+        filename:
+          type: string
+          description: "Logical name used for single YAML diagnostics; defaults to lab.yaml"
+        uploadId:
+          type: string
+          pattern: '^[a-f0-9]{32}$'
+          description: "Completed staged project upload id; repeatable, not consumed by plan"
+        labId:
+          type: string
+          description: "Lab whose saved working copy should be planned"
+        projectRevision:
+          type: integer
+          minimum: 1
+          description: "Exact saved working-copy revision required with labId"
+        includeResolved:
+          type: boolean
+          default: false
+          description: "Include the resolved payload/nodes/networks/links representation"
+    ComposePlanResult:
+      type: object
+      required: [valid, diagnostics, counts, summary, composition, instances, allocations, variables, instance_tree, lock, manifest]
+      properties:
+        valid: { type: boolean }
+        diagnostics:
+          type: array
+          items: { $ref: '#/components/schemas/ComposeDiagnostic' }
+        counts: { $ref: '#/components/schemas/LabYamlCounts' }
+        summary: { type: object, additionalProperties: true }
+        composition: { type: object, additionalProperties: true }
+        instances:
+          type: array
+          items: { type: object, additionalProperties: true }
+        allocations:
+          type: array
+          description: "Resolved allocation identities with pool identity, CIDR, prefix and retained/new/changed/explicit/lock status flags"
+          items: { type: object, additionalProperties: true }
+        variables:
+          type: object
+          description: "Resolved effective variable values by fully qualified address"
+          additionalProperties:
+            oneOf:
+              - { type: string }
+              - { type: integer }
+              - { type: boolean }
+        instance_tree:
+          type: object
+          additionalProperties: true
+          description: "Expanded root topology instance tree with definition/source provenance, devices, networks and children"
+        lock:
+          type: object
+          additionalProperties: true
+          description: "Generated teralab.lock.yaml document: path, content, sha256 and canonical allocation records (not written to the working copy)"
+        manifest:
+          type: array
+          items: { type: object, additionalProperties: true }
+        resolved:
+          $ref: '#/components/schemas/ComposeResolved'
+          description: "Present when includeResolved is true and valid is true"
+    ComposeResolved:
+      type: object
+      description: |
+        Canonical resolved representation returned only with `includeResolved`.
+        `yaml` is a canonical single-file resolved document marked
+        `kind: ResolvedPlan`, `resolved: true` and `format: teralab-resolved-v1`.
+        It is for inspection/download only and is rejected as authored Lab,
+        Topology or Device source input.
+      required: [kind, resolved, format, yaml]
+      properties:
+        kind: { type: string }
+        resolved: { type: boolean, enum: [true] }
+        format: { type: string, enum: [teralab-resolved-v1] }
+        metadata: { type: object, additionalProperties: true }
+        payload: { type: object, additionalProperties: true }
+        nodes: { type: array, items: { type: object, additionalProperties: true } }
+        networks: { type: array, items: { type: object, additionalProperties: true } }
+        links: { type: array, items: { type: object, additionalProperties: true } }
+        node_ids: { type: object, additionalProperties: { type: string } }
+        instances: { type: array, items: { type: object, additionalProperties: true } }
+        allocations: { type: array, items: { type: object, additionalProperties: true } }
+        variables: { type: object, additionalProperties: true }
+        instance_tree: { type: object, additionalProperties: true }
+        lock: { type: object, additionalProperties: true }
+        manifest: { type: array, items: { type: object, additionalProperties: true } }
+        yaml:
+          type: string
+          description: "Canonical single-file resolved YAML; not accepted as authored compositional input"
+    ComposePlanResponse:
+      type: object
+      required: [status, data]
+      properties:
+        status: { type: string }
+        data: { $ref: '#/components/schemas/ComposePlanResult' }
+    ProjectUploadLimits:
+      type: object
+      required: [maxFiles, maxFileBytes, maxTotalBytes, maxOwnerSessions, maxOwnerFiles, maxOwnerBytes]
+      description: |
+        Per-session file/byte limits plus per-owner aggregate quotas across
+        active sessions. Quota violations return HTTP 429 with
+        `details.code = "project_upload_quota_exceeded"`, `quota`, `limit` and
+        `current`.
+      properties:
+        maxFiles: { type: integer }
+        maxFileBytes: { type: integer }
+        maxTotalBytes: { type: integer }
+        maxOwnerSessions: { type: integer, minimum: 1 }
+        maxOwnerFiles: { type: integer, minimum: 1 }
+        maxOwnerBytes: { type: integer, minimum: 1 }
+    ProjectUploadFile:
+      type: object
+      required: [path, sha256, bytes]
+      properties:
+        path: { type: string }
+        sha256: { type: string }
+        bytes: { type: integer }
+    ProjectUploadSession:
+      type: object
+      required: [id, completed, frozen, created_at, expires_at, expiresAt, limits, files, file_count, bytes, rootCandidates]
+      properties:
+        id: { type: string, pattern: '^[a-f0-9]{32}$' }
+        completed: { type: boolean }
+        frozen: { type: boolean }
+        created_at: { type: integer }
+        expires_at: { type: integer }
+        expiresAt: { type: string, format: date-time }
+        completed_at: { type: integer, nullable: true }
+        limits: { $ref: '#/components/schemas/ProjectUploadLimits' }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/ProjectUploadFile' }
+        file_count: { type: integer }
+        bytes: { type: integer }
+        rootCandidates:
+          type: array
+          items: { type: string }
+          description: "Bounded Lab-header root candidates; populated after completion, never validated here"
+        manifest_hash: { type: string, nullable: true }
+    ProjectUploadResponse:
+      type: object
+      required: [status, data]
+      properties:
+        status: { type: string }
+        data: { $ref: '#/components/schemas/ProjectUploadSession' }
+    ProjectUploadFileResponse:
+      type: object
+      required: [status, data]
+      properties:
+        status: { type: string }
+        data:
+          type: object
+          required: [path, sha256, bytes]
+          properties:
+            path: { type: string }
+            sha256: { type: string }
+            bytes: { type: integer }
+            file_count: { type: integer }
+            total_bytes: { type: integer }
+            idempotent: { type: boolean }
+    ComposeStaleness:
+      type: object
+      description: |
+        Relationship between the saved working copy, the applied project
+        revision/hash and the current lab revision. `state` is `both` when both
+        source and canvas are newer, `source_newer` for a draft-only change,
+        `canvas_newer` for canvas/snapshot changes with unchanged source, and
+        `current` when both agree with the last applied project.
+      required: [sourceNewer, canvasNewer, both, state]
+      properties:
+        sourceNewer: { type: boolean }
+        canvasNewer: { type: boolean }
+        both: { type: boolean }
+        source_newer: { type: boolean }
+        canvas_newer: { type: boolean }
+        state: { type: string, enum: [current, source_newer, canvas_newer, both] }
+        labRevision: { type: integer, nullable: true }
+        appliedLabRevision: { type: integer, nullable: true }
+        projectRevision: { type: integer, nullable: true }
+        appliedProjectRevision: { type: integer, nullable: true }
+        projectHash: { type: string, nullable: true }
+        appliedProjectHash: { type: string, nullable: true }
+    StoredProjectFile:
+      type: object
+      required: [path, sha256, bytes]
+      properties:
+        path: { type: string }
+        sha256: { type: string }
+        bytes: { type: integer }
+        size: { type: integer }
+    StoredProject:
+      type: object
+      description: |
+        Manifest and file tree of a lab's private stored project working copy.
+        Reading never triggers compilation; mutation endpoints advance
+        `projectRevision` once and require the expected revision. Persisted
+        manifests are validated on load/restore (normalized paths, no prefix
+        conflicts, recomputed content hash match, confined under the lab files
+        root).
+      required: [schemaVersion, labId, root, projectRevision, projectHash, files, fileCount, totalBytes, applied, labRevision, staleness, canEdit, permissions]
+      properties:
+        schemaVersion: { type: integer, enum: [1] }
+        version: { type: integer }
+        labId: { type: string }
+        root: { type: string, nullable: true }
+        projectRevision: { type: integer, minimum: 1 }
+        projectHash: { type: string }
+        hash: { type: string }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/StoredProjectFile' }
+        fileCount: { type: integer, minimum: 0 }
+        file_count: { type: integer, minimum: 0 }
+        totalBytes: { type: integer, minimum: 0 }
+        manifest: { type: object, additionalProperties: true }
+        fileTree:
+          type: array
+          items: { type: object, additionalProperties: true }
+        file_tree:
+          type: array
+          items: { type: object, additionalProperties: true }
+        applied:
+          type: object
+          additionalProperties: true
+          description: "Applied lab revision, project revision and project hash"
+        appliedRevision: { type: integer, nullable: true }
+        appliedLabRevision: { type: integer, nullable: true }
+        appliedProjectRevision: { type: integer, nullable: true }
+        appliedProjectHash: { type: string, nullable: true }
+        labRevision: { type: integer }
+        staleness: { $ref: '#/components/schemas/ComposeStaleness' }
+        canEdit: { type: boolean }
+        permissions:
+          type: object
+          additionalProperties: true
+        file:
+          type: object
+          additionalProperties: true
+          description: "Present on a file save response: saved path, hash, bytes and projectRevision"
+        deleted:
+          type: object
+          additionalProperties: true
+          description: "Present on a file delete response: deleted path"
+    StoredProjectFileResponse:
+      type: object
+      description: |
+        One saved source file. `content` is returned only to authorized lab
+        viewers/editors through this endpoint; the project store is not
+        encrypted and is included in backups.
+      required: [schemaVersion, labId, path, content, sha256, bytes, projectRevision]
+      properties:
+        schemaVersion: { type: integer, enum: [1] }
+        labId: { type: string }
+        path: { type: string }
+        content: { type: string }
+        sha256: { type: string }
+        bytes: { type: integer }
+        projectRevision: { type: integer, minimum: 1 }
+        root: { type: string, nullable: true }
+    StoredProjectResponse:
+      type: object
+      required: [status, data]
+      properties:
+        status: { type: string }
+        data: { $ref: '#/components/schemas/StoredProject' }
+    StoredProjectFileEnvelope:
+      type: object
+      required: [status, data]
+      properties:
+        status: { type: string }
+        data: { $ref: '#/components/schemas/StoredProjectFileResponse' }
+    StoredProjectFileWriteRequest:
+      type: object
+      required: [content, projectRevision]
+      additionalProperties: false
+      properties:
+        content:
+          type: string
+          description: "UTF-8 source text; max per-file and total project limits apply"
+        projectRevision:
+          type: integer
+          minimum: 1
+          description: "Expected saved project revision; a mismatch returns 409 with details.projectRevision"
+    StoredProjectFileDeleteRequest:
+      type: object
+      required: [projectRevision]
+      additionalProperties: false
+      properties:
+        projectRevision:
+          type: integer
+          minimum: 1
+    StoredProjectReplaceRequest:
+      type: object
+      required: [uploadId, projectRevision]
+      additionalProperties: false
+      properties:
+        uploadId:
+          type: string
+          pattern: '^[a-f0-9]{32}$'
+          description: "Completed staged project upload id; consumed only after success"
+        root:
+          type: string
+          description: "Optional explicit project root present in the uploaded snapshot"
+        projectRevision:
+          type: integer
+          minimum: 1
+          description: "Expected saved project revision; a mismatch returns 409"
+    CompositionResult:
+      type: object
+      description: |
+        Applied composition metadata for a composed lab plus current staleness
+        and (when present) the stored project summary. Available to any user
+        who can view the lab. Projects the applied manifest, instance tree,
+        logical node-ID mapping, allocation ledger, applied project
+        revision/hash and staleness state.
+      required: [schemaVersion, labId, version, manifest, applied_manifest, instance_tree, node_ids, allocations, applied, staleness]
+      properties:
+        schemaVersion: { type: integer, enum: [1] }
+        labId: { type: string }
+        version: { type: integer }
+        kind: { type: string, nullable: true }
+        definition_id: { type: string, nullable: true }
+        root: { type: string, nullable: true }
+        source: { type: object, nullable: true, additionalProperties: true }
+        topology_definition_id: { type: string, nullable: true }
+        topology_source: { type: string, nullable: true }
+        manifest: { type: array, items: { type: object, additionalProperties: true } }
+        applied_manifest: { type: array, items: { type: object, additionalProperties: true } }
+        instance_tree: { type: object, additionalProperties: true }
+        node_ids:
+          type: object
+          additionalProperties: { type: string }
+          description: "Logical device ID -> stored node ID; string-keyed JSON object even for numeric IDs"
+        allocations: { type: array, items: { type: object, additionalProperties: true } }
+        project_revision: { type: integer, nullable: true }
+        project_hash: { type: string, nullable: true }
+        applied_revision: { type: integer, nullable: true }
+        project:
+          allOf: [{ $ref: '#/components/schemas/StoredProject' }]
+          nullable: true
+          description: "Stored project summary including canEdit and permissions matching GET /project"
+        applied:
+          type: object
+          additionalProperties: true
+        staleness: { $ref: '#/components/schemas/ComposeStaleness' }
+        composition: { type: object, additionalProperties: true }
+        counts:
+          type: object
+          additionalProperties: true
+        canEdit: { type: boolean }
+        permissions: { type: object, additionalProperties: true }
+    CompositionResponse:
+      type: object
+      required: [status, data]
+      properties:
+        status: { type: string }
+        data: { $ref: '#/components/schemas/CompositionResult' }
     User:
       type: object
       description: |
@@ -607,8 +1021,11 @@ components:
     MaintenanceResponse:
       type: object
       description: |
-        Admin-triggered retention cleanup summary. Counts are the rows removed
-        by this run; `trash_deleted` counts expired lab-trash entries. Job
+        Admin-triggered retention cleanup summary. Counts are the rows or
+        storage entries removed by this run; `trash_deleted` counts expired
+        lab-trash entries, `project_uploads_deleted` counts expired staged
+        project upload sessions removed, and `project_orphans_deleted` counts
+        orphaned working-copy staging/old directories removed. Job
         reconciliation is separate and runs at bootstrap on its own interval,
         not through this endpoint.
       required: [status, data]
@@ -618,7 +1035,8 @@ components:
           type: object
           required:
             [sessions_deleted, login_attempts_deleted, audit_log_deleted,
-             jobs_deleted, snapshots_deleted, trash_deleted]
+             jobs_deleted, snapshots_deleted, trash_deleted,
+             project_uploads_deleted, project_orphans_deleted]
           properties:
             sessions_deleted: { type: integer, minimum: 0 }
             login_attempts_deleted: { type: integer, minimum: 0 }
@@ -626,6 +1044,8 @@ components:
             jobs_deleted: { type: integer, minimum: 0 }
             snapshots_deleted: { type: integer, minimum: 0 }
             trash_deleted: { type: integer, minimum: 0 }
+            project_uploads_deleted: { type: integer, minimum: 0 }
+            project_orphans_deleted: { type: integer, minimum: 0 }
     UserDeleteRequest:
       type: object
       properties:
@@ -1230,6 +1650,18 @@ paths:
                   type: string
                   format: binary
                   description: "A `.unl`, `.yaml`, or `.yml` lab file (max 10 MB input; a compiled YAML lab is also capped at 10 MB)"
+          application/json:
+            schema:
+              type: object
+              required: [uploadId]
+              properties:
+                uploadId:
+                  type: string
+                  pattern: '^[a-f0-9]{32}$'
+                  description: "Completed staged project upload id; consumed on successful import"
+                root:
+                  type: string
+                  description: "Optional explicit root file for the staged upload"
       responses:
         '201':
           description: Imported (legacy TeraLab, UNetLab, EVE-NG, TeraLab v2, or YAML)
@@ -1273,6 +1705,298 @@ paths:
         '403': { description: Editor role or CSRF required }
         '413': { description: Request body too large }
         '422': { description: "Missing/non-string yaml, or non-text filename" }
+  /api/v2/project-uploads:
+    post:
+      tags: [labs]
+      summary: Create a staged project upload session
+      description: |
+        Requires the editor role and CSRF. Returns an opaque owner-bound upload
+        id, per-file/total/file-count limits, per-owner aggregate quotas and an
+        expiry time. Staged uploads are temporary transfer state; no project
+        validation runs on upload. Project archives (ZIP/TAR/etc.) are never
+        accepted. Exceeding the per-owner active-session quota returns 429 with
+        `details.code = "project_upload_quota_exceeded"` and quota details;
+        expired sessions are ignored/cleaned.
+      responses:
+        '201':
+          description: Upload session created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectUploadResponse' }
+        '403': { description: Editor role or CSRF required }
+        '429': { description: "Per-owner active-session quota exceeded (details.code project_upload_quota_exceeded)" }
+  /api/v2/project-uploads/{id}/files:
+    put:
+      tags: [labs]
+      summary: Upload one project file into a staged session
+      description: |
+        Requires the editor role, CSRF, and the owning session account. The
+        request body is one regular file as application/octet-stream with a
+        valid `Content-Length` header; the server reads in bounded chunks and
+        rejects missing/mismatched or oversized (`> 10 MB`) bodies with 413.
+        `path` is a relative forward-slash logical path; traversal, absolute
+        paths, URL schemes, backslashes, NULs, archives, invalid UTF-8,
+        path-prefix collisions (`a` and `a/b`), conflicting content at an
+        existing path, per-owner aggregate quota overruns and session limits
+        are rejected without changing existing content. Quota failures return
+        429 with details quota/limit/current; path-prefix collisions return 422
+        with `details.code = "path_conflict"`. Retrying the same path and
+        content is idempotent. Completed/frozen sessions reject file changes.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: X-Content-SHA256, in: header, required: false, schema: { type: string, pattern: '^[a-fA-F0-9]{64}$' }, description: "Client-computed SHA-256 for integrity/idempotency" }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: File stored or idempotent retry accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectUploadFileResponse' }
+        '403': { description: "Editor role, CSRF, lab upload ownership, or session access denied" }
+        '404': { description: Upload session not found }
+        '409': { description: "Conflicting content at the path, or the session is complete/frozen" }
+        '410': { description: Upload session expired }
+        '413': { description: "Missing/invalid/mismatched Content-Length, bounded-read overflow, or per-file/total-byte/file-count limit exceeded" }
+        '422': { description: "Invalid path, path-prefix collision, archive content, invalid UTF-8, or SHA-256 mismatch" }
+        '429': { description: "Per-owner aggregate file/byte quota exceeded (details.code project_upload_quota_exceeded)" }
+  /api/v2/project-uploads/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+    get:
+      tags: [labs]
+      summary: Inspect a staged project upload session
+      description: |
+        Requires the editor role and the owning session account. Returns the
+        logical file list, aggregate bytes, limits, completion state, and after
+        completion bounded Lab-root header candidates. It never validates the
+        project.
+      responses:
+        '200':
+          description: Upload session state
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectUploadResponse' }
+        '403': { description: "Editor role or upload ownership denied" }
+        '404': { description: Upload session not found }
+        '410': { description: Upload session expired }
+    delete:
+      tags: [labs]
+      summary: Abort and delete a staged project upload session
+      description: Requires the editor role, CSRF, and the owning session account.
+      responses:
+        '200': { description: Aborted }
+        '403': { description: "Editor role, CSRF, or upload ownership denied" }
+        '404': { description: Upload session not found }
+  /api/v2/project-uploads/{id}/complete:
+    post:
+      tags: [labs]
+      summary: Complete and freeze a staged project upload session
+      description: |
+        Requires the editor role, CSRF, and the owning session account.
+        Verifies manifest blob integrity, freezes the session into an immutable
+        snapshot and returns the manifest summary plus root candidates.
+        Idempotent; later file writes are rejected. Import/apply consume a
+        completed upload only after success.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, pattern: '^[a-f0-9]{32}$' } }
+      responses:
+        '200':
+          description: Completed manifest summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProjectUploadResponse' }
+        '403': { description: "Editor role, CSRF, or upload ownership denied" }
+        '404': { description: Upload session not found }
+        '409': { description: Upload session is not complete/integrity state invalid }
+        '410': { description: Upload session expired }
+        '422': { description: Manifest integrity verification failed }
+  /api/v2/projects/plan:
+    post:
+      tags: [labs]
+      summary: Plan and validate a flat teralab.io/v2 project (no writes)
+      description: |
+        Requires the editor role and CSRF. Accepts exactly one of `{root?,
+        files, includeResolved?}`, a single `{yaml, filename?}` document,
+        `{uploadId, root?, includeResolved?}` for a completed staged upload, or
+        `{labId, projectRevision, includeResolved?}` for a saved working copy,
+        and plans the flat v2 Lab/root Topology project through the
+        transport-neutral plan service (Lab topology.source, recursive child
+        topology instances with repeated sources, Device source references and
+        instance overrides, inline/external rendered config fragments, scoped
+        variables and authority selectors, cross-topology links, stable
+        nested node IDs, scoped IPv4/IPv6 address pools/allocations, first-fit
+        allocation, ledger reconciliation and optional teralab.lock.yaml
+        seeding/agreement). The response includes read-only allocation
+        variables, the allocation section and generated lock document; plan
+        never writes the lock into the working copy. The response is HTTP 200
+        for both valid and invalid projects with `data.valid`,
+        `data.diagnostics` (severity, code, message, sourceFile, fieldPath,
+        resourceId, line), counts, summary, composition/manifest metadata,
+        effective variables, instance tree and lock, and optionally the
+        resolved representation. Plan may repeat against the same frozen upload and is
+        never consumed; nothing is written and no lab or working copy changes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ComposePlanRequest' }
+      responses:
+        '200':
+          description: Plan result (valid or invalid project)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ComposePlanResponse' }
+        '403': { description: Editor role or CSRF required }
+        '413': { description: Request body too large }
+        '422': { description: "Missing/invalid request fields, invalid files map/path, or unsupported request shape" }
+  /api/v2/labs/{id}/project:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [labs]
+      summary: Read a lab's stored project manifest and file tree
+      description: |
+        Viewer read access to the private stored working copy; never compiles
+        or modifies the lab. Returns the root, saved projectRevision/hash, file
+        list/tree, applied revision/hash and staleness. Non-editors receive
+        `canEdit: false`; the workspace UI is read-only for them.
+      responses:
+        '200':
+          description: Stored project summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoredProjectResponse' }
+        '403': { description: Lab access denied }
+        '404': { description: "Lab not found or lab has no stored working copy" }
+  /api/v2/labs/{id}/project/files:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+      - name: path
+        in: query
+        required: true
+        schema: { type: string }
+        description: "Logical forward-slash project path inside the stored snapshot"
+    get:
+      tags: [labs]
+      summary: Read one stored project source file
+      description: |
+        Viewer read access; returns the UTF-8 file content with its SHA-256,
+        byte count, current projectRevision and root. Path traversal/absolute
+        paths are 422. Does not validate or compile.
+      responses:
+        '200':
+          description: Stored project file
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoredProjectFileEnvelope' }
+        '403': { description: Lab access denied }
+        '404': { description: "Lab, stored project, or file not found" }
+        '422': { description: Missing or invalid path }
+    put:
+      tags: [labs]
+      summary: Add or replace one stored project source file draft
+      description: |
+        Requires editor role, CSRF, and an expected `projectRevision` (JSON
+        body, query parameter, or `X-Project-Revision` header). Atomically
+        replaces the logical file and advances `projectRevision` once; it never
+        validates, compiles, or changes the `.unl`. Path, UTF-8 text, archive
+        rejection, total-byte and file-count rules match staged uploads. A
+        stale `projectRevision` returns 409 with `details.projectRevision`.
+        JSON body accepts only `content` and `projectRevision`; an
+        `application/octet-stream` body may carry the file text instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StoredProjectFileWriteRequest' }
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: Saved project summary (includes `file`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoredProjectResponse' }
+        '403': { description: "Editor role, CSRF, or lab access required" }
+        '404': { description: Lab or stored project not found }
+        '409': { description: Stale projectRevision }
+        '413': { description: Request body too large }
+        '422': { description: "Invalid path/content, missing projectRevision, archive, invalid UTF-8, or project limit exceeded" }
+    delete:
+      tags: [labs]
+      summary: Delete one stored project source file draft
+      description: |
+        Requires editor role, CSRF, and an expected `projectRevision` (JSON
+        body, query parameter, or `X-Project-Revision` header). Advances
+        `projectRevision` once and never compiles or changes the `.unl`. A
+        project may not be emptied. Stale revisions return 409.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StoredProjectFileDeleteRequest' }
+      responses:
+        '200':
+          description: Deleted project summary (includes `deleted.path`)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoredProjectResponse' }
+        '403': { description: "Editor role, CSRF, or lab access required" }
+        '404': { description: "Lab, stored project, or file not found" }
+        '409': { description: Stale projectRevision }
+        '422': { description: "Missing/invalid path, stale/missing revision, or project may not be empty" }
+  /api/v2/labs/{id}/project/replace:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [labs]
+      summary: Replace a stored project working copy from a completed upload
+      description: |
+        Requires editor role and CSRF. Enforces the existing project path,
+        UTF-8, limit and root rules, replaces the working copy atomically and
+        advances `projectRevision` once. The completed staged upload is
+        consumed only after success. It never validates or compiles the lab.
+        A stale `projectRevision` returns 409 and leaves the upload available
+        for abort/retry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StoredProjectReplaceRequest' }
+      responses:
+        '200':
+          description: Replaced project summary
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StoredProjectResponse' }
+        '403': { description: "Editor role, CSRF, or lab access required" }
+        '404': { description: "Lab, stored project, or upload not found" }
+        '409': { description: "Stale projectRevision or incomplete/expired upload" }
+        '422': { description: "Missing/invalid root, path/UTF-8/archive, or limit violation" }
+  /api/v2/labs/{id}/composition:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [labs]
+      summary: Read applied composition metadata and staleness
+      description: |
+        Viewer read access. Returns schema version, applied manifest, instance
+        tree, logical node-ID mapping, allocations, applied project
+        revision/hash, project summary when present, and staleness state
+        distinguishing source-newer, canvas-newer and both.
+      responses:
+        '200':
+          description: Composition metadata and staleness
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompositionResponse' }
+        '403': { description: Lab access denied }
+        '404': { description: "Lab not found or lab has no composition metadata" }
   /api/v2/labs/trash:
     get:
       tags: [labs]
@@ -1374,9 +2098,19 @@ paths:
         The compiled `.unl` must also be at most 10 MB (separate from the YAML
         input cap); a larger result returns 422 before anything is written.
 
-        Pass `revision` to make the call conditional. A mismatch returns 409
-        with `details.revision` set to the current revision. Compile errors
-        return 422. See docs/LAB-YAML.md.
+        The body accepts schema 1 or single-file v2 `yaml`, a completed staged
+        `uploadId`/`root`, a JSON `{files, root?}` project map, or
+        `{projectRevision, revision}` to compile the exact saved working copy.
+        A supplied project upload/working copy is preserved only on success;
+        saved-revision apply does not advance the working-copy revision; upload
+        and JSON-file applies update `.unl` and working copy transactionally.
+        Pass `revision` to make the call conditional. A mismatch
+        returns 409 with `details.revision`; a stale saved project revision
+        returns 409 with `details.projectRevision`. Applying schema 1 over a
+        composed lab deletes the stored working copy, clears
+        `extensions.compose` and returns a `compose_metadata_cleared` warning.
+        Compile errors return 422 and leave the saved draft and compiled lab
+        untouched. See docs/LAB-YAML.md.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -1392,8 +2126,8 @@ paths:
               schema: { $ref: '#/components/schemas/LabYamlApplyResponse' }
         '403': { description: "Editor role, CSRF, or lab access denied; a host network in the YAML document requires an administrator" }
         '404': { description: Lab not found }
-        '409': { description: "A node is running or the supplied revision is stale" }
-        '422': { description: "Missing/non-string yaml, bad filename/revision type, YAML compile error or invalid uplink, compiled .unl over 10 MB, or a guest demo limit (lab bytes, node count, template, or RAM)" }
+        '409': { description: "A node is running, the lab revision is stale, the upload is incomplete, or the saved projectRevision is stale" }
+        '422': { description: "Missing/non-string yaml/files, bad filename/revision type, path conflict/invalid project snapshot, YAML compile error or invalid uplink, compiled .unl over 10 MB, invalid saved project, or a guest demo limit (lab bytes, node count, template, or RAM)" }
   /api/v2/labs/{id}/export:
     get:
       tags: [labs]

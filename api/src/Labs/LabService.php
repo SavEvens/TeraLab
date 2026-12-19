@@ -13,6 +13,15 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\RouteId;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Labs\Compose\ComposeException;
+use TeraLab\Api\Labs\Compose\Diagnostic;
+use TeraLab\Api\Labs\Compose\NodeIdAllocator;
+use TeraLab\Api\Labs\Compose\PlanService;
+use TeraLab\Api\Labs\Compose\ProjectSnapshot;
+use TeraLab\Api\Labs\Compose\ProjectUploadStore;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
+use TeraLab\Api\Labs\Compose\ResolvedPlan;
+use TeraLab\Api\Labs\Compose\YamlEnvelopeDetector;
 use TeraLab\Api\Policy\IconPolicy;
 use TeraLab\Api\Policy\PicturePolicy;
 use TeraLab\Api\Snapshots\SnapshotRepository;
@@ -74,8 +83,14 @@ final class LabService
         private readonly ?IconPolicy $icons = null,
         private readonly ?PicturePolicy $pictures = null,
         private readonly ?SettingsService $settings = null,
+        ?ProjectWorkingCopyStore $workingCopyStore = null,
     ) {
+        $this->workingCopyStore = $workingCopyStore;
     }
+
+    private ?PlanService $composePlanner = null;
+    private ?ProjectUploadStore $projectUploadStore = null;
+    private ?ProjectWorkingCopyStore $workingCopyStore = null;
 
     /** @var array<string, array<string, string>> Template id => resolved QEMU spec fields. */
     private array $templateOptions = [];
@@ -335,6 +350,10 @@ final class LabService
         ?string $ownerId = null,
         bool $isAdmin = false,
     ): array {
+        if (YamlEnvelopeDetector::isV2($contents)) {
+            $snapshot = ProjectSnapshot::fromSingleYaml($contents, $filename);
+            return $this->importComposedProject($snapshot, null, $author, $ownerId, $isAdmin);
+        }
         $compiled = $this->yamlCompiler()->compile($contents, $filename);
         $payload = $compiled['payload'];
         $networks = is_array($payload['networks'] ?? null) ? $payload['networks'] : [];
@@ -351,6 +370,559 @@ final class LabService
     }
 
     /**
+     * Import a composed project snapshot, store its working copy after the
+     * lab write succeeds, and consume a staged upload when supplied.
+     *
+     * @return array<string, mixed>
+     */
+    public function importComposedProject(
+        ProjectSnapshot $snapshot,
+        ?string $root,
+        ?string $author,
+        ?string $ownerId,
+        bool $isAdmin,
+        ?string $uploadId = null,
+        ?string $uploadOwnerId = null,
+    ): array {
+        $plan = $this->composePlanner()->plan($snapshot, $root);
+        if (!$plan->valid) {
+            throw $this->planFailure($plan);
+        }
+        $payload = $plan->payload;
+        $networks = is_array($payload['networks'] ?? null) ? $payload['networks'] : [];
+        $this->uplinkPolicy()->assertAdminOnly($networks, $isAdmin, 'yaml.import');
+        $this->demoGuard?->assertNoHostNetworks($ownerId, $networks);
+        $yamlAuthor = $payload['author'] ?? null;
+        $effectiveAuthor = is_string($yamlAuthor) && $yamlAuthor !== '' ? $yamlAuthor : $author;
+        $planRoot = (string) ($plan->composition['root'] ?? $root ?? $snapshot->root() ?? 'lab.yaml');
+        $composition = $plan->composition;
+        $composition['root'] = $planRoot;
+        $composition['applied_revision'] = 1;
+        $composition['project_revision'] = 1;
+        $composition['project_hash'] = ProjectWorkingCopyStore::snapshotHash($snapshot, $planRoot);
+        $composition['node_ids'] = NodeIdAllocator::forOutput(
+            is_array($composition['node_ids'] ?? null) ? $composition['node_ids'] : [],
+        );
+
+        $created = $this->create(
+            $payload,
+            $effectiveAuthor,
+            $ownerId,
+            ['compose' => $composition],
+            $isAdmin,
+            false,
+        );
+        try {
+            $this->projectWorkingCopyStore()->create((string) $created['id'], $snapshot, $planRoot);
+        } catch (\Throwable $exception) {
+            $labFile = $this->config->labsDir . '/' . (string) $created['path'];
+            if (is_file($labFile)) {
+                @unlink($labFile);
+            }
+            try {
+                $this->projectWorkingCopyStore()->deleteForLab((string) $created['id']);
+            } catch (\Throwable) {
+            }
+            throw $exception;
+        }
+        if ($uploadId !== null && $uploadOwnerId !== null) {
+            try {
+                $this->projectUploads()->consume($uploadId, $uploadOwnerId);
+            } catch (\Throwable) {
+            }
+        }
+
+        return $created;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function importProjectUpload(
+        string $uploadId,
+        ?string $root,
+        ?string $author,
+        ?string $ownerId,
+        bool $isAdmin,
+        string $uploadOwnerId,
+    ): array {
+        $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
+        return $this->importComposedProject($snapshot, $root, $author, $ownerId, $isAdmin, $uploadId, $uploadOwnerId);
+    }
+
+    /**
+     * Plan a completed staged upload without consuming it.
+     */
+    public function planUpload(string $uploadId, string $ownerId, ?string $root = null): ResolvedPlan
+    {
+        $snapshot = $this->projectUploads()->snapshot($uploadId, $ownerId);
+        return $this->composePlanner()->plan($snapshot, $root);
+    }
+
+    /**
+     * Plan the saved working copy at an exact project revision.
+     */
+    public function planSavedProject(string $labId, int $projectRevision): ResolvedPlan
+    {
+        $loaded = $this->projectWorkingCopyStore()->load($labId, $projectRevision);
+        $root = is_string($loaded['manifest']['root'] ?? null) ? $loaded['manifest']['root'] : null;
+        $previousAllocations = null;
+        $previousNodeIds = [];
+        $trustPrevious = false;
+        try {
+            [$lab] = $this->loadById($labId);
+            $oldCompose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+            $previousAllocations = is_array($oldCompose['allocations'] ?? null)
+                ? $oldCompose['allocations']
+                : null;
+            if (is_array($oldCompose['node_ids'] ?? null)) {
+                $previousNodeIds = NodeIdAllocator::normalizeMap($oldCompose['node_ids']);
+            }
+            $trustPrevious = $previousNodeIds !== []
+                && $this->composedMappingTrusted($lab, $oldCompose, $previousNodeIds);
+        } catch (HttpException) {
+            $previousAllocations = null;
+            $previousNodeIds = [];
+            $trustPrevious = false;
+        }
+        return $this->composePlanner()->plan(
+            $loaded['snapshot'],
+            $root,
+            $previousNodeIds,
+            $trustPrevious,
+            $previousAllocations,
+        );
+    }
+
+    /**
+     * Read a stored project working copy's manifest and staleness state without
+     * compiling the project.
+     *
+     * @return array<string, mixed>
+     */
+    public function projectSummary(string $id): array
+    {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        $manifest = $this->projectWorkingCopyStore()->manifest($labId);
+        if ($manifest === null) {
+            throw new HttpException(404, 'No stored project working copy exists for this lab.');
+        }
+
+        return $this->projectView($lab, $manifest);
+    }
+
+    /**
+     * Read one stored project source file without compiling.
+     *
+     * @return array<string, mixed>
+     */
+    public function projectFile(string $id, string $path): array
+    {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        try {
+            $logical = ProjectSnapshot::normalizePath($path);
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage());
+        }
+        $loaded = $this->projectWorkingCopyStore()->load($labId);
+        $content = $loaded['snapshot']->content($logical);
+        if ($content === null) {
+            throw new HttpException(404, 'Project file not found.');
+        }
+        $manifest = $loaded['manifest'];
+
+        return [
+            'schemaVersion' => 1,
+            'labId' => $labId,
+            'path' => $logical,
+            'content' => $content,
+            'sha256' => hash('sha256', $content),
+            'bytes' => strlen($content),
+            'projectRevision' => (int) ($manifest['projectRevision'] ?? 0),
+            'root' => is_string($manifest['root'] ?? null) ? $manifest['root'] : null,
+        ];
+    }
+
+    /**
+     * Atomically add/replace one source file in the stored working copy. This
+     * never validates or compiles and never touches the lab file.
+     *
+     * @return array<string, mixed>
+     */
+    public function saveProjectFile(
+        string $id,
+        string $path,
+        string $contents,
+        ?int $expectedProjectRevision,
+    ): array {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        if ($expectedProjectRevision === null || $expectedProjectRevision < 1) {
+            throw new HttpException(422, 'projectRevision is required.');
+        }
+        try {
+            $logical = ProjectSnapshot::normalizePath($path);
+            $manifest = $this->projectWorkingCopyStore()->saveFile(
+                $labId,
+                $logical,
+                $contents,
+                $expectedProjectRevision,
+            );
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        $view = $this->projectView($lab, $manifest);
+        $view['file'] = $this->projectFileEntry($logical, $contents);
+        $view['file']['projectRevision'] = (int) ($manifest['projectRevision'] ?? 0);
+
+        return $view;
+    }
+
+    /**
+     * Delete one source file from the stored working copy without compiling.
+     *
+     * @return array<string, mixed>
+     */
+    public function deleteProjectFile(
+        string $id,
+        string $path,
+        ?int $expectedProjectRevision,
+    ): array {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        if ($expectedProjectRevision === null || $expectedProjectRevision < 1) {
+            throw new HttpException(422, 'projectRevision is required.');
+        }
+        try {
+            $logical = ProjectSnapshot::normalizePath($path);
+            $manifest = $this->projectWorkingCopyStore()->deleteFile(
+                $labId,
+                $logical,
+                $expectedProjectRevision,
+            );
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        $view = $this->projectView($lab, $manifest);
+        $view['deleted'] = ['path' => $logical];
+
+        return $view;
+    }
+
+    /**
+     * Atomically replace the stored working copy with a completed upload
+     * snapshot. This advances projectRevision once and never compiles.
+     *
+     * @return array<string, mixed>
+     */
+    public function replaceProjectFromUpload(
+        string $id,
+        string $uploadId,
+        string $uploadOwnerId,
+        ?string $root,
+        ?int $expectedProjectRevision,
+    ): array {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        if ($expectedProjectRevision === null || $expectedProjectRevision < 1) {
+            throw new HttpException(422, 'projectRevision is required.');
+        }
+        $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
+        $existing = $this->projectWorkingCopyStore()->manifest($labId);
+        $resolvedRoot = null;
+        if ($root !== null) {
+            try {
+                $resolvedRoot = ProjectSnapshot::normalizePath($root);
+            } catch (ComposeException $exception) {
+                throw new HttpException(422, $exception->getMessage());
+            }
+            if (!$snapshot->has($resolvedRoot)) {
+                throw new HttpException(422, 'Project root "' . $resolvedRoot . '" is not present in the uploaded snapshot.');
+            }
+        } else {
+            $existingRoot = is_array($existing) && is_string($existing['root'] ?? null)
+                ? $existing['root']
+                : null;
+            if ($existingRoot !== null && $snapshot->has($existingRoot)) {
+                $resolvedRoot = $existingRoot;
+            } else {
+                $candidates = $snapshot->labRootCandidates();
+                if (count($candidates) === 1) {
+                    $resolvedRoot = $candidates[0];
+                }
+            }
+        }
+        try {
+            $manifest = $this->projectWorkingCopyStore()->replace(
+                $labId,
+                $snapshot,
+                $resolvedRoot,
+                $expectedProjectRevision,
+            );
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        try {
+            $this->projectUploads()->consume($uploadId, $uploadOwnerId);
+        } catch (\Throwable) {
+        }
+
+        return $this->projectView($lab, $manifest);
+    }
+
+    /**
+     * Applied composition metadata and current staleness for a composed lab.
+     *
+     * @return array<string, mixed>
+     */
+    public function composition(string $id): array
+    {
+        [$lab] = $this->loadById($id);
+        $labId = (string) $lab['id'];
+        $compose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        if ($compose === []) {
+            throw new HttpException(404, 'This lab has no composition metadata.');
+        }
+        $manifest = $this->projectWorkingCopyStore()->manifest($labId);
+        $staleness = $this->stalenessFor($lab, $manifest, $compose);
+        $project = $manifest !== null ? $this->projectView($lab, $manifest) : null;
+
+        return [
+            'schemaVersion' => 1,
+            'labId' => $labId,
+            'version' => (int) ($compose['version'] ?? 1),
+            'kind' => $compose['kind'] ?? null,
+            'definition_id' => $compose['definition_id'] ?? null,
+            'root' => $compose['root'] ?? ($manifest['root'] ?? null),
+            'source' => $compose['source'] ?? null,
+            'topology_definition_id' => $compose['topology_definition_id'] ?? null,
+            'topology_source' => $compose['topology_source'] ?? null,
+            'manifest' => $compose['manifest'] ?? [],
+            'applied_manifest' => $compose['manifest'] ?? [],
+            'instance_tree' => $compose['instance_tree'] ?? [],
+            'node_ids' => NodeIdAllocator::forOutput(is_array($compose['node_ids'] ?? null) ? $compose['node_ids'] : []),
+            'allocations' => is_array($compose['allocations'] ?? null) ? $compose['allocations'] : [],
+            'project_revision' => $compose['project_revision'] ?? null,
+            'project_hash' => $compose['project_hash'] ?? null,
+            'applied_revision' => $compose['applied_revision'] ?? null,
+            'project' => $project,
+            'applied' => [
+                'lab_revision' => $compose['applied_revision'] ?? null,
+                'project_revision' => $compose['project_revision'] ?? null,
+                'project_hash' => $compose['project_hash'] ?? null,
+            ],
+            'staleness' => $staleness,
+            'composition' => $this->compositionOutput($compose),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $composition
+     * @return array<string, mixed>
+     */
+    private function compositionOutput(array $composition): array
+    {
+        if (is_array($composition['node_ids'] ?? null)) {
+            $composition['node_ids'] = NodeIdAllocator::forOutput($composition['node_ids']);
+        }
+
+        return $composition;
+    }
+
+    /**
+     * @param array<string, mixed> $lab
+     * @param array<string, mixed> $manifest
+     * @return array<string, mixed>
+     */
+    private function projectView(array $lab, array $manifest): array
+    {
+        $compose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        $files = [];
+        $total = 0;
+        foreach ((is_array($manifest['files'] ?? null) ? $manifest['files'] : []) as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $bytes = (int) ($entry['bytes'] ?? 0);
+            $total += $bytes;
+            $files[] = [
+                'path' => (string) ($entry['path'] ?? ''),
+                'sha256' => (string) ($entry['sha256'] ?? ''),
+                'bytes' => $bytes,
+                'size' => $bytes,
+            ];
+        }
+        usort($files, static fn (array $a, array $b): int => strcmp($a['path'], $b['path']));
+        $applied = [
+            'lab_revision' => is_int($compose['applied_revision'] ?? null) ? $compose['applied_revision'] : null,
+            'project_revision' => is_int($compose['project_revision'] ?? null) ? $compose['project_revision'] : null,
+            'project_hash' => is_string($compose['project_hash'] ?? null) ? $compose['project_hash'] : null,
+        ];
+        $projectRevision = (int) ($manifest['projectRevision'] ?? 0);
+        $projectHash = (string) ($manifest['hash'] ?? '');
+        $root = is_string($manifest['root'] ?? null) ? $manifest['root'] : null;
+
+        return [
+            'schemaVersion' => 1,
+            'version' => 1,
+            'labId' => (string) $lab['id'],
+            'root' => $root,
+            'projectRevision' => $projectRevision,
+            'projectHash' => $projectHash,
+            'hash' => $projectHash,
+            'files' => $files,
+            'fileCount' => count($files),
+            'file_count' => count($files),
+            'totalBytes' => $total,
+            'manifest' => $manifest,
+            'fileTree' => $this->buildFileTree($files),
+            'file_tree' => $this->buildFileTree($files),
+            'applied' => $applied,
+            'appliedRevision' => $applied['lab_revision'],
+            'appliedLabRevision' => $applied['lab_revision'],
+            'appliedProjectRevision' => $applied['project_revision'],
+            'appliedProjectHash' => $applied['project_hash'],
+            'labRevision' => (int) ($lab['revision'] ?? 0),
+            'staleness' => $this->stalenessFor($lab, $manifest, $compose),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $lab
+     * @param array<string, mixed>|null $manifest
+     * @param array<string, mixed>|null $compose
+     * @return array<string, mixed>
+     */
+    private function stalenessFor(array $lab, ?array $manifest, ?array $compose = null): array
+    {
+        $compose ??= is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        $hasCompose = $compose !== [];
+        $labRevision = (int) ($lab['revision'] ?? 0);
+        $appliedLabRevision = $hasCompose && is_int($compose['applied_revision'] ?? null)
+            ? $compose['applied_revision']
+            : null;
+        $appliedProjectRevision = $hasCompose && is_int($compose['project_revision'] ?? null)
+            ? $compose['project_revision']
+            : null;
+        $appliedProjectHash = $hasCompose && is_string($compose['project_hash'] ?? null)
+            ? $compose['project_hash']
+            : null;
+        $projectRevision = $manifest !== null ? (int) ($manifest['projectRevision'] ?? 0) : null;
+        $projectHash = $manifest !== null ? (string) ($manifest['hash'] ?? '') : null;
+        $sourceNewer = !$hasCompose
+            || $manifest === null
+            || $appliedProjectRevision === null
+            || $projectRevision !== $appliedProjectRevision
+            || $projectHash !== $appliedProjectHash;
+        $canvasNewer = $hasCompose && $appliedLabRevision !== $labRevision;
+        $both = $sourceNewer && $canvasNewer;
+        $state = $both ? 'both' : ($sourceNewer ? 'source_newer' : ($canvasNewer ? 'canvas_newer' : 'current'));
+
+        return [
+            'sourceNewer' => $sourceNewer,
+            'canvasNewer' => $canvasNewer,
+            'both' => $both,
+            'source_newer' => $sourceNewer,
+            'canvas_newer' => $canvasNewer,
+            'state' => $state,
+            'labRevision' => $labRevision,
+            'appliedLabRevision' => $appliedLabRevision,
+            'projectRevision' => $projectRevision,
+            'appliedProjectRevision' => $appliedProjectRevision,
+            'projectHash' => $projectHash,
+            'appliedProjectHash' => $appliedProjectHash,
+        ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $files
+     * @return list<array<string, mixed>>
+     */
+    private function buildFileTree(array $files): array
+    {
+        $tree = [];
+        foreach ($files as $file) {
+            $path = (string) ($file['path'] ?? '');
+            if ($path === '') {
+                continue;
+            }
+            $segments = explode('/', $path);
+            $cursor = &$tree;
+            foreach ($segments as $index => $segment) {
+                $last = $index === count($segments) - 1;
+                if (!isset($cursor[$segment])) {
+                    $cursor[$segment] = $last
+                        ? [
+                            'name' => $segment,
+                            'path' => $path,
+                            'type' => 'file',
+                            'sha256' => (string) ($file['sha256'] ?? ''),
+                            'bytes' => (int) ($file['bytes'] ?? 0),
+                            'children' => [],
+                        ]
+                        : [
+                            'name' => $segment,
+                            'path' => implode('/', array_slice($segments, 0, $index + 1)),
+                            'type' => 'directory',
+                            'children' => [],
+                        ];
+                }
+                if (!$last) {
+                    $cursor = &$cursor[$segment]['children'];
+                }
+            }
+            unset($cursor);
+        }
+        $sort = function (array $nodes) use (&$sort): array {
+            usort($nodes, static function (array $left, array $right): int {
+                if (($left['type'] ?? '') !== ($right['type'] ?? '')) {
+                    return ($left['type'] ?? '') === 'directory' ? -1 : 1;
+                }
+                return strcmp((string) ($left['name'] ?? ''), (string) ($right['name'] ?? ''));
+            });
+            foreach ($nodes as &$node) {
+                if (($node['type'] ?? '') === 'directory') {
+                    $node['children'] = $sort(is_array($node['children'] ?? null) ? $node['children'] : []);
+                }
+            }
+            unset($node);
+
+            return $nodes;
+        };
+
+        return $sort(array_values($tree));
+    }
+
+    /**
+     * @return array{path: string, sha256: string, bytes: int}
+     */
+    private function projectFileEntry(string $path, string $contents): array
+    {
+        return [
+            'path' => $path,
+            'sha256' => hash('sha256', $contents),
+            'bytes' => strlen($contents),
+        ];
+    }
+
+    /**
      * Dry-run YAML compilation: resolves templates and reports the same
      * warnings an import would produce. Nothing is written.
      *
@@ -364,6 +936,32 @@ final class LabService
     public function validateYaml(string $contents, string $filename = 'lab.yaml'): array
     {
         $emptyCounts = ['nodes' => 0, 'networks' => 0, 'links' => 0];
+        if (YamlEnvelopeDetector::isV2($contents)) {
+            $plan = $this->composePlanner()->planYaml($contents, $filename);
+            if (!$plan->valid) {
+                return [
+                    'valid' => false,
+                    'errors' => array_map(
+                        static fn (Diagnostic $diagnostic): string => $diagnostic->message,
+                        $plan->diagnostics,
+                    ),
+                    'warnings' => [],
+                    'counts' => $emptyCounts,
+                ];
+            }
+            $synthetic = [
+                'node_list' => $plan->payload['nodes'] ?? [],
+                'network_list' => $plan->payload['networks'] ?? [],
+                'warnings' => [],
+            ];
+
+            return [
+                'valid' => true,
+                'errors' => [],
+                'warnings' => $this->warningsFor($synthetic),
+                'counts' => $plan->counts,
+            ];
+        }
         try {
             $compiled = $this->yamlCompiler()->compile($contents, $filename);
         } catch (HttpException $exception) {
@@ -422,6 +1020,19 @@ final class LabService
         $this->assertApplyStopped($lab);
 
         $sourceName = $this->sourceName($lab, $filename);
+        if (YamlEnvelopeDetector::isV2($contents)) {
+            $snapshot = ProjectSnapshot::fromSingleYaml($contents, $sourceName);
+            return $this->applyComposedSnapshot(
+                $lab,
+                $path,
+                $snapshot,
+                null,
+                $revision,
+                $oldNetworks,
+                $userId,
+                $isAdmin,
+            );
+        }
         $compiled = $this->yamlCompiler()->compile($contents, $sourceName);
         $payload = $compiled['payload'];
         [$nodes, $networks] = $this->pruneLinks(
@@ -474,6 +1085,9 @@ final class LabService
             $lab['attributes']['tags'] = $tags;
         }
         $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
+        $hadCompose = array_key_exists('compose', $extensions);
+        $hadWorkingCopy = $this->projectWorkingCopyStore()->manifest((string) $lab['id']) !== null;
+        unset($extensions['compose']);
         $extensions['source'] = [
             'kind' => 'yaml',
             'name' => $sourceName,
@@ -488,6 +1102,9 @@ final class LabService
         // Write (and validate) the new lab before touching any run state, so
         // a failed write cannot wipe a node that is still referenced.
         $lab = $this->write($path, $lab, $userId, (string) $lab['id']);
+        if ($hadWorkingCopy) {
+            $this->projectWorkingCopyStore()->deleteForLab((string) $lab['id']);
+        }
         $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns);
         if (!$mappingPreserved && $oldRuns !== []) {
             $lab['warnings'][] = [
@@ -495,8 +1112,400 @@ final class LabService
                 'message' => 'Node ids no longer map to the same names; all previous node run state was wiped.',
             ];
         }
+        if ($hadCompose || $hadWorkingCopy) {
+            $lab['warnings'][] = [
+                'type' => 'compose_metadata_cleared',
+                'message' => 'Applying schema 1 YAML cleared the composed lab metadata; the stable node identity mapping was removed.',
+            ];
+        }
 
         return $this->metadata($lab, $path);
+    }
+
+    /**
+     * Replace a lab from a composed project snapshot, preserving stored node
+     * IDs for surviving logical devices when ownership is unambiguous.
+     *
+     * @param array<string, mixed> $lab
+     * @param list<array<string, mixed>> $oldNetworks
+     * @param array<string, mixed>|null $savedManifest
+     * @return array<string, mixed>
+     */
+    private function applyComposedSnapshot(
+        array $lab,
+        string $path,
+        ProjectSnapshot $snapshot,
+        ?string $root,
+        int $revision,
+        array $oldNetworks,
+        ?string $userId,
+        bool $isAdmin,
+        ?string $uploadId = null,
+        ?string $uploadOwnerId = null,
+        ?array $savedManifest = null,
+        bool $replaceWorkingCopy = true,
+    ): array {
+        $oldCompose = is_array($lab['extensions']['compose'] ?? null) ? $lab['extensions']['compose'] : [];
+        $previousNodeIds = [];
+        if (is_array($oldCompose['node_ids'] ?? null)) {
+            $previousNodeIds = NodeIdAllocator::normalizeMap($oldCompose['node_ids']);
+        }
+        $trustPrevious = $previousNodeIds !== []
+            && $this->composedMappingTrusted($lab, $oldCompose, $previousNodeIds);
+        $previousAllocations = is_array($oldCompose['allocations'] ?? null)
+            ? $oldCompose['allocations']
+            : null;
+        $plan = $this->composePlanner()->plan(
+            $snapshot,
+            $root,
+            $previousNodeIds,
+            $trustPrevious,
+            $previousAllocations,
+        );
+        if (!$plan->valid) {
+            throw $this->planFailure($plan);
+        }
+        $payload = $plan->payload;
+        [$nodes, $networks] = $this->pruneLinks(
+            $this->normalizeNodes($payload['nodes'] ?? []),
+            $this->normalizeNetworks($payload['networks'] ?? []),
+        );
+        $this->demoGuard?->assertCanAuthor($userId, $nodes, (string) $lab['id']);
+        $this->uplinkPolicy()->assertAdminOnly($networks, $isAdmin, 'yaml.apply');
+        $this->uplinkPolicy()->assertSave($oldNetworks, $networks, $isAdmin);
+        $this->demoGuard?->assertNoHostNetworks(
+            isset($lab['attributes']['owner']) && is_string($lab['attributes']['owner'])
+                ? $lab['attributes']['owner']
+                : $userId,
+            $networks,
+        );
+        $this->assertNodeTemplatePolicy($nodes, $isAdmin);
+
+        $oldRuns = [];
+        foreach ($this->engineNodes($lab) as $node) {
+            $oldRuns[(string) $node['id']] = (string) ($node['name'] ?? $node['id']);
+        }
+        $newRuns = [];
+        foreach ($nodes as $node) {
+            if (!in_array((string) ($node['type'] ?? 'qemu'), self::ENGINES, true)) {
+                continue;
+            }
+            $newRuns[(string) $node['id']] = (string) ($node['name'] ?? $node['id']);
+        }
+
+        $planRoot = (string) ($plan->composition['root'] ?? $root ?? $snapshot->root() ?? 'lab.yaml');
+        $existingWorking = $replaceWorkingCopy
+            ? $this->projectWorkingCopyStore()->manifest((string) $lab['id'])
+            : null;
+        $projectRevision = 0;
+        $projectHash = '';
+        if (!$replaceWorkingCopy) {
+            $projectRevision = (int) ($savedManifest['projectRevision'] ?? 1);
+            $projectHash = (string) ($savedManifest['hash'] ?? ProjectWorkingCopyStore::snapshotHash($snapshot, $planRoot));
+        }
+
+        $revision++;
+        $lab['name'] = self::labName($payload['name'] ?? $lab['name']);
+        $lab['description'] = $this->text($payload['description'] ?? '', 'description', LabLimits::MAX_DESCRIPTION_BYTES);
+        $lab['body'] = $this->text($payload['body'] ?? '', 'body', LabLimits::MAX_BODY_BYTES);
+        $yamlAuthor = $payload['author'] ?? null;
+        if (is_string($yamlAuthor) && $yamlAuthor !== '') {
+            $lab['author'] = $yamlAuthor;
+        }
+        $lab['node_list'] = $nodes;
+        $lab['network_list'] = $networks;
+        if (!is_array($lab['attributes'] ?? null)) {
+            $lab['attributes'] = [];
+        }
+        $tags = $this->tags($payload['tags'] ?? []);
+        if ($tags === '') {
+            unset($lab['attributes']['tags']);
+        } else {
+            $lab['attributes']['tags'] = $tags;
+        }
+        $composition = $plan->composition;
+        $composition['root'] = $planRoot;
+        $composition['applied_revision'] = $revision;
+        $composition['node_ids'] = NodeIdAllocator::forOutput(
+            is_array($composition['node_ids'] ?? null) ? $composition['node_ids'] : [],
+        );
+        $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
+        unset($extensions['source']);
+        $lab['revision'] = $revision;
+        $lab['attributes']['updated_at'] = gmdate('c');
+
+        if ($replaceWorkingCopy) {
+            $priorLabBytes = @file_get_contents($path);
+            if ($priorLabBytes === false) {
+                throw new HttpException(500, 'Cannot read the current lab file before applying.');
+            }
+            $expectedProjectRevision = $existingWorking !== null
+                ? (int) ($existingWorking['projectRevision'] ?? 0)
+                : 0;
+            $commit = function (array $manifest) use (&$lab, $composition, $extensions, $path, $userId): void {
+                $composition['project_revision'] = (int) $manifest['projectRevision'];
+                $composition['project_hash'] = (string) $manifest['hash'];
+                $extensionCopy = $extensions;
+                $extensionCopy['compose'] = $composition;
+                $lab['extensions'] = $extensionCopy;
+                $lab = $this->write($path, $lab, $userId, (string) $lab['id']);
+            };
+            $rollback = function () use ($path, $priorLabBytes): void {
+                $this->restoreLabFile($path, $priorLabBytes);
+            };
+            $this->projectWorkingCopyStore()->replaceTransactional(
+                (string) $lab['id'],
+                $snapshot,
+                $planRoot,
+                $expectedProjectRevision,
+                $commit,
+                $rollback,
+            );
+        } else {
+            $composition['project_revision'] = $projectRevision;
+            $composition['project_hash'] = $projectHash;
+            $extensions['compose'] = $composition;
+            $lab['extensions'] = $extensions;
+            $lab = $this->write($path, $lab, $userId, (string) $lab['id']);
+        }
+        if ($uploadId !== null && $uploadOwnerId !== null) {
+            try {
+                $this->projectUploads()->consume($uploadId, $uploadOwnerId);
+            } catch (\Throwable) {
+            }
+        }
+        if ($trustPrevious) {
+            $newLogical = $plan->nodeIds;
+            $surviving = [];
+            foreach ($previousNodeIds as $logicalId => $oldStoredId) {
+                if (isset($newLogical[$logicalId]) && $newLogical[$logicalId] === $oldStoredId) {
+                    $surviving[$oldStoredId] = true;
+                }
+            }
+            foreach (array_keys($oldRuns) as $oldStoredId) {
+                $oldStoredId = (string) $oldStoredId;
+                if (!isset($surviving[$oldStoredId])) {
+                    $this->stopAndWipeRunState((string) $lab['id'], $oldStoredId);
+                }
+            }
+        } else {
+            $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns);
+            if (!$mappingPreserved && $oldRuns !== []) {
+                $lab['warnings'][] = [
+                    'type' => 'run_state_reset',
+                    'message' => 'Node ids no longer map to the same names; all previous node run state was wiped.',
+                ];
+            }
+        }
+
+        return $this->metadata($lab, $path);
+    }
+
+    /**
+     * The previous compose mapping is trusted only when the lab revision is
+     * still the composed apply revision and the stored nodes exactly match the
+     * mapped stored IDs. Any canvas save, snapshot restore or manual edit makes
+     * the mapping conservative-stale.
+     *
+     * @param array<string, mixed> $lab
+     * @param array<string, mixed> $oldCompose
+     * @param array<string, string> $mapping
+     */
+    private function composedMappingTrusted(array $lab, array $oldCompose, array $mapping): bool
+    {
+        $appliedRevision = $oldCompose['applied_revision'] ?? null;
+        if (!is_int($appliedRevision) || $appliedRevision !== (int) $lab['revision']) {
+            return false;
+        }
+        $mappedIds = [];
+        foreach ($mapping as $storedId) {
+            if (isset($mappedIds[$storedId])) {
+                return false;
+            }
+            $mappedIds[$storedId] = true;
+        }
+        $currentIds = [];
+        foreach ($this->labNodes($lab) as $node) {
+            $id = (string) ($node['id'] ?? '');
+            if ($id === '' || isset($currentIds[$id])) {
+                return false;
+            }
+            $currentIds[$id] = true;
+        }
+        if (count($currentIds) !== count($mappedIds)) {
+            return false;
+        }
+        foreach (array_keys($currentIds) as $id) {
+            if (!isset($mappedIds[(string) $id])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function planFailure(ResolvedPlan $plan): HttpException
+    {
+        $diagnostic = $plan->firstError();
+        $message = $diagnostic === null ? 'The composed project is invalid.' : $diagnostic->message;
+
+        return new HttpException(422, $message, [
+            'diagnostics' => array_map(
+                static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                $plan->diagnostics,
+            ),
+        ]);
+    }
+
+    /**
+     * Transport-neutral plan entry point used by the JSON plan route.
+     *
+     * @param array<string, string>|null $previousNodeIds
+     */
+    public function planSnapshot(
+        ProjectSnapshot $snapshot,
+        ?string $root = null,
+        ?array $previousNodeIds = null,
+        bool $trustPreviousIds = false,
+    ): ResolvedPlan {
+        return $this->composePlanner()->plan($snapshot, $root, $previousNodeIds, $trustPreviousIds);
+    }
+
+    /**
+     * Replace a lab from a completed staged upload, consuming it only after
+     * the lab and working-copy writes succeed.
+     *
+     * @return array<string, mixed>
+     */
+    public function applyProjectUpload(
+        string $id,
+        string $uploadId,
+        ?string $root,
+        ?int $expectedRevision,
+        ?string $userId,
+        bool $isAdmin,
+        string $uploadOwnerId,
+    ): array {
+        [$lab, $path] = $this->loadById($id);
+        $oldNetworks = $this->labNetworks($lab);
+        if ($userId !== null) {
+            $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
+        }
+        $revision = (int) $lab['revision'];
+        if ($expectedRevision !== null && $expectedRevision !== $revision) {
+            throw new HttpException(409, 'The lab was modified by another session.', [
+                'revision' => $revision,
+            ]);
+        }
+        $this->assertApplyStopped($lab);
+        $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
+
+        return $this->applyComposedSnapshot(
+            $lab,
+            $path,
+            $snapshot,
+            $root,
+            $revision,
+            $oldNetworks,
+            $userId,
+            $isAdmin,
+            $uploadId,
+            $uploadOwnerId,
+            null,
+            true,
+        );
+    }
+
+    /**
+     * Replace a lab from an immutable JSON `{root, files}` project snapshot.
+     *
+     * @param array<array-key, mixed> $files
+     * @return array<string, mixed>
+     */
+    public function applyProjectFiles(
+        string $id,
+        array $files,
+        ?string $root,
+        ?int $expectedRevision,
+        ?string $userId,
+        bool $isAdmin,
+    ): array {
+        [$lab, $path] = $this->loadById($id);
+        $oldNetworks = $this->labNetworks($lab);
+        if ($userId !== null) {
+            $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
+        }
+        $revision = (int) $lab['revision'];
+        if ($expectedRevision !== null && $expectedRevision !== $revision) {
+            throw new HttpException(409, 'The lab was modified by another session.', [
+                'revision' => $revision,
+            ]);
+        }
+        $this->assertApplyStopped($lab);
+        try {
+            $snapshot = ProjectSnapshot::fromMap($files, $root);
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+
+        return $this->applyComposedSnapshot(
+            $lab,
+            $path,
+            $snapshot,
+            $root,
+            $revision,
+            $oldNetworks,
+            $userId,
+            $isAdmin,
+        );
+    }
+
+    /**
+     * Replace a lab by compiling the exact saved working-copy revision.
+     *
+     * @return array<string, mixed>
+     */
+    public function applySavedProject(
+        string $id,
+        int $expectedProjectRevision,
+        ?int $expectedRevision,
+        ?string $userId,
+        bool $isAdmin,
+    ): array {
+        [$lab, $path] = $this->loadById($id);
+        $oldNetworks = $this->labNetworks($lab);
+        if ($userId !== null) {
+            $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
+        }
+        $revision = (int) $lab['revision'];
+        if ($expectedRevision !== null && $expectedRevision !== $revision) {
+            throw new HttpException(409, 'The lab was modified by another session.', [
+                'revision' => $revision,
+            ]);
+        }
+        $this->assertApplyStopped($lab);
+        $loaded = $this->projectWorkingCopyStore()->load($id, $expectedProjectRevision);
+        $root = is_string($loaded['manifest']['root'] ?? null) ? $loaded['manifest']['root'] : null;
+
+        return $this->applyComposedSnapshot(
+            $lab,
+            $path,
+            $loaded['snapshot'],
+            $root,
+            $revision,
+            $oldNetworks,
+            $userId,
+            $isAdmin,
+            null,
+            null,
+            $loaded['manifest'],
+            false,
+        );
     }
 
     /**
@@ -674,18 +1683,39 @@ final class LabService
     public function duplicate(string $id, ?string $ownerId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        $sourceLabId = (string) $lab['id'];
         $this->demoGuard?->assertCanAuthor($ownerId, $this->labNodes($lab));
         $this->uplinkPolicy()->assertAdminOnly($this->labNetworks($lab), $isAdmin, 'duplicate');
         $this->assertNodeTemplatePolicy($this->labNodes($lab), $isAdmin);
         $lab['id'] = $this->uuid();
         $lab['name'] = self::labName($lab['name'] . ' copy');
         $lab['revision'] = 1;
+        if (is_array($lab['extensions']['compose'] ?? null)) {
+            // The duplicate starts at revision 1 with the copied topology and
+            // identity map, so its composition marker is current for the new lab.
+            $lab['extensions']['compose']['applied_revision'] = 1;
+        }
         $lab['attributes']['owner'] = $ownerId;
         $lab['attributes']['created_at'] = gmdate('c');
         $lab['attributes']['updated_at'] = gmdate('c');
 
         $path = $this->targetPath($this->slug((string) $lab['name']), null);
+        $hasWorkingCopy = $sourceLabId !== '' && $this->projectWorkingCopyStore()->manifest($sourceLabId) !== null;
         $lab = $this->write($path, $lab, $ownerId);
+        if ($hasWorkingCopy) {
+            try {
+                $this->projectWorkingCopyStore()->copy($sourceLabId, (string) $lab['id']);
+            } catch (\Throwable $exception) {
+                if (is_file($path)) {
+                    @unlink($path);
+                }
+                try {
+                    $this->projectWorkingCopyStore()->deleteForLab((string) $lab['id']);
+                } catch (\Throwable) {
+                }
+                throw $exception;
+            }
+        }
 
         return $this->metadata($lab, $path);
     }
@@ -870,7 +1900,15 @@ final class LabService
                 continue;
             }
             $token = (string) $entry['trash_token'];
-            @unlink($directory . '/' . $token . '.unl');
+            $labFile = $directory . '/' . $token . '.unl';
+            if (is_file($labFile)) {
+                try {
+                    $trashedLab = $this->parser->parse($labFile);
+                    $this->projectWorkingCopyStore()->deleteForLab((string) ($trashedLab['id'] ?? ''));
+                } catch (\Throwable) {
+                }
+            }
+            @unlink($labFile);
             @unlink($directory . '/' . $token . '.json');
 
             return;
@@ -904,7 +1942,15 @@ final class LabService
                 continue;
             }
             $token = basename($metadataFile, '.json');
-            @unlink($directory . '/' . $token . '.unl');
+            $labFile = $directory . '/' . $token . '.unl';
+            if (is_file($labFile)) {
+                try {
+                    $trashedLab = $this->parser->parse($labFile);
+                    $this->projectWorkingCopyStore()->deleteForLab((string) ($trashedLab['id'] ?? ''));
+                } catch (\Throwable) {
+                }
+            }
+            @unlink($labFile);
             @unlink($metadataFile);
             $removed++;
         }
@@ -935,6 +1981,7 @@ final class LabService
         if (is_file($path) && !@unlink($path)) {
             throw new RuntimeException('Cannot delete the guest lab file.');
         }
+        $this->projectWorkingCopyStore()->deleteForLab((string) $lab['id']);
         $this->removeEmptyParents(dirname($path));
 
         return $snapshots;
@@ -959,6 +2006,13 @@ final class LabService
             }
             $token = basename($metadataFile, '.json');
             $labFile = $directory . '/' . $token . '.unl';
+            if (is_file($labFile)) {
+                try {
+                    $trashedLab = $this->parser->parse($labFile);
+                    $this->projectWorkingCopyStore()->deleteForLab((string) ($trashedLab['id'] ?? ''));
+                } catch (\Throwable) {
+                }
+            }
             if (is_file($labFile) && !@unlink($labFile)) {
                 throw new RuntimeException('Cannot delete the guest trash lab file.');
             }
@@ -2392,6 +3446,11 @@ final class LabService
         $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
         $source = is_array($extensions['source'] ?? null) ? $extensions['source'] : [];
         $name = $source['name'] ?? '';
+        if (!is_string($name) || trim($name) === '') {
+            $compose = is_array($extensions['compose'] ?? null) ? $extensions['compose'] : [];
+            $composeSource = is_array($compose['source'] ?? null) ? $compose['source'] : [];
+            $name = $composeSource['name'] ?? '';
+        }
         if (is_string($name) && trim($name) !== '') {
             return $this->safeSourceName($name);
         }
@@ -2419,6 +3478,25 @@ final class LabService
     private function yamlCompiler(): LabYamlCompiler
     {
         return $this->yamlCompiler ?? new LabYamlCompiler($this->templates ?? new TemplateRepository($this->config));
+    }
+
+    private function composePlanner(): PlanService
+    {
+        return $this->composePlanner ??= new PlanService(
+            $this->templates ?? new TemplateRepository($this->config),
+            $this->icons,
+            $this->pictures,
+        );
+    }
+
+    private function projectUploads(): ProjectUploadStore
+    {
+        return $this->projectUploadStore ??= new ProjectUploadStore($this->config);
+    }
+
+    private function projectWorkingCopyStore(): ProjectWorkingCopyStore
+    {
+        return $this->workingCopyStore ??= new ProjectWorkingCopyStore($this->config);
     }
 
     private function policy(): NodeTemplatePolicy
@@ -2570,6 +3648,9 @@ final class LabService
     public function present(array $lab): array
     {
         $lab = $this->normaliseReferences($lab);
+        if (is_array($lab['extensions']['compose'] ?? null)) {
+            $lab['extensions']['compose'] = $this->compositionOutput($lab['extensions']['compose']);
+        }
         $lab['format'] = (string) ($lab['format'] ?? 'legacy');
         $lab['warnings'] = $this->warningsFor($lab);
 
@@ -2590,6 +3671,9 @@ final class LabService
         // can cast an attribute to int. This also covers metadata-only saves,
         // duplicate/move and snapshot restores, which never normalize nodes.
         $this->validateEngineRam($lab);
+        if (is_array($lab['extensions']['compose'] ?? null)) {
+            $lab['extensions']['compose'] = $this->compositionOutput($lab['extensions']['compose']);
+        }
         $lab = $this->normaliseReferences($lab);
         $lab['format'] = 'teralab-2';
         $xml = $this->writer->write($lab);
@@ -2632,6 +3716,22 @@ final class LabService
         }
 
         return $lab;
+    }
+
+    private function restoreLabFile(string $path, string $contents): void
+    {
+        $directory = dirname($path);
+        $temporary = @tempnam($directory, '.lab-restore-');
+        if ($temporary !== false) {
+            if (@file_put_contents($temporary, $contents) !== false && @rename($temporary, $path)) {
+                @chmod($path, 0640);
+
+                return;
+            }
+            @unlink($temporary);
+        }
+        @file_put_contents($path, $contents, LOCK_EX);
+        @chmod($path, 0640);
     }
 
     /**

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 TeraLab contributors
 
 import http from 'node:http'
+import { createHash } from 'node:crypto'
 import { WebSocketServer } from 'ws'
 import { captureEnd, captureError, captureEvents, capturePcapng } from './mock-capture.mjs'
 
@@ -82,6 +83,59 @@ function yamlWarnings(text) {
   return [{ type: 'image_unmapped', node: 'R1', message: 'image "base.qcow2" is not mapped to a stored image.' }]
 }
 
+const COMPOSED_SOURCE_FILES = {
+  'lab.yaml': 'apiVersion: teralab.io/v2\nkind: Lab\nmetadata:\n  id: composed\n  name: Composed Workspace Lab\ntopology:\n  source: ./topologies/root.yaml\n',
+  'topologies/root.yaml': 'apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: root}\ndevices:\n  - id: R1\n    template: vpcs\n',
+  'devices/r1.yaml': 'apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: r1, name: R1}\ntemplate: vpcs\n'
+}
+
+function sha256Hex(value) {
+  return createHash('sha256').update(String(value)).digest('hex')
+}
+
+function composedManifestHash(root, files) {
+  const entries = [...files.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([path, contents]) => ({ path, sha256: sha256Hex(contents), bytes: Buffer.byteLength(contents) }))
+  return sha256Hex(JSON.stringify({ root, files: entries }))
+}
+
+function labListRow(entry) {
+  const extensions = entry.extensions && typeof entry.extensions === 'object' ? entry.extensions : {}
+  const composed = Boolean(extensions.compose)
+  const yamlKind = entry.yaml_kind || (composed ? 'composed' : (extensions.source?.kind === 'yaml' ? 'simple' : null))
+  const { node_list: _nodeList, network_list: _networkList, extensions: _extensions, ...rest } = entry
+  return { ...rest, yaml_kind: yamlKind, composed, node_list: undefined, network_list: undefined }
+}
+
+function buildFileTree(files) {
+  const root = []
+  for (const [path, contents] of [...files.entries()].sort(([left], [right]) => left.localeCompare(right))) {
+    const segments = path.split('/')
+    let cursor = root
+    segments.forEach((segment, index) => {
+      const last = index === segments.length - 1
+      let node = cursor.find((entry) => entry.name === segment)
+      if (!node) {
+        node = last
+          ? { name: segment, path, type: 'file', sha256: sha256Hex(contents), bytes: Buffer.byteLength(contents), children: [] }
+          : { name: segment, path: segments.slice(0, index + 1).join('/'), type: 'directory', children: [] }
+        cursor.push(node)
+      }
+      if (!last) cursor = node.children
+    })
+  }
+  const sortNodes = (nodes) => {
+    nodes.sort((left, right) => {
+      if (left.type !== right.type) return left.type === 'directory' ? -1 : 1
+      return left.name.localeCompare(right.name)
+    })
+    for (const node of nodes) if (node.type === 'directory') sortNodes(node.children)
+    return nodes
+  }
+  return sortNodes(root)
+}
+
 // Mirrors NodeResourcePolicy: omitted/null RAM defaults to 512; integer values
 // and trimmed integer-form strings (optional +/- sign, e.g. " 64 ", "+64") are
 // accepted. Booleans, fractions, empty/non-integer text, explicit zero,
@@ -140,6 +194,13 @@ export function startMockServer(port = 8099) {
   let guestCount = 0
   let lastValidate = null
   let lastYamlApply = null
+  let projectUploads = new Map()
+  let projectUploadCount = 0
+  let projectImportCount = 0
+  let composedProjects = new Map()
+  let projectConflict = false
+  let lastComposedApply = null
+  let lastProjectSave = null
   let lastDemoSweep = null
   // Host-network fixtures. The allowlist, agent reachability and bridge state
   // are switches so the mock can exercise the picker/start error states without
@@ -222,6 +283,118 @@ export function startMockServer(port = 8099) {
   // Per-node runtime state exposed by GET /labs/{id}/nodes. lab1 has one node
   // already running (Start is hidden) and one stopped (Start and Wipe shown).
   const nodeStates = { lab1: { 1: 'running', 2: 'stopped' } }
+  const makeComposedProject = (labId, revision, applied) => ({
+    labId,
+    root: 'lab.yaml',
+    files: new Map(Object.entries(COMPOSED_SOURCE_FILES)),
+    projectRevision: revision,
+    applied: { ...applied }
+  })
+  const projectStaleness = (project) => {
+    const hash = composedManifestHash(project.root, project.files)
+    const labRevision = Number(lab.revision)
+    const appliedRevision = project.applied.lab_revision
+    const appliedProjectRevision = project.applied.project_revision
+    const appliedProjectHash = project.applied.project_hash
+    const sourceNewer = project.projectRevision !== appliedProjectRevision || hash !== appliedProjectHash
+    const canvasNewer = labRevision !== appliedRevision
+    const both = sourceNewer && canvasNewer
+    const state = both ? 'both' : (sourceNewer ? 'source_newer' : (canvasNewer ? 'canvas_newer' : 'current'))
+    return {
+      sourceNewer,
+      canvasNewer,
+      both,
+      source_newer: sourceNewer,
+      canvas_newer: canvasNewer,
+      state,
+      labRevision,
+      appliedLabRevision: appliedRevision,
+      projectRevision: project.projectRevision,
+      appliedProjectRevision,
+      projectHash: hash,
+      appliedProjectHash
+    }
+  }
+  const projectView = (project, canEdit = true) => {
+    const files = [...project.files.entries()]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([path, contents]) => ({
+        path,
+        sha256: sha256Hex(contents),
+        bytes: Buffer.byteLength(contents),
+        size: Buffer.byteLength(contents)
+      }))
+    const hash = composedManifestHash(project.root, project.files)
+    const tree = buildFileTree(project.files)
+    return {
+      schemaVersion: 1,
+      version: 1,
+      labId: project.labId,
+      root: project.root,
+      projectRevision: project.projectRevision,
+      projectHash: hash,
+      hash,
+      files,
+      fileCount: files.length,
+      file_count: files.length,
+      totalBytes: files.reduce((sum, file) => sum + file.bytes, 0),
+      manifest: {
+        version: 1,
+        labId: project.labId,
+        projectRevision: project.projectRevision,
+        root: project.root,
+        files: files.map(({ path, sha256, bytes }) => ({ path, sha256, bytes })),
+        hash,
+        updatedAt: Math.floor(Date.now() / 1000)
+      },
+      fileTree: tree,
+      file_tree: tree,
+      applied: { ...project.applied },
+      appliedRevision: project.applied.lab_revision,
+      appliedLabRevision: project.applied.lab_revision,
+      appliedProjectRevision: project.applied.project_revision,
+      appliedProjectHash: project.applied.project_hash,
+      labRevision: Number(lab.revision),
+      staleness: projectStaleness(project),
+      canEdit,
+      permissions: { role: canEdit ? 'admin' : 'user', canEdit }
+    }
+  }
+  const compositionView = (project) => {
+    const compose = lab.extensions && lab.extensions.compose && typeof lab.extensions.compose === 'object'
+      ? lab.extensions.compose
+      : null
+    if (!compose) return null
+    const staleness = project ? projectStaleness(project) : { state: 'source_newer' }
+    return {
+      schemaVersion: 1,
+      labId: lab.id,
+      version: compose.version || 1,
+      kind: compose.kind || 'Lab',
+      definition_id: compose.definition_id || null,
+      root: compose.root || (project ? project.root : null),
+      source: compose.source || null,
+      topology_definition_id: compose.topology_definition_id || null,
+      topology_source: compose.topology_source || null,
+      manifest: compose.manifest || [],
+      applied_manifest: compose.manifest || [],
+      instance_tree: compose.instance_tree || {},
+      node_ids: compose.node_ids || {},
+      allocations: compose.allocations || [],
+      project_revision: compose.project_revision ?? null,
+      project_hash: compose.project_hash ?? null,
+      applied_revision: compose.applied_revision ?? null,
+      project: project ? projectView(project, true) : null,
+      applied: {
+        lab_revision: compose.applied_revision ?? null,
+        project_revision: compose.project_revision ?? null,
+        project_hash: compose.project_hash ?? null
+      },
+      staleness,
+      composition: compose,
+      counts: compose.counts || { nodes: 0, networks: 0, links: 0 }
+    }
+  }
   // E2E switch for the "status request failed" case: Table must show unknown.
   let statusUnavailable = false
   // Mirrors SystemController::ADMIN_ONLY_SETTINGS: the real GET omits these
@@ -355,6 +528,9 @@ export function startMockServer(port = 8099) {
           extensions: lab.extensions
         },
         createdLabs: createdLabs.map((created) => ({ id: created.id, name: created.name, path: created.path })),
+        project: composedProjects.has('lab1') ? projectView(composedProjects.get('lab1'), true) : null,
+        lastComposedApply,
+        lastProjectSave,
         lastMove,
         lastValidate,
         lastYamlApply,
@@ -370,6 +546,79 @@ export function startMockServer(port = 8099) {
           policyEvents: [...hostPolicyEvents]
         }
       })
+    }
+    if (request.method === 'POST' && path === '/__composed') {
+      const input = await body(request)
+      const running = input.running !== false
+      const project = makeComposedProject('lab1', 1, { lab_revision: 2, project_revision: 1, project_hash: '' })
+      project.applied.project_hash = composedManifestHash(project.root, project.files)
+      composedProjects.set('lab1', project)
+      const manifest = [...project.files.entries()]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([filePath, contents]) => ({
+          path: filePath,
+          sha256: sha256Hex(contents),
+          bytes: Buffer.byteLength(contents)
+        }))
+      lab = {
+        ...lab,
+        id: 'lab1',
+        name: 'Composed Workspace Lab',
+        path: 'Composed-Workspace-Lab.unl',
+        revision: 2,
+        format: 'teralab-2',
+        description: '',
+        body: '',
+        lock: null,
+        running: false,
+        running_nodes: 0,
+        nodes: 1,
+        networks: 1,
+        network_list: [{ id: '1', name: 'lan-a', type: 'bridge' }],
+        node_list: [{
+          id: '1', name: 'R1', type: 'vpcs', template: 'vpcs', image: '',
+          console: 'telnet', cpu: 1, ram: 256, uuid: '', platform: '', left: 120, top: 100,
+          interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '1' }]
+        }],
+        extensions: {
+          compose: {
+            version: 1,
+            api_version: 'teralab.io/v2',
+            kind: 'Lab',
+            definition_id: 'composed',
+            root: 'lab.yaml',
+            topology_definition_id: 'root',
+            source: { kind: 'yaml', name: 'lab.yaml', path: 'lab.yaml', sha256: sha256Hex(COMPOSED_SOURCE_FILES['lab.yaml']) },
+            manifest,
+            node_ids: { R1: 1 },
+            allocations: [{
+              scope_segments: [], name: 'transit', pool_scope_segments: [], pool_name: 'lan_subnets',
+              prefix: 24, cidr: '10.0.0.0/24', retained: false, new: true, changed: false,
+              explicit: false, lock: false, status: 'allocated'
+            }],
+            instance_tree: {
+              id: 'root', instanceId: 'root', path: '', pathSegments: [], kind: 'Topology',
+              definitionId: 'root', sourceFile: 'topologies/root.yaml',
+              sourceSha256: sha256Hex(COMPOSED_SOURCE_FILES['topologies/root.yaml']),
+              metadata: { id: 'root' },
+              devices: [], networks: [], children: []
+            },
+            counts: { nodes: 1, networks: 1, links: 0 },
+            applied_revision: 2,
+            project_revision: 1,
+            project_hash: project.applied.project_hash
+          }
+        }
+      }
+      nodeStates.lab1 = running ? { 1: 'running' } : {}
+      projectConflict = false
+      lastComposedApply = null
+      lastProjectSave = null
+      return send(response, 200, { ok: true, projectRevision: 1, running })
+    }
+    if (request.method === 'POST' && path === '/__project-conflict') {
+      projectConflict = true
+      return send(response, 200, { ok: true })
     }
     if (request.method === 'POST' && (path === '/__yaml' || path === '/__yaml-stopped')) {
       lab = {
@@ -891,15 +1140,13 @@ export function startMockServer(port = 8099) {
       if (sessionUser(request)?.guest) return send(response, 200, { data: [] })
       return send(response, 200, {
         data: [
-          {
+          labListRow({
             ...lab,
-            owner_username: ownerUsername(lab.owner),
-            node_list: undefined, network_list: undefined, extensions: undefined
-          },
-          ...createdLabs.map((created) => ({
+            owner_username: ownerUsername(lab.owner)
+          }),
+          ...createdLabs.map((created) => labListRow({
             ...created,
-            owner_username: ownerUsername(created.owner),
-            node_list: undefined, network_list: undefined
+            owner_username: ownerUsername(created.owner)
           }))
         ]
       })
@@ -935,8 +1182,386 @@ export function startMockServer(port = 8099) {
       lastMove = { id, folder }
       return send(response, 200, { status: 'success', data: target })
     }
+    if (path === '/api/v2/project-uploads' && request.method === 'POST') {
+      const id = (++projectUploadCount).toString(16).padStart(32, 'a')
+      projectUploads.set(id, { id, files: new Map(), completed: false, expiresAt: Math.floor(Date.now() / 1000) + 3600 })
+      return send(response, 201, {
+        status: 'success',
+        data: {
+          id,
+          completed: false,
+          frozen: false,
+          created_at: Math.floor(Date.now() / 1000),
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          expiresAt: new Date((Math.floor(Date.now() / 1000) + 3600) * 1000).toISOString(),
+          limits: { maxFiles: 256, maxFileBytes: 10485760, maxTotalBytes: 10485760 },
+          files: [],
+          file_count: 0,
+          bytes: 0,
+          rootCandidates: [],
+          manifest_hash: null
+        }
+      })
+    }
+    const uploadFilesMatch = /^\/api\/v2\/project-uploads\/([^/]+)\/files$/.exec(path)
+    if (request.method === 'PUT' && uploadFilesMatch) {
+      const id = decodeURIComponent(uploadFilesMatch[1])
+      const session = projectUploads.get(id)
+      if (!session) return send(response, 404, { message: 'Project upload not found.' })
+      if (session.completed) return send(response, 409, { message: 'The project upload is complete and frozen.' })
+      const filePath = url.searchParams.get('path') || ''
+      const raw = await rawBody(request)
+      const bytes = Buffer.byteLength(raw)
+      session.files.set(filePath, raw)
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          path: filePath,
+          sha256: 'a'.repeat(64),
+          bytes,
+          file_count: session.files.size,
+          total_bytes: [...session.files.values()].reduce((sum, value) => sum + Buffer.byteLength(value), 0),
+          idempotent: false
+        }
+      })
+    }
+    const uploadCompleteMatch = /^\/api\/v2\/project-uploads\/([^/]+)\/complete$/.exec(path)
+    if (request.method === 'POST' && uploadCompleteMatch) {
+      const id = decodeURIComponent(uploadCompleteMatch[1])
+      const session = projectUploads.get(id)
+      if (!session) return send(response, 404, { message: 'Project upload not found.' })
+      session.completed = true
+      const files = [...session.files.entries()].map(([filePath, contents]) => ({
+        path: filePath, sha256: 'a'.repeat(64), bytes: Buffer.byteLength(contents)
+      }))
+      const rootCandidates = [...session.files.entries()]
+        .filter(([filePath, contents]) => /\.ya?ml$/i.test(filePath) && /^kind:\s*Lab\s*$/m.test(contents))
+        .map(([filePath]) => filePath)
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          id,
+          completed: true,
+          frozen: true,
+          created_at: Math.floor(Date.now() / 1000),
+          expires_at: session.expiresAt,
+          expiresAt: new Date(session.expiresAt * 1000).toISOString(),
+          completed_at: Math.floor(Date.now() / 1000),
+          limits: { maxFiles: 256, maxFileBytes: 10485760, maxTotalBytes: 10485760 },
+          files,
+          file_count: files.length,
+          bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+          rootCandidates,
+          manifest_hash: 'b'.repeat(64)
+        }
+      })
+    }
+    const uploadMatch = /^\/api\/v2\/project-uploads\/([^/]+)$/.exec(path)
+    if (uploadMatch) {
+      const id = decodeURIComponent(uploadMatch[1])
+      const session = projectUploads.get(id)
+      if (!session) return send(response, 404, { message: 'Project upload not found.' })
+      if (request.method === 'DELETE') {
+        projectUploads.delete(id)
+        return send(response, 200, { status: 'success', data: { id, deleted: true } })
+      }
+      if (request.method === 'GET') {
+        const files = [...session.files.entries()].map(([filePath, contents]) => ({
+          path: filePath, sha256: 'a'.repeat(64), bytes: Buffer.byteLength(contents)
+        }))
+        const rootCandidates = session.completed
+          ? [...session.files.entries()]
+            .filter(([filePath, contents]) => /\.ya?ml$/i.test(filePath) && /^kind:\s*Lab\s*$/m.test(contents))
+            .map(([filePath]) => filePath)
+          : []
+        return send(response, 200, {
+          status: 'success',
+          data: {
+            id,
+            completed: session.completed,
+            frozen: session.completed,
+            created_at: Math.floor(Date.now() / 1000),
+            expires_at: session.expiresAt,
+            expiresAt: new Date(session.expiresAt * 1000).toISOString(),
+            completed_at: session.completed ? Math.floor(Date.now() / 1000) : null,
+            limits: { maxFiles: 256, maxFileBytes: 10485760, maxTotalBytes: 10485760 },
+            files,
+            file_count: files.length,
+            bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+            rootCandidates,
+            manifest_hash: session.completed ? 'b'.repeat(64) : null
+          }
+        })
+      }
+    }
+    const projectMatch = /^\/api\/v2\/labs\/([^/]+)\/project$/.exec(path)
+    if (projectMatch && request.method === 'GET') {
+      const id = decodeURIComponent(projectMatch[1])
+      const project = composedProjects.get(id)
+      if (!project) return send(response, 404, { message: 'No stored project working copy exists for this lab.' })
+      return send(response, 200, { status: 'success', data: projectView(project, true) })
+    }
+    const projectFilesMatch = /^\/api\/v2\/labs\/([^/]+)\/project\/files$/.exec(path)
+    if (projectFilesMatch) {
+      const id = decodeURIComponent(projectFilesMatch[1])
+      const project = composedProjects.get(id)
+      if (!project) return send(response, 404, { message: 'No stored project working copy exists for this lab.' })
+      const filePath = url.searchParams.get('path') || ''
+      if (!filePath || filePath.startsWith('/') || filePath.includes('..') || filePath.includes('\\')) {
+        return send(response, 422, { message: 'Invalid project file path.' })
+      }
+      if (request.method === 'GET') {
+        const contents = project.files.get(filePath)
+        if (contents === undefined) return send(response, 404, { message: 'Project file not found.' })
+        return send(response, 200, {
+          status: 'success',
+          data: {
+            schemaVersion: 1,
+            labId: id,
+            path: filePath,
+            content: contents,
+            sha256: sha256Hex(contents),
+            bytes: Buffer.byteLength(contents),
+            projectRevision: project.projectRevision,
+            root: project.root
+          }
+        })
+      }
+      if (request.method === 'PUT') {
+        const input = await body(request)
+        if (projectConflict) {
+          projectConflict = false
+          return send(response, 409, {
+            message: 'The project was modified by another session.',
+            details: { projectRevision: project.projectRevision }
+          })
+        }
+        if (Number(input.projectRevision) !== project.projectRevision) {
+          return send(response, 409, {
+            message: 'The project was modified by another session.',
+            details: { projectRevision: project.projectRevision }
+          })
+        }
+        if (typeof input.content !== 'string') return send(response, 422, { message: 'content must be text.' })
+        if (/\.(zip|tar|gz|tgz|7z|rar)$/i.test(filePath)) {
+          return send(response, 422, { message: 'Project archives are not accepted.' })
+        }
+        project.files.set(filePath, input.content)
+        project.projectRevision += 1
+        lastProjectSave = { labId: id, path: filePath, projectRevision: project.projectRevision }
+        return send(response, 200, {
+          status: 'success',
+          data: {
+            ...projectView(project, true),
+            file: {
+              path: filePath,
+              sha256: sha256Hex(input.content),
+              bytes: Buffer.byteLength(input.content),
+              projectRevision: project.projectRevision
+            }
+          }
+        })
+      }
+      if (request.method === 'DELETE') {
+        const input = await body(request)
+        const revision = input.projectRevision ?? Number(url.searchParams.get('projectRevision'))
+        if (projectConflict) {
+          projectConflict = false
+          return send(response, 409, {
+            message: 'The project was modified by another session.',
+            details: { projectRevision: project.projectRevision }
+          })
+        }
+        if (Number(revision) !== project.projectRevision) {
+          return send(response, 409, {
+            message: 'The project was modified by another session.',
+            details: { projectRevision: project.projectRevision }
+          })
+        }
+        if (!project.files.has(filePath)) return send(response, 404, { message: 'Project file not found.' })
+        project.files.delete(filePath)
+        if (project.files.size === 0) return send(response, 422, { message: 'A project may not be empty.' })
+        project.projectRevision += 1
+        return send(response, 200, {
+          status: 'success',
+          data: {
+            ...projectView(project, true),
+            deleted: { path: filePath }
+          }
+        })
+      }
+    }
+    const projectReplaceMatch = /^\/api\/v2\/labs\/([^/]+)\/project\/replace$/.exec(path)
+    if (projectReplaceMatch && request.method === 'POST') {
+      const id = decodeURIComponent(projectReplaceMatch[1])
+      const project = composedProjects.get(id)
+      if (!project) return send(response, 404, { message: 'No stored project working copy exists for this lab.' })
+      const input = await body(request)
+      if (projectConflict) {
+        projectConflict = false
+        return send(response, 409, {
+          message: 'The project was modified by another session.',
+          details: { projectRevision: project.projectRevision }
+        })
+      }
+      if (Number(input.projectRevision) !== project.projectRevision) {
+        return send(response, 409, {
+          message: 'The project was modified by another session.',
+          details: { projectRevision: project.projectRevision }
+        })
+      }
+      const session = projectUploads.get(String(input.uploadId || ''))
+      if (!session || !session.completed) return send(response, 409, { message: 'The project upload is not complete.' })
+      const root = input.root || (session.files.has(project.root) ? project.root : null)
+      if (input.root && !session.files.has(String(input.root))) {
+        return send(response, 422, { message: 'Project root is not present in the uploaded snapshot.' })
+      }
+      project.files = new Map(session.files)
+      project.root = root
+      project.projectRevision += 1
+      projectUploads.delete(String(input.uploadId))
+      lastProjectSave = { labId: id, replaced: true, projectRevision: project.projectRevision }
+      return send(response, 200, { status: 'success', data: projectView(project, true) })
+    }
+    const compositionMatch = /^\/api\/v2\/labs\/([^/]+)\/composition$/.exec(path)
+    if (compositionMatch && request.method === 'GET') {
+      const id = decodeURIComponent(compositionMatch[1])
+      if (lab.id === id && lab.extensions && lab.extensions.compose) {
+        const project = composedProjects.get(id) || null
+        return send(response, 200, { status: 'success', data: compositionView(project) })
+      }
+      return send(response, 404, { message: 'This lab has no composition metadata.' })
+    }
+    if (path === '/api/v2/projects/plan' && request.method === 'POST') {
+      const input = await body(request)
+      if (input.labId) {
+        const project = composedProjects.get(String(input.labId))
+        if (!project) return send(response, 404, { message: 'No stored project working copy exists for this lab.' })
+        if (Number(input.projectRevision) !== project.projectRevision) {
+          return send(response, 409, {
+            message: 'The project was modified by another session.',
+            details: { projectRevision: project.projectRevision }
+          })
+        }
+        const counts = (lab.extensions?.compose?.counts) || { nodes: 1, networks: 1, links: 0 }
+        const data = {
+          valid: true,
+          diagnostics: [],
+          counts,
+          summary: { kind: 'Lab', id: 'composed', name: lab.name, ...counts, instances: 1, allocations: 1, variables: 0 },
+          composition: lab.extensions?.compose || {},
+          instances: [],
+          allocations: lab.extensions?.compose?.allocations || [],
+          variables: {},
+          instance_tree: lab.extensions?.compose?.instance_tree || {},
+          lock: {},
+          manifest: lab.extensions?.compose?.manifest || []
+        }
+        if (input.includeResolved) {
+          data.resolved = {
+            kind: 'Lab',
+            resolved: true,
+            format: 'teralab-resolved-v1',
+            metadata: { id: 'composed', name: lab.name },
+            payload: lab,
+            nodes: lab.node_list,
+            networks: lab.network_list,
+            links: [],
+            node_ids: lab.extensions?.compose?.node_ids || {},
+            instances: [],
+            allocations: data.allocations,
+            variables: {},
+            instance_tree: data.instance_tree,
+            lock: {},
+            manifest: data.manifest,
+            yaml: 'apiVersion: teralab.io/v2\nkind: ResolvedPlan\nresolved: true\nformat: teralab-resolved-v1\nmetadata:\n  id: composed\n  name: Composed Workspace Lab\n'
+          }
+        }
+        return send(response, 200, { status: 'success', data })
+      }
+      const session = projectUploads.get(String(input.uploadId || ''))
+      if (input.uploadId && (!session || !session.completed)) {
+        return send(response, 409, { message: 'The project upload is not complete.' })
+      }
+      const candidates = session
+        ? [...session.files.entries()]
+          .filter(([filePath, contents]) => /\.ya?ml$/i.test(filePath) && /^kind:\s*Lab\s*$/m.test(contents))
+          .map(([filePath]) => filePath)
+        : []
+      const root = input.root || (candidates.length === 1 ? candidates[0] : '')
+      if (!root) {
+        return send(response, 200, {
+          data: {
+            valid: false,
+            diagnostics: [{
+              severity: 'error', code: candidates.length > 1 ? 'root_ambiguous' : 'root_required',
+              message: 'Choose a project root explicitly.', sourceFile: null, fieldPath: null,
+              resourceId: null, line: null
+            }],
+            counts: { nodes: 0, networks: 0, links: 0 }
+          }
+        })
+      }
+      const data = {
+        valid: true,
+        diagnostics: [],
+        counts: { nodes: 1, networks: 0, links: 0 },
+        summary: { kind: 'Lab', id: 'project', nodes: 1, networks: 0, links: 0 },
+        composition: { kind: 'Lab', definition_id: 'project', project_revision: 1, root },
+        instances: [],
+        allocations: [],
+        variables: {},
+        instance_tree: {},
+        lock: {},
+        manifest: []
+      }
+      if (input.includeResolved) {
+        data.resolved = {
+          kind: 'Lab',
+          resolved: true,
+          format: 'teralab-resolved-v1',
+          yaml: 'apiVersion: teralab.io/v2\nkind: ResolvedPlan\nresolved: true\nformat: teralab-resolved-v1\n'
+        }
+      }
+      return send(response, 200, { data })
+    }
     if (path === '/api/v2/labs/import' && request.method === 'POST') {
       const raw = await rawBody(request)
+      if (raw.trim().startsWith('{')) {
+        let input = {}
+        try { input = JSON.parse(raw) } catch {}
+        const session = projectUploads.get(String(input.uploadId || ''))
+        if (!session || !session.completed) {
+          return send(response, 409, { message: 'The project upload is not complete.' })
+        }
+        projectUploads.delete(String(input.uploadId))
+        const imported = {
+          ...lab,
+          id: `projectlab${++projectImportCount}`,
+          name: 'Imported Project',
+          owner: 'user1',
+          owner_username: ownerUsername('user1'),
+          path: 'Imported-Project.unl',
+          revision: 1,
+          format: 'teralab-2',
+          running: false,
+          running_nodes: 0,
+          nodes: 1,
+          networks: 0,
+          node_list: lab.node_list,
+          network_list: [],
+          yaml_kind: 'composed',
+          composed: true,
+          extensions: {
+            compose: {
+              kind: 'Lab', definition_id: 'project', applied_revision: 1,
+              project_revision: 1, project_hash: 'c'.repeat(64), node_ids: {}
+            }
+          }
+        }
+        createdLabs.push(imported)
+        return send(response, 201, { status: 'success', data: imported, meta: { warnings: [] } })
+      }
       if (/filename="[^"]+\.ya?ml"/i.test(raw) || /(?:^|\r?\n)schema:\s*1\s*(?:\r?\n|$)/.test(raw)) {
         const name = yamlName(raw) || 'YAML Lab'
         const counts = yamlCounts(raw)
@@ -952,7 +1577,9 @@ export function startMockServer(port = 8099) {
           nodes: counts.nodes,
           networks: counts.networks,
           node_list: [],
-          network_list: []
+          network_list: [],
+          yaml_kind: 'simple',
+          composed: false
         }
         createdLabs.push(imported)
         return send(response, 201, {
@@ -980,7 +1607,10 @@ export function startMockServer(port = 8099) {
         nodes: 0,
         networks: 0,
         node_list: [],
-        network_list: []
+        network_list: [],
+        extensions: undefined,
+        yaml_kind: null,
+        composed: false
       }
       createdLabs.push(imported)
       return send(response, 201, {
@@ -1027,6 +1657,79 @@ export function startMockServer(port = 8099) {
           message: 'The lab was modified by another session.',
           details: { revision: lab.revision }
         })
+      }
+      if (input.projectRevision !== undefined) {
+        const project = composedProjects.get(id)
+        if (!project) return send(response, 404, { message: 'No stored project working copy exists for this lab.' })
+        if (Number(input.projectRevision) !== project.projectRevision) {
+          return send(response, 409, {
+            message: 'The project was modified by another session.',
+            details: { projectRevision: project.projectRevision }
+          })
+        }
+        const revision = lab.revision + 1
+        const hash = composedManifestHash(project.root, project.files)
+        project.applied = {
+          lab_revision: revision,
+          project_revision: project.projectRevision,
+          project_hash: hash
+        }
+        const oldCompose = lab.extensions?.compose || {}
+        const composition = {
+          ...oldCompose,
+          applied_revision: revision,
+          project_revision: project.projectRevision,
+          project_hash: hash,
+          counts: oldCompose.counts || { nodes: 1, networks: 1, links: 0 }
+        }
+        lab = {
+          ...lab,
+          name: 'Composed Applied Lab',
+          revision,
+          nodes: 1,
+          networks: 1,
+          node_list: lab.node_list.map((node, index) => (
+            index === 0 ? { ...node, config: 'composed-applied' } : node
+          )),
+          extensions: { compose: composition }
+        }
+        nodeStates[id] = {}
+        lastComposedApply = { id, revision, projectRevision: project.projectRevision }
+        return send(response, 200, { status: 'success', data: lab, meta: { warnings: [] } })
+      }
+      if (input.uploadId !== undefined) {
+        const project = composedProjects.get(id)
+        const session = projectUploads.get(String(input.uploadId || ''))
+        if (!project) return send(response, 404, { message: 'No stored project working copy exists for this lab.' })
+        if (!session || !session.completed) return send(response, 409, { message: 'The project upload is not complete.' })
+        project.files = new Map(session.files)
+        project.root = input.root || project.root
+        project.projectRevision += 1
+        projectUploads.delete(String(input.uploadId))
+        const revision = lab.revision + 1
+        const hash = composedManifestHash(project.root, project.files)
+        project.applied = {
+          lab_revision: revision,
+          project_revision: project.projectRevision,
+          project_hash: hash
+        }
+        const oldCompose = lab.extensions?.compose || {}
+        lab = {
+          ...lab,
+          name: 'Composed Applied Lab',
+          revision,
+          extensions: {
+            compose: {
+              ...oldCompose,
+              applied_revision: revision,
+              project_revision: project.projectRevision,
+              project_hash: hash
+            }
+          }
+        }
+        nodeStates[id] = {}
+        lastComposedApply = { id, revision, projectRevision: project.projectRevision }
+        return send(response, 200, { status: 'success', data: lab, meta: { warnings: [] } })
       }
       const text = String(input.yaml || '')
       const counts = yamlCounts(text)

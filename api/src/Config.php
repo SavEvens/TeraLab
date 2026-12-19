@@ -41,8 +41,19 @@ final class Config
         public readonly string $capturePath = '/ws/capture',
         public readonly string $captureStreamPath = '/capture/stream',
         public readonly string $captureExchangePath = '/api/v2/capture/desktop/exchange',
+        ?string $projectStagingDir = null,
+        ?string $projectStoreDir = null,
+        public readonly int $projectUploadTtl = 3600,
+        public readonly int $projectUploadMaxSessionsPerOwner = 16,
+        public readonly int $projectUploadMaxFilesPerOwner = 1024,
+        public readonly int $projectUploadMaxBytesPerOwner = 67108864,
     ) {
+        $this->projectStagingDir = $projectStagingDir ?? $dataDir . '/project-uploads';
+        $this->projectStoreDir = $projectStoreDir ?? $dataDir . '/projects';
     }
+
+    public readonly string $projectStagingDir;
+    public readonly string $projectStoreDir;
 
     public static function fromEnvironment(): self
     {
@@ -140,14 +151,44 @@ final class Config
                 'TERALAB_CAPTURE_STREAM_PATH',
                 self::stringValue($values, 'capture_stream_path', '/capture/stream'),
             ),
+            projectStagingDir: self::env(
+                'TERALAB_PROJECT_STAGING_DIR',
+                self::stringValue($values, 'project_staging_dir', $dataDir . '/project-uploads'),
+            ),
+            projectStoreDir: self::env(
+                'TERALAB_PROJECT_STORE_DIR',
+                self::stringValue($values, 'project_store_dir', $dataDir . '/projects'),
+            ),
+            projectUploadTtl: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_TTL',
+                self::intValue($values, 'project_upload_ttl', 3600),
+            ),
+            projectUploadMaxSessionsPerOwner: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER',
+                self::intValue($values, 'project_upload_max_sessions_per_owner', 16),
+            ),
+            projectUploadMaxFilesPerOwner: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER',
+                self::intValue($values, 'project_upload_max_files_per_owner', 1024),
+            ),
+            projectUploadMaxBytesPerOwner: self::intEnv(
+                'TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER',
+                self::intValue($values, 'project_upload_max_bytes_per_owner', 67108864),
+            ),
         );
     }
 
     /**
      * @param list<string> $trustedProxies
      */
-    public static function forTests(string $root, string $dataDir, array $trustedProxies = []): self
-    {
+    public static function forTests(
+        string $root,
+        string $dataDir,
+        array $trustedProxies = [],
+        ?int $projectUploadMaxSessionsPerOwner = null,
+        ?int $projectUploadMaxFilesPerOwner = null,
+        ?int $projectUploadMaxBytesPerOwner = null,
+    ): self {
         return new self(
             root: $root,
             dataDir: $dataDir,
@@ -163,6 +204,9 @@ final class Config
             templatesDir: $dataDir . '/templates',
             trustedProxies: $trustedProxies,
             setupTokenFile: $dataDir . '/setup.token',
+            projectUploadMaxSessionsPerOwner: $projectUploadMaxSessionsPerOwner ?? 16,
+            projectUploadMaxFilesPerOwner: $projectUploadMaxFilesPerOwner ?? 1024,
+            projectUploadMaxBytesPerOwner: $projectUploadMaxBytesPerOwner ?? 67108864,
         );
     }
 

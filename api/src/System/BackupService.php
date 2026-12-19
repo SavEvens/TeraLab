@@ -11,6 +11,8 @@ use Psr\Http\Message\UploadedFileInterface;
 use RuntimeException;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Labs\Compose\ComposeException;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use ZipArchive;
 
 final class BackupService
@@ -66,6 +68,7 @@ final class BackupService
 
         $this->addTree($zip, $this->config->labsDir, 'labs', '.unl');
         $this->addTree($zip, $this->config->templatesDir, 'templates', '.yaml');
+        $this->addAllFiles($zip, $this->config->projectStoreDir, 'projects');
         $zip->addFromString('settings.json', json_encode($this->settings->all(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
         $images = $this->pdo->query('SELECT id, kind, name, path, sha256, size, virtual_size, format, backing_file, template, external, created_at FROM images');
         $zip->addFromString('images.json', json_encode($images !== false ? $images->fetchAll() : [], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
@@ -122,7 +125,7 @@ final class BackupService
             throw $exception;
         }
 
-        $restored = ['labs' => 0, 'templates' => 0, 'images' => 0, 'images_skipped' => 0, 'settings' => false, 'database' => false];
+        $restored = ['labs' => 0, 'templates' => 0, 'projects' => 0, 'images' => 0, 'images_skipped' => 0, 'settings' => false, 'database' => false];
         for ($index = 0; $index < $zip->numFiles; $index++) {
             $name = (string) $zip->getNameIndex($index);
             if (!$this->safeEntry($name)) {
@@ -176,6 +179,11 @@ final class BackupService
             if (str_starts_with($name, 'templates/') && str_ends_with(strtolower($name), '.yaml')) {
                 $this->writeUnique($this->config->templatesDir, basename($name), $contents);
                 $restored['templates']++;
+                continue;
+            }
+            if (str_starts_with($name, 'projects/')) {
+                $this->writeProjectEntry($this->config->projectStoreDir, substr($name, 9), $contents);
+                $restored['projects']++;
             }
         }
         $zip->close();
@@ -224,6 +232,24 @@ final class BackupService
             if ($name === 'database.sdb' && $size > $databaseCap) {
                 throw new HttpException(413, 'The backup database exceeds the configured size limit.');
             }
+            if (str_starts_with($name, 'projects/') && basename($name) === 'manifest.json') {
+                if ($size > 1048576) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
+                $contents = $zip->getFromIndex($index);
+                if (!is_string($contents)) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
+                $decoded = json_decode($contents, true, 32);
+                if (!is_array($decoded) || preg_match('#^projects/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})/manifest\.json\z#', $name, $match) !== 1) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
+                try {
+                    ProjectWorkingCopyStore::validateManifest($decoded, $match[1]);
+                } catch (ComposeException) {
+                    throw new HttpException(422, 'The backup project manifest is invalid.');
+                }
+            }
         }
     }
 
@@ -268,18 +294,67 @@ final class BackupService
         }
     }
 
+    private function addAllFiles(ZipArchive $zip, string $root, string $prefix): void
+    {
+        if (!is_dir($root)) {
+            return;
+        }
+        $realRoot = realpath($root);
+        if ($realRoot === false) {
+            return;
+        }
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::LEAVES_ONLY
+        );
+        foreach ($iterator as $file) {
+            if (!$file->isFile() || $file->isLink()) {
+                continue;
+            }
+            $path = $file->getRealPath();
+            if ($path === false || !str_starts_with($path, $realRoot . DIRECTORY_SEPARATOR)) {
+                continue;
+            }
+            $relative = str_replace(DIRECTORY_SEPARATOR, '/', ltrim(substr($path, strlen($realRoot)), DIRECTORY_SEPARATOR));
+            if ($relative === '' || str_contains($relative, '..') || str_starts_with($relative, '.lock-')
+                || str_starts_with($relative, '.staging-') || str_starts_with($relative, '.old-')
+            ) {
+                continue;
+            }
+            $zip->addFile($path, $prefix . '/' . $relative);
+        }
+    }
+
     private function safeEntry(string $name): bool
     {
         if ($name === '' || str_contains($name, '..') || str_starts_with($name, '/') || str_contains($name, '\\')) {
             return false;
         }
-        foreach (['labs/', 'templates/'] as $prefix) {
+        foreach (['labs/', 'templates/', 'projects/'] as $prefix) {
             if (str_starts_with($name, $prefix)) {
                 return true;
             }
         }
 
         return in_array($name, ['settings.json', 'images.json', 'database.sdb'], true);
+    }
+
+    private function writeProjectEntry(string $root, string $relative, string $contents): void
+    {
+        $relative = ltrim(str_replace('\\', '/', $relative), '/');
+        if ($relative === '' || str_contains($relative, '..') || str_contains($relative, "\0")) {
+            throw new HttpException(422, 'The backup archive contains an unsafe project path.');
+        }
+        $target = $root . '/' . $relative;
+        $directory = dirname($target);
+        if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
+            throw new RuntimeException('Cannot create restore project directory.');
+        }
+        @chmod($directory, 0700);
+        if (file_put_contents($target, $contents) === false) {
+            throw new RuntimeException('Cannot restore project file.');
+        }
+        @chmod($target, 0600);
     }
 
     private function writeUnique(string $root, string $relative, string $contents): void

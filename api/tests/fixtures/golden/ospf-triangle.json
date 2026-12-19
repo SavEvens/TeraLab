@@ -1,0 +1,201 @@
+{
+    "payload": {
+        "name": "OSPF triangle",
+        "description": "Three IOL routers in OSPF area 0, one segment per router pair.\n",
+        "body": "",
+        "tags": [
+            "ospf",
+            "ccna"
+        ],
+        "nodes": [
+            {
+                "id": "1",
+                "name": "R1",
+                "type": "iol",
+                "template": "iol",
+                "icon": "Router.png",
+                "image": "x86_64_crb_linux-adventerprisek9-ms.bin",
+                "console": "telnet",
+                "cpu": 1,
+                "ram": 768,
+                "serial": 2,
+                "nvram": 0,
+                "delay": 0,
+                "config": "hostname R1\ninterface Ethernet0/1\n ip address 10.0.12.1 255.255.255.252\nrouter ospf 1\n network 10.0.12.0 0.0.0.3 area 0\n",
+                "interfaces": [
+                    {
+                        "id": 0,
+                        "name": "e0/0",
+                        "type": "ethernet",
+                        "network_id": "4"
+                    },
+                    {
+                        "id": 1,
+                        "name": "e0/1",
+                        "type": "ethernet",
+                        "network_id": "1"
+                    },
+                    {
+                        "id": 2,
+                        "name": "e0/2",
+                        "type": "ethernet",
+                        "network_id": "2"
+                    },
+                    {
+                        "id": 3,
+                        "name": "e0/3",
+                        "type": "ethernet",
+                        "network_id": ""
+                    }
+                ],
+                "attributes": [],
+                "left": 480,
+                "top": 160
+            },
+            {
+                "id": "2",
+                "name": "R2",
+                "type": "iol",
+                "template": "iol",
+                "icon": "Router.png",
+                "image": "x86_64_crb_linux-adventerprisek9-ms.bin",
+                "console": "telnet",
+                "cpu": 1,
+                "ram": 512,
+                "serial": 2,
+                "nvram": 0,
+                "delay": 0,
+                "config": "hostname R2\ninterface Ethernet0/1\n ip address 10.0.13.1 255.255.255.252\n",
+                "interfaces": [
+                    {
+                        "id": 0,
+                        "name": "e0/0",
+                        "type": "ethernet",
+                        "network_id": "4"
+                    },
+                    {
+                        "id": 1,
+                        "name": "e0/1",
+                        "type": "ethernet",
+                        "network_id": "5"
+                    },
+                    {
+                        "id": 2,
+                        "name": "e0/2",
+                        "type": "ethernet",
+                        "network_id": "1"
+                    },
+                    {
+                        "id": 3,
+                        "name": "e0/3",
+                        "type": "ethernet",
+                        "network_id": "3"
+                    }
+                ],
+                "attributes": [],
+                "left": 320,
+                "top": 80
+            },
+            {
+                "id": "3",
+                "name": "R3",
+                "type": "iol",
+                "template": "iol",
+                "icon": "Router.png",
+                "image": "x86_64_crb_linux-adventerprisek9-ms.bin",
+                "console": "telnet",
+                "cpu": 1,
+                "ram": 512,
+                "serial": 2,
+                "nvram": 0,
+                "delay": 0,
+                "config": "",
+                "interfaces": [
+                    {
+                        "id": 0,
+                        "name": "e0/0",
+                        "type": "ethernet",
+                        "network_id": "5"
+                    },
+                    {
+                        "id": 1,
+                        "name": "e0/1",
+                        "type": "ethernet",
+                        "network_id": "2"
+                    },
+                    {
+                        "id": 2,
+                        "name": "e0/2",
+                        "type": "ethernet",
+                        "network_id": "3"
+                    },
+                    {
+                        "id": 3,
+                        "name": "e0/3",
+                        "type": "ethernet",
+                        "network_id": ""
+                    }
+                ],
+                "attributes": [],
+                "left": 320,
+                "top": 320
+            }
+        ],
+        "networks": [
+            {
+                "id": "1",
+                "name": "lan-a",
+                "type": "bridge",
+                "attributes": [],
+                "left": 400,
+                "top": 120
+            },
+            {
+                "id": "2",
+                "name": "Branch LAN",
+                "type": "bridge",
+                "attributes": {
+                    "visibility": "0"
+                },
+                "visibility": 0,
+                "left": 400,
+                "top": 240
+            },
+            {
+                "id": "3",
+                "name": "mgmt",
+                "type": "bridge",
+                "attributes": [],
+                "left": 320,
+                "top": 200
+            },
+            {
+                "id": "4",
+                "name": "link-1",
+                "type": "bridge",
+                "attributes": [],
+                "left": 400,
+                "top": 120
+            },
+            {
+                "id": "5",
+                "name": "r2-r3",
+                "type": "bridge",
+                "attributes": [],
+                "left": 320,
+                "top": 200
+            }
+        ],
+        "author": "TeraLab contributors"
+    },
+    "counts": {
+        "nodes": 3,
+        "networks": 5,
+        "links": 10
+    },
+    "source": {
+        "kind": "yaml",
+        "name": "ospf-triangle.yaml",
+        "sha256": "13e010e3a13cc175aebba9bc5689ee7ef2351ace1820ff343365ae592698dfd6"
+    }
+}

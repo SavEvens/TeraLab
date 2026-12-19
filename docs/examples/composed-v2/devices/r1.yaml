@@ -1,0 +1,17 @@
+apiVersion: teralab.io/v2
+kind: Device
+metadata:
+  id: edge-r1
+  name: Edge R1
+variables:
+  ntp_server: 192.0.2.10
+template: iol
+ram: 512
+ports: 4
+config:
+  startup:
+    - inline: |
+        hostname R1
+        ntp server {{ ntp_server }}
+        interface Ethernet0/0
+         ip address {{ transit.host(1) }} 255.255.255.0

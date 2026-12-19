@@ -13,6 +13,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Database\Migrator;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Labs\Compose\ProjectUploadStore;
 use TeraLab\Api\Labs\LabLocks;
 use TeraLab\Api\Labs\LabService;
 use TeraLab\Api\Labs\UnlParser;
@@ -116,6 +117,28 @@ final class MaintenanceServiceTest extends TestCase
         self::assertSame(1, $summary['trash_deleted']);
         self::assertCount(1, $labs->trash());
         self::assertSame((string) $new['id'], (string) $labs->trash()[0]['id']);
+    }
+
+    public function testMaintenanceCleansExpiredUploadsAndOrphanWorkingCopies(): void
+    {
+        $activeStore = new ProjectUploadStore($this->config);
+        $active = (string) $activeStore->create('owner-maintenance')['id'];
+        $expiredStore = new ProjectUploadStore($this->config, static fn (): int => time() - 7200);
+        $expired = (string) $expiredStore->create('owner-maintenance')['id'];
+        self::assertDirectoryExists($this->config->projectStagingDir . '/' . $active);
+        self::assertDirectoryExists($this->config->projectStagingDir . '/' . $expired);
+
+        $storeRoot = $this->config->projectStoreDir;
+        mkdir($storeRoot . '/.staging-orphan/files', 0700, true);
+        mkdir($storeRoot . '/.old-orphan/files', 0700, true);
+
+        $summary = $this->maintenance->runNow();
+        self::assertSame(1, $summary['project_uploads_deleted']);
+        self::assertSame(2, $summary['project_orphans_deleted']);
+        self::assertDirectoryDoesNotExist($this->config->projectStagingDir . '/' . $expired);
+        self::assertDirectoryExists($this->config->projectStagingDir . '/' . $active);
+        self::assertDirectoryDoesNotExist($storeRoot . '/.staging-orphan');
+        self::assertDirectoryDoesNotExist($storeRoot . '/.old-orphan');
     }
 
     public function testMaintenanceKeysAreNotSettingsDefaults(): void

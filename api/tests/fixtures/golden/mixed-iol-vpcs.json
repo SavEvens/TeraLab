@@ -1,0 +1,164 @@
+{
+    "payload": {
+        "name": "Mixed IOL and VPCS",
+        "description": "A routed WAN and an access LAN shared by an IOL router and a PC.",
+        "body": "",
+        "tags": [
+            "iol",
+            "vpcs"
+        ],
+        "nodes": [
+            {
+                "id": "1",
+                "name": "R1",
+                "type": "iol",
+                "template": "iol",
+                "icon": "Router.png",
+                "image": "x86_64_crb_linux-adventerprisek9-ms.bin",
+                "console": "telnet",
+                "cpu": 1,
+                "ram": 512,
+                "serial": 2,
+                "nvram": 0,
+                "delay": 0,
+                "config": "hostname R1\n",
+                "interfaces": [
+                    {
+                        "id": 0,
+                        "name": "e0/0",
+                        "type": "ethernet",
+                        "network_id": "3"
+                    },
+                    {
+                        "id": 1,
+                        "name": "e0/1",
+                        "type": "ethernet",
+                        "network_id": "1"
+                    },
+                    {
+                        "id": 2,
+                        "name": "e0/2",
+                        "type": "ethernet",
+                        "network_id": "2"
+                    },
+                    {
+                        "id": 3,
+                        "name": "e0/3",
+                        "type": "ethernet",
+                        "network_id": ""
+                    }
+                ],
+                "attributes": [],
+                "left": 80,
+                "top": 80
+            },
+            {
+                "id": "2",
+                "name": "R2",
+                "type": "iol",
+                "template": "iol",
+                "icon": "Router.png",
+                "image": "x86_64_crb_linux-adventerprisek9-ms.bin",
+                "console": "telnet",
+                "cpu": 1,
+                "ram": 512,
+                "serial": 2,
+                "nvram": 0,
+                "delay": 0,
+                "config": "",
+                "interfaces": [
+                    {
+                        "id": 0,
+                        "name": "e0/0",
+                        "type": "ethernet",
+                        "network_id": "3"
+                    },
+                    {
+                        "id": 1,
+                        "name": "e0/1",
+                        "type": "ethernet",
+                        "network_id": "2"
+                    },
+                    {
+                        "id": 2,
+                        "name": "e0/2",
+                        "type": "ethernet",
+                        "network_id": ""
+                    },
+                    {
+                        "id": 3,
+                        "name": "e0/3",
+                        "type": "ethernet",
+                        "network_id": ""
+                    }
+                ],
+                "attributes": [],
+                "left": 300,
+                "top": 80
+            },
+            {
+                "id": "3",
+                "name": "PC1",
+                "type": "vpcs",
+                "template": "vpcs",
+                "icon": "Desktop.png",
+                "image": "x86_64_crb_linux-adventerprisek9-ms.bin",
+                "console": "telnet",
+                "cpu": 1,
+                "ram": 512,
+                "serial": 0,
+                "nvram": 0,
+                "delay": 0,
+                "config": "",
+                "interfaces": [
+                    {
+                        "id": 0,
+                        "name": "eth0",
+                        "type": "ethernet",
+                        "network_id": "1"
+                    }
+                ],
+                "attributes": [],
+                "left": 520,
+                "top": 80
+            }
+        ],
+        "networks": [
+            {
+                "id": "1",
+                "name": "Access LAN",
+                "type": "bridge",
+                "attributes": [],
+                "left": 300,
+                "top": 80
+            },
+            {
+                "id": "2",
+                "name": "wan",
+                "type": "bridge",
+                "attributes": [],
+                "left": 190,
+                "top": 80
+            },
+            {
+                "id": "3",
+                "name": "link-1",
+                "type": "bridge",
+                "attributes": [],
+                "left": 190,
+                "top": 80
+            }
+        ],
+        "author": "TeraLab contributors"
+    },
+    "counts": {
+        "nodes": 3,
+        "networks": 3,
+        "links": 6
+    },
+    "source": {
+        "kind": "yaml",
+        "name": "mixed-iol-vpcs.yaml",
+        "sha256": "5a8aeda1728f97b362e81527f65c86450356f04e20036605e0b8aa5339d43f85"
+    }
+}

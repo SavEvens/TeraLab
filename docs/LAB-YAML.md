@@ -11,21 +11,673 @@ for a canvas-built lab.
 
 YAML can reach a lab in four ways:
 
-- **Labs → Import** — choose or drag a `.yaml`/`.yml` file (the same button
-  accepts `.unl`).
+- **Labs → Import lab** — one dialog accepts a project folder through the
+  staged upload flow, a single `.unl` lab file, a Simple Teralab YAML file, or
+  a Composed Teralab YAML file. The folder picker and dropped folders stay
+  staged; the single-file picker and dropped single lab file keep the existing
+  server-side import dispatch.
 - **Create project → From YAML** — paste YAML, validate it, optionally choose a
   folder, and create the lab.
 - **`POST /api/v2/labs/import`** — multipart upload with a `.yaml`/`.yml` file.
 - **`POST /api/v2/labs/{id}/apply`** — replace an existing stopped lab's
   topology from YAML (see [Apply and staleness](#apply-and-staleness)).
 
-Three complete examples are published in
+Three complete schema 1 examples are published in
 [`docs/examples/`](examples/): an IOL OSPF triangle, a mixed IOL/VPCS lab and
 a two-node FRR eBGP lab. The first two are generic labs with no vendor images
 and no lab-specific content; the FRR example references the published FRR
-container image and includes RFC 8212 BGP policy guidance. They document the
-file format; adapt interface names, image references, and addresses to your
-own images and topology before starting them.
+container image and includes RFC 8212 BGP policy guidance. A complete
+multi-file `teralab.io/v2` example lives in
+[`docs/examples/composed-v2/`](examples/composed-v2/) and plans without
+validation errors: it demonstrates reusable Device definitions, variable
+authority precedence, an address pool/allocation request, rendered inline and
+external startup configs, and a committed `teralab.lock.yaml`. They document
+the file format; adapt interface names, image references, and addresses to
+your own images and topology before starting them.
+
+## Composed v2 YAML (flat envelope)
+
+A second, distinct authoring envelope uses `apiVersion: teralab.io/v2` with a
+resource `kind` (`Lab`, `Topology`, or `Device`). It is not implicit migration:
+schema 1 files keep their existing compiler, `extensions.source` provenance and
+byte-identical payloads. The v2 envelope is flat: there is no `spec` wrapper,
+and inline device entries carry their properties directly beside `id`. Unknown
+fields are always errors.
+
+M2 supports multi-file project snapshots: a Lab envelope contributes metadata,
+layout and one `topology.source`; the root Topology contains inline devices or
+`source` references to reusable Device files, local networks and structured
+links; Device/instance configs can come from inline or relative source files.
+
+M3 adds scoped variables, authority selectors, typed substitution, CIDR
+operations and config rendering as described below. M4 adds recursive child
+`topologies` instances, instance-scoped variable shorthand, cross-topology
+links, budget/depth limits and full-tree provenance. M5 adds scoped IPv4/IPv6
+address pools, allocation requests, explicit pins and instance
+`address_assignments`, deterministic first-fit allocation, the stable
+`extensions.compose.allocations` ledger and the optional project-root
+`teralab.lock.yaml` file.
+
+```yaml
+# lab.yaml
+apiVersion: teralab.io/v2
+kind: Lab
+metadata:
+  id: enterprise-network
+  name: Enterprise Network
+layout:
+  mode: grid
+  spacing: 200
+topology:
+  source: ./topologies/root.yaml
+```
+
+```yaml
+# topologies/root.yaml
+apiVersion: teralab.io/v2
+kind: Topology
+metadata:
+  id: root-topology
+devices:
+  - id: R1
+    source: ../devices/core-r1.yaml
+    overrides:
+      ram: 2048
+      config:
+        startup:
+          - source: ./configs/r1-site.cfg
+  - id: SW1
+    name: Access Switch
+    template: vpcs
+networks:
+  lan-a:
+    name: Branch LAN
+links:
+  - endpoints:
+      - {device: R1, interface: Ethernet0/1}
+      - {device: SW1, interface: eth0}
+```
+
+```yaml
+# devices/core-r1.yaml
+apiVersion: teralab.io/v2
+kind: Device
+metadata:
+  id: core-r1
+  name: CORE-R1
+template: iol
+ram: 1024
+ports: 4
+```
+
+A root Topology document may also be planned directly (`kind: Topology` with
+`devices`, `networks`, `links`). A Lab must not duplicate topology content with
+top-level `devices`/`networks`/`links`: it carries metadata, `layout` and
+`topology.source` only.
+
+### Devices, sources and instance overrides
+
+Device files use flat top-level properties (`template`, `image`, `cpu`, `ram`,
+`ports`, `console`, `serial`, `nvram`, `delay`, `icon`, `iso`, `kernel`,
+`initrd`, `append`, `platform`, `nic`, `machine`, `uuid`, `sat`, `config`) and
+metadata (`id`, `name`, `description`, `annotations`, `provenance`). `template`
+is required and must name an existing appliance template. Device metadata ID is
+the definition identity; filename and display name are not identity. Any two
+files defining the same kind + metadata ID in one project (`Device`, `Topology`
+or `Lab`) are a duplicate-definition error, while normal root-ambiguity rules
+still apply when no explicit root is supplied; one Device definition can be
+reused by several topology entries.
+
+A sourced topology entry has `id`, `source` and optional `overrides`; `source`
+cannot be combined with direct properties. `overrides` accepts device value
+properties plus `position` and `config`; `template` is not overridable. Inline
+entries use the same direct device properties with `id`/`name` and may not set
+`source` or `overrides`. Unknown fields are errors.
+
+Source references resolve relative to the declaring YAML file; `..` is allowed
+only while it remains inside the project snapshot. Absolute paths, URL schemes,
+backslashes, NULs and escaping the project root are errors.
+
+### Config fragments
+
+`config.startup` accepts one fragment or an ordered list. Each fragment is
+either `{source: ./file.cfg}` or `{inline: "..."}` (not both). Paths resolve
+relative to the declaring file: a Device definition's config relative to the
+Device file, an inline entry relative to its topology file, and
+`overrides.config` relative to the overriding topology file. Fragment contents
+must be UTF-8 text; fragments are concatenated in order with one newline
+separator and the final startup string must fit the existing 64 KiB per-node
+cap. An override `config` replaces the definition's startup source.
+
+`postStart` is rejected as unsupported. Config text is opaque; TeraLab does not
+parse or execute platform syntax, and engine behavior for the single stored
+startup string is unchanged. The resolved plan records each fragment's path,
+SHA-256 and result reference, never its raw contents.
+
+### Variables, selectors and substitution
+
+`variables` is an optional top-level block on Lab, Topology and Device
+documents (and on inline device entries). Simple keys declare a local variable;
+keys containing a dot or `*` in a Lab/Topology block are selectors, never
+declarations. Every declaration needs a usable scalar value: string, integer,
+boolean or aligned CIDR (`10.0.0.0/24`, `2001:db8::/32`). `null`, empty strings,
+lists/maps and floats are rejected; unused declarations are allowed and there
+is no required-variable marker.
+
+Variables are addressed by scope: `domain` at Lab or root Topology level, and
+`R1.hostname` for device `R1` (nested scopes extend the dotted path). Device
+expressions resolve lexically: own variables, then enclosing topology, then
+Lab; siblings and descendants are never visible. Variable names may not
+collide with local device/network IDs, and a variable may not shadow an
+ancestor variable of the same name. Sibling devices may independently declare
+the same local name.
+
+A selector in Lab/Topology variables assigns an existing declared variable.
+Exact selectors (`SP1.hostname`) must target a declared variable or planning
+fails with the resulting fully qualified address. Leading wildcards
+(`*.domain`) apply only to declared device variables under that authority;
+they never create variables and matching no devices is allowed. An outer
+authority beats an inner authority regardless of specificity (Lab beats root
+Topology / parent, parent beats child). Within one authority, exact beats
+wildcard and a narrower wildcard beats a broader one; conflicting values at
+the same specificity are an error naming both source locations. Topology
+variables are assigned only by explicit selectors, not wildcards.
+
+Precedence is level-first, and only then by specificity within one authority.
+An outer authority beats an inner authority regardless of specificity, so a
+Lab wildcard beats an exact override in the root Topology, which beats a child
+Topology. Within one authority (for example two Lab selectors) exact beats
+wildcard and a narrower wildcard beats a broader one:
+
+```yaml
+# lab.yaml (Lab authority)
+apiVersion: teralab.io/v2
+kind: Lab
+metadata: {id: precedence-example, name: Precedence Example}
+variables:
+  "*.ntp_server": 10.0.0.1     # outer Lab wildcard
+
+# topologies/root.yaml (root Topology authority)
+apiVersion: teralab.io/v2
+kind: Topology
+metadata: {id: root}
+variables:
+  R1.ntp_server: 10.9.9.9      # exact in Root, but inner authority loses
+devices:
+  - id: R1
+    source: ../devices/r1.yaml
+
+# devices/r1.yaml (declaration)
+apiVersion: teralab.io/v2
+kind: Device
+metadata: {id: edge-r1}
+variables:
+  ntp_server: 192.0.2.10
+template: iol
+```
+
+`R1.ntp_server` resolves to `10.0.0.1` from the Lab wildcard. If the Lab block
+were removed, the root exact value `10.9.9.9` would beat a root wildcard; the
+published [`composed-v2` example](examples/composed-v2/) includes this case
+together with an external config asset and a lock file.
+
+Template references use a restricted, non-Turing-complete grammar:
+
+```text
+{{ variable_name }}
+{{ variable_name.host(1) }}
+{{ variable_name.networkAddress() }}
+{{ variable_name.broadcastAddress() }}
+{{ variable_name.prefixLength() }}
+{{ variable_name.subnet(24, 3) }}
+```
+
+Whole-field single references preserve their type (integer stays an integer,
+boolean stays boolean, CIDR stays CIDR); mixed text interpolation stringifies
+values. `host(n)` selects usable host `n` (`1 <= n < 2^(bits-prefix)`), excluding
+the network address and, for IPv4, the broadcast address. IPv6 has no broadcast
+address (`broadcastAddress()` is an error). `subnet(newPrefix, index)` requires
+an aligned output network, a prefix that does not shorten, and an in-range
+index. CIDR arguments are integer literals only. There is no arithmetic,
+conditionals, loops, environment access, function definition or recursive
+evaluation. Values are substituted once, so braces inserted from a variable
+are not rescanned. A literal `{{` is written `{{{{`; multiline values are
+inserted verbatim. Undefined variables, cycles (reported as a full chain such
+as `a → b → c → a`) and invalid expressions are hard errors whose diagnostics
+name the file, field or config line, resource and variable without echoing
+values. Structured list/map values are not interpolated.
+
+Templating is opt-in by field: variable definitions, descriptive metadata
+values (name/description/author/tags/annotations/provenance), Device value
+properties except `template`, topology/network/link display names, typed
+`ports` and startup config fragments. Structural fields are never templated:
+envelope fields, IDs, source paths, template IDs, network type/uplink, pool and
+allocation fields, and link endpoints.
+
+Config fragments are loaded and concatenated in order with one newline
+separator, rendered through the owning device scope, then checked against the
+existing 64 KiB startup cap. Each fragment records its original path/hash/bytes
+and rendered result hash/bytes. Diagnostics for a rendered config identify the
+source file (or declaring YAML for inline text), config line and device. The
+resolved plan exposes effective variable values by fully qualified address in
+`variables` and `resolved.variables`; allocation-bound variables are read-only
+selector targets supplied by IPAM reconciliation (see below).
+
+### Nested topologies and cross-topology links
+
+A Topology document may declare child topology instances in a top-level
+`topologies` list:
+
+```yaml
+apiVersion: teralab.io/v2
+kind: Topology
+metadata:
+  id: root-topology
+variables:
+  "*.site": root-site
+topologies:
+  - id: T1
+    source: ./topologies/spine.yaml
+    variables:
+      domain: a.example          # targets T1's topology-scope variable
+      SP1.hostname: SPINE-1A     # targets device T1.SP1.hostname
+      "*.ntp_server": 10.0.0.1   # wildcard only below T1
+  - id: T2
+    source: ./topologies/spine.yaml
+devices:
+  - id: R1
+    template: iol
+links:
+  - endpoints:
+      - {device: R1, interface: Ethernet0/0}
+      - "T1.SP1:Ethernet0/1"
+```
+
+Each child instance entry has `id`, `source` and optional `variables` and
+`address_assignments`. The child `variables` block is an assignment shorthand
+in the parent authority under that instance's path: simple keys target the
+child topology scope, dotted keys target declared devices below the instance,
+and leading wildcards target only declared device variables in that instance's
+subtree. It never creates declarations and follows the same exact/undeclared,
+shadowing, namespace and outer-authority precedence rules as other selectors.
+`address_assignments` pins allocation requests declared in the child topology
+scope (or dotted descendant scopes) without wildcard targets; see Address
+pools and allocations below.
+
+The root topology has an empty path, so root devices are `R1`; a child topology
+instance `T1` with device `SP1` has the fully qualified device ID `T1.SP1`, and
+nested instances extend the dotted path. Each topology instance has its own
+scope, variables, devices, networks and links; the same `source` file may be
+instantiated repeatedly without mutating the definition. Local namespaces
+contain variable names, child topology IDs, device IDs and network IDs, and
+collisions are errors. A variable may not shadow an ancestor variable.
+
+Expansion is recursive and cached per resolved file path. Cycles are detected
+by file path on the current expansion stack and reported with the path chain;
+sibling reuse of one source is legal. Maximum topology nesting depth is 16.
+Plan-level budgets derived from the existing input limits bound object counts,
+topology and device instances, generated interfaces, rendered config bytes,
+variable operations and allocation requests; exceeding a budget fails
+before materialization. Duplicate definition IDs across files, missing files,
+wrong kinds and path escapes are errors.
+
+Links are owned by the declaring topology instance. Device endpoints are
+relative to that instance and may descend through child instances using dotted
+paths (`T1.SP1`, `mid.sub.D1`); shorthand `"T1.SP1:Ethernet0/0"` is accepted
+because IDs contain no dots or colons. Links may never walk upward or through
+siblings, and a parent cannot attach a child-declared network directly.
+Device + device links create an isolated segment owned by the declaring
+instance; device + network attaches to a network declared in that same
+instance. Interface conflicts are checked globally after flattening, including
+spelling variants such as `e0/0`, `Ethernet0/0`, `eth0` and `0`. Device + device
+segments are named `link-N` unless `name` is given.
+
+Networks receive deterministic flat numeric IDs in depth-first instance order:
+declared networks first, then generated link segments in declaration order.
+Interface arrays are materialized with the existing count rule
+`max(ports, highest attached index + 1)` under the existing generation bounds.
+The resolved plan exposes `instance_tree` (definition IDs, source paths,
+rendered topology metadata, devices, networks and children), device `instances`
+with full paths and resolved properties, `links` with declaring scope/original
+endpoints/resolved endpoints and flat network IDs, and `variables` by fully
+qualified address. Stable `node_ids` map the full dotted device path to the
+stored runtime node ID, so reordering or inserting topology instances preserves
+surviving devices and removed devices remain wipe targets. `node_ids` is always
+serialized as a string-keyed JSON/YAML object (including numeric device IDs
+such as `"0"`/`"1"`) and decoded keys are cast back to strings on read.
+
+### Address pools, allocations and lock files
+
+Lab and Topology documents may declare scoped IPv4/IPv6 pools under
+`address_pools`:
+
+```yaml
+address_pools:
+  lan_subnets:
+    cidr: 10.255.0.0/16
+    default_prefix: 24
+  loopbacks_v6:
+    cidr: 2001:db8:ffff::/48
+    default_prefix: 64
+```
+
+Pool names are identifiers; `cidr` must be an aligned network address, and
+`default_prefix` (optional) must lie between the pool prefix and address size.
+A pool's identity is its scope path plus name. A Topology pool declared in a
+reusable source is instantiated separately per topology instance. A request
+resolves the nearest enclosing pool with that name (own topology, ancestors,
+then Lab). Distinct pools in the expanded lab may not overlap; overlapping pool
+definitions are errors.
+
+A Topology declares allocation requests under `address_allocations`:
+
+```yaml
+address_allocations:
+  transit:
+    pool: lan_subnets
+    prefix: 24              # optional when the pool has default_prefix
+    cidr: 10.255.7.0/24     # optional explicit pin; prefix must match
+```
+
+A request creates a read-only typed CIDR variable in the requesting topology
+instance scope, usable lexically by descendant devices and configs exactly like
+other variables (including `networkAddress()`, `broadcastAddress()`, `host(n)`,
+`prefixLength()` and `subnet(...)`). Allocation names share the variable
+namespace: ordinary declarations cannot duplicate, shadow or collide with them,
+and ordinary selectors/wildcards cannot assign them (for example the instance
+`address_assignments` block is the supported pin mechanism, not variable
+selectors). Allocation and pool definitions are static; they never depend on
+ordinary variable values, so variable/allocation cycles cannot occur.
+
+A request's effective prefix is its own `prefix`, otherwise the pool's
+`default_prefix`, otherwise its explicit pin prefix. A request may pin `cidr`;
+an instance entry's `address_assignments` overrides the request pin and keys
+are allocation names relative to the child instance (dotted paths may target
+descendant allocation scopes; wildcards are rejected). Every pin is validated
+for matching prefix, pool containment and non-overlap. Requests without a pin
+are allocated first-fit in deterministic stable-identity order: identities are
+sorted by `(scope path segments, allocation name)`, and the allocator selects
+the first aligned free block of the requested size using packed 128-bit byte
+arithmetic. Mixed prefixes are supported. Explicit or automatic allocations
+must not overlap any other allocation anywhere in the lab. Pool exhaustion is
+an error listing pool scope/name, requested prefix and existing allocations;
+no lab is written on failure.
+
+Allocation identity is `(fully qualified requesting topology instance scope,
+allocation name)`. Results are exposed in the plan under `allocations` with
+identity, pool identity, prefix, CIDR and `retained`/`new`/`changed`/`explicit`/
+`lock` flags plus status and change reason; a changed allocation emits an
+`allocation_changed` warning diagnostic. On apply to an existing composed lab
+the previous `extensions.compose.allocations` ledger is authoritative:
+identities are reused when the CIDR still matches the requested prefix and
+resolved pool and does not conflict; if a pool or prefix changed the old CIDR
+is kept only when still valid under the new parameters, otherwise a new block
+is allocated and the change is reported. Removed identities release their
+ranges only after a successful apply; a new allocation in the same apply cannot
+take a removed identity's range. Failed plan/validation/write leaves the lab
+and ledger untouched.
+
+The plan response includes a generated `lock` object with `path`, `content`,
+`sha256` and canonical `records`. The canonical lock file is
+`teralab.lock.yaml` in the project root directory (the same directory as the
+root Lab/Topology YAML) and uses this structure:
+
+```yaml
+version: 1
+allocations:
+  - scope_segments: [T1]
+    name: transit
+    pool_scope_segments: []
+    pool_name: lan_subnets
+    prefix: 24
+    cidr: 10.255.0.0/24
+```
+
+Planning does not write into the working copy. To lock a project, save the
+returned `lock.content` as `teralab.lock.yaml` and commit it with the project.
+On a fresh import with no ledger, lock records seed matching requests after
+shape/prefix/pool/overlap validation, and remaining requests auto-allocate in
+stable order; lock conflicts with pools, requests or other lock entries fail.
+On apply to an existing lab, retained ledger records remain authoritative and
+a supplied lock must agree with them; a new identity may take a valid lock
+entry. Duplicating a lab copies its ledger and working copy (including any lock
+file), and backups include both.
+
+EVE-NG re-saves strip `<extensions>`. If a composed lab is round-tripped
+through EVE-NG or otherwise loses `extensions.compose`, the next composed apply
+has no ledger and allocates afresh unless a committed `teralab.lock.yaml` is
+present; that lock restores reproducible allocation values. Ordinary schema 1
+apply clears `extensions.compose` including its allocation ledger.
+
+### Links and networks
+
+Structured link endpoints use `{device, interface}` or `{network}`; the
+`"device:interface"` shorthand is also accepted, including descendant device
+paths such as `"T1.SP1:Ethernet0/0"` in M4. Device + device links create one
+isolated bridge segment (named `link-N` unless `name` is given), while
+device + network attaches the interface to a network declared in the same
+topology instance. Duplicate attachments, self-links, network-to-network links,
+upward/sibling references, parent references to child networks, unknown
+references and invalid interface names are errors.
+
+### Project snapshots, staged uploads and planning
+
+Project input is an immutable snapshot: a root plus logical forward-slash
+path → UTF-8 text map. Inputs are a completed staged upload, JSON
+`{root?, files}`, or a saved lab working copy. Project archives (ZIP/TAR/etc.)
+are not accepted by any input and are never extracted; archive extensions and
+magic bytes are rejected. Limits are 256 files, 10 MB per file and 10 MB total
+source bytes.
+
+Staged upload endpoints (editor role, CSRF, owner-bound):
+
+- `POST /api/v2/project-uploads` creates a session and returns `id`, `limits`
+  and `expiresAt`.
+- `PUT /api/v2/project-uploads/{id}/files?path=<encoded-relative-path>` uploads
+  one regular file as `application/octet-stream`. A valid `Content-Length`
+  header is required; the body is read in bounded chunks against that cap and
+  missing, mismatched, shorter/longer or oversized (`> 10 MB`) bodies return
+  `413` without buffering unbounded input. Send `X-Content-SHA256` for
+  integrity/idempotency. Retrying identical path/content is idempotent;
+  conflicting content is `409`; traversal, archives, invalid UTF-8, path-prefix
+  collisions and limits fail without changing existing content.
+- `GET /api/v2/project-uploads/{id}` inspects files, bytes and, after
+  completion, bounded Lab-header `rootCandidates`. It does not validate.
+- `POST /api/v2/project-uploads/{id}/complete` verifies blob integrity and
+  freezes the session; it is idempotent and rejects later file writes.
+- `DELETE /api/v2/project-uploads/{id}` aborts and removes the session.
+
+Sessions expire after the configured TTL (`TERALAB_PROJECT_UPLOAD_TTL`, default
+3600 seconds); expired/incomplete/foreign sessions cannot be planned, imported
+or applied. Root selection scans bounded YAML headers for `kind: Lab`: exactly
+one becomes the root, otherwise supply `root` explicitly. Root discovery does
+not validate the project. Plan can be repeated against a frozen upload; import
+and apply consume it only after success.
+
+Project file sets may not contain both a file and a directory prefix (`a` and
+`a/b`) in either insertion order; violation fails with the stable
+`path_conflict` diagnostic on plan/apply and `422` with
+`details.code = "path_conflict"` on upload/file saves. Staged uploads also
+enforce per-owner aggregate quotas across active sessions: default 16 active
+sessions, 1024 total files and 64 MiB total bytes (overridable with
+`TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER`,
+`TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER` and
+`TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER`). Exceeding a quota returns `429`
+with `details = {code: "project_upload_quota_exceeded", quota:
+"active_sessions"|"files"|"bytes", limit, current}`; deleting or consuming a
+session releases its accounting, and expired sessions are ignored/cleaned.
+
+`POST /api/v2/projects/plan` (editor, CSRF) accepts exactly one of
+`{root?, files, includeResolved?}`, `{yaml, filename?}`,
+`{uploadId, root?, includeResolved?}` or `{labId, projectRevision,
+includeResolved?}`. It returns `valid`, structured `diagnostics` with a stable
+shape (`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId`,
+`line`), counts, summary, composition/manifest, effective `variables`,
+`instance_tree` and optionally the resolved payload/nodes/networks/links.
+Planning writes nothing.
+
+`POST /api/v2/labs/import` accepts multipart single-file `.unl`/YAML or JSON
+`{uploadId, root?}`; `POST /api/v2/labs/{id}/apply` accepts `{yaml, filename?,
+revision?}` (schema 1 or single-file v2), `{uploadId, root?, revision?}`,
+`{files, root?, revision?}` for a JSON logical-path map, or
+`{projectRevision, revision?}` for the saved working copy. Existing policy,
+role, host-network, revision and stopped-lab guards all run on the final
+payload. A single-file multipart v2 import or direct v2 apply also stores a
+one-file working copy. Applying `{projectRevision, revision?}` compiles
+exactly that saved tree; a stale project revision or lab revision returns
+`409`, and every node must be stopped.
+
+### Resolved export and diagnostics
+
+Every plan returns structured diagnostics with the same stable keys:
+`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId` and
+`line` (null when not applicable). Unparseable YAML/config references carry a
+line number where available; semantic errors identify at least source file and
+field path.
+
+Pass `includeResolved: true` to `/api/v2/projects/plan` to receive a
+`resolved` object in addition to the structured plan: resolved metadata,
+payload/nodes/networks, links, node-ID mapping, instances, allocations,
+variables, instance tree, manifest, lock and a canonical single-file
+`yaml` document. That document is marked `apiVersion: teralab.io/v2`,
+`kind: ResolvedPlan`, `resolved: true` and
+`format: teralab-resolved-v1`. It is a derived inspection/download artifact,
+not authored source: planning it as a project fails with the stable
+`invalid_kind` diagnostic. The editor workspace and import/apply dialog show
+this read-only resolved preview and offer a resolved YAML download alongside
+the ordinary `.unl` lab export link.
+
+### Stored project working copy and composition metadata
+
+Import and successful apply retain the complete accepted source tree and
+manifest in a private per-lab store outside `labsDir` and the `.unl`
+(`TERALAB_PROJECT_STORE_DIR`, default `<data_dir>/projects`). The manifest
+records monotonically increasing `projectRevision`, root, file list with
+SHA-256/bytes and a deterministic snapshot hash. There is no source history:
+replacement is atomic and deletes superseded trees; startup/maintenance cleanup
+removes crash orphans. Failed validation/apply leaves the saved draft and
+compiled lab untouched.
+
+Composed labs store `extensions.compose` in the `.unl` instead of raw source.
+It records the v2 kind/definition id, root and topology source, applied source
+SHA-256, used-file manifest, stable node-ID mapping (`node_ids`: logical device
+path → stored numeric node ID), the stable CIDR allocation ledger
+(`allocations`), applied lab revision, applied project revision and project
+hash. Ordinary export, snapshot and duplicate preserve it; duplicate
+copies the working copy under the new lab UUID; trash/restore retain it;
+permanent deletion removes it; backups include it; snapshot restore leaves the
+current source stale relative to the restored compiled topology. Applying
+schema 1 over a composed lab deletes the stored working copy, clears
+`extensions.compose`, restores the schema 1 source marker and emits a
+`compose_metadata_cleared` warning.
+
+On apply, surviving logical devices keep their stored node IDs across reordering,
+insertion and display-name changes, removed devices are wiped by their old ID,
+and new devices receive unused numeric IDs. The exception is conservative
+fallback: if a canvas save or other change made the stored lab stale relative to
+the last composed apply, the old mapping is not trusted and the ordinary
+id → name wipe-on-change protection applies.
+
+### Stored project file APIs and workspace
+
+Composed labs expose their stored source through lab-scoped endpoints (the
+same access rules as the lab; reads work for viewers, mutations require the
+editor role and CSRF):
+
+- `GET /api/v2/labs/{id}/project` returns the root, `projectRevision`,
+  project hash, file list/tree, applied revision/hash, lab revision,
+  staleness and `canEdit`/permissions. It never compiles.
+- `GET /api/v2/labs/{id}/project/files?path=<relative-path>` returns one UTF-8
+  source file with its SHA-256, byte count and current revision.
+- `PUT /api/v2/labs/{id}/project/files?path=<relative-path>` atomically adds
+  or replaces a text file and advances `projectRevision` once. Send
+  `{"content": "...", "projectRevision": N}` (or an
+  `application/octet-stream` body with `projectRevision` in the query or
+  `X-Project-Revision` header). It never validates or compiles.
+- `DELETE /api/v2/labs/{id}/project/files?path=<relative-path>` removes one
+  file with the same expected-revision guard and advances the revision once.
+  Emptying the project is rejected.
+- `POST /api/v2/labs/{id}/project/replace` atomically replaces the whole
+  working copy from a completed upload snapshot (`{uploadId, root?,
+  projectRevision}`), advances once, consumes the upload only after success,
+  and never compiles.
+- `GET /api/v2/labs/{id}/composition` (viewer read) returns schema version,
+  applied manifest, instance tree, node-ID mapping, allocations, applied
+  project revision/hash, project summary when present, and staleness.
+
+All mutations require the expected `projectRevision`; a stale value returns
+`409` with `details.projectRevision` set to the current revision. Saved files
+enforce the same path, UTF-8 text, archive-rejection, path-prefix collision,
+256-file, 10 MB-per-file and 10 MB-total rules as uploads. Persisted
+working-copy manifests are validated on load and backup restore: every entry
+path is normalized, non-adjacent prefix conflicts are rejected, the recorded
+manifest hash is recomputed and compared with the canonical file list, and
+resolved result files must remain under `<labDir>/files/` (symlink escapes
+fail safely). There is no
+project-archive download endpoint: read files individually through the
+API/workspace, or export the ordinary topology-only `.unl`. No source history
+is retained; each save or replace atomically deletes the superseded tree.
+
+Staleness has three non-current states: `source_newer` (the saved project
+revision/hash differs from the applied project), `canvas_newer` (the lab
+revision differs from the applied lab revision, including after a snapshot
+restore or canvas save) and `both`; `current` means they agree. Restoring a
+snapshot does not replace source—it leaves the current source stale relative
+to the restored topology. Editing a draft is allowed while nodes run; applying
+a saved revision still requires every node to be stopped. A failed validation
+or apply leaves both the saved draft and the compiled lab untouched.
+
+For a composed lab the editor toolbar shows **Project source** instead of the
+schema 1 **YAML** panel (labeled **Simple Teralab YAML source** in the dialog).
+The workspace presents the file tree, root file,
+saved/applied revision and SHA-256 hashes, staleness, instance tree, resource
+counts and allocation ledger. Editors can open and edit files, save drafts,
+add or delete files, validate the saved revision, replace the working copy
+from a folder upload, preview/download resolved YAML, and apply the saved
+revision when stopped. Viewers get a read-only file view and individual file
+access. Schema 1 labs keep the existing YAML button/panel and flow unchanged.
+
+The project store retains raw source/config assets and is **not encrypted**;
+it is included in backups, and project file APIs expose content to authorized
+lab users. Do not store secrets or credentials in project text. Secret-manager
+substitution is deferred and not supported.
+
+### UI import flow
+
+Labs → **Import lab** opens one dialog for both flows: the staged folder upload
+with a directory picker and folder drop, or the single-file picker and dropped
+single lab file for `.unl`, Simple Teralab YAML, and Composed Teralab YAML. The
+editor's apply/replace dialogs accept drops too. User-facing format labels are
+centered on these names: **Simple Teralab YAML** for one-file schema-1 YAML,
+**Composed Teralab YAML** for the composed project format, and `.unl lab file`
+for `.unl` exports. For a single generic YAML file the dialog reports Simple or
+Composed from the document envelope (`schema: 1` versus
+`apiVersion: teralab.io/v2`) while leaving server dispatch unchanged. Folder
+files upload with bounded concurrency (at most three at once), per-file
+progress plus aggregate counts, failed-file retry and abort; Validate stays
+disabled until every file uploads and the session is frozen. Ambiguous/no-Lab
+roots show a root chooser before Validate; structured diagnostics show
+file/field details. The apply flow keeps the same staged session, can preview
+the resolved plan, and links the normal `.unl` export. There is no
+ZIP/project-archive option, fallback, or download. Labs list rows show
+**Simple YAML** for schema-1 `extensions.source` provenance and **Composed
+YAML** for composed `extensions.compose` project/working-copy provenance
+instead of stacking the generic format/composed badges; canvas, EVE-NG, legacy
+and other non-YAML labs keep their normal format badge. Composed labs show a
+composition notice and **Project source**; schema 1 paste/validate/YAML panel
+behavior is unchanged. No visual schema editor, drag-and-drop hierarchy editor,
+or archive workflow is provided.
+
+### Current limitations (through M6)
+
+- Secret-manager substitution is not supported, and the project working-copy
+  store is not encrypted.
+- Project archive upload/download and visual schema/drag-and-drop hierarchy
+  authoring are deliberately not provided.
+- `postStart` configs remain unsupported.
+- Only CIDR blocks are allocatable; additional resource types remain deferred.
+- CLI/automation (M7) and the deferred extensions/migration tooling (M8) are
+  out of scope for the initial release.
 
 ## Quick start
 
@@ -641,9 +1293,11 @@ the lab yourself when reordering or renaming nodes.
 
 ### Editor YAML panel
 
-For a lab with a provenance marker, the editor toolbar shows a **YAML** button.
-The panel displays the stored file name, a short sha256, and the revision at
-which the source was applied, and lets you edit the source in place.
+For a lab with a schema-1 provenance marker, the editor toolbar shows a
+**YAML** button that opens the wide, editor-dominant **Simple Teralab YAML
+source** panel. The panel displays the stored file name, a short sha256, and
+the revision at which the source was applied, and lets you edit the source in
+place.
 
 - **Validate** calls the validate endpoint and shows errors, warnings, and
   counts without writing.
@@ -706,10 +1360,17 @@ EVE-NG round-trip:
 - the lab remains a normal TeraLab v2 lab and its topology/configs are intact;
 - the provenance marker is gone, so the editor's YAML source panel no longer
   appears;
-- applying or importing YAML again recreates the marker.
+- for a composed v2 lab, `extensions.compose` (stable node-ID mapping,
+  instance tree and allocation ledger) is gone; the private stored project
+  working copy is unaffected, and re-applying it recreates composition
+  metadata, but allocations are only reproducible if the project includes the
+  committed `teralab.lock.yaml`;
+- applying or importing YAML again recreates the marker (or composition
+  metadata for v2).
 
-TeraLab's own export and re-import preserve `<extensions>`, so the marker
-survives a TeraLab round-trip.
+TeraLab's own export and re-import preserve `<extensions>`, so the marker and
+composition metadata survive a TeraLab round-trip. Keep `teralab.lock.yaml`
+in the project for any allocation history that must survive EVE-NG exports.
 
 ## Determinism
 
@@ -734,7 +1395,8 @@ This release deliberately does not include:
 
 - reverse export (`.unl` → YAML); a lab's YAML source is available only if it
   was imported or applied with a marker;
-- `config_file`, config includes, or multi-file uploads (configs are inline);
+- schema 1 `config_file` and config includes (schema 1 configs stay inline;
+  v2 projects use staged multi-file uploads and config fragments);
 - serial-interface links;
 - text or picture objects;
 - cloud, NAT, OVS or other imported non-bridge types as real host attachments
@@ -750,8 +1412,10 @@ This release deliberately does not include:
   EVE-NG compatibility.
 - [`API.md`](API.md) — API quick reference, including validate and apply.
 - [`openapi.yaml`](openapi.yaml) — request/response schemas.
+- [`examples/composed-v2/`](examples/composed-v2/) — complete multi-file v2
+  example with precedence, external config, allocation request and lock file.
 - [`examples/ospf-triangle.yaml`](examples/ospf-triangle.yaml),
   [`examples/mixed-iol-vpcs.yaml`](examples/mixed-iol-vpcs.yaml) and
   [`examples/frr-bgp.yaml`](examples/frr-bgp.yaml) — complete, importable
-  examples; the FRR lab shows an eBGP pair with explicit RFC 8212 policy
+  schema 1 examples; the FRR lab shows an eBGP pair with explicit RFC 8212 policy
   guidance.

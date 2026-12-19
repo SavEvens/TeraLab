@@ -1,0 +1,8 @@
+version: 1
+allocations:
+  - scope_segments: []
+    name: transit
+    pool_scope_segments: []
+    pool_name: lan_subnets
+    prefix: 24
+    cidr: 10.255.0.0/24

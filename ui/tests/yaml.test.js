@@ -3,6 +3,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
 vi.mock('@vue-flow/core', async () => {
@@ -412,6 +414,74 @@ describe('YamlSourcePanel', () => {
     expect(wrapper.find('.yaml-apply-error').text()).toContain('Stop and wipe the lab before applying YAML.')
     expect(wrapper.emitted('applied')).toBeUndefined()
     expect(wrapper.find('.yaml-panel').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('YamlSourcePanel wide workspace ergonomics', () => {
+  it('uses a wide editor-dominant Simple Teralab YAML panel with compact controls and accessible focus/close', async () => {
+    const original = document.createElement('button')
+    document.body.appendChild(original)
+    original.focus()
+    const wrapper = mount(YamlSourcePanel, {
+      props: {
+        open: true,
+        labId: 'lab1',
+        source: SOURCE,
+        filename: 'triangle.yaml',
+        sha256: 'abcdef0123456789abcdef0123456789',
+        markerRevision: 2,
+        revision: 2,
+        nodeStates: { 1: 'stopped' }
+      },
+      attachTo: document.body
+    })
+    await flushPromises()
+
+    const dialog = wrapper.find('[data-test="yaml-panel"]')
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.classes()).toEqual(expect.arrayContaining(['modal', 'yaml-panel']))
+    expect(dialog.find('h2').text()).toContain('Simple Teralab YAML')
+    const grid = wrapper.find('[data-test="yaml-panel-grid"]').element
+    expect(grid.children).toHaveLength(2)
+    expect(grid.children[0].classList.contains('yaml-panel-sidebar')).toBe(true)
+    expect(grid.children[1].classList.contains('yaml-panel-editor-column')).toBe(true)
+    expect(grid.children[0].querySelector('.yaml-marker')).not.toBeNull()
+    expect(grid.children[1].querySelector('[data-test="yaml-editor-pane"]')).not.toBeNull()
+    const textarea = wrapper.find('textarea[aria-label="Lab YAML source"]')
+    expect(grid.children[0].contains(textarea.element)).toBe(false)
+    expect(grid.children[1].contains(textarea.element)).toBe(true)
+    expect(document.activeElement).toBe(textarea.element)
+    expect(wrapper.find('[data-test="yaml-panel-actions"]').findAll('button').map((button) => button.text()))
+      .toEqual(['Close', 'Validate', 'Apply'])
+
+    const panelSource = readFileSync(resolve(process.cwd(), 'src/components/YamlSourcePanel.vue'), 'utf8')
+    expect(panelSource).toContain('width: 80%;')
+    expect(panelSource).toContain('max-width: calc(100vw - 24px);')
+    expect(panelSource).toMatch(/grid-template-columns:\s*minmax\(160px,\s*240px\)\s*minmax\(0,\s*1fr\)/)
+    expect(panelSource).toContain('min-height: clamp(300px, 48vh, 620px);')
+    expect(panelSource).toContain('font: 600 9px/1.2 var(--mono);')
+    expect(panelSource).toContain('@media (max-width: 900px)')
+    expect(panelSource).toContain('@media (max-width: 720px)')
+    expect(panelSource).toContain(':focus-visible')
+
+    await wrapper.find('.yaml-panel-close').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    await wrapper.setProps({ open: false })
+    await flushPromises()
+    expect(document.activeElement).toBe(original)
+    wrapper.unmount()
+    original.remove()
+  })
+
+  it('closes on Escape without applying', async () => {
+    const wrapper = mount(YamlSourcePanel, { props: { open: true, labId: 'lab1', source: SOURCE } })
+    await flushPromises()
+    await wrapper.find('[data-test="yaml-panel"]').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    expect(api.applyLabYaml).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 })

@@ -19,7 +19,12 @@ final class ConfigTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['TERALAB_CONFIG', 'TERALAB_ROOT', 'TERALAB_DATA_DIR', 'TERALAB_DB', 'TERALAB_LABS', 'TERALAB_COOKIE_SECURE', 'TERALAB_SESSION_TTL', 'TERALAB_ENV', 'TERALAB_TRUSTED_PROXIES', 'TERALAB_SETUP_TOKEN_FILE'] as $key) {
+        foreach ([
+            'TERALAB_CONFIG', 'TERALAB_ROOT', 'TERALAB_DATA_DIR', 'TERALAB_DB', 'TERALAB_LABS',
+            'TERALAB_COOKIE_SECURE', 'TERALAB_SESSION_TTL', 'TERALAB_ENV', 'TERALAB_TRUSTED_PROXIES',
+            'TERALAB_SETUP_TOKEN_FILE', 'TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER',
+            'TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER', 'TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER',
+        ] as $key) {
             $this->original[$key] = getenv($key);
             putenv($key);
         }
@@ -177,6 +182,43 @@ PHP);
         } finally {
             putenv('TERALAB_TRUSTED_PROXIES');
             unlink($file);
+        }
+    }
+
+    public function testProjectStoresDefaultToPrivateDataSubdirectories(): void
+    {
+        $defaults = Config::forTests('/tmp/teralab-root', '/tmp/teralab-data');
+        self::assertSame('/tmp/teralab-data/project-uploads', $defaults->projectStagingDir);
+        self::assertSame('/tmp/teralab-data/projects', $defaults->projectStoreDir);
+        self::assertSame(3600, $defaults->projectUploadTtl);
+        self::assertSame(16, $defaults->projectUploadMaxSessionsPerOwner);
+        self::assertSame(1024, $defaults->projectUploadMaxFilesPerOwner);
+        self::assertSame(67108864, $defaults->projectUploadMaxBytesPerOwner);
+
+        putenv('TERALAB_CONFIG=/nonexistent/teralab-config.php');
+        putenv('TERALAB_DATA_DIR=/var/tmp/teralab-data');
+        putenv('TERALAB_PROJECT_STAGING_DIR=/var/tmp/teralab-staging');
+        putenv('TERALAB_PROJECT_STORE_DIR=/var/tmp/teralab-projects');
+        putenv('TERALAB_PROJECT_UPLOAD_TTL=120');
+        putenv('TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER=3');
+        putenv('TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER=12');
+        putenv('TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER=4096');
+        try {
+            $config = Config::fromEnvironment();
+            self::assertSame('/var/tmp/teralab-staging', $config->projectStagingDir);
+            self::assertSame('/var/tmp/teralab-projects', $config->projectStoreDir);
+            self::assertSame(120, $config->projectUploadTtl);
+            self::assertSame(3, $config->projectUploadMaxSessionsPerOwner);
+            self::assertSame(12, $config->projectUploadMaxFilesPerOwner);
+            self::assertSame(4096, $config->projectUploadMaxBytesPerOwner);
+        } finally {
+            putenv('TERALAB_DATA_DIR');
+            putenv('TERALAB_PROJECT_STAGING_DIR');
+            putenv('TERALAB_PROJECT_STORE_DIR');
+            putenv('TERALAB_PROJECT_UPLOAD_TTL');
+            putenv('TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER');
+            putenv('TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER');
+            putenv('TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER');
         }
     }
 

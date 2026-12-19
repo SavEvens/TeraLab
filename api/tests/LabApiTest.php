@@ -1052,6 +1052,213 @@ final class LabApiTest extends TestCase
         return [$this->cookie($response), (string) $this->json($response)['csrf_token']];
     }
 
+    public function testProjectPlanRouteValidatesFlatV2AndWritesNothing(): void
+    {
+        $this->writeBuiltinTemplate('vpcs');
+        $beforeLabs = count($this->json($this->request('GET', '/api/v2/labs'))['data']);
+        $beforeFiles = glob($this->root . '/labs/*.unl') ?: [];
+        $topology = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: plan-root}
+        devices:
+          - id: R1
+            name: Router 1
+            template: vpcs
+          - id: PC1
+            template: vpcs
+        networks:
+          lan: {}
+        links:
+          - endpoints:
+              - {device: R1, interface: eth0}
+              - {network: lan}
+          - endpoints:
+              - {device: PC1, interface: eth0}
+              - {network: lan}
+        YAML;
+        $labYaml = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Lab
+        metadata:
+          id: plan-lab
+          name: Plan Lab
+          author: API test
+        topology:
+          source: ./topologies/root.yaml
+        YAML;
+
+        $plan = $this->request('POST', '/api/v2/projects/plan', [
+            'files' => [
+                'lab.yaml' => $labYaml,
+                'topologies/root.yaml' => $topology,
+            ],
+        ]);
+        self::assertSame(200, $plan->getStatusCode(), (string) $plan->getBody());
+        $data = $this->json($plan)['data'];
+        self::assertTrue($data['valid']);
+        self::assertSame([], $data['diagnostics']);
+        self::assertSame(['nodes' => 2, 'networks' => 1, 'links' => 2], $data['counts']);
+        self::assertSame(['R1' => '1', 'PC1' => '2'], $data['composition']['node_ids']);
+        self::assertArrayNotHasKey('resolved', $data);
+        self::assertSame($beforeLabs, count($this->json($this->request('GET', '/api/v2/labs'))['data']));
+        self::assertSame($beforeFiles, glob($this->root . '/labs/*.unl') ?: []);
+
+        $singleTopology = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: flat-root, name: Flat Root}
+        devices:
+          - {id: R1, name: Router 1, template: vpcs}
+          - {id: PC1, template: vpcs}
+        networks:
+          lan: {}
+        links:
+          - endpoints:
+              - {device: R1, interface: eth0}
+              - {network: lan}
+          - endpoints:
+              - {device: PC1, interface: eth0}
+              - {network: lan}
+        YAML;
+        $withResolved = $this->request('POST', '/api/v2/projects/plan', [
+            'yaml' => $singleTopology,
+            'filename' => 'flat.yaml',
+            'includeResolved' => true,
+        ]);
+        self::assertSame(200, $withResolved->getStatusCode(), (string) $withResolved->getBody());
+        $resolved = $this->json($withResolved)['data'];
+        self::assertSame('flat.yaml', $resolved['composition']['source']['path']);
+        self::assertSame(['1', '2'], array_column($resolved['resolved']['nodes'], 'id'));
+        self::assertSame(['R1' => '1', 'PC1' => '2'], $resolved['resolved']['node_ids']);
+
+        $invalid = $this->request('POST', '/api/v2/projects/plan', [
+            'yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: bad}\nspec: {}\n",
+        ]);
+        self::assertSame(200, $invalid->getStatusCode(), (string) $invalid->getBody());
+        $bad = $this->json($invalid)['data'];
+        self::assertFalse($bad['valid']);
+        self::assertSame(['nodes' => 0, 'networks' => 0, 'links' => 0], $bad['counts']);
+        self::assertSame('unsupported_wrapper', $bad['diagnostics'][0]['code']);
+        self::assertSame('spec', $bad['diagnostics'][0]['fieldPath']);
+        self::assertSame(
+            ['severity', 'code', 'message', 'sourceFile', 'fieldPath', 'resourceId', 'line'],
+            array_keys($bad['diagnostics'][0]),
+        );
+
+        self::assertSame(422, $this->request('POST', '/api/v2/projects/plan', [])->getStatusCode());
+        self::assertSame(422, $this->request('POST', '/api/v2/projects/plan', [
+            'files' => ['../escape.yaml' => 'x'],
+        ])->getStatusCode());
+        self::assertSame(422, $this->request('POST', '/api/v2/projects/plan', [
+            'yaml' => $topology,
+            'files' => ['topologies/root.yaml' => $topology],
+        ])->getStatusCode());
+        self::assertSame(422, $this->request('POST', '/api/v2/projects/plan', [
+            'yaml' => $topology,
+            'includeResolved' => 'yes',
+        ])->getStatusCode());
+    }
+
+    public function testV2ImportAndApplyDispatchPreservesStableNodeIds(): void
+    {
+        $this->writeBuiltinTemplate('vpcs');
+        $first = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: api-compose, name: API Compose}
+        devices:
+          - {id: R1, name: Router 1, template: vpcs}
+          - {id: PC1, name: PC 1, template: vpcs}
+        YAML;
+        $import = $this->request(
+            'POST',
+            '/api/v2/labs/import',
+            [],
+            [],
+            null,
+            $this->upload($first, 'flat.yaml'),
+        );
+        self::assertSame(201, $import->getStatusCode(), (string) $import->getBody());
+        $lab = $this->json($import)['data'];
+        $labID = (string) $lab['id'];
+        $show = $this->json($this->request('GET', '/api/v2/labs/' . $labID))['data'];
+        self::assertSame(['R1' => '1', 'PC1' => '2'], $show['extensions']['compose']['node_ids']);
+        self::assertArrayNotHasKey('source', $show['extensions']);
+        self::assertSame(['Router 1', 'PC 1'], array_column($show['node_list'], 'name'));
+
+        $second = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Topology
+        metadata: {id: api-compose, name: API Compose}
+        devices:
+          - {id: R2, name: Router 2, template: vpcs}
+          - {id: R1, name: Router 1, template: vpcs}
+          - {id: PC1, name: PC 1, template: vpcs}
+        YAML;
+        $apply = $this->request('POST', '/api/v2/labs/' . $labID . '/apply', [
+            'yaml' => $second,
+            'revision' => 1,
+        ]);
+        self::assertSame(200, $apply->getStatusCode(), (string) $apply->getBody());
+        self::assertSame(2, $this->json($apply)['data']['revision']);
+        $show = $this->json($this->request('GET', '/api/v2/labs/' . $labID))['data'];
+        self::assertSame(
+            ['R2' => '3', 'R1' => '1', 'PC1' => '2'],
+            $show['extensions']['compose']['node_ids'],
+        );
+        self::assertSame(['3', '1', '2'], array_column($show['node_list'], 'id'));
+        self::assertSame(['Router 2', 'Router 1', 'PC 1'], array_column($show['node_list'], 'name'));
+    }
+
+    public function testListExposesYamlProvenanceKindWithoutMislabelingNonYamlLabs(): void
+    {
+        $this->writeBuiltinTemplate('vpcs');
+        $simpleYaml = "schema: 1\nname: Simple YAML List Lab\ndefaults: {template: vpcs}\nnodes: {PC1: {}}\n";
+        $simpleImport = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($simpleYaml, 'simple-list.yaml'));
+        self::assertSame(201, $simpleImport->getStatusCode(), (string) $simpleImport->getBody());
+        $simpleId = (string) $this->json($simpleImport)['data']['id'];
+
+        $v2Yaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: composed-list}\ndevices:\n  - {id: PC1, template: vpcs}\n";
+        $composedImport = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($v2Yaml, 'flat.yml'));
+        self::assertSame(201, $composedImport->getStatusCode(), (string) $composedImport->getBody());
+        $composedId = (string) $this->json($composedImport)['data']['id'];
+
+        $canvas = $this->createLab('Canvas List Lab');
+        $canvasId = (string) $canvas['id'];
+
+        $xml = (string) file_get_contents(__DIR__ . '/fixtures/sample.unl');
+        $unlImport = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($xml, 'classic-list.unl'));
+        self::assertSame(201, $unlImport->getStatusCode(), (string) $unlImport->getBody());
+        $unlId = (string) $this->json($unlImport)['data']['id'];
+
+        $rows = $this->json($this->request('GET', '/api/v2/labs'))['data'];
+        foreach ([$simpleId, $composedId, $canvasId, $unlId] as $id) {
+            $listed = $this->labRow($rows, $id);
+            self::assertArrayHasKey('yaml_kind', $listed);
+            self::assertArrayNotHasKey('extensions', $listed);
+        }
+
+        $simple = $this->labRow($rows, $simpleId);
+        self::assertSame('simple', $simple['yaml_kind']);
+        self::assertFalse($simple['composed']);
+        self::assertSame('teralab-2', $simple['format']);
+
+        $composed = $this->labRow($rows, $composedId);
+        self::assertSame('composed', $composed['yaml_kind']);
+        self::assertTrue($composed['composed']);
+        self::assertSame('teralab-2', $composed['format']);
+
+        $canvasRow = $this->labRow($rows, $canvasId);
+        self::assertNull($canvasRow['yaml_kind']);
+        self::assertFalse($canvasRow['composed']);
+        self::assertSame('teralab-2', $canvasRow['format']);
+
+        $unl = $this->labRow($rows, $unlId);
+        self::assertNull($unl['yaml_kind']);
+        self::assertFalse($unl['composed']);
+    }
+
     private function writeBuiltinTemplate(string $id): void
     {
         $directory = $this->root . '/data/templates';

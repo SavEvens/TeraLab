@@ -15,6 +15,8 @@ use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\Json;
 use TeraLab\Api\Http\RequestIp;
 use TeraLab\Api\Jobs\JobService;
+use TeraLab\Api\Labs\Compose\ComposeException;
+use TeraLab\Api\Labs\Compose\ProjectSnapshot;
 use TeraLab\Api\Labs\LabLocks;
 use TeraLab\Api\Labs\LabRepository;
 use TeraLab\Api\Labs\LabService;
@@ -69,6 +71,13 @@ final class LabController
             $lab['owner_username'] = is_string($owner) && isset($usernames[$owner])
                 ? $usernames[$owner]
                 : null;
+            $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
+            $composed = is_array($extensions['compose'] ?? null);
+            $source = is_array($extensions['source'] ?? null) ? $extensions['source'] : [];
+            $lab['composed'] = $composed;
+            $lab['yaml_kind'] = $composed
+                ? 'composed'
+                : (($source['kind'] ?? null) === 'yaml' ? 'simple' : null);
             unset($lab['attributes'], $lab['extra_xml'], $lab['objects_extra'], $lab['extensions']);
         }
         unset($lab);
@@ -135,17 +144,47 @@ final class LabController
 
     public function import(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
+        $user = $this->access->user($request);
+        $this->access->requireRole($user, 'editor');
         $files = $request->getUploadedFiles();
         $file = $files['file'] ?? null;
         if (!$file instanceof \Psr\Http\Message\UploadedFileInterface) {
+            $contentType = strtolower($request->getHeaderLine('Content-Type'));
+            if (str_contains($contentType, 'application/json')) {
+                $body = Json::body($request, self::YAML_BODY_BYTES);
+                $uploadId = $body['uploadId'] ?? null;
+                if (!is_string($uploadId) || trim($uploadId) === '') {
+                    throw new HttpException(422, 'uploadId is required.');
+                }
+                $root = $body['root'] ?? null;
+                if ($root !== null && !is_string($root)) {
+                    throw new HttpException(422, 'root must be text.');
+                }
+                $lab = $this->service->importProjectUpload(
+                    $uploadId,
+                    $root,
+                    $this->author($request),
+                    (string) $user['id'],
+                    $this->access->isAdmin($user),
+                    (string) $user['id'],
+                );
+                $this->audit->log(
+                    (string) $user['id'],
+                    $this->ip($request),
+                    'lab.import',
+                    (string) $lab['id'],
+                    'success',
+                    ['source' => 'project'] + $this->uplinkAudit([], $lab),
+                );
+
+                return $this->importResponse($response, $lab);
+            }
             $length = (int) $request->getHeaderLine('Content-Length');
             if ($length > 0) {
                 throw new HttpException(413, 'The upload was rejected before TeraLab received it. Raise PHP upload_max_filesize and post_max_size.');
             }
             throw new HttpException(422, 'A multipart "file" field is required.');
         }
-        $user = $this->access->user($request);
-        $this->access->requireRole($user, 'editor');
 
         $filename = (string) ($file->getClientFilename() ?? '');
         $contents = $this->uploadContents($file);
@@ -254,6 +293,109 @@ final class LabController
         return Json::response($response, ['status' => 'success', 'data' => $result]);
     }
 
+    public function plan(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        $user = $this->access->user($request);
+        $this->access->requireRole($user, 'editor');
+        $body = Json::body($request, self::YAML_BODY_BYTES);
+        $allowed = [
+            'yaml', 'filename', 'files', 'uploadId', 'labId', 'projectRevision',
+            'root', 'includeResolved',
+        ];
+        foreach (array_keys($body) as $field) {
+            if (!in_array($field, $allowed, true)) {
+                throw new HttpException(422, 'Unknown field "' . (string) $field . '".');
+            }
+        }
+        $includeResolved = $body['includeResolved'] ?? false;
+        if (!is_bool($includeResolved)) {
+            throw new HttpException(422, 'includeResolved must be a boolean.');
+        }
+        $sources = [];
+        foreach (['yaml', 'files', 'uploadId', 'labId'] as $source) {
+            if (array_key_exists($source, $body)) {
+                $sources[] = $source;
+            }
+        }
+        if (count($sources) !== 1) {
+            throw new HttpException(
+                422,
+                count($sources) === 0
+                    ? 'One of yaml, files, uploadId, or labId is required.'
+                    : 'Provide only one of yaml, files, uploadId, or labId.',
+            );
+        }
+        $root = $body['root'] ?? null;
+        if ($root !== null && !is_string($root)) {
+            throw new HttpException(422, 'root must be text.');
+        }
+        $projectRevision = $body['projectRevision'] ?? null;
+        if ($projectRevision !== null && (!is_int($projectRevision) || $projectRevision < 1)) {
+            throw new HttpException(422, 'projectRevision must be a positive integer.');
+        }
+        try {
+            if ($sources[0] === 'yaml') {
+                $yaml = $body['yaml'];
+                if (!is_string($yaml)) {
+                    throw new HttpException(422, 'yaml must be text.');
+                }
+                $filename = $body['filename'] ?? 'lab.yaml';
+                if (!is_string($filename)) {
+                    throw new HttpException(422, 'filename must be text.');
+                }
+                $snapshot = ProjectSnapshot::fromSingleYaml($yaml, $filename);
+                $plan = $this->service->planSnapshot($snapshot, null);
+            } elseif ($sources[0] === 'files') {
+                if (!is_array($body['files'])) {
+                    throw new HttpException(422, 'files must be a mapping of relative paths to file contents.');
+                }
+                $snapshot = ProjectSnapshot::fromMap($body['files'], $root);
+                $plan = $this->service->planSnapshot($snapshot, $root);
+            } elseif ($sources[0] === 'uploadId') {
+                $uploadId = $body['uploadId'];
+                if (!is_string($uploadId) || trim($uploadId) === '') {
+                    throw new HttpException(422, 'uploadId must be text.');
+                }
+                $plan = $this->service->planUpload($uploadId, (string) $user['id'], $root);
+            } else {
+                if (!is_int($projectRevision)) {
+                    throw new HttpException(422, 'projectRevision is required with labId.');
+                }
+                $labId = $body['labId'];
+                if (!is_string($labId) || trim($labId) === '') {
+                    throw new HttpException(422, 'labId must be text.');
+                }
+                $lab = $this->access->assertLabAccessWithRole($user, $labId, 'editor');
+                $plan = $this->service->planSavedProject((string) $lab['id'], $projectRevision);
+            }
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn ($diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+        $data = $plan->toArray($includeResolved);
+        $target = is_array($plan->manifest[0] ?? null) && is_string($plan->manifest[0]['path'] ?? null)
+            ? $plan->manifest[0]['path']
+            : 'lab.yaml';
+        $this->audit->log(
+            (string) $user['id'],
+            $this->ip($request),
+            'lab.plan',
+            $this->auditFilename($target),
+            'success',
+            [
+                'valid' => $data['valid'],
+                'nodes' => $data['counts']['nodes'],
+                'networks' => $data['counts']['networks'],
+            ],
+        );
+
+        return Json::response($response, ['status' => 'success', 'data' => $data]);
+    }
+
     /**
      * @param array<string, string> $args
      */
@@ -262,34 +404,112 @@ final class LabController
         $user = $this->access->user($request);
         $lab = $this->access->assertLabAccessWithRole($user, $args['id'] ?? '', 'editor');
         $body = Json::body($request, self::YAML_BODY_BYTES);
-        $yaml = $body['yaml'] ?? null;
-        if (!is_string($yaml)) {
-            throw new HttpException(422, 'yaml is required.');
-        }
-        $filename = $body['filename'] ?? null;
-        if ($filename !== null && !is_string($filename)) {
-            throw new HttpException(422, 'filename must be text.');
-        }
         $revision = $body['revision'] ?? null;
         if ($revision !== null && !is_int($revision)) {
             throw new HttpException(422, 'revision must be an integer.');
         }
-        $applied = $this->service->applyYaml(
-            (string) $lab['id'],
-            $yaml,
-            is_string($filename) ? $filename : null,
-            is_int($revision) ? $revision : null,
-            (string) $user['id'],
-            $this->access->isAdmin($user),
-        );
-        $this->audit->log(
-            (string) $user['id'],
-            $this->ip($request),
-            'lab.apply',
-            (string) $lab['id'],
-            'success',
-            ['revision' => $applied['revision'] ?? null] + $this->uplinkAudit($lab, $applied),
-        );
+        $uploadId = $body['uploadId'] ?? null;
+        $projectRevision = $body['projectRevision'] ?? null;
+        $yaml = $body['yaml'] ?? null;
+        $files = $body['files'] ?? null;
+        $root = $body['root'] ?? null;
+        if ($root !== null && !is_string($root)) {
+            throw new HttpException(422, 'root must be text.');
+        }
+        $sources = [];
+        foreach (['yaml', 'uploadId', 'projectRevision', 'files'] as $key) {
+            if (array_key_exists($key, $body)) {
+                $sources[] = $key;
+            }
+        }
+        if (count($sources) > 1) {
+            throw new HttpException(422, 'Provide only one of yaml, uploadId, projectRevision, or files.');
+        }
+        if ($uploadId !== null) {
+            if (!is_string($uploadId) || trim($uploadId) === '') {
+                throw new HttpException(422, 'uploadId must be text.');
+            }
+            $applied = $this->service->applyProjectUpload(
+                (string) $lab['id'],
+                $uploadId,
+                $root,
+                is_int($revision) ? $revision : null,
+                (string) $user['id'],
+                $this->access->isAdmin($user),
+                (string) $user['id'],
+            );
+            $this->audit->log(
+                (string) $user['id'],
+                $this->ip($request),
+                'lab.apply',
+                (string) $lab['id'],
+                'success',
+                ['revision' => $applied['revision'] ?? null, 'source' => 'project'] + $this->uplinkAudit($lab, $applied),
+            );
+        } elseif ($projectRevision !== null) {
+            if (!is_int($projectRevision) || $projectRevision < 1) {
+                throw new HttpException(422, 'projectRevision must be a positive integer.');
+            }
+            $applied = $this->service->applySavedProject(
+                (string) $lab['id'],
+                $projectRevision,
+                is_int($revision) ? $revision : null,
+                (string) $user['id'],
+                $this->access->isAdmin($user),
+            );
+            $this->audit->log(
+                (string) $user['id'],
+                $this->ip($request),
+                'lab.apply',
+                (string) $lab['id'],
+                'success',
+                ['revision' => $applied['revision'] ?? null, 'source' => 'saved_project'] + $this->uplinkAudit($lab, $applied),
+            );
+        } elseif (array_key_exists('files', $body)) {
+            if (!is_array($files)) {
+                throw new HttpException(422, 'files must be a mapping of relative paths to file contents.');
+            }
+            $applied = $this->service->applyProjectFiles(
+                (string) $lab['id'],
+                $files,
+                $root,
+                is_int($revision) ? $revision : null,
+                (string) $user['id'],
+                $this->access->isAdmin($user),
+            );
+            $this->audit->log(
+                (string) $user['id'],
+                $this->ip($request),
+                'lab.apply',
+                (string) $lab['id'],
+                'success',
+                ['revision' => $applied['revision'] ?? null, 'source' => 'project_files'] + $this->uplinkAudit($lab, $applied),
+            );
+        } else {
+            if (!is_string($yaml)) {
+                throw new HttpException(422, 'yaml is required.');
+            }
+            $filename = $body['filename'] ?? null;
+            if ($filename !== null && !is_string($filename)) {
+                throw new HttpException(422, 'filename must be text.');
+            }
+            $applied = $this->service->applyYaml(
+                (string) $lab['id'],
+                $yaml,
+                is_string($filename) ? $filename : null,
+                is_int($revision) ? $revision : null,
+                (string) $user['id'],
+                $this->access->isAdmin($user),
+            );
+            $this->audit->log(
+                (string) $user['id'],
+                $this->ip($request),
+                'lab.apply',
+                (string) $lab['id'],
+                'success',
+                ['revision' => $applied['revision'] ?? null] + $this->uplinkAudit($lab, $applied),
+            );
+        }
 
         return Json::response($response, [
             'status' => 'success',

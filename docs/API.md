@@ -592,8 +592,9 @@ bounded; a normal request pays only a cheap interval check:
   `retention_login_attempts_days`, audit rows older than
   `retention_audit_log_days`, terminal jobs older than `retention_jobs_days`,
   terminal jobs beyond `retention_jobs_max_rows` (newest kept), snapshots beyond
-  `demo_max_snapshots_per_lab` per lab, and trash entries past the 30-day window.
-  It runs lazily on the demo sweep at most once every
+  `demo_max_snapshots_per_lab` per lab, trash entries past the 30-day window,
+  expired staged project upload sessions, and orphaned working-copy staging/old
+  directories. It runs lazily on the demo sweep at most once every
   `maintenance_interval_seconds` (default 3600). Active `queued`/`running` jobs
   are never deleted.
 
@@ -616,7 +617,9 @@ by this route:
     "audit_log_deleted": 0,
     "jobs_deleted": 3,
     "snapshots_deleted": 1,
-    "trash_deleted": 0
+    "trash_deleted": 0,
+    "project_uploads_deleted": 2,
+    "project_orphans_deleted": 1
   }
 }
 ```
@@ -718,10 +721,22 @@ legacy hash.
 | DELETE | `/api/v2/labs/{id}` | Wipe a stopped lab's runtime, then trash it |
 | POST | `/api/v2/labs/import` | Import a `.unl` or YAML lab (multipart `file`) |
 | POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing |
+| POST | `/api/v2/projects/plan` | Plan/validate a flat `teralab.io/v2` project (no writes) |
+| POST | `/api/v2/project-uploads` | Create an owner-bound staged project upload session |
+| PUT | `/api/v2/project-uploads/{id}/files` | Upload one project file into a staged session |
+| GET | `/api/v2/project-uploads/{id}` | Inspect staged file list/limits/root candidates (no validation) |
+| POST | `/api/v2/project-uploads/{id}/complete` | Freeze a staged project upload into an immutable snapshot |
+| DELETE | `/api/v2/project-uploads/{id}` | Abort/remove a staged project upload session |
+| GET | `/api/v2/labs/{id}/project` | Read stored project manifest, file tree and staleness (viewer read; no compile) |
+| GET | `/api/v2/labs/{id}/project/files` | Read one stored project source file (viewer read) |
+| PUT | `/api/v2/labs/{id}/project/files` | Add/replace a project source file draft with `projectRevision` |
+| DELETE | `/api/v2/labs/{id}/project/files` | Delete a project source file draft with `projectRevision` |
+| POST | `/api/v2/labs/{id}/project/replace` | Replace the stored working copy from a completed upload (no compile) |
+| GET | `/api/v2/labs/{id}/composition` | Applied composition metadata, instance tree, allocations and staleness |
 | GET | `/api/v2/labs/{id}/export` | Export a `.unl` |
 | POST | `/api/v2/labs/{id}/duplicate` | Copy topology into a new lab |
 | POST | `/api/v2/labs/{id}/move` | Move a lab to another folder (`{folder}`) |
-| POST | `/api/v2/labs/{id}/apply` | Replace a stopped lab's topology and metadata from YAML |
+| POST | `/api/v2/labs/{id}/apply` | Replace a stopped lab's topology from YAML, upload, JSON files, or saved revision |
 | POST | `/api/v2/labs/{id}/start` | Create networks and start all nodes |
 | POST | `/api/v2/labs/{id}/stop` | Stop all nodes and remove lab bridges |
 | POST | `/api/v2/labs/{id}/wipe` | Stop, wipe node state, and remove bridges |
@@ -820,7 +835,11 @@ with the template's Docker block (for example `SYS_ADMIN`).
 `GET /api/v2/labs` rows carry both `owner` (the user id used for authorization)
 and the additive nullable `owner_username`, resolved in one batch from the
 current user record. An unknown or deleted user yields `null`; an imported
-`author` string never affects either field.
+`author` string never affects either field. List rows also expose the
+additive `yaml_kind` field: `simple` for schema-1 TeraLab YAML provenance
+(`extensions.source`), `composed` for composed v2 project/working-copy
+provenance (`extensions.compose`), or `null` for canvas, EVE-NG, legacy and
+other non-YAML labs. The existing `composed` boolean is retained.
 
 `GET /api/v2/labs/{id}` includes `lock` when the lab is running. While a lab is
 locked, saves from another user return 409 with the owner and expiry.
@@ -975,6 +994,92 @@ The YAML input cap and the compiled `.unl` cap are separate. The input cap is
 source. A YAML under 10 MB that would serialize to a `.unl` over 10 MB is
 rejected with `422` before a lab is created. YAML nesting is capped at 32
 levels and collection aliases at 128, so anchors cannot expand without bound.
+
+The `apiVersion: teralab.io/v2` envelope is dispatched through the composition
+plan layer: a Lab envelope references one Topology source, Topologies may
+instantiate child `topologies` recursively with repeated sources, devices may be
+inline or `source` references to reusable Device files, and startup config
+fragments may be inline or relative source files. Scoped variables,
+exact/wildcard authority selectors (including child-instance variable
+shorthand), typed substitution (including CIDR operations), variable-rendered
+startup configs, cross-topology links, depth/budget limits, full-tree
+provenance, and scoped IPv4/IPv6 address pools/allocations are resolved during
+planning. Resolved variable values (including read-only allocation CIDRs) appear
+in `variables`, the topology tree in `instance_tree`, the topology allocation
+section in `allocations` (identity/pool/CIDR/flags), and the generated lock
+document in `lock`; resolved links include declaring-scope/original-endpoint
+provenance. Existing schema 1 documents keep their exact compiler output, and
+`POST /api/v2/labs/validate` remains schema 1-compatible.
+`POST /api/v2/projects/plan` accepts `{files, root?}`, `{yaml, filename?}`,
+`{uploadId, root?}`, or `{labId, projectRevision}` and returns structured
+diagnostics (stable keys `severity`, `code`, `message`, `sourceFile`,
+`fieldPath`, `resourceId`, `line`), counts, composition metadata and optional
+resolved output without writing anything. With `includeResolved: true`, the
+`resolved` object includes a canonical single-file resolved YAML marked
+`kind: ResolvedPlan`, `resolved: true`, `format: teralab-resolved-v1`; it is an
+inspection/download artifact and is rejected as authored Lab/Topology/Device
+source input. The UI shows a read-only resolved preview and download alongside
+the ordinary `.unl` export link. Project uploads use temporary
+owner-bound staged sessions (`POST /api/v2/project-uploads` and related
+endpoints), are frozen only after every file uploads, contain no archive/ZIP
+input support, and are consumed by successful import/apply/replace. Uploads
+require a valid `Content-Length` header and are read in bounded chunks up to
+the 10 MB per-file cap (`413` on missing/mismatched/oversized bodies).
+Per-owner aggregate quotas (default 16 active sessions, 1024 files, 64 MiB;
+configurable via `TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER`,
+`TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER`,
+`TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER`) return `429` with
+`details.code = "project_upload_quota_exceeded"` and `quota`/`limit`/`current`.
+Files that are also directory prefixes (`a` and `a/b`) are rejected in both
+orders with stable `path_conflict` (`422` on upload/file writes). Import and
+successful apply retain the source tree in a private per-lab working-copy store
+and record applied project revision/hash, stable node-ID mapping, instance
+tree/counts and the CIDR allocation ledger in `extensions.compose`.
+`POST /api/v2/projects/plan` includes allocation state and the generated
+`teralab.lock.yaml` content; plan never writes it into the working copy. Apply
+uses the existing ledger authoritatively and validates any supplied lock
+against retained records. EVE-NG round-trips drop `extensions.compose`, so
+without a committed lock the next composed apply allocates afresh; a lock
+restores reproducible addresses. See
+[`LAB-YAML.md`](LAB-YAML.md#composed-v2-yaml-flat-envelope).
+
+Stored-project endpoints use the same lab access rules. `GET
+/api/v2/labs/{id}/project` and `GET /api/v2/labs/{id}/project/files?path=`
+are read-only and available to viewers; they never compile and return the file
+tree/content, `projectRevision`, hash and staleness. Mutations (`PUT`/`DELETE`
+`/api/v2/labs/{id}/project/files?path=` and `POST
+/api/v2/labs/{id}/project/replace`) require the editor role, CSRF and the
+expected `projectRevision` (JSON body, query, or `X-Project-Revision`). They
+atomically advance `projectRevision` once and never validate or compile the
+lab; stale revisions return `409` with `details.projectRevision`. Saved files
+apply the same path, UTF-8, archive-rejection, path-prefix-collision and
+256-file/10 MB limits as uploads. Persisted manifests are validated on load and
+backup restore (normalized paths, no non-adjacent prefix conflicts, recomputed
+content hash match, confined under `<labDir>/files/`, symlink escapes rejected).
+There is no source history and
+no project-archive download endpoint.
+`GET /api/v2/labs/{id}/composition` returns schema version, applied manifest,
+instance tree, node-ID mapping (string-keyed JSON object even for numeric
+device IDs), allocations, project revision/hash, nested `project` with
+`canEdit`/`permissions`, and staleness. Staleness distinguishes `source_newer`
+(draft differs from applied project), `canvas_newer` (canvas/snapshot changed
+the lab revision) and `both`, plus `current`; snapshot restore leaves source
+stale without changing it. Editing drafts is allowed while nodes run; applying
+a saved revision still requires stopped nodes and the expected lab/project
+revisions. Applying `{files, root?, revision?}` and saved-revision/upload
+applies update the `.unl` and working copy transactionally, restoring the
+prior lab on working-copy commit failure and consuming the upload only after
+success; import and duplicate roll back all created state on failure. The
+store is unencrypted and included in backups; project file APIs expose raw
+source/config text to authorized lab users, so do not store secrets there.
+Secret-manager substitution remains deferred.
+
+Apply also accepts the plan-style JSON project input
+`{files, root?, revision?}` in addition to `yaml`, `uploadId` and saved
+`projectRevision`; it compiles the immutable snapshot through the same stopped,
+revision, policy and allocation-ledger guards, then updates the lab and working
+copy transactionally and advances `projectRevision` once. Applying schema 1
+over a composed lab still warns and removes composition/working-copy state.
 
 `POST /api/v2/labs/validate` (editor role, CSRF) is a dry run. It compiles and
 resolves templates but writes nothing:

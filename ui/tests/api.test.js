@@ -332,6 +332,10 @@ function fakeXhr() {
     open(method, url) { this.method = method; this.url = url }
     setRequestHeader(name, value) { this.headers[name] = value }
     send(body) { this.body = body }
+    abort() {
+      this.aborted = true
+      if (typeof this.onabort === 'function') this.onabort()
+    }
   }
   vi.stubGlobal('XMLHttpRequest', FakeXHR)
   return instances
@@ -481,5 +485,67 @@ describe('unauthorized notification', () => {
 
     await expect(call()).rejects.toMatchObject({ status: 401 })
     expect(unauthorized).not.toHaveBeenCalled()
+  })
+})
+
+describe('project upload and plan API wrappers', () => {
+  it('posts staged upload, plan, import and apply payloads to the documented endpoints', async () => {
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse({ data: {} })))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await api.createProjectUpload()
+    await api.completeProjectUpload('a'.repeat(32))
+    await api.abortProjectUpload('a'.repeat(32))
+    await api.planProject({ uploadId: 'a'.repeat(32), root: 'lab.yaml' })
+    await api.importProjectUpload('a'.repeat(32), 'lab.yaml')
+    await api.applyLabProject('lab 1', { uploadId: 'a'.repeat(32), revision: 3 })
+
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/v2/project-uploads')
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+    expect(fetchMock.mock.calls[1][0]).toBe(`/api/v2/project-uploads/${'a'.repeat(32)}/complete`)
+    expect(fetchMock.mock.calls[2][0]).toBe(`/api/v2/project-uploads/${'a'.repeat(32)}`)
+    expect(fetchMock.mock.calls[2][1].method).toBe('DELETE')
+    expect(fetchMock.mock.calls[3][0]).toBe('/api/v2/projects/plan')
+    expect(JSON.parse(fetchMock.mock.calls[3][1].body)).toEqual({
+      uploadId: 'a'.repeat(32),
+      root: 'lab.yaml'
+    })
+    expect(fetchMock.mock.calls[4][0]).toBe('/api/v2/labs/import')
+    expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual({
+      uploadId: 'a'.repeat(32),
+      root: 'lab.yaml'
+    })
+    expect(fetchMock.mock.calls[5][0]).toBe('/api/v2/labs/lab%201/apply')
+    expect(JSON.parse(fetchMock.mock.calls[5][1].body)).toEqual({
+      uploadId: 'a'.repeat(32),
+      revision: 3
+    })
+  })
+})
+
+
+describe('project upload abort signal', () => {
+  it('forwards the abort signal through api.uploadProjectFile and aborts the XHR', async () => {
+    const instances = fakeXhr()
+    const controller = new AbortController()
+    const file = { name: 'lab.yaml', size: 1, arrayBuffer: async () => new ArrayBuffer(1) }
+    const pending = api.uploadProjectFile('upload1', 'lab.yaml', file, vi.fn(), controller.signal)
+    await vi.waitFor(() => expect(instances).toHaveLength(1))
+    expect(instances[0].method).toBe('PUT')
+    expect(instances[0].url).toBe('/api/v2/project-uploads/upload1/files?path=lab.yaml')
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ status: 0, message: 'Project upload aborted' })
+    expect(instances[0].aborted).toBe(true)
+  })
+
+  it('rejects an already-aborted signal without opening an XHR', async () => {
+    const instances = fakeXhr()
+    const controller = new AbortController()
+    controller.abort()
+    const file = { name: 'lab.yaml', size: 1, arrayBuffer: async () => new ArrayBuffer(1) }
+    await expect(
+      api.uploadProjectFile('upload1', 'lab.yaml', file, vi.fn(), controller.signal)
+    ).rejects.toMatchObject({ status: 0, message: 'Project upload aborted' })
+    expect(instances).toHaveLength(0)
   })
 })

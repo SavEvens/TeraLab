@@ -33,6 +33,16 @@ final class OpenApiTest extends TestCase
         self::assertArrayHasKey('external', $this->spec['components']['schemas']['Image']['properties']);
     }
 
+    public function testLabListYamlProvenanceFieldIsDocumented(): void
+    {
+        $properties = $this->spec['components']['schemas']['Lab']['properties'];
+        self::assertArrayHasKey('yaml_kind', $properties);
+        self::assertSame(['string', 'null'], $properties['yaml_kind']['type']);
+        self::assertSame(['simple', 'composed', null], $properties['yaml_kind']['enum']);
+        self::assertStringContainsString('extensions.source', (string) $properties['yaml_kind']['description']);
+        self::assertStringContainsString('extensions.compose', (string) $properties['yaml_kind']['description']);
+    }
+
     public function testCorePathsAreDocumented(): void
     {
         $paths = $this->spec['paths'];
@@ -48,6 +58,15 @@ final class OpenApiTest extends TestCase
             '/api/v2/labs/{id}/wipe',
             '/api/v2/labs/{id}/export',
             '/api/v2/labs/import',
+            '/api/v2/projects/plan',
+            '/api/v2/project-uploads',
+            '/api/v2/project-uploads/{id}/files',
+            '/api/v2/project-uploads/{id}',
+            '/api/v2/project-uploads/{id}/complete',
+            '/api/v2/labs/{id}/project',
+            '/api/v2/labs/{id}/project/files',
+            '/api/v2/labs/{id}/project/replace',
+            '/api/v2/labs/{id}/composition',
             '/api/v2/labs/{id}/nodes/{node}/console',
             '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures',
             '/api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}',
@@ -227,6 +246,129 @@ final class OpenApiTest extends TestCase
         $ensure = $this->spec['paths']['/api/v2/labs/{id}/networks']['post'];
         self::assertStringContainsString('stored', (string) $ensure['description']);
         self::assertArrayHasKey('422', $ensure['responses']);
+    }
+
+    public function testComposedProjectAndResolvedContractIsDocumented(): void
+    {
+        $paths = $this->spec['paths'];
+        $schemas = $this->spec['components']['schemas'];
+
+        $project = $paths['/api/v2/labs/{id}/project']['get'];
+        self::assertSame('labs', $project['tags'][0]);
+        self::assertStringContainsString('Viewer read', (string) $project['description']);
+        self::assertStringContainsString('never compiles', (string) $project['description']);
+        self::assertSame(
+            '#/components/schemas/StoredProjectResponse',
+            $project['responses']['200']['content']['application/json']['schema']['$ref'],
+        );
+        self::assertArrayHasKey('403', $project['responses']);
+        self::assertArrayHasKey('404', $project['responses']);
+
+        $files = $paths['/api/v2/labs/{id}/project/files'];
+        self::assertSame(['id', 'path'], array_column($files['parameters'], 'name'));
+        self::assertSame('query', $files['parameters'][1]['in']);
+        self::assertTrue($files['parameters'][1]['required']);
+        $write = $files['put'];
+        self::assertStringContainsString('CSRF', (string) $write['description']);
+        self::assertStringContainsString('projectRevision', (string) $write['description']);
+        self::assertStringContainsString('it never', (string) $write['description']);
+        self::assertStringContainsString('validates, compiles', (string) $write['description']);
+        self::assertSame(
+            '#/components/schemas/StoredProjectFileWriteRequest',
+            $write['requestBody']['content']['application/json']['schema']['$ref'],
+        );
+        self::assertSame(
+            '#/components/schemas/StoredProjectResponse',
+            $write['responses']['200']['content']['application/json']['schema']['$ref'],
+        );
+        self::assertArrayHasKey('409', $write['responses']);
+        $delete = $files['delete'];
+        self::assertStringContainsString('CSRF', (string) $delete['description']);
+        self::assertArrayHasKey('409', $delete['responses']);
+        self::assertStringContainsString('projectRevision', (string) $delete['description']);
+
+        $replace = $paths['/api/v2/labs/{id}/project/replace']['post'];
+        self::assertStringContainsString('CSRF', (string) $replace['description']);
+        self::assertStringContainsString('consumed only after success', (string) $replace['description']);
+        self::assertStringContainsString('never validates or compiles', (string) $replace['description']);
+        self::assertSame(
+            '#/components/schemas/StoredProjectReplaceRequest',
+            $replace['requestBody']['content']['application/json']['schema']['$ref'],
+        );
+        foreach (['403', '404', '409', '422'] as $status) {
+            self::assertArrayHasKey($status, $replace['responses']);
+        }
+
+        $composition = $paths['/api/v2/labs/{id}/composition']['get'];
+        self::assertStringContainsString('Viewer read', (string) $composition['description']);
+        self::assertStringContainsString('source-newer, canvas-newer and both', (string) $composition['description']);
+        self::assertSame(
+            '#/components/schemas/CompositionResponse',
+            $composition['responses']['200']['content']['application/json']['schema']['$ref'],
+        );
+
+        self::assertSame([
+            'current',
+            'source_newer',
+            'canvas_newer',
+            'both',
+        ], $schemas['ComposeStaleness']['properties']['state']['enum']);
+        foreach (['sourceNewer', 'canvasNewer', 'both', 'state'] as $field) {
+            self::assertContains($field, $schemas['ComposeStaleness']['required']);
+        }
+        self::assertFalse($schemas['StoredProjectFileWriteRequest']['additionalProperties']);
+        self::assertSame(['content', 'projectRevision'], $schemas['StoredProjectFileWriteRequest']['required']);
+        self::assertFalse($schemas['StoredProjectReplaceRequest']['additionalProperties']);
+        self::assertSame(['uploadId', 'projectRevision'], $schemas['StoredProjectReplaceRequest']['required']);
+        foreach (['projectRevision', 'projectHash', 'files', 'applied', 'staleness', 'canEdit', 'permissions'] as $field) {
+            self::assertContains($field, $schemas['StoredProject']['required']);
+        }
+        foreach (['applied_manifest', 'instance_tree', 'node_ids', 'allocations', 'staleness'] as $field) {
+            self::assertContains($field, $schemas['CompositionResult']['required']);
+        }
+        self::assertSame(['kind', 'resolved', 'format', 'yaml'], $schemas['ComposeResolved']['required']);
+        self::assertSame('teralab-resolved-v1', $schemas['ComposeResolved']['properties']['format']['enum'][0]);
+        self::assertStringContainsString('rejected as authored', (string) $schemas['ComposeResolved']['description']);
+        $resolvedResult = $schemas['ComposePlanResult']['properties']['resolved'];
+        self::assertSame('#/components/schemas/ComposeResolved', $resolvedResult['$ref']);
+
+        // Nested composition project is documented as the full decorated
+        // StoredProject (canEdit/permissions included).
+        $nestedProject = $schemas['CompositionResult']['properties']['project'];
+        self::assertSame('#/components/schemas/StoredProject', $nestedProject['allOf'][0]['$ref']);
+        self::assertTrue($nestedProject['nullable']);
+        self::assertStringContainsString('canEdit and permissions', (string) $nestedProject['description']);
+
+        // Per-owner upload quotas and bounded-read upload contract.
+        foreach (['maxOwnerSessions', 'maxOwnerFiles', 'maxOwnerBytes'] as $field) {
+            self::assertContains($field, $schemas['ProjectUploadLimits']['required']);
+            self::assertArrayHasKey($field, $schemas['ProjectUploadLimits']['properties']);
+        }
+        $upload = $paths['/api/v2/project-uploads'];
+        self::assertArrayHasKey('429', $upload['post']['responses']);
+        self::assertStringContainsString('per-owner active-session quota', (string) $upload['post']['description']);
+        $uploadFile = $paths['/api/v2/project-uploads/{id}/files']['put'];
+        self::assertArrayHasKey('429', $uploadFile['responses']);
+        self::assertStringContainsString('Content-Length', (string) $uploadFile['description']);
+        self::assertStringContainsString('path-prefix collisions', (string) $uploadFile['description']);
+        self::assertStringContainsString('Content-Length', (string) $uploadFile['responses']['413']['description']);
+
+        // Maintenance response documents project cleanup counters.
+        $maintenance = $schemas['MaintenanceResponse']['properties']['data'];
+        foreach (['project_uploads_deleted', 'project_orphans_deleted'] as $field) {
+            self::assertContains($field, $maintenance['required']);
+            self::assertArrayHasKey($field, $maintenance['properties']);
+        }
+        self::assertStringContainsString('project upload sessions', (string) $schemas['MaintenanceResponse']['description']);
+        self::assertStringContainsString('staging/old', (string) $schemas['MaintenanceResponse']['description']);
+
+        // Apply accepts JSON {files, root}, and the composition node map is an
+        // explicitly string-keyed object (numeric IDs remain keys).
+        $apply = $schemas['LabYamlApplyRequest'];
+        self::assertArrayHasKey('files', $apply['properties']);
+        self::assertSame(['type' => 'string'], $apply['properties']['files']['additionalProperties']);
+        self::assertStringContainsString('{files, root?}', (string) $apply['description']);
+        self::assertStringContainsString('string-keyed JSON object', (string) $schemas['CompositionResult']['properties']['node_ids']['description']);
     }
 
     public function testEveryOperationHasSummaryAndResponses(): void
