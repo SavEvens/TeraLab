@@ -183,11 +183,30 @@ install -d -m 0755 "$PAYLOAD/api" "$PAYLOAD/html" "$PAYLOAD/docs" \
 rsync -a \
 	--exclude 'tests/' \
 	--exclude 'phpunit.xml*' \
-	--exclude 'phpstan*' \
+	--exclude '/phpstan.neon*' \
+	--exclude '/vendor/phpstan/phpstan/' \
 	--exclude '.phpunit.cache/' \
 	--exclude '.phpstan-cache/' \
 	--exclude 'var/' \
 	"$SRC/api/" "$PAYLOAD/api/"
+
+# The authoritative classmap is generated before this payload filter. Verify
+# every target survived the filter so a removed production dependency fails
+# the build instead of fatalling when the class is first autoloaded.
+# shellcheck disable=SC2016 # PHP variables are intentionally not expanded by the shell.
+php -r '
+$loader = require $argv[1];
+$missing = 0;
+foreach ($loader->getClassMap() as $class => $file) {
+    if (!is_file($file)) {
+        fwrite(STDERR, "missing classmap target for {$class}: {$file}\n");
+        $missing++;
+    }
+}
+exit($missing === 0 ? 0 : 1);
+' "$PAYLOAD/api/vendor/autoload.php" \
+	|| fail "the packaged API vendor autoload classmap references missing files"
+
 rsync -a --exclude 'ui/' "$SRC/html/" "$PAYLOAD/html/"
 rsync -a "$SRC/docs/" "$PAYLOAD/docs/"
 rsync -a "$SRC/LICENSES/" "$PAYLOAD/LICENSES/"

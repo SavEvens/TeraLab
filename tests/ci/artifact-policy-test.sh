@@ -45,6 +45,27 @@ else
 	fail "allowlist does not include README.md"
 fi
 
+# The MCP user documentation path is intentionally public.
+if grep -q 'docs/MCP\.md' "$REPO/scripts/check-artifact-policy.sh"; then
+	pass "allowlist includes docs/MCP.md"
+else
+	fail "allowlist does not include docs/MCP.md"
+fi
+
+# And the allowlisted path is accepted by the policy itself.
+if docs_scratch="$WORK/docs-repo" && mkdir -p "$docs_scratch/scripts" "$docs_scratch/docs" &&
+	cp "$REPO/scripts/check-artifact-policy.sh" "$docs_scratch/scripts/check-artifact-policy.sh" &&
+	printf 'mcp docs\n' >"$docs_scratch/docs/MCP.md" &&
+	git -C "$docs_scratch" init -q && git -C "$docs_scratch" add -A &&
+	output="$("$docs_scratch/scripts/check-artifact-policy.sh" --tracked 2>&1)"; then
+	case "$output" in
+		*"artifact policy OK"*) pass "docs/MCP.md accepted by artifact policy" ;;
+		*) fail "docs/MCP.md policy check failed: $output" ;;
+	esac
+else
+	fail "docs/MCP.md scratch policy check failed"
+fi
+
 # With README gone, the stale standalone README entry must be removed.
 if [ ! -e "$REPO/README" ]; then
 	if grep -qE '\|README\|' "$REPO/scripts/check-artifact-policy.sh"; then

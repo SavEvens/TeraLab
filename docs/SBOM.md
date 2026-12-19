@@ -3,7 +3,10 @@
 
 # TeraLab v1.6.0 software bill of materials
 
-This inventory covers distributed TeraLab code and its direct dependencies.
+This inventory covers distributed TeraLab code and its direct dependencies,
+including the v1.7 remote MCP server dependency graph. `TERALAB_VERSION` is
+unchanged until an assigned version bump.
+
 QEMU, Dynamips, IOL/IOUtools, VPCS, Open vSwitch, Docker, and the kernel are
 separate programs; none is linked into the AGPLv3 TeraLab code.
 
@@ -24,6 +27,13 @@ separate programs; none is linked into the AGPLv3 TeraLab code.
 | monolog/monolog | MIT | Logging |
 | symfony/yaml | MIT | Built-in/custom template parsing |
 | psr/http-message, psr/http-factory, psr/http-server-handler, psr/http-server-middleware, psr/container, psr/log | MIT | PSR interfaces |
+| mcp/sdk v0.10.0 | Apache-2.0 (with historical MIT portions; see bundled LICENSE; bundled docs contributions CC-BY-4.0) | Official PHP MCP SDK for the remote MCP server (`2026-07-28` stateless Streamable HTTP) |
+| opis/json-schema, opis/string, opis/uri | Apache-2.0 | JSON Schema validation used by `mcp/sdk` |
+| php-http/discovery | MIT | PSR-17/18 discovery used by `mcp/sdk` |
+| phpdocumentor/reflection-docblock, phpdocumentor/type-resolver, phpdocumentor/reflection-common, phpstan/phpdoc-parser | MIT | DocBlock/schema reflection used by `mcp/sdk` |
+| doctrine/deprecations, webmozart/assert | MIT | Transitive dependencies of phpdocumentor |
+| psr/clock, psr/event-dispatcher, psr/http-client | MIT | Transitive PSR interfaces used by `mcp/sdk` |
+| symfony/uid, symfony/polyfill-uuid | MIT | UUID values used by `mcp/sdk` |
 | nikic/fast-route | BSD-3-Clause | Routing |
 | fig/http-message-util | MIT | HTTP utilities |
 | ralouphie/getallheaders | MIT | Header polyfill |

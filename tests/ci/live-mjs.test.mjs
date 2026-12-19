@@ -21,6 +21,7 @@ import {
   checkCatalogues,
   checkHealth,
   checkLogin,
+  checkMcp,
   checkSetupClosed,
   checkTemplates,
   checkUi,
@@ -1575,6 +1576,120 @@ test('P5-CAP-033 exchange results omit interface_index but reject a wrong one', 
   const wrongDesktop = await createDesktopCapture(wrong.client, wrong.labId, desktopProof())
   await assert.rejects(exchangeDesktopCode(wrong.client, wrongDesktop),
     /interface index 1 != 0/)
+})
+
+const jsonResponse = (status, body) => stubResponse(status, body, { 'content-type': 'application/json' })
+
+test('P5-MCP-001 optional MCP live scenario checks discover, scope, resources and revocation', async () => {
+  let revoked = false
+  const token = 'tl_synthetic_mcp_token_0001'
+  const client = stubClient(async (url, init = {}) => {
+    if (url.pathname === '/api/v2/system/tokens' && init.method === 'POST') {
+      return jsonResponse(201, { data: { id: 'tok1', token } })
+    }
+    if (url.pathname === '/api/v2/system/tokens/tok1' && init.method === 'DELETE') {
+      revoked = true
+      return jsonResponse(200, { status: 'success' })
+    }
+    if (url.pathname === '/mcp' && init.method === 'POST') {
+      if (revoked) return jsonResponse(401, { status: 'error', message: 'Invalid API token.' })
+      const headers = init.headers || {}
+      assert.equal(headers.Authorization, `Bearer ${token}`)
+      assert.equal(Object.hasOwn(headers, 'Cookie'), false)
+      const body = JSON.parse(init.body)
+      if (body.method === 'server/discover') {
+        return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
+      }
+      if (body.method === 'tools/list') {
+        return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'list_labs' }] } })
+      }
+      if (body.method === 'resources/list') {
+        return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { resources: [{ uri: 'teralab://server/info' }] } })
+      }
+      if (body.method === 'resources/read') {
+        return jsonResponse(200, {
+          jsonrpc: '2.0',
+          id: 1,
+          result: { contents: [{ uri: body.params.uri, text: JSON.stringify({ mcpProtocolVersion: '2026-07-28' }) }] }
+        })
+      }
+      if (body.method === 'tools/call') {
+        const name = body.params.name
+        if (name === 'list_labs') {
+          return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { structuredContent: { ok: true, data: [] } } })
+        }
+        return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { isError: true, structuredContent: { ok: false } } })
+      }
+      return jsonResponse(404, { jsonrpc: '2.0', id: 1, error: { code: -32601, message: 'no method' } })
+    }
+    return jsonResponse(404, { status: 'error', message: 'not found' })
+  })
+  client.session = { cookie: 'session=1', csrf: 'csrf-token' }
+  const detail = await checkMcp(client)
+  assert.deepEqual(detail, { protocolVersion: '2026-07-28', tools: 1, resources: 1, revoked: true })
+  assert.equal(revoked, true)
+  assert.equal(JSON.stringify(detail).includes(token), false)
+  assert.equal(client.safe(`Bearer ${token}`), 'Bearer [redacted]')
+})
+
+test('P5-MCP-002 optional MCP live scenario rejects a read-only token that sees a write tool', async () => {
+  const token = 'tl_synthetic_mcp_token_0002'
+  const client = stubClient(async (url, init = {}) => {
+    if (url.pathname === '/api/v2/system/tokens' && init.method === 'POST') {
+      return jsonResponse(201, { data: { id: 'tok2', token } })
+    }
+    if (url.pathname === '/api/v2/system/tokens/tok2' && init.method === 'DELETE') {
+      return jsonResponse(200, { status: 'success' })
+    }
+    if (url.pathname === '/mcp' && init.method === 'POST') {
+      const body = JSON.parse(init.body)
+      if (body.method === 'server/discover') {
+        return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { supportedVersions: ['2026-07-28'] } })
+      }
+      if (body.method === 'tools/list') {
+        return jsonResponse(200, { jsonrpc: '2.0', id: 1, result: { tools: [{ name: 'list_labs' }, { name: 'start_lab' }] } })
+      }
+    }
+    return jsonResponse(404, { status: 'error' })
+  })
+  client.session = { cookie: 'session=1', csrf: 'csrf-token' }
+  await assert.rejects(checkMcp(client), /read-only token sees a write tool/)
+})
+
+test('P5-MCP-003 opted-in live run records the MCP check in evidence', async (t) => {
+  const { server, result } = await fullRun(t, { run: { runMcp: true } })
+  assert.equal(result.pass, true)
+  const mcp = check(result, 'mcp')
+  assert.ok(mcp, 'missing mcp check in live result')
+  assert.equal(mcp.pass, true)
+  assert.deepEqual(mcp.detail, {
+    protocolVersion: '2026-07-28',
+    tools: 1,
+    resources: 1,
+    revoked: true
+  })
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'teralab-mcp-evidence-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = writeEvidenceFile(result, dir)
+  const parsed = JSON.parse(await readFile(file, 'utf8'))
+  const saved = parsed.checks.find((entry) => entry.name === 'mcp')
+  assert.ok(saved)
+  assert.equal(saved.pass, true)
+  assert.equal(saved.detail.protocolVersion, '2026-07-28')
+  for (const token of server.state.mcpTokens.values()) {
+    assert.equal(json(result).includes(token), false)
+  }
+})
+
+test('P5-MCP-004 opted-in live run fails hard and records an MCP failure', async (t) => {
+  const { result } = await fullRun(t, { modes: { mcp: 'fail' }, run: { runMcp: true } })
+  assert.equal(result.pass, false)
+  const mcp = check(result, 'mcp')
+  assert.ok(mcp, 'missing mcp check in failed result')
+  assert.equal(mcp.pass, false)
+  assert.match(String(mcp.detail), /MCP discover returned 500/)
+  assert.match(String(result.error), /MCP discover returned 500/)
+  assert.deepEqual(names(result).filter((name) => name === 'mcp'), ['mcp'])
 })
 
 async function createLiveClientStop(client, labId, captureId) {

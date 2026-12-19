@@ -145,6 +145,22 @@ previous `.replace(/\./, '\.')` was a no-op); that modification is
 licensed AGPL-3.0-or-later and is noted at the fix in the file. The
 surrounding vendored code remains MIT-licensed as above.
 
+## Remote MCP PHP dependency (v1.7 development)
+
+The remote MCP server in `api/src/Mcp/` uses the official PHP MCP SDK,
+`mcp/sdk` v0.10.0, from
+<https://github.com/modelcontextprotocol/php-sdk> at tag `v0.10.0`
+(commit `5701e69b3f8dcbaf481f8d1ee28a8796a0b7807f`; Packagist
+`mcp/sdk` v0.10.0, distributed hash pinned in `api/composer.lock`). It is
+Apache-2.0 for new contributions, with historical MIT-licensed contributions
+retained under MIT as described in the bundled `LICENSE`. Its transitive
+`opis/*` packages are Apache-2.0 and the remaining transitive packages are
+MIT-licensed; see `docs/SBOM.md` for the inventory and `LICENSES/Apache-2.0.txt`
+and `LICENSES/MIT.txt` for the texts. The dependency was selected from the
+official project release and package registry metadata, not from any external
+reference deployment. `composer audit --locked` runs in the dependency-audit
+CI job.
+
 ## External references
 
 External reference deployments are used only as behavioural/UX references.

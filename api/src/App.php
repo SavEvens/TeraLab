@@ -19,6 +19,7 @@ use TeraLab\Api\Auth\AuthService;
 use TeraLab\Api\Auth\PasswordPolicy;
 use TeraLab\Api\Auth\RateLimiter;
 use TeraLab\Api\Auth\SetupToken;
+use TeraLab\Api\Auth\TokenService;
 use TeraLab\Api\Auth\TurnstileVerifier;
 use TeraLab\Api\Database\Bootstrap;
 use TeraLab\Api\Database\Database;
@@ -59,6 +60,7 @@ use TeraLab\Api\Labs\LabService;
 use TeraLab\Api\Labs\LabYamlCompiler;
 use TeraLab\Api\Labs\UnlParser;
 use TeraLab\Api\Labs\UnlWriter;
+use TeraLab\Api\Mcp\McpEndpoint;
 use TeraLab\Api\Snapshots\SnapshotRepository;
 use TeraLab\Api\System\DemoGuard;
 use TeraLab\Api\System\DemoPolicy;
@@ -600,6 +602,24 @@ final class App
             ->add($adminRole())
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
+        $system = $container->get(SystemController::class);
+        $app->get('/api/v2/system/mcp/metrics', fn ($request, $response) => $system->mcpMetrics($request, $response))
+            ->add($adminRole())
+            ->add($container->get(AuthMiddleware::class));
+
+        if ($config->mcpEnabled) {
+            $kernelFactory = function () use ($config): SlimApp {
+                return (new self($config, $this->agent, $this->turnstile, $this->hostMemory))->create();
+            };
+            $mcp = new McpEndpoint(
+                $config,
+                $container->get(TokenService::class),
+                $container->get(AuditLogger::class),
+                $container->get(RateLimiter::class),
+                $kernelFactory,
+            );
+            $app->map(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], '/mcp', fn ($request, $response) => $mcp->handle($request));
+        }
 
         // Legacy v1 compatibility adapter. Disabled by default; when enabled it
         // is read-only, access-filtered, and every state-changing request

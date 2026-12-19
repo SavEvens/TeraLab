@@ -32,7 +32,10 @@ final class AuthMiddleware implements MiddlewareInterface
                 throw new HttpException(401, 'Invalid or expired API token.');
             }
             $method = strtoupper($request->getMethod());
-            if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true) && !in_array('write', $context['scopes'], true)) {
+            if (!in_array($method, ['GET', 'HEAD', 'OPTIONS'], true)
+                && !in_array('write', $context['scopes'], true)
+                && !self::isReadOnlySemanticPost($method, $request->getUri()->getPath())
+            ) {
                 throw new HttpException(403, 'This API token is read-only.');
             }
 
@@ -58,5 +61,17 @@ final class AuthMiddleware implements MiddlewareInterface
                 ->withAttribute('session', $context['session'])
                 ->withAttribute('session_id', $sessionId)
         );
+    }
+
+    /**
+     * Semantically read-only POST routes that a read-scoped bearer token may
+     * call. This is an explicit route allowlist, not a general POST bypass.
+     */
+    private static function isReadOnlySemanticPost(string $method, string $path): bool
+    {
+        return $method === 'POST' && in_array($path, [
+            '/api/v2/labs/validate',
+            '/api/v2/projects/plan',
+        ], true);
     }
 }

@@ -208,4 +208,43 @@ exit 0
 	p2_run_build_deb "$P2_CASE/buildbin" "$P2_CASE/buildrepo" "$P2_CASE/out" --version 1.6.0-rc3
 	p2_assert_build_ok P2-ART-022 "prerelease 1.6.0-rc3 keeps Debian 1.6.0~rc3-1" \
 		"$P2_CASE/out/teralab_1.6.0~rc3-1_amd64.deb" "1.6.0~rc3-1"
+
+	# P2-ART-023: package staging keeps the production phpstan/phpdoc-parser
+	# runtime dependency and its autoload target while still excluding the dev
+	# phpstan/phpstan tool and phpstan config.
+	p2_case_begin P2-ART-023
+	p2_build_deb_repo "$P2_CASE/buildrepo"
+	printf 'parameters: {}\n' >"$P2_CASE/buildrepo/api/phpstan.neon"
+	p2_build_deb_payload_bin "$P2_CASE/buildbin"
+	unset P2_FB_VER
+	export P2_NFPM_SEMVER=1
+	p2_run_build_deb "$P2_CASE/buildbin" "$P2_CASE/buildrepo" "$P2_CASE/out"
+	payload="$P2_CASE/buildrepo/dist/stage/opt/teralab/api"
+	artifact="$P2_CASE/out/teralab_1.6.0-1_amd64.deb"
+	detail=""
+	if [ "$P2_RC" -ne 0 ]; then
+		detail+="build failed (exit $P2_RC); "
+	fi
+	if [ ! -f "$artifact" ]; then
+		detail+="missing artifact; "
+	fi
+	if [ ! -f "$payload/vendor/phpstan/phpdoc-parser/src/Parser/TypeParser.php" ]; then
+		detail+="production phpstan/phpdoc-parser was stripped; "
+	fi
+	if [ ! -f "$payload/vendor/autoload.php" ]; then
+		detail+="autoload.php is missing; "
+	fi
+	if [ -e "$payload/vendor/phpstan/phpstan" ]; then
+		detail+="dev phpstan/phpstan was packaged; "
+	fi
+	if [ -e "$payload/phpstan.neon" ]; then
+		detail+="dev phpstan.neon was packaged; "
+	fi
+	if [ -z "$detail" ]; then
+		ok "P2-ART-023 production runtime dependency survives package staging"
+	else
+		printf '# %s\n' "$detail" >&2
+		sed 's/^/#   /' "$P2_OUT" >&2
+		fail "P2-ART-023 production runtime dependency survives package staging"
+	fi
 }

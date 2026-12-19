@@ -39,6 +39,7 @@ VERIFY_COMMIT=""
 EVIDENCE_DIR="${TERALAB_EVIDENCE_DIR:-/home/savanna/teralab-work/live-validation}"
 OUT=""
 URL="${TERALAB_LIVE_URL:-http://127.0.0.1}"
+LIVE_MCP="${TERALAB_LIVE_MCP:-0}"
 PASSWORD_FILE="${TERALAB_ADMIN_PASSWORD_FILE:-}"
 ADMIN_USER="${TERALAB_ADMIN_USER:-admin}"
 TIMEOUT=""
@@ -106,6 +107,8 @@ Internal test options (never a merge gate):
 
 Environment:
   TERALAB_ADMIN_PASSWORD       Admin password, when no file is used
+  TERALAB_LIVE_MCP=1           Add the optional remote MCP scenario (enabled host);
+                                requires a passing mcp check in evidence
   TERALAB_TEST_IMAGE           qcow2 fixture for --full
   TERALAB_TEST_ISO             ISO fixture for --full
   TERALAB_EVIDENCE_MAX_AGE     Maximum evidence age for --verify (default 7d)
@@ -264,6 +267,10 @@ validate_cli() {
 	if [ "$ALLOW_INSECURE_PASSWORD" -eq 1 ] && [ "${TERALAB_TEST_MODE:-0}" != "1" ]; then
 		die "--allow-insecure-password-file is a test-only flag"
 	fi
+	case "$LIVE_MCP" in
+		0|1) ;;
+		*) die "TERALAB_LIVE_MCP must be 0 or 1: $LIVE_MCP" ;;
+	esac
 
 	case "$URL" in
 		http://*|https://*) ;;
@@ -345,6 +352,34 @@ validate_static() {
 	python3 "$py" "${args[@]}"
 }
 
+# mcp_evidence_recorded accepts either a live runner details file (top-level
+# checks) or a live-check evidence document (suites.smoke.checks) and requires
+# a passing check named "mcp".
+mcp_evidence_recorded() {
+	local path="$1"
+	python3 - "$path" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        document = json.load(handle)
+except (OSError, ValueError):
+    raise SystemExit(1)
+checks = document.get("checks") if isinstance(document, dict) else None
+if not isinstance(checks, list):
+    suites = document.get("suites") if isinstance(document, dict) else None
+    smoke = suites.get("smoke") if isinstance(suites, dict) else None
+    checks = smoke.get("checks") if isinstance(smoke, dict) else None
+if not isinstance(checks, list):
+    raise SystemExit(1)
+for check in checks:
+    if isinstance(check, dict) and check.get("name") == "mcp" and check.get("pass") is True:
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
 run_validate_only() {
 	if [ ! -f "$VALIDATE_EVIDENCE" ] || [ ! -r "$VALIDATE_EVIDENCE" ]; then
 		die "validate-only evidence is not readable: $VALIDATE_EVIDENCE"
@@ -356,6 +391,9 @@ run_validate_only() {
 		"$CURRENT_COMMIT" "$CURRENT_BRANCH" "$VERSION" "$MAX_AGE" \
 		"$REQUIRE_FULL" "$ALLOW_SHORT"; then
 		die "validate-only rejected the evidence/stamp pair"
+	fi
+	if [ "$LIVE_MCP" = "1" ] && ! mcp_evidence_recorded "$VALIDATE_EVIDENCE"; then
+		die "validate-only: TERALAB_LIVE_MCP=1 requires a passing mcp check in evidence"
 	fi
 	printf 'live-check: validate-only OK (not a merge gate)\n'
 	exit 0
@@ -399,6 +437,9 @@ run_verify() {
 		"$VERSION" "$MAX_AGE" "$REQUIRE_FULL_FLAG" "$ALLOW_SHORT"; then
 		die "evidence/stamp validation failed for $TARGET_COMMIT"
 	fi
+	if [ "$LIVE_MCP" = "1" ] && ! mcp_evidence_recorded "$EVIDENCE"; then
+		die "evidence has no passing mcp check while TERALAB_LIVE_MCP=1"
+	fi
 
 	HEALTH_JSON="$("$CURL" -fsS --max-time 15 "$URL/api/v2/health" 2>/dev/null)" \
 		|| die "health endpoint is not reachable at $URL/api/v2/health"
@@ -433,6 +474,7 @@ run_suite() {
 			TERALAB_EXPECT_VERSION="$VERSION" \
 			TERALAB_E2E_OUT="$out" \
 			TERALAB_EVIDENCE="$details" \
+			TERALAB_LIVE_MCP="$LIVE_MCP" \
 			"${TIMEOUT_CMD[@]}" "$@"
 	) > >(tee "$log") 2>&1 &
 	SUITE_PID=$!
@@ -536,6 +578,11 @@ run_suites() {
 
 	run_suite smoke "$SMOKE_LOG" "$SMOKE_DETAILS" "$SMOKE_OUT" "$NPM" run e2e:live
 	SMOKE_STATUS="$SUITE_RESULT"
+	if [ "$LIVE_MCP" = "1" ] && [ "$SMOKE_STATUS" = "pass" ] &&
+		! mcp_evidence_recorded "$SMOKE_DETAILS"; then
+		printf 'live-check: TERALAB_LIVE_MCP=1 requires a passing mcp check in smoke details\n' >&2
+		SMOKE_STATUS="fail"
+	fi
 
 	if [ "$MODE" = "full" ]; then
 		run_suite full "$FULL_LOG" "$FULL_DETAILS" "$FULL_OUT" \

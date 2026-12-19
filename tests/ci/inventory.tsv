@@ -164,6 +164,7 @@ P2-ART-019	2	ART	incomplete dependency list is refused	L2	1.0	REL-ART-019	drop t
 P2-ART-020	2	ART	unresolvable source owner is refused	L2	1.0	REL-ART-020	default an unknown getent result to a home directory	deploy
 P2-ART-021	2	ART	final 1.6.0 maps to Debian 1.6.0-1 artifact and control	L2	1.0	REL-ART-021	remove version_schema: none from nfpm.yaml	deploy
 P2-ART-022	2	ART	prerelease 1.6.0-rc3 keeps Debian 1.6.0~rc3-1 mapping	L2	1.0	REL-ART-022	break the prerelease Debian version mapping	deploy
+P2-ART-023	2	ART	production runtime dependency survives package staging	L2	1.0	REL-ART-023	exclude the whole phpstan vendor namespace in the package payload	deploy
 P2-CLI-001	2	CLI	--source without a value is refused	L2	1.0	REL-CLI-001	make need_value accept a missing value	deploy
 P2-CLI-002	2	CLI	--expected-commit without a value is refused	L2	1.0	REL-CLI-002	skip need_value for --expected-commit	deploy
 P2-CLI-003	2	CLI	--rollback without a value is refused	L2	1.0	REL-CLI-003	skip need_value for --rollback	deploy

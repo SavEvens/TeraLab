@@ -712,6 +712,21 @@ PHP-FPM in both supported deployments:
 This does not affect browser captures or the raw API stream; only the public
 launch-code exchange checks transport.
 
+### Remote MCP server (optional)
+
+The remote MCP endpoint at `/mcp` is disabled by default and uses the same
+Apache/PHP-FPM process, API tokens, roles and audit storage. Enable it with
+`TERALAB_MCP_ENABLED=1` (or `'mcp_enabled' => true` in
+`/etc/teralab/config.php`) after deciding the public hostname and, when a
+browser client is used, explicit allowed origins. Set
+`TERALAB_MCP_ALLOWED_HOSTS` for a non-loopback `Host` and
+`TERALAB_MCP_ALLOWED_ORIGINS` for exact browser origins; wildcards are never
+used. MCP requires HTTPS except on loopback development addresses; behind an
+edge proxy follow the TLS guidance below and list the proxy in
+`TERALAB_TRUSTED_PROXIES`. See [MCP](MCP.md) for the revision (`2026-07-28`),
+token setup, client headers, tool/resource reference, limits, audit/metrics
+and troubleshooting.
+
 ### Client address behind a proxy
 
 TeraLab records the visitor's address in audit entries and uses it for the login
@@ -1585,6 +1600,13 @@ sudo scripts/live-diagnostics.sh       # read-only host report
 ./scripts/live-check.sh --smoke        # live suite; writes evidence
 ./scripts/live-check.sh --verify "$(git rev-parse HEAD)"
 ```
+
+For an HTTPS deployment with MCP enabled, add the optional MCP scenario with
+`TERALAB_LIVE_MCP=1 TERALAB_LIVE_URL=https://<host> ./scripts/live-check.sh
+--smoke`; the opt-in requires a passing `mcp` check in the recorded evidence
+and fails hard when missing or failing. See [MCP](MCP.md#live-validation) for
+certificate trust guidance and [Deployment on an existing host](MCP.md#deployment-on-an-existing-host)
+for the Apache conffile/config reload implications.
 
 `deploy-local.sh` refuses path overrides outside `--dry-run`, stops the
 services to take one consistent backup under `/var/backups` (including the

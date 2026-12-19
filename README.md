@@ -77,7 +77,7 @@ Host uplinks are explicitly configured by the server administrator. TeraLab does
 
 TeraLab supports both personal installations and multi-user lab servers.
 
-Administrators can manage users, roles, lab permissions, account expiry, backups, and resource limits. API tokens and a documented API are also available for automation and integrations.
+Administrators can manage users, roles, lab permissions, account expiry, backups, and resource limits. API tokens and a documented API are also available for automation and integrations. An optional remote MCP server exposes the same token, role and audit model to compatible MCP clients over HTTPS; it is disabled by default (see [docs/MCP.md](docs/MCP.md)).
 
 ## Install
 
@@ -97,6 +97,7 @@ Install the Debian 13 package, or build from a source checkout — both paths ar
 ## Documentation
 
 - [API reference](docs/API.md) and the [OpenAPI contract](docs/openapi.yaml)
+- [Remote MCP server](docs/MCP.md) (optional, disabled by default)
 - [Lab format](docs/LAB-FORMAT.md) and [Lab YAML](docs/LAB-YAML.md)
 - [Software bill of materials](docs/SBOM.md)
 - [Changelog](docs/CHANGELOG.md) and [release notes](docs/RELEASE-NOTES.md)

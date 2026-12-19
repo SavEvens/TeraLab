@@ -1,0 +1,3118 @@
+[
+    {
+        "name": "list_templates",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "qemu",
+                        "vpcs",
+                        "iol",
+                        "dynamips",
+                        "docker"
+                    ]
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Optional text filter over id, name and kind.",
+                    "maxLength": 128
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Page size, 1-100.",
+                    "minimum": 1,
+                    "maximum": 100
+                },
+                "cursor": {
+                    "type": "string",
+                    "description": "Opaque pagination cursor.",
+                    "maxLength": 512
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        },
+        "description": "List usable appliance templates before authoring. Kind determines engine, interface defaults and configuration behavior. Returns compact summaries with opaque pagination. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "get_template",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "template_id": {
+                    "type": "string",
+                    "description": "Template identifier.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "template_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Return one template's defaults, options, interface defaults, engine capability limitations, image requirements, config delivery and readiness semantics. No host paths. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "list_labs",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Optional case-insensitive text filter.",
+                    "maxLength": 128
+                },
+                "tag": {
+                    "type": "string",
+                    "description": "Optional exact tag filter.",
+                    "maxLength": 128
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Page size, 1-100.",
+                    "minimum": 1,
+                    "maximum": 100
+                },
+                "cursor": {
+                    "type": "string",
+                    "description": "Opaque pagination cursor.",
+                    "maxLength": 512
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        },
+        "description": "List labs visible to this token with revision and concise metadata. Access is filtered by the same REST authorization as the web UI.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "get_lab",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Inspect one lab's metadata, revision, warnings, format/project state, counts and available workflows. Requires read access to the lab. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "delete_lab",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "confirm_name": {
+                    "type": "string",
+                    "description": "Exact current lab name used as destructive confirmation.",
+                    "maxLength": 256
+                },
+                "revision": {
+                    "type": "integer",
+                    "description": "Optional expected current lab revision.",
+                    "minimum": 1
+                }
+            },
+            "required": [
+                "lab_id",
+                "confirm_name"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Move a lab to the trash (not permanent purge). Requires write token and per-lab admin role. confirm_name must exactly match the current lab name; revision, when supplied, must match the current lab revision.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "start_lab",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Start all stopped engine nodes in a lab. No duplicate starts; may take time while the agent works. Requires write token and lab editor role. The call is synchronous: the returned job id records the completed operation, not a background queue.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "stop_lab",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Stop running engine nodes in a lab. Requires write token and lab editor role. Safe for an already stopped lab; synchronous.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "wipe_lab",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "confirm_name": {
+                    "type": "string",
+                    "description": "Exact current lab name used as destructive confirmation.",
+                    "maxLength": 256
+                }
+            },
+            "required": [
+                "lab_id",
+                "confirm_name"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Stop and erase the lab runtime state; definitions and snapshots remain. Requires write token, lab editor role and confirm_name matching the current lab name.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "get_lab_topology",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "include_config": {
+                    "type": "boolean",
+                    "description": "Include node startup configs (bounded). Default false."
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Page size over topology entries, 1-100.",
+                    "minimum": 1,
+                    "maximum": 100
+                },
+                "cursor": {
+                    "type": "string",
+                    "description": "Opaque pagination cursor.",
+                    "maxLength": 512
+                }
+            },
+            "required": [
+                "lab_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Inspect flat topology: nodes, interfaces, networks and links. Node configs are excluded unless include_config is true; configs are bounded and truncated explicitly. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "get_lab_runtime",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Inspect node runtime state and readiness for one lab. Control-plane node ids only; agent ids and host paths are never returned. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "get_node_status",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "node_id": {
+                    "type": "string",
+                    "description": "Control-plane node id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id",
+                "node_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Inspect one node's runtime state, readiness and available usage/error details. Control-plane lab and node ids only. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "start_node",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "node_id": {
+                    "type": "string",
+                    "description": "Control-plane node id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id",
+                "node_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Start one stopped node. Requires write token and lab editor role; may take time for the node to become ready. Synchronous.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "stop_node",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "node_id": {
+                    "type": "string",
+                    "description": "Control-plane node id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id",
+                "node_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Stop one node. Requires write token and lab editor role; synchronous.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "wipe_node",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "node_id": {
+                    "type": "string",
+                    "description": "Control-plane node id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "confirm_node": {
+                    "type": "string",
+                    "description": "Exact current node name or id used as destructive confirmation.",
+                    "maxLength": 256
+                }
+            },
+            "required": [
+                "lab_id",
+                "node_id",
+                "confirm_node"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Erase one node's runtime state. Requires write token, lab editor role and confirm_node matching the current node name or id.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "get_job",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "job_id": {
+                    "type": "string",
+                    "description": "Recorded job id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "job_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Inspect a recorded operation by id. Existing ownership rules apply. Synchronous operations are already finished when returned; a job id is not a polling promise and queued-only cancellation is separate. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_upload_begin",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "type": "string",
+                    "description": "Optional client label echoed in the response; it is not stored.",
+                    "maxLength": 128
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        },
+        "description": "Start a temporary owner-bound project upload session. Requires write token and editor role. No validation runs yet; upload one file per call (no ZIP/archive).",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_upload_file",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "upload_id": {
+                    "type": "string",
+                    "description": "Upload session id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Relative forward-slash logical project path.",
+                    "maxLength": 512
+                },
+                "content": {
+                    "type": "string",
+                    "description": "UTF-8 file content.",
+                    "maxLength": 262144
+                },
+                "sha256": {
+                    "type": "string",
+                    "description": "Optional client SHA-256 hex digest for integrity/idempotency.",
+                    "maxLength": 64
+                }
+            },
+            "required": [
+                "upload_id",
+                "path",
+                "content"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Upload one UTF-8 project file into a pending upload session. Requires write token and editor role. Per-file MCP cap is configured (default 256 KiB); archives are rejected by REST.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_upload_complete",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "upload_id": {
+                    "type": "string",
+                    "description": "Upload session id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "upload_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Freeze a staged project upload after every file has arrived. Returns manifest counts and detected root candidates; requires write token and editor role.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_upload_abort",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "upload_id": {
+                    "type": "string",
+                    "description": "Upload session id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "upload_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Delete an unfinished or unwanted project upload session. Requires write token and editor role.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_validate",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "upload_id": {
+                    "type": "string",
+                    "description": "Completed staged upload id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "lab_id": {
+                    "type": "string",
+                    "description": "Existing lab id for saved working-copy validation.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "project_revision": {
+                    "type": "integer",
+                    "description": "Saved working-copy revision to validate (requires lab_id).",
+                    "minimum": 1
+                },
+                "include_resolved": {
+                    "type": "boolean",
+                    "description": "Include bounded resolved representation. Default false."
+                }
+            },
+            "required": [],
+            "additionalProperties": false
+        },
+        "description": "Validate an immutable completed upload or a saved working-copy revision without writing a lab. Provide exactly one of upload_id or lab_id+project_revision. Requires read token; the REST route keeps its editor-role precondition. Resolved YAML is summary-first and strictly truncated.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_import",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "upload_id": {
+                    "type": "string",
+                    "description": "Completed staged upload id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "root": {
+                    "type": "string",
+                    "description": "Optional explicit project root present in the upload.",
+                    "maxLength": 512
+                }
+            },
+            "required": [
+                "upload_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Create a lab from a completed, validated staged project and store its working copy. Requires write token and editor role; existing template policy applies and the REST import is atomic.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_get",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "lab_id"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Inspect a lab's stored source project: manifest, file tree, revisions and staleness. Viewer read access; no compile. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_read_file",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Relative forward-slash stored project path.",
+                    "maxLength": 512
+                },
+                "byte_offset": {
+                    "type": "integer",
+                    "description": "Optional UTF-8 byte offset.",
+                    "minimum": 0
+                },
+                "byte_limit": {
+                    "type": "integer",
+                    "description": "Optional byte count, max 262144.",
+                    "minimum": 1,
+                    "maximum": 262144
+                },
+                "line_start": {
+                    "type": "integer",
+                    "description": "Optional 1-based first line.",
+                    "minimum": 1
+                },
+                "line_end": {
+                    "type": "integer",
+                    "description": "Optional 1-based last line (inclusive).",
+                    "minimum": 1
+                },
+                "line_byte_offset": {
+                    "type": "integer",
+                    "description": "Optional UTF-8 byte offset within line_start for lossless line-range continuation.",
+                    "minimum": 0
+                }
+            },
+            "required": [
+                "lab_id",
+                "path"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Read one stored project source/config file with explicit truncation metadata. Supports optional byte range (byte_offset/byte_limit) or line range (line_start/line_end, 1-based inclusive). Truncated line ranges return nextLine and nextLineByteOffset for lossless continuation; pass them back as line_start and line_byte_offset. Requires read access. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "annotations": {
+            "readOnlyHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_save_file",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Relative forward-slash stored project path.",
+                    "maxLength": 512
+                },
+                "content": {
+                    "type": "string",
+                    "description": "UTF-8 file content.",
+                    "maxLength": 262144
+                },
+                "project_revision": {
+                    "type": "integer",
+                    "description": "Expected saved project revision.",
+                    "minimum": 1
+                }
+            },
+            "required": [
+                "lab_id",
+                "path",
+                "content",
+                "project_revision"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Add or replace one file in a lab's working copy draft; never compiles or changes the lab. Requires write token, editor lab role and expected project_revision (409 when stale).",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": false
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_delete_file",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Relative forward-slash stored project path.",
+                    "maxLength": 512
+                },
+                "project_revision": {
+                    "type": "integer",
+                    "description": "Expected saved project revision.",
+                    "minimum": 1
+                },
+                "confirm_path": {
+                    "type": "string",
+                    "description": "Exact path confirmation.",
+                    "maxLength": 512
+                }
+            },
+            "required": [
+                "lab_id",
+                "path",
+                "project_revision",
+                "confirm_path"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Remove one file from the working-copy draft; no history. Requires write token, editor lab role, expected project_revision and confirm_path matching path exactly.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_replace",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "upload_id": {
+                    "type": "string",
+                    "description": "Completed staged upload id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "project_revision": {
+                    "type": "integer",
+                    "description": "Expected saved project revision.",
+                    "minimum": 1
+                },
+                "confirm_replace": {
+                    "type": "string",
+                    "description": "Exact current lab name or id confirmation.",
+                    "maxLength": 256
+                }
+            },
+            "required": [
+                "lab_id",
+                "upload_id",
+                "project_revision",
+                "confirm_replace"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Atomically replace a lab's working copy from a completed upload; does not compile or apply. Requires write token, editor lab role, expected project_revision and confirm_replace matching the current lab name or id.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    },
+    {
+        "name": "project_apply",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "lab_id": {
+                    "type": "string",
+                    "description": "Control-plane lab id.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "revision": {
+                    "type": "integer",
+                    "description": "Expected current lab revision.",
+                    "minimum": 1
+                },
+                "project_revision": {
+                    "type": "integer",
+                    "description": "Saved working-copy revision to apply."
+                },
+                "upload_id": {
+                    "type": "string",
+                    "description": "Completed staged upload id to apply.",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "confirm_apply": {
+                    "type": "string",
+                    "description": "Exact current lab name or id confirmation.",
+                    "maxLength": 256
+                }
+            },
+            "required": [
+                "lab_id",
+                "revision",
+                "confirm_apply"
+            ],
+            "additionalProperties": false
+        },
+        "description": "Compile and apply an exact saved revision or uploaded snapshot to a stopped lab. Requires write token, editor lab role, existing template policy, exactly one of project_revision or upload_id, expected lab revision and confirm_apply matching the current lab name or id. A running or stale lab returns a conflict.",
+        "annotations": {
+            "readOnlyHint": false,
+            "destructiveHint": true
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "ok": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": [
+                        "object",
+                        "array",
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pagination": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "hasMore": {
+                            "type": "boolean"
+                        }
+                    },
+                    "required": [
+                        "cursor",
+                        "hasMore"
+                    ],
+                    "additionalProperties": false
+                },
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "tool": {
+                                "type": "string"
+                            },
+                            "reason": {
+                                "type": "string"
+                            },
+                            "arguments": {
+                                "type": "object"
+                            }
+                        },
+                        "required": [
+                            "tool",
+                            "reason",
+                            "arguments"
+                        ]
+                    }
+                },
+                "operation": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                }
+            },
+            "required": [
+                "ok",
+                "summary",
+                "data",
+                "warnings",
+                "pagination",
+                "actions",
+                "operation"
+            ],
+            "additionalProperties": false
+        }
+    }
+]
