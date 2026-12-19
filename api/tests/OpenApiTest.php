@@ -33,6 +33,16 @@ final class OpenApiTest extends TestCase
         self::assertArrayHasKey('external', $this->spec['components']['schemas']['Image']['properties']);
     }
 
+    public function testLabListYamlProvenanceFieldIsDocumented(): void
+    {
+        $properties = $this->spec['components']['schemas']['Lab']['properties'];
+        self::assertArrayHasKey('yaml_kind', $properties);
+        self::assertSame(['string', 'null'], $properties['yaml_kind']['type']);
+        self::assertSame(['simple', 'composed', null], $properties['yaml_kind']['enum']);
+        self::assertStringContainsString('extensions.source', (string) $properties['yaml_kind']['description']);
+        self::assertStringContainsString('extensions.compose', (string) $properties['yaml_kind']['description']);
+    }
+
     public function testCorePathsAreDocumented(): void
     {
         $paths = $this->spec['paths'];

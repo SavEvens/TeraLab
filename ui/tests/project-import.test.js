@@ -94,8 +94,20 @@ function fakeFile(path, contents = 'x') {
     size: contents.length,
     type: 'text/plain',
     webkitRelativePath: `Project/${path}`,
+    text: async () => contents,
     arrayBuffer: async () => new TextEncoder().encode(contents).buffer
   }
+}
+
+async function selectSingle(wrapper, file) {
+  const input = wrapper.find('input[data-test="project-single-input"]')
+  Object.defineProperty(input.element, 'files', {
+    configurable: true,
+    value: [file]
+  })
+  await input.trigger('change')
+  await flushPromises()
+  await flushPromises()
 }
 
 async function selectFolder(wrapper, files) {
@@ -279,8 +291,10 @@ describe('ProjectImportDialog staged folder upload', () => {
     expect(wrapper.find('.project-validation .project-counts').text()).toContain('2 nodes · 1 networks · 1 links')
     expect(wrapper.find('.project-composition').text()).toContain('Composition: Lab project')
 
+    expect(wrapper.find('[data-test="detected-format"]').text()).toContain('Composed Teralab YAML')
+    expect(wrapper.find('[data-test="detected-format"]').text()).toContain('project')
     const commit = wrapper.find('[data-test="project-commit"]')
-    expect(commit.text()).toBe('Import project')
+    expect(commit.text()).toBe('Import lab')
     expect(commit.element.disabled).toBe(false)
     await commit.trigger('click')
     await flushPromises()
@@ -418,8 +432,8 @@ describe('ProjectImportDialog staged folder upload', () => {
 })
 
 describe('Labs and editor project integration', () => {
-  it('offers project import with a folder input and no archive option while preserving single-file import', async () => {
-    api.labs.mockResolvedValue({ data: [{ id: 'c1', name: 'Composed', format: 'teralab-2', composed: true, revision: 2, nodes: 1 }] })
+  async function mountLabs(labs = []) {
+    api.labs.mockResolvedValue({ data: labs })
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [
@@ -436,16 +450,49 @@ describe('Labs and editor project integration', () => {
       }
     })
     await flushPromises()
+    return wrapper
+  }
 
-    expect(wrapper.find('.composed-badge').text()).toBe('Composed')
-    const toolbarInputs = wrapper.findAll('.toolbar input[type=file]')
-    expect(toolbarInputs).toHaveLength(1)
-    expect(toolbarInputs[0].attributes('accept')).not.toContain('zip')
+  it('offers one unified Import lab dialog with folder and single-file inputs and no archive option', async () => {
+    const wrapper = await mountLabs([{ id: 'c1', name: 'Composed', format: 'teralab-2', composed: true, yaml_kind: 'composed', revision: 2, nodes: 1 }])
+
+    expect(wrapper.find('.composed-badge').exists()).toBe(false)
+    expect(wrapper.findAll('.toolbar input[type=file]')).toHaveLength(0)
+    const importButtons = wrapper.findAll('.toolbar button').filter((button) => button.text() === 'Import lab')
+    expect(importButtons).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('Import project')
     await wrapper.find('[data-test="open-project-import"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-test="project-import-dialog"]').exists()).toBe(true)
+    const dialog = wrapper.find('[data-test="project-import-dialog"]')
+    expect(dialog.exists()).toBe(true)
+    expect(dialog.find('h2').text()).toBe('Import lab')
+    expect(dialog.text()).toContain('Simple Teralab YAML')
+    expect(dialog.text()).toContain('Composed Teralab YAML')
     expect(wrapper.find('input[webkitdirectory]').exists()).toBe(true)
+    expect(wrapper.find('input[data-test="project-single-input"]').attributes('accept')).not.toContain('zip')
     expect(wrapper.find('input[type=file][accept*="zip"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows Simple YAML and Composed YAML provenance tags without stacking generic badges', async () => {
+    const wrapper = await mountLabs([
+      { id: 'simple', name: 'Simple Lab', format: 'teralab-2', yaml_kind: 'simple', composed: false, revision: 1, nodes: 1 },
+      { id: 'composed', name: 'Composed Lab', format: 'teralab-2', yaml_kind: 'composed', composed: true, revision: 1, nodes: 1 },
+      { id: 'canvas', name: 'Canvas Lab', format: 'teralab-2', yaml_kind: null, composed: false, revision: 1, nodes: 1 },
+      { id: 'eve', name: 'EVE Lab', format: 'eve-ng', yaml_kind: null, composed: false, revision: 1, nodes: 1 },
+      { id: 'legacy', name: 'Legacy Lab', format: 'legacy', yaml_kind: null, composed: false, revision: 1, nodes: 1 }
+    ])
+    const rowFor = (name) => wrapper.findAll('.lab-table tbody tr').find((row) => row.text().includes(name))
+    const badgesFor = (name) => rowFor(name).findAll('.badge.format').map((badge) => badge.text())
+
+    expect(badgesFor('Simple Lab')).toEqual(['Simple YAML'])
+    expect(rowFor('Simple Lab').find('.yaml-provenance-badge').attributes('data-yaml-kind')).toBe('simple')
+    expect(badgesFor('Composed Lab')).toEqual(['Composed YAML'])
+    expect(rowFor('Composed Lab').find('.yaml-provenance-badge').attributes('data-yaml-kind')).toBe('composed')
+    expect(badgesFor('Canvas Lab')).toEqual(['v2'])
+    expect(badgesFor('EVE Lab')).toEqual(['EVE-NG'])
+    expect(badgesFor('Legacy Lab')).toEqual(['legacy'])
+    expect(wrapper.find('.composed-badge').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -1082,5 +1129,93 @@ describe('ProjectImportDialog bounded concurrency, per-file progress and drop', 
     expect(archiveWrapper.find('.project-error').text()).toContain('archives are not accepted')
     wrapper.unmount()
     archiveWrapper.unmount()
+  })
+})
+
+
+describe('ProjectImportDialog unified single lab file formats', () => {
+  it('imports a .unl lab file through the single-file picker and reports the .unl format', async () => {
+    api.importLab.mockResolvedValue({ status: 'success', data: { id: 'unl1', name: 'UNL Lab' }, meta: { warnings: [] } })
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    const file = fakeFile('classic.unl', '<?xml version="1.0"?><lab name="UNL Lab"/>')
+    await selectSingle(wrapper, file)
+    expect(wrapper.find('[data-test="detected-format"]').text()).toContain('.unl lab file')
+    expect(api.importLab).toHaveBeenCalledWith(file)
+    expect(wrapper.emitted('imported')).toHaveLength(1)
+    expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('detects Simple Teralab YAML from schema 1 and keeps server importLab dispatch', async () => {
+    api.importLab.mockResolvedValue({ status: 'success', data: { id: 'simple1', name: 'Simple Lab' }, meta: { warnings: [] } })
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    const file = fakeFile('generic.yaml', 'schema: 1\nname: Simple Lab\nnodes:\n  R1:\n    template: iol\n')
+    await selectSingle(wrapper, file)
+    expect(wrapper.find('[data-test="detected-format"]').text()).toContain('Simple Teralab YAML')
+    expect(api.importLab).toHaveBeenCalledWith(file)
+    expect(api.applyLabYaml).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('detects Composed Teralab YAML from apiVersion v2 for import and apply without changing dispatch', async () => {
+    const composed = 'apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: flat}\ndevices:\n  - {id: R1, template: vpcs}\n'
+    api.importLab.mockResolvedValue({ status: 'success', data: { id: 'composed1', name: 'Composed Lab' }, meta: { warnings: [] } })
+    const importWrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    const importFile = fakeFile('flat.yaml', composed)
+    await selectSingle(importWrapper, importFile)
+    expect(importWrapper.find('[data-test="detected-format"]').text()).toContain('Composed Teralab YAML')
+    expect(api.importLab).toHaveBeenCalledWith(importFile)
+    importWrapper.unmount()
+
+    api.applyLabYaml.mockResolvedValue({ status: 'success', data: { id: 'lab1', revision: 4 }, meta: { warnings: [] } })
+    const applyWrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'apply', labId: 'lab1', revision: 3 } })
+    await flushPromises()
+    await selectSingle(applyWrapper, fakeFile('flat.yaml', composed))
+    expect(applyWrapper.find('[data-test="detected-format"]').text()).toContain('Composed Teralab YAML')
+    expect(api.applyLabYaml).toHaveBeenCalledWith('lab1', {
+      yaml: composed,
+      filename: 'flat.yaml',
+      revision: 3
+    })
+    expect(applyWrapper.emitted('applied')).toHaveLength(1)
+    applyWrapper.unmount()
+  })
+
+  it('handles an initial single lab file dropped on the Labs view through the unified dialog', async () => {
+    let resolveImport
+    api.importLab.mockReturnValue(new Promise((resolve) => { resolveImport = resolve }))
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/labs', name: 'labs', component: { template: '<div />' } },
+        { path: '/labs/:id', name: 'editor', component: { template: '<div />' } }
+      ]
+    })
+    await router.push('/labs')
+    await router.isReady()
+    const wrapper = mount(LabsView, {
+      global: {
+        plugins: [router],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } }
+      }
+    })
+    await flushPromises()
+    const file = { ...fakeFile('dropped.yaml', 'schema: 1\nname: Dropped Lab\nnodes: {}\n'), webkitRelativePath: '' }
+    const event = new Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { configurable: true, value: { files: [file], items: [] } })
+    wrapper.find('.labs').element.dispatchEvent(event)
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-import-dialog"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="detected-format"]').text()).toContain('Simple Teralab YAML')
+    expect(api.importLab).toHaveBeenCalledWith(file)
+    resolveImport({ status: 'success', data: { id: 'dropped1', name: 'Dropped Lab' }, meta: { warnings: [] } })
+    await flushPromises()
+    await flushPromises()
+    expect(wrapper.find('[data-test="project-import-dialog"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })

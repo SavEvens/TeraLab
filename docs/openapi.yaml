@@ -371,6 +371,14 @@ components:
         running_nodes: { type: integer }
         format: { type: string, enum: [legacy, eve-ng, teralab-2] }
         composed: { type: boolean, description: "True when the lab carries extensions.compose (list rows)" }
+        yaml_kind:
+          type: [string, 'null']
+          enum: [simple, composed, null]
+          description: |
+            YAML provenance for list rows: simple for schema-1
+            extensions.source provenance, composed for extensions.compose
+            project/working-copy provenance, or null for canvas/EVE/legacy
+            non-YAML labs.
         warnings:
           type: array
           items:

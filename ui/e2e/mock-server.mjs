@@ -100,6 +100,14 @@ function composedManifestHash(root, files) {
   return sha256Hex(JSON.stringify({ root, files: entries }))
 }
 
+function labListRow(entry) {
+  const extensions = entry.extensions && typeof entry.extensions === 'object' ? entry.extensions : {}
+  const composed = Boolean(extensions.compose)
+  const yamlKind = entry.yaml_kind || (composed ? 'composed' : (extensions.source?.kind === 'yaml' ? 'simple' : null))
+  const { node_list: _nodeList, network_list: _networkList, extensions: _extensions, ...rest } = entry
+  return { ...rest, yaml_kind: yamlKind, composed, node_list: undefined, network_list: undefined }
+}
+
 function buildFileTree(files) {
   const root = []
   for (const [path, contents] of [...files.entries()].sort(([left], [right]) => left.localeCompare(right))) {
@@ -1132,15 +1140,13 @@ export function startMockServer(port = 8099) {
       if (sessionUser(request)?.guest) return send(response, 200, { data: [] })
       return send(response, 200, {
         data: [
-          {
+          labListRow({
             ...lab,
-            owner_username: ownerUsername(lab.owner),
-            node_list: undefined, network_list: undefined, extensions: undefined
-          },
-          ...createdLabs.map((created) => ({
+            owner_username: ownerUsername(lab.owner)
+          }),
+          ...createdLabs.map((created) => labListRow({
             ...created,
-            owner_username: ownerUsername(created.owner),
-            node_list: undefined, network_list: undefined
+            owner_username: ownerUsername(created.owner)
           }))
         ]
       })
@@ -1544,6 +1550,8 @@ export function startMockServer(port = 8099) {
           networks: 0,
           node_list: lab.node_list,
           network_list: [],
+          yaml_kind: 'composed',
+          composed: true,
           extensions: {
             compose: {
               kind: 'Lab', definition_id: 'project', applied_revision: 1,
@@ -1569,7 +1577,9 @@ export function startMockServer(port = 8099) {
           nodes: counts.nodes,
           networks: counts.networks,
           node_list: [],
-          network_list: []
+          network_list: [],
+          yaml_kind: 'simple',
+          composed: false
         }
         createdLabs.push(imported)
         return send(response, 201, {
@@ -1597,7 +1607,10 @@ export function startMockServer(port = 8099) {
         nodes: 0,
         networks: 0,
         node_list: [],
-        network_list: []
+        network_list: [],
+        extensions: undefined,
+        yaml_kind: null,
+        composed: false
       }
       createdLabs.push(imported)
       return send(response, 201, {

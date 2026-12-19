@@ -240,6 +240,17 @@ final class ProjectUploadApiTest extends TestCase
         self::assertSame(404, $this->request('GET', '/api/v2/project-uploads/' . $uploadId)->getStatusCode());
         $show = $this->json($this->request('GET', '/api/v2/labs/' . $labId))['data'];
         self::assertSame(1, $show['extensions']['compose']['project_revision']);
+        $listed = null;
+        foreach ($this->json($this->request('GET', '/api/v2/labs'))['data'] as $row) {
+            if ((string) $row['id'] === $labId) {
+                $listed = $row;
+                break;
+            }
+        }
+        self::assertIsArray($listed);
+        self::assertSame('composed', $listed['yaml_kind']);
+        self::assertTrue($listed['composed']);
+        self::assertArrayNotHasKey('extensions', $listed);
         $store = new ProjectWorkingCopyStore($this->config);
         self::assertNotNull($store->manifest($labId));
 

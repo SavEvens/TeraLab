@@ -1211,6 +1211,54 @@ final class LabApiTest extends TestCase
         self::assertSame(['Router 2', 'Router 1', 'PC 1'], array_column($show['node_list'], 'name'));
     }
 
+    public function testListExposesYamlProvenanceKindWithoutMislabelingNonYamlLabs(): void
+    {
+        $this->writeBuiltinTemplate('vpcs');
+        $simpleYaml = "schema: 1\nname: Simple YAML List Lab\ndefaults: {template: vpcs}\nnodes: {PC1: {}}\n";
+        $simpleImport = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($simpleYaml, 'simple-list.yaml'));
+        self::assertSame(201, $simpleImport->getStatusCode(), (string) $simpleImport->getBody());
+        $simpleId = (string) $this->json($simpleImport)['data']['id'];
+
+        $v2Yaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: composed-list}\ndevices:\n  - {id: PC1, template: vpcs}\n";
+        $composedImport = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($v2Yaml, 'flat.yml'));
+        self::assertSame(201, $composedImport->getStatusCode(), (string) $composedImport->getBody());
+        $composedId = (string) $this->json($composedImport)['data']['id'];
+
+        $canvas = $this->createLab('Canvas List Lab');
+        $canvasId = (string) $canvas['id'];
+
+        $xml = (string) file_get_contents(__DIR__ . '/fixtures/sample.unl');
+        $unlImport = $this->request('POST', '/api/v2/labs/import', [], [], null, $this->upload($xml, 'classic-list.unl'));
+        self::assertSame(201, $unlImport->getStatusCode(), (string) $unlImport->getBody());
+        $unlId = (string) $this->json($unlImport)['data']['id'];
+
+        $rows = $this->json($this->request('GET', '/api/v2/labs'))['data'];
+        foreach ([$simpleId, $composedId, $canvasId, $unlId] as $id) {
+            $listed = $this->labRow($rows, $id);
+            self::assertArrayHasKey('yaml_kind', $listed);
+            self::assertArrayNotHasKey('extensions', $listed);
+        }
+
+        $simple = $this->labRow($rows, $simpleId);
+        self::assertSame('simple', $simple['yaml_kind']);
+        self::assertFalse($simple['composed']);
+        self::assertSame('teralab-2', $simple['format']);
+
+        $composed = $this->labRow($rows, $composedId);
+        self::assertSame('composed', $composed['yaml_kind']);
+        self::assertTrue($composed['composed']);
+        self::assertSame('teralab-2', $composed['format']);
+
+        $canvasRow = $this->labRow($rows, $canvasId);
+        self::assertNull($canvasRow['yaml_kind']);
+        self::assertFalse($canvasRow['composed']);
+        self::assertSame('teralab-2', $canvasRow['format']);
+
+        $unl = $this->labRow($rows, $unlId);
+        self::assertNull($unl['yaml_kind']);
+        self::assertFalse($unl['composed']);
+    }
+
     private function writeBuiltinTemplate(string $id): void
     {
         $directory = $this->root . '/data/templates';

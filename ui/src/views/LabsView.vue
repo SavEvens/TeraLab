@@ -15,16 +15,11 @@
     </div>
     <div class="toolbar">
       <button @click="openCreate">Create project</button>
-      <label class="button">
-        Import lab
-        <input type="file" accept=".unl,.yaml,.yml,application/xml,application/yaml,text/yaml" hidden @change="importLab" />
-      </label>
-      <button class="ghost project-import-open" data-test="open-project-import" @click="openProjectImport()">Import project</button>
+      <button class="project-import-open" data-test="open-project-import" @click="openProjectImport()">Import lab</button>
       <button class="ghost" @click="load">Refresh</button>
       <button class="ghost" @click="toggleTrash">Trash ({{ trashLoaded ? trash.length : '…' }})</button>
     </div>
     <p v-if="dragging" class="drop-hint">Drop a `.unl`, `.yaml`, or `.yml` file, or a project folder</p>
-    <p v-if="detectedFormat" class="detected-format import-detected">Detected format: {{ detectedFormat }}</p>
 
     <p v-if="error" class="error" role="alert">{{ error }}</p>
 
@@ -37,8 +32,13 @@
           <tr v-for="lab in filteredLabs" :key="lab.id">
             <td>
               <router-link :to="`/labs/${lab.id}`">{{ lab.name }}</router-link>
-              <span class="badge format" :title="`Lab file format: ${lab.format || 'unknown'}`">{{ formatLabel(lab.format) }}</span>
-              <span v-if="lab.composed" class="badge composed-badge" title="Composed YAML v2 project">Composed</span>
+              <span
+                v-if="labYamlBadge(lab)"
+                class="badge format yaml-provenance-badge"
+                :data-yaml-kind="labYamlProvenance(lab)"
+                :title="labYamlBadge(lab).title"
+              >{{ labYamlBadge(lab).label }}</span>
+              <span v-else class="badge format" :title="`Lab file format: ${lab.format || 'unknown'}`">{{ labFormatLabel(lab.format) }}</span>
               <small>{{ lab.path }}</small>
             </td>
             <td>{{ lab.owner_username || '—' }}</td>
@@ -218,6 +218,7 @@
       :open="projectImportOpen"
       mode="import"
       :initial-files="projectInitialFiles"
+      :initial-single-file="projectInitialSingleFile"
       @close="closeProjectImport"
       @imported="onProjectImported"
     />
@@ -255,6 +256,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
 import ProjectImportDialog from '../components/ProjectImportDialog.vue'
+import { labFormatLabel, labYamlBadge, labYamlProvenance } from '../lab-formats'
 import { collectDroppedProjectEntries } from '../project-upload'
 import { session } from '../stores/session'
 import { notify } from '../stores/toasts'
@@ -281,9 +283,9 @@ const nameInput = ref(null)
 const yamlInput = ref(null)
 const error = ref('')
 const importReport = ref([])
-const detectedFormat = ref('')
 const projectImportOpen = ref(false)
 const projectInitialFiles = ref([])
+const projectInitialSingleFile = ref(null)
 const stopping = ref(new Set())
 let refreshTimer = null
 const yamlCountsLabel = computed(() => {
@@ -591,34 +593,6 @@ async function exportLab(lab) {
   }
 }
 
-async function importFile(file) {
-  if (!file) return
-  detectedFormat.value = /\.unl$/i.test(file.name || '') ? 'UNL lab file' : 'YAML lab file'
-  try {
-    const response = await api.importLab(file)
-    const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
-    importReport.value = warnings
-    notify('success', warnings.length ? `Lab imported with ${warnings.length} warning(s)` : 'Lab imported')
-    await load()
-  } catch (exception) {
-    error.value = exception.message
-  }
-}
-
-function formatLabel(format) {
-  if (format === 'eve-ng') return 'EVE-NG'
-  if (format === 'legacy') return 'legacy'
-  if (format === 'teralab-2') return 'v2'
-
-  return 'v2'
-}
-
-async function importLab(event) {
-  const file = event.target.files?.[0]
-  await importFile(file)
-  event.target.value = ''
-}
-
 async function dropImport(event) {
   dragging.value = false
   try {
@@ -630,6 +604,15 @@ async function dropImport(event) {
       openProjectImport(projectFiles)
       return
     }
+    const loose = dropped.filter((entry) => !entry.fromDirectory && !String(entry.path || '').includes('/'))
+    if (loose.length === 1) {
+      if (!/\.(unl|ya?ml)$/i.test(loose[0].file?.name || '')) {
+        error.value = 'Only .unl, .yaml, or .yml files, or a project folder, can be imported.'
+        return
+      }
+      openProjectImport([], loose[0].file)
+      return
+    }
   } catch {}
   const file = event.dataTransfer?.files?.[0]
   if (!file) return
@@ -637,25 +620,27 @@ async function dropImport(event) {
     error.value = 'Only .unl, .yaml, or .yml files, or a project folder, can be imported.'
     return
   }
-  await importFile(file)
+  openProjectImport([], file)
 }
 
-function openProjectImport(initialFiles = []) {
+function openProjectImport(initialFiles = [], initialSingleFile = null) {
   projectInitialFiles.value = Array.isArray(initialFiles) ? initialFiles : []
+  projectInitialSingleFile.value = initialSingleFile || null
   projectImportOpen.value = true
 }
 
 function closeProjectImport() {
   projectImportOpen.value = false
   projectInitialFiles.value = []
+  projectInitialSingleFile.value = null
 }
 
 async function onProjectImported(response) {
   projectImportOpen.value = false
   projectInitialFiles.value = []
+  projectInitialSingleFile.value = null
   const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
   importReport.value = warnings
-  notify('success', warnings.length ? `Project imported with ${warnings.length} warning(s)` : 'Project imported')
   await load()
 }
 

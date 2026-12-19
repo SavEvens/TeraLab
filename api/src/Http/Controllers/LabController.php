@@ -71,7 +71,13 @@ final class LabController
             $lab['owner_username'] = is_string($owner) && isset($usernames[$owner])
                 ? $usernames[$owner]
                 : null;
-            $lab['composed'] = is_array($lab['extensions']['compose'] ?? null);
+            $extensions = is_array($lab['extensions'] ?? null) ? $lab['extensions'] : [];
+            $composed = is_array($extensions['compose'] ?? null);
+            $source = is_array($extensions['source'] ?? null) ? $extensions['source'] : [];
+            $lab['composed'] = $composed;
+            $lab['yaml_kind'] = $composed
+                ? 'composed'
+                : (($source['kind'] ?? null) === 'yaml' ? 'simple' : null);
             unset($lab['attributes'], $lab['extra_xml'], $lab['objects_extra'], $lab['extensions']);
         }
         unset($lab);

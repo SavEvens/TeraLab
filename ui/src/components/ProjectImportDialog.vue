@@ -12,14 +12,15 @@
     @drop.prevent="onDrop"
   >
     <div class="modal project-import" :class="{ dragging }" role="dialog" aria-modal="true" aria-labelledby="project-import-title" data-test="project-import-dialog">
-      <h2 id="project-import-title">{{ mode === 'apply' ? 'Apply project folder' : (mode === 'replace' ? 'Replace project source' : 'Import project folder') }}</h2>
+      <h2 id="project-import-title">{{ dialogTitle }}</h2>
       <p class="hint">
-        Choose an entire project directory. Files upload individually to a temporary staged session;
+        Choose a project folder, or select a single `.unl` lab file, Simple Teralab YAML file,
+        or Composed Teralab YAML file. Folder files upload individually to a temporary staged session;
         nothing is validated until every file has uploaded and you choose Validate.
         Project archives (ZIP/TAR/etc.) are not supported.
       </p>
-      <p class="hint project-drop-hint" data-test="project-drop-hint">You can also drop a project folder here.</p>
-      <p v-if="dragging" class="drop-hint" data-test="project-drop-hint-active">Drop the project folder to upload it.</p>
+      <p class="hint project-drop-hint" data-test="project-drop-hint">You can also drop a project folder or a single lab file here.</p>
+      <p v-if="dragging" class="drop-hint" data-test="project-drop-hint-active">Drop the project folder or lab file to upload it.</p>
 
       <div class="project-pickers">
         <button type="button" class="ghost project-folder-button" :disabled="busy" data-test="choose-project-folder" @click="chooseFolder">
@@ -183,7 +184,7 @@
           data-test="project-commit"
           :disabled="!canCommit || committing"
           @click="commitProject"
-        >{{ committing ? (mode === 'apply' ? 'Applying…' : (mode === 'replace' ? 'Replacing…' : 'Importing…')) : (mode === 'apply' ? 'Apply project' : (mode === 'replace' ? 'Replace source' : 'Import project')) }}</button>
+        >{{ committing ? (mode === 'apply' ? 'Applying…' : (mode === 'replace' ? 'Replacing…' : 'Importing…')) : (mode === 'apply' ? 'Apply project' : (mode === 'replace' ? 'Replace source' : 'Import lab')) }}</button>
       </div>
     </div>
   </div>
@@ -193,6 +194,10 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { api } from '../api'
 import { notify } from '../stores/toasts'
+import {
+  COMPOSED_YAML_FORMAT_LABEL,
+  singleLabFileFormatLabel
+} from '../lab-formats'
 import {
   collectDroppedProjectEntries,
   formatProjectBytes,
@@ -208,7 +213,8 @@ const props = defineProps({
   labId: { type: String, default: '' },
   revision: { type: Number, default: 0 },
   projectRevision: { type: Number, default: 0 },
-  initialFiles: { type: Array, default: () => [] }
+  initialFiles: { type: Array, default: () => [] },
+  initialSingleFile: { type: Object, default: null }
 })
 const emit = defineEmits(['close', 'imported', 'applied', 'replaced'])
 
@@ -236,6 +242,11 @@ let uploadGeneration = 0
 let aborted = false
 const progress = ref({ uploadedFiles: 0, totalFiles: 0, loadedBytes: 0, totalBytes: 0 })
 
+const dialogTitle = computed(() => (
+  props.mode === 'apply'
+    ? 'Apply project'
+    : (props.mode === 'replace' ? 'Replace project source' : 'Import lab')
+))
 const failedPaths = computed(() => new Set(failedFiles.value.map((entry) => entry.path)))
 const totalBytes = computed(() => selectedFiles.value.reduce((sum, entry) => sum + entry.file.size, 0))
 const progressPercent = computed(() => {
@@ -329,7 +340,8 @@ watch(() => props.open, async (open) => {
   if (!open) return
   reset()
   await nextTick()
-  if (props.initialFiles.length) await startEntries(props.initialFiles)
+  if (props.initialSingleFile) await handleSingleFile(props.initialSingleFile)
+  else if (props.initialFiles.length) await startEntries(props.initialFiles)
 }, { immediate: true })
 
 function formatBytes(bytes) {
@@ -403,9 +415,18 @@ async function onSingleChange(event) {
   await handleSingleFile(file)
 }
 
+function readFileText(file) {
+  if (typeof file?.text === 'function') return file.text()
+  if (typeof file?.arrayBuffer === 'function') {
+    return file.arrayBuffer().then((buffer) => new TextDecoder().decode(buffer))
+  }
+  return Promise.resolve('')
+}
+
 async function handleSingleFile(file) {
   if (!file) return
   const name = file.name || 'lab.yaml'
+  const isUnl = /\.unl$/i.test(name)
   if (props.mode === 'replace') {
     error.value = 'Replace source requires a project folder; single lab files are import/apply only.'
     return
@@ -414,16 +435,20 @@ async function handleSingleFile(file) {
     error.value = 'Project archives are not accepted.'
     return
   }
+  if (!isUnl && !/\.ya?ml$/i.test(name)) {
+    error.value = 'Select a .unl file, a YAML lab file, or a project folder.'
+    return
+  }
   reset()
-  detectedFormat.value = /\.unl$/i.test(name) ? 'UNL lab file' : 'YAML lab file'
   committing.value = true
   error.value = ''
   try {
+    const text = isUnl ? '' : await readFileText(file)
+    detectedFormat.value = singleLabFileFormatLabel(file, text)
     if (props.mode === 'apply') {
-      if (/\.unl$/i.test(name)) {
+      if (isUnl) {
         throw new Error('Apply requires a YAML file; .unl files are import-only.')
       }
-      const text = await file.text()
       const response = await api.applyLabYaml(props.labId, {
         yaml: text,
         filename: name,
@@ -595,7 +620,7 @@ async function completeUpload() {
     root.value = rootCandidates.value.length === 1 ? rootCandidates.value[0] : ''
     progress.value.uploadedFiles = selectedFiles.value.length
     progress.value.loadedBytes = totalBytes.value
-    detectedFormat.value = 'Composed YAML v2 project'
+    detectedFormat.value = `${COMPOSED_YAML_FORMAT_LABEL} project`
     validation.value = null
   } catch (exception) {
     uploading.value = false
@@ -633,7 +658,9 @@ async function validateProject() {
     }
     if (data.valid === true) {
       const kind = validation.value.composition?.kind
-      detectedFormat.value = kind ? `Composed YAML v2 ${kind} project` : 'Composed YAML v2 project'
+      detectedFormat.value = kind
+        ? `${COMPOSED_YAML_FORMAT_LABEL} ${kind} project`
+        : `${COMPOSED_YAML_FORMAT_LABEL} project`
     }
   } catch (exception) {
     error.value = exception.message

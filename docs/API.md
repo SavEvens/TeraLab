@@ -835,7 +835,11 @@ with the template's Docker block (for example `SYS_ADMIN`).
 `GET /api/v2/labs` rows carry both `owner` (the user id used for authorization)
 and the additive nullable `owner_username`, resolved in one batch from the
 current user record. An unknown or deleted user yields `null`; an imported
-`author` string never affects either field.
+`author` string never affects either field. List rows also expose the
+additive `yaml_kind` field: `simple` for schema-1 TeraLab YAML provenance
+(`extensions.source`), `composed` for composed v2 project/working-copy
+provenance (`extensions.compose`), or `null` for canvas, EVE-NG, legacy and
+other non-YAML labs. The existing `composed` boolean is retained.
 
 `GET /api/v2/labs/{id}` includes `lock` when the lab is running. While a lab is
 locked, saves from another user return 409 with the owner and expiry.

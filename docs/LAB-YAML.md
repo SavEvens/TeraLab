@@ -11,9 +11,11 @@ for a canvas-built lab.
 
 YAML can reach a lab in four ways:
 
-- **Labs → Import** — choose or drag a `.yaml`/`.yml` file (the same button
-  accepts `.unl`), or use **Import project** to upload a project folder through
-  the staged upload flow.
+- **Labs → Import lab** — one dialog accepts a project folder through the
+  staged upload flow, a single `.unl` lab file, a Simple Teralab YAML file, or
+  a Composed Teralab YAML file. The folder picker and dropped folders stay
+  staged; the single-file picker and dropped single lab file keep the existing
+  server-side import dispatch.
 - **Create project → From YAML** — paste YAML, validate it, optionally choose a
   folder, and create the lab.
 - **`POST /api/v2/labs/import`** — multipart upload with a `.yaml`/`.yml` file.
@@ -626,7 +628,8 @@ a saved revision still requires every node to be stopped. A failed validation
 or apply leaves both the saved draft and the compiled lab untouched.
 
 For a composed lab the editor toolbar shows **Project source** instead of the
-schema 1 **YAML** panel. The workspace presents the file tree, root file,
+schema 1 **YAML** panel (labeled **Simple Teralab YAML source** in the dialog).
+The workspace presents the file tree, root file,
 saved/applied revision and SHA-256 hashes, staleness, instance tree, resource
 counts and allocation ledger. Editors can open and edit files, save drafts,
 add or delete files, validate the saved revision, replace the working copy
@@ -641,18 +644,29 @@ substitution is deferred and not supported.
 
 ### UI import flow
 
-Labs → Import still accepts a single `.unl`/`.yaml`/`.yml` file; **Import
-project** opens the staged folder flow with a directory picker and folder
-drop (the editor's apply/replace dialogs accept drops too). Files upload with
-bounded concurrency (at most three at once), per-file progress plus aggregate
-counts, failed-file retry and abort; Validate stays disabled until every file
-uploads and the session is frozen. Ambiguous/no-Lab roots show a root chooser
-before Validate; structured diagnostics show file/field details. The apply flow
-keeps the same staged session, can preview the resolved plan, and links the
-normal `.unl` export. There is no ZIP/project-archive option, fallback, or
-download. Composed labs show a composition notice/badge and **Project source**;
-schema 1 paste/validate/YAML panel behavior is unchanged. No visual schema
-editor, drag-and-drop hierarchy editor, or archive workflow is provided.
+Labs → **Import lab** opens one dialog for both flows: the staged folder upload
+with a directory picker and folder drop, or the single-file picker and dropped
+single lab file for `.unl`, Simple Teralab YAML, and Composed Teralab YAML. The
+editor's apply/replace dialogs accept drops too. User-facing format labels are
+centered on these names: **Simple Teralab YAML** for one-file schema-1 YAML,
+**Composed Teralab YAML** for the composed project format, and `.unl lab file`
+for `.unl` exports. For a single generic YAML file the dialog reports Simple or
+Composed from the document envelope (`schema: 1` versus
+`apiVersion: teralab.io/v2`) while leaving server dispatch unchanged. Folder
+files upload with bounded concurrency (at most three at once), per-file
+progress plus aggregate counts, failed-file retry and abort; Validate stays
+disabled until every file uploads and the session is frozen. Ambiguous/no-Lab
+roots show a root chooser before Validate; structured diagnostics show
+file/field details. The apply flow keeps the same staged session, can preview
+the resolved plan, and links the normal `.unl` export. There is no
+ZIP/project-archive option, fallback, or download. Labs list rows show
+**Simple YAML** for schema-1 `extensions.source` provenance and **Composed
+YAML** for composed `extensions.compose` project/working-copy provenance
+instead of stacking the generic format/composed badges; canvas, EVE-NG, legacy
+and other non-YAML labs keep their normal format badge. Composed labs show a
+composition notice and **Project source**; schema 1 paste/validate/YAML panel
+behavior is unchanged. No visual schema editor, drag-and-drop hierarchy editor,
+or archive workflow is provided.
 
 ### Current limitations (through M6)
 
@@ -1279,9 +1293,11 @@ the lab yourself when reordering or renaming nodes.
 
 ### Editor YAML panel
 
-For a lab with a provenance marker, the editor toolbar shows a **YAML** button.
-The panel displays the stored file name, a short sha256, and the revision at
-which the source was applied, and lets you edit the source in place.
+For a lab with a schema-1 provenance marker, the editor toolbar shows a
+**YAML** button that opens the wide, editor-dominant **Simple Teralab YAML
+source** panel. The panel displays the stored file name, a short sha256, and
+the revision at which the source was applied, and lets you edit the source in
+place.
 
 - **Validate** calls the validate endpoint and shows errors, warnings, and
   counts without writing.

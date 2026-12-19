@@ -550,55 +550,71 @@ try {
   const labsStatusBefore = await page.locator('[data-lab-status="lab1"]').innerText()
   const stopButtonsBefore = await page.getByRole('button', { name: '■ Stop' }).count()
   const formatBadge = await page.locator('.lab-table .badge.format').first().innerText()
+  const toolbarFileInputs = await page.locator('.toolbar input[type=file]').count()
+  const importActionCount = await page.locator('.toolbar button').filter({ hasText: 'Import lab' }).count()
+  const oldImportProjectButton = await page.getByRole('button', { name: 'Import project', exact: true }).count()
+  const oldComposedBadges = await page.locator('.lab-composed-badge, .composed-badge').count()
   // Owner is shown as the current username, never the raw user id, and the
   // owner's own actions stay available.
   const ownedLabRow = page.locator('.lab-table tbody tr').filter({ hasText: 'Editor Lab' })
   const ownerCellText = (await ownedLabRow.locator('td').nth(1).innerText()).trim()
   const ownerActions = await ownedLabRow.locator('button').allTextContents()
-  await page.locator('.toolbar input[type=file]').setInputFiles({
-    name: 'eve-lab.unl',
-    mimeType: 'application/xml',
-    buffer: Buffer.from('<?xml version="1.0"?><lab name="EVE Lab"><topology/></lab>')
-  })
+  const importSingleLabFile = async (name, mimeType, buffer) => {
+    await page.locator('.toolbar [data-test="open-project-import"]').click()
+    await page.waitForSelector('[data-test="project-import-dialog"]')
+    await page.locator('[data-test="project-single-input"]').setInputFiles({ name, mimeType, buffer })
+  }
+  const closeImportReport = async () => {
+    const text = (await page.locator('.import-report').innerText()).replace(/\s+/g, ' ').trim()
+    await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+    await page.waitForSelector('[data-test="project-import-dialog"]', { state: 'detached', timeout: 10000 })
+    return text
+  }
+  await importSingleLabFile(
+    'eve-lab.unl',
+    'application/xml',
+    Buffer.from('<?xml version="1.0"?><lab name="EVE Lab"><topology/></lab>')
+  )
   await page.waitForSelector('.import-report')
-  const importReport = await page.locator('.import-report').innerText()
-  await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+  const importReport = await closeImportReport()
 
   // Importing the same file twice produces distinct visible names and ids.
-  await page.locator('.toolbar input[type=file]').setInputFiles({
-    name: 'eve-lab.unl',
-    mimeType: 'application/xml',
-    buffer: Buffer.from('<?xml version="1.0"?><lab name="EVE Lab"><topology/></lab>')
-  })
+  await importSingleLabFile(
+    'eve-lab.unl',
+    'application/xml',
+    Buffer.from('<?xml version="1.0"?><lab name="EVE Lab"><topology/></lab>')
+  )
   await page.waitForSelector('.import-report')
-  const secondImportReport = await page.locator('.import-report').innerText()
-  await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+  const secondImportReport = await closeImportReport()
   await page.waitForFunction(() => [...document.querySelectorAll('.lab-table tbody tr')]
     .some((row) => row.textContent.includes('eve-lab-2')), null, { timeout: 10000 })
   const importRows = await page.locator('.lab-table tbody tr').filter({ hasText: 'eve-lab' }).allTextContents()
   const importIds = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json())
     .createdLabs.filter((created) => /^eve-lab/.test(created.name)).map((created) => created.id)
 
-  // The same import control accepts YAML; detection is server-side.
-  await page.locator('.toolbar input[type=file]').setInputFiles({
-    name: 'generic-lab.yaml',
-    mimeType: 'application/yaml',
-    buffer: Buffer.from(YAML_FILE_DOCUMENT)
-  })
+  // The unified Import lab dialog's single-file picker still accepts generic
+  // YAML; detection is reported as Simple Teralab YAML and dispatch stays server-side.
+  await importSingleLabFile(
+    'generic-lab.yaml',
+    'application/yaml',
+    Buffer.from(YAML_FILE_DOCUMENT)
+  )
   await page.waitForSelector('.import-report')
-  const yamlImportReport = (await page.locator('.import-report').innerText()).replace(/\s+/g, ' ').trim()
-  await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+  const yamlImportReport = await closeImportReport()
   await page.waitForFunction(() => [...document.querySelectorAll('.lab-table tbody tr')].some((row) => row.textContent.includes('YAML File Lab')), null, { timeout: 10000 })
+  const simpleYamlRow = page.locator('.lab-table tbody tr').filter({ hasText: 'YAML File Lab' }).first()
+  const simpleYamlBadge = (await simpleYamlRow.locator('.badge.format').innerText()).trim()
+  const simpleYamlBadgeCount = await simpleYamlRow.locator('.badge.format').count()
 
   // YAML imports (like Create) keep their original display name on collision;
   // only the .unl target-path pipeline suffixes it.
-  await page.locator('.toolbar input[type=file]').setInputFiles({
-    name: 'generic-lab.yaml',
-    mimeType: 'application/yaml',
-    buffer: Buffer.from(YAML_FILE_DOCUMENT)
-  })
+  await importSingleLabFile(
+    'generic-lab.yaml',
+    'application/yaml',
+    Buffer.from(YAML_FILE_DOCUMENT)
+  )
   await page.waitForSelector('.import-report')
-  await page.locator('.import-report').getByRole('button', { name: 'Close' }).click()
+  await closeImportReport()
   await page.waitForFunction(() => [...document.querySelectorAll('.lab-table tbody tr')]
     .filter((row) => row.textContent.includes('YAML File Lab')).length >= 2, null, { timeout: 10000 })
   const yamlCollision = (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json())
@@ -1605,9 +1621,39 @@ try {
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
   const yamlButtonWithMarker = await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).count()
+  const readYamlPanelLayout = () => page.evaluate(() => {
+    const rect = (element) => {
+      if (!element) return null
+      const box = element.getBoundingClientRect()
+      return { width: box.width, height: box.height, left: box.left, right: box.right, top: box.top, bottom: box.bottom }
+    }
+    const backdrop = document.querySelector('.modal-backdrop')
+    const dialog = document.querySelector('[data-test="yaml-panel"]')
+    const textarea = document.querySelector('.yaml-panel textarea[aria-label="Lab YAML source"]')
+    const closeButton = document.querySelector('.yaml-panel .yaml-panel-close')
+    return {
+      viewport: { width: window.innerWidth, height: window.innerHeight },
+      backdrop: rect(backdrop),
+      dialog: rect(dialog),
+      grid: rect(document.querySelector('[data-test="yaml-panel-grid"]')),
+      sidebar: rect(document.querySelector('[data-test="yaml-panel-sidebar"]')),
+      editorColumn: rect(document.querySelector('[data-test="yaml-panel-editor-column"]')),
+      editorPane: rect(document.querySelector('[data-test="yaml-editor-pane"]')),
+      textarea: rect(textarea),
+      heading: dialog?.querySelector('h2')?.textContent?.trim() || '',
+      buttonFont: closeButton ? Number.parseFloat(getComputedStyle(closeButton).fontSize) : null,
+      editorFont: textarea ? Number.parseFloat(getComputedStyle(textarea).fontSize) : null
+    }
+  })
   await waitForNoModalBackdrop()
   await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).click()
   await page.waitForSelector('.yaml-panel')
+  const yamlPanelLayout = await readYamlPanelLayout()
+  await page.setViewportSize({ width: 700, height: 900 })
+  await page.waitForFunction(() => window.innerWidth === 700)
+  const yamlPanelSmallLayout = await readYamlPanelLayout()
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await page.waitForFunction(() => window.innerWidth === 1440 && document.querySelector('[data-test="yaml-panel"]'))
   const yamlPanelMarker = (await page.locator('.yaml-panel .yaml-marker').innerText()).replace(/\s+/g, ' ').trim()
   const yamlRunningHint = (await page.locator('.yaml-panel .yaml-running').innerText()).trim()
   const yamlApplyDisabledRunning = await page.locator('.yaml-panel .yaml-apply').isDisabled()
@@ -2435,6 +2481,12 @@ try {
     interfaceLink,
     labsStatusBefore: labsStatusBefore.replace(/\s+/g, ' ').trim(),
     formatBadge: formatBadge.trim(),
+    toolbarFileInputs,
+    importActionCount,
+    oldImportProjectButton,
+    oldComposedBadges,
+    simpleYamlBadge,
+    simpleYamlBadgeCount,
     importReport: importReport.replace(/\s+/g, ' ').trim(),
     secondImportReport: secondImportReport.replace(/\s+/g, ' ').trim(),
     importRows,
@@ -2479,6 +2531,8 @@ try {
     pasteDialogClosed,
     yamlButtonWithoutMarker,
     yamlButtonWithMarker,
+    yamlPanelLayout,
+    yamlPanelSmallLayout,
     yamlPanelMarker,
     yamlRunningHint,
     yamlApplyDisabledRunning,
@@ -2755,6 +2809,28 @@ try {
   if (!/created from YAML with 1 warning/i.test(pasteToast)) throw new Error(`paste-YAML warning toast missing: ${pasteToast}`)
   if (yamlButtonWithoutMarker !== 0) throw new Error('YAML button is shown for a lab without a source marker')
   if (yamlButtonWithMarker !== 1) throw new Error('YAML button is missing for a lab with a source marker')
+  const yp = yamlPanelLayout
+  const ypRatio = yp?.dialog?.width / yp?.backdrop?.width
+  if (!(Math.abs(ypRatio - 0.8) <= 0.015)) {
+    throw new Error(`Simple Teralab YAML panel width is not 80% of its parent: ratio=${ypRatio} ${JSON.stringify(yp)}`)
+  }
+  if (!/Simple Teralab YAML/.test(yp.heading || '')) throw new Error(`Simple Teralab YAML panel heading is wrong: ${yp.heading}`)
+  if (!(yp.sidebar.width < yp.editorColumn.width / 2) || !(yp.editorPane.width > yp.grid.width * 0.6) || !(yp.textarea.width >= yp.editorPane.width * 0.9)) {
+    throw new Error(`Simple Teralab YAML editor is not dominant: ${JSON.stringify(yp)}`)
+  }
+  if (!(yp.buttonFont <= 9.5) || !(yp.editorFont >= 11)) {
+    throw new Error(`Simple Teralab YAML typography is not compact/readable: ${JSON.stringify(yp)}`)
+  }
+  if (yp.dialog.left < 0 || yp.dialog.right > yp.viewport.width || yp.dialog.top < 0 || yp.dialog.bottom > yp.viewport.height) {
+    throw new Error(`Simple Teralab YAML panel exceeds the desktop viewport: ${JSON.stringify(yp)}`)
+  }
+  const yps = yamlPanelSmallLayout
+  if (!yps || yps.dialog.left < 0 || yps.dialog.right > yps.viewport.width || yps.dialog.top < 0 || yps.dialog.bottom > yps.viewport.height) {
+    throw new Error(`Simple Teralab YAML panel exceeds the small viewport: ${JSON.stringify(yps)}`)
+  }
+  if (!(yps.editorColumn.width >= yps.dialog.width * 0.8) || !(yps.textarea.width >= yps.dialog.width * 0.75)) {
+    throw new Error(`Simple Teralab YAML editor is not usable on a small viewport: ${JSON.stringify(yps)}`)
+  }
   if (!/triangle\.yaml/.test(yamlPanelMarker) || !/sha256:aaaaaaaaaaaa/.test(yamlPanelMarker)) {
     throw new Error(`YAML panel marker metadata is wrong: ${yamlPanelMarker}`)
   }
@@ -2976,6 +3052,13 @@ try {
   if (stopButtonsBefore !== 0) throw new Error('stop button shown for a stopped lab')
   if (!/stopped/i.test(labsStatusBefore)) throw new Error(`labs status should start stopped: ${labsStatusBefore}`)
   if (!/legacy/i.test(formatBadge)) throw new Error(`lab format badge missing: ${formatBadge}`)
+  if (toolbarFileInputs !== 0 || importActionCount !== 1 || oldImportProjectButton !== 0) {
+    throw new Error(`Labs toolbar import controls are not unified: inputs=${toolbarFileInputs} actions=${importActionCount} old=${oldImportProjectButton}`)
+  }
+  if (oldComposedBadges !== 0) throw new Error('old composed badge still rendered')
+  if (simpleYamlBadge !== 'Simple YAML' || simpleYamlBadgeCount !== 1) {
+    throw new Error(`simple YAML list provenance badge is wrong: ${simpleYamlBadge}/${simpleYamlBadgeCount}`)
+  }
   if (!/image_unmapped/i.test(importReport) || !importReport.includes('pnet0')) throw new Error(`import report incomplete: ${importReport}`)
   if (!/running/i.test(labsStatusRunning) || stopButtonsRunning !== 1) throw new Error('running lab status/stop button missing')
   if (!/stopped/i.test(labsStatusAfterStop) || stopButtonsAfter !== 0) throw new Error('stopping the lab did not clear the status/button')
