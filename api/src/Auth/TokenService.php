@@ -108,7 +108,7 @@ final class TokenService
     }
 
     /**
-     * @return array{user: array<string, mixed>, scopes: list<string>}|null
+     * @return array{user: array<string, mixed>, scopes: list<string>, token_id: string}|null
      */
     public function authenticate(string $token): ?array
     {
@@ -150,6 +150,7 @@ final class TokenService
                 'guest' => DemoPolicy::isGuest($row),
             ],
             'scopes' => array_values(array_filter(explode(',', (string) $row['scopes']))),
+            'token_id' => (string) $row['id'],
         ];
     }
 }

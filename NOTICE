@@ -84,5 +84,15 @@ Third-party libraries in the legacy UI (html/themes/default/):
     contributors on 2026-12-09 (regex-escape fix only, AGPL-3.0-or-later;
     see the comment at the fix in ejs.js).
 
+Third-party PHP runtime dependencies:
+  The bundled PHP dependency graph (see docs/SBOM.md and api/composer.lock)
+  includes the official mcp/sdk v0.10.0 (Apache-2.0, with historical MIT
+  portions whose notices are retained in its LICENSE), opis/json-schema,
+  opis/string and opis/uri (Apache-2.0), and MIT-licensed PSR, php-http,
+  phpdocumentor, doctrine, webmozart and Symfony UID packages. Full texts:
+  LICENSES/Apache-2.0.txt and LICENSES/MIT.txt. Dependency versions and
+  hashes are pinned in api/composer.lock and audited in CI. No third-party
+  code was copied from any external reference deployment.
+
 TeraLab is an independent UNetLab-derived fork. It is not endorsed by UNetLab
 or its contributors.

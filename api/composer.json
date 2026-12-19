@@ -5,6 +5,7 @@
   "license": "AGPL-3.0-or-later",
   "require": {
     "php": ">=8.4",
+    "mcp/sdk": "0.10.0",
     "monolog/monolog": "^3.9",
     "php-di/php-di": "^7.0",
     "slim/psr7": "^1.7",

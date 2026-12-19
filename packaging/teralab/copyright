@@ -67,6 +67,18 @@ licence. See also /opt/teralab/NOTICE and
     That fix only is AGPL-3.0-or-later (see the comment in ejs.js); the
     surrounding vendored code remains MIT-licensed.
 
+Bundled PHP runtime dependencies
+--------------------------------
+
+The bundled PHP dependency graph (see /opt/teralab/docs/SBOM.md and
+/opt/teralab/api/composer.lock) includes the official mcp/sdk v0.10.0
+(Apache-2.0; historical MIT contributions retained under MIT), opis/json-schema,
+opis/string and opis/uri (Apache-2.0), and MIT-licensed PSR, php-http,
+phpdocumentor, doctrine, webmozart and Symfony UID packages. The Apache License
+2.0 text is in /opt/teralab/LICENSES/Apache-2.0.txt and the relevant MIT notices
+are in /opt/teralab/LICENSES/MIT.txt; exact versions and hashes are pinned in
+api/composer.lock.
+
 Separate GPLv2 components
 -------------------------
 

@@ -24,6 +24,9 @@ final class ConfigTest extends TestCase
             'TERALAB_COOKIE_SECURE', 'TERALAB_SESSION_TTL', 'TERALAB_ENV', 'TERALAB_TRUSTED_PROXIES',
             'TERALAB_SETUP_TOKEN_FILE', 'TERALAB_PROJECT_UPLOAD_MAX_SESSIONS_PER_OWNER',
             'TERALAB_PROJECT_UPLOAD_MAX_FILES_PER_OWNER', 'TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER',
+            'TERALAB_MCP_ENABLED', 'TERALAB_MCP_ALLOWED_ORIGINS', 'TERALAB_MCP_ALLOWED_HOSTS',
+            'TERALAB_MCP_DISABLED_TOOLS', 'TERALAB_MCP_DISABLED_GROUPS', 'TERALAB_MCP_MAX_BODY_BYTES',
+            'TERALAB_MCP_MAX_FILE_BYTES', 'TERALAB_MCP_RATE_LIMIT_MAX', 'TERALAB_MCP_RATE_LIMIT_WINDOW',
         ] as $key) {
             $this->original[$key] = getenv($key);
             putenv($key);
@@ -241,6 +244,41 @@ PHP);
 
         putenv('TERALAB_SETUP_TOKEN_FILE=/tmp/teralab-custom.token');
         self::assertSame('/tmp/teralab-custom.token', Config::fromEnvironment()->setupTokenFile);
+    }
+
+    public function testMcpConfigDefaultsAndEnvironmentOverrides(): void
+    {
+        putenv('TERALAB_CONFIG=/nonexistent/teralab-config.php');
+        $defaults = Config::fromEnvironment();
+        self::assertFalse($defaults->mcpEnabled);
+        self::assertSame([], $defaults->mcpAllowedOrigins);
+        self::assertSame([], $defaults->mcpAllowedHosts);
+        self::assertSame([], $defaults->mcpDisabledTools);
+        self::assertSame([], $defaults->mcpDisabledGroups);
+        self::assertSame(1048576, $defaults->mcpMaxBodyBytes);
+        self::assertSame(262144, $defaults->mcpMaxFileBytes);
+        self::assertSame(120, $defaults->mcpRateLimitMax);
+        self::assertSame(60, $defaults->mcpRateLimitWindow);
+
+        putenv('TERALAB_MCP_ENABLED=1');
+        putenv('TERALAB_MCP_ALLOWED_ORIGINS=https://a.example, https://b.example,https://a.example');
+        putenv('TERALAB_MCP_ALLOWED_HOSTS=lab.example, lab.internal');
+        putenv('TERALAB_MCP_DISABLED_TOOLS=list_labs,project_apply');
+        putenv('TERALAB_MCP_DISABLED_GROUPS=projects');
+        putenv('TERALAB_MCP_MAX_BODY_BYTES=2048');
+        putenv('TERALAB_MCP_MAX_FILE_BYTES=1024');
+        putenv('TERALAB_MCP_RATE_LIMIT_MAX=5');
+        putenv('TERALAB_MCP_RATE_LIMIT_WINDOW=30');
+        $config = Config::fromEnvironment();
+        self::assertTrue($config->mcpEnabled);
+        self::assertSame(['https://a.example', 'https://b.example'], $config->mcpAllowedOrigins);
+        self::assertSame(['lab.example', 'lab.internal'], $config->mcpAllowedHosts);
+        self::assertSame(['list_labs', 'project_apply'], $config->mcpDisabledTools);
+        self::assertSame(['projects'], $config->mcpDisabledGroups);
+        self::assertSame(2048, $config->mcpMaxBodyBytes);
+        self::assertSame(1024, $config->mcpMaxFileBytes);
+        self::assertSame(5, $config->mcpRateLimitMax);
+        self::assertSame(30, $config->mcpRateLimitWindow);
     }
 
     public function testPlainHttpDefaultsToNonSecureCookies(): void

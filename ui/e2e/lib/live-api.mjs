@@ -131,6 +131,119 @@ export function createLiveClient({
 }
 
 /**
+ * Optional live MCP check. Requires an already logged-in admin session and an
+ * enabled `/mcp` endpoint. Creates a temporary read-only token, verifies
+ * discover/list/read/call and read-only scope enforcement, revokes the token
+ * and checks revocation. The token is remembered as a secret for redaction.
+ */
+export async function checkMcp(client, { timeout = client.limits.request } = {}) {
+  if (!client.session) throw new Error('MCP live check requires a logged-in admin session')
+  const name = `mcp-live-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+  const created = await client.call('POST', '/system/tokens', { name, scopes: ['read'] })
+  const token = created?.data?.token
+  const tokenId = created?.data?.id
+  if (typeof token !== 'string' || token === '' || typeof tokenId !== 'string' || tokenId === '') {
+    throw new Error('MCP live check could not create a temporary read token')
+  }
+  client.rememberSecret(token)
+  let revoked = false
+
+  const mcp = async (method, params = {}, mcpName = null) => {
+    const body = {
+      jsonrpc: '2.0',
+      id: 1,
+      method,
+      params: {
+        ...params,
+        _meta: {
+          'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+          'io.modelcontextprotocol/clientCapabilities': {}
+        }
+      }
+    }
+    const headers = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      Authorization: `Bearer ${token}`,
+      'MCP-Protocol-Version': '2026-07-28',
+      'Mcp-Method': method
+    }
+    if (mcpName !== null) headers['Mcp-Name'] = mcpName
+    const response = await client.fetch(`${client.base}/mcp`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeout)
+    })
+    const text = await response.text()
+    let data = null
+    try { data = text ? JSON.parse(text) : null } catch {}
+    return { response, status: response.status, text, data }
+  }
+
+  try {
+    const discover = await mcp('server/discover')
+    if (discover.status !== 200) throw new Error(`MCP discover returned ${discover.status}`)
+    if (!/application\/json/i.test(discover.response.headers.get('content-type') || '')) {
+      throw new Error('MCP discover did not return application/json')
+    }
+    const versions = discover.data?.result?.supportedVersions
+    if (!Array.isArray(versions) || !versions.includes('2026-07-28')) {
+      throw new Error('MCP discover did not advertise 2026-07-28')
+    }
+
+    const listed = await mcp('tools/list')
+    if (listed.status !== 200) throw new Error(`MCP tools/list returned ${listed.status}`)
+    const tools = Array.isArray(listed.data?.result?.tools) ? listed.data.result.tools : []
+    const toolNames = tools.map((tool) => tool?.name)
+    if (!toolNames.includes('list_labs')) throw new Error('MCP tools/list is missing list_labs')
+    if (toolNames.includes('start_lab')) throw new Error('MCP read-only token sees a write tool')
+
+    const resources = await mcp('resources/list')
+    if (resources.status !== 200) throw new Error(`MCP resources/list returned ${resources.status}`)
+    const resourceUris = (resources.data?.result?.resources || []).map((resource) => resource?.uri)
+    if (!resourceUris.includes('teralab://server/info')) throw new Error('MCP resources/list is missing server info')
+
+    const info = await mcp('resources/read', { uri: 'teralab://server/info' }, 'teralab://server/info')
+    if (info.status !== 200) throw new Error(`MCP resources/read returned ${info.status}`)
+    const infoText = info.data?.result?.contents?.[0]?.text
+    if (typeof infoText !== 'string') throw new Error('MCP server info resource has no text')
+    const infoData = JSON.parse(infoText)
+    if (infoData?.mcpProtocolVersion !== '2026-07-28') throw new Error('MCP server info reports the wrong protocol version')
+
+    const call = await mcp('tools/call', { name: 'list_labs', arguments: {} }, 'list_labs')
+    if (call.status !== 200) throw new Error(`MCP tools/call returned ${call.status}`)
+    const structured = call.data?.result?.structuredContent
+    if (structured?.ok !== true || !Array.isArray(structured?.data)) {
+      throw new Error('MCP list_labs did not return the success envelope')
+    }
+
+    const denied = await mcp('tools/call', { name: 'start_lab', arguments: { lab_id: 'sample' } }, 'start_lab')
+    const deniedOk = denied.data?.result?.structuredContent?.ok === true
+    const deniedStructured = denied.data?.error !== undefined || denied.data?.result?.isError === true
+    if (deniedOk || !deniedStructured) {
+      throw new Error('MCP read-only token was allowed to call a write tool')
+    }
+
+    await client.call('DELETE', `/system/tokens/${tokenId}`)
+    revoked = true
+    const after = await mcp('tools/list')
+    if (after.status !== 401) throw new Error(`revoked MCP token returned ${after.status}, expected 401`)
+
+    return {
+      protocolVersion: '2026-07-28',
+      tools: toolNames.length,
+      resources: resourceUris.length,
+      revoked: true
+    }
+  } finally {
+    if (!revoked) {
+      try { await client.call('DELETE', `/system/tokens/${tokenId}`) } catch {}
+    }
+  }
+}
+
+/**
  * Parse the session cookie out of a login response.
  *
  * @param {Response} response

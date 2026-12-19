@@ -57,6 +57,7 @@ export const DEFAULT_MODES = Object.freeze({
   wsCaptureClose: 'never', // never | after-end | before-end | after-error
   capturePackets: 3, // number of synthetic packet events before the end event
   captureEndReason: 'packet_limit', // end reason emitted by the mock WS
+  mcp: 'ok', // ok | fail
 
   csrf: 'enforce', // enforce | ignore
   auth: 'enforce', // enforce | open
@@ -243,10 +244,12 @@ export async function startMockLiveServer({
     captureIds: new Map(),
     activeStreams: new Map(),
     launches: new Map(),
+    mcpTokens: new Map(),
     nextLab: 1,
     nextSession: 1,
     nextToken: 1,
-    nextCapture: 1
+    nextCapture: 1,
+    nextMcpToken: 1
   }
   const requests = []
   const sockets = new Set()
@@ -441,6 +444,91 @@ export async function startMockLiveServer({
         const payload = { user }
         if (requestModes.me !== 'no-csrf') payload.csrf_token = session.csrf
         return send(response, entry, 200, payload)
+      }
+
+      if (method === 'POST' && pathname === '/api/v2/system/tokens') {
+        const session = requireSession(request, response, entry, requestModes)
+        if (!session) return
+        if (!requireCsrf(request, response, entry, requestModes, session)) return
+        const id = `mock-mcp-token-${state.nextMcpToken++}`
+        const token = `tl_mock_${id}_synthetic`
+        state.mcpTokens.set(id, token)
+        return send(response, entry, 201, {
+          status: 'success',
+          data: { id, name: body?.name ?? 'mock', token, scopes: body?.scopes ?? ['read', 'write'] }
+        })
+      }
+
+      let tokenParams = matchPath(pathname, '/api/v2/system/tokens/:id')
+      if (method === 'DELETE' && tokenParams) {
+        const session = requireSession(request, response, entry, requestModes)
+        if (!session) return
+        if (!requireCsrf(request, response, entry, requestModes, session)) return
+        state.mcpTokens.delete(tokenParams.id)
+        return send(response, entry, 200, { status: 'success' })
+      }
+
+      if (method === 'POST' && pathname === '/mcp') {
+        const authorization = String(request.headers.authorization || '')
+        const match = /^Bearer\s+([^\s]+)$/i.exec(authorization)
+        const token = match ? match[1] : ''
+        let active = false
+        for (const issued of state.mcpTokens.values()) {
+          if (issued === token) active = true
+        }
+        if (!active) return send(response, entry, 401, { status: 'error', message: 'Invalid or expired API token.' })
+        if (requestModes.mcp === 'fail') return send(response, entry, 500, { status: 'error', message: 'MCP unavailable.' })
+        const rpcId = body?.id ?? 1
+        const rpcMethod = body?.method
+        if (rpcMethod === 'server/discover') {
+          return send(response, entry, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: { supportedVersions: ['2026-07-28'] }
+          })
+        }
+        if (rpcMethod === 'tools/list') {
+          return send(response, entry, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: { tools: [{ name: 'list_labs' }] }
+          })
+        }
+        if (rpcMethod === 'resources/list') {
+          return send(response, entry, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: { resources: [{ uri: 'teralab://server/info' }] }
+          })
+        }
+        if (rpcMethod === 'resources/read') {
+          return send(response, entry, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: {
+              contents: [{
+                uri: body?.params?.uri,
+                text: JSON.stringify({ mcpProtocolVersion: '2026-07-28' })
+              }]
+            }
+          })
+        }
+        if (rpcMethod === 'tools/call') {
+          const name = body?.params?.name
+          if (name === 'list_labs') {
+            return send(response, entry, 200, {
+              jsonrpc: '2.0',
+              id: rpcId,
+              result: { structuredContent: { ok: true, data: [] } }
+            })
+          }
+          return send(response, entry, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            result: { isError: true, structuredContent: { ok: false } }
+          })
+        }
+        return send(response, entry, 404, { jsonrpc: '2.0', id: rpcId, error: { code: -32601, message: 'Unknown method.' } })
       }
 
       if (method === 'GET' && pathname === '/api/v2/templates') {

@@ -23,6 +23,7 @@
 //   TERALAB_EVIDENCE        optional evidence JSON path (or directory)
 //   TERALAB_CHROME          default /usr/bin/chromium
 //   TERALAB_LIVE_CAPTURE    default 1; set 0 to skip the capture scenarios
+//   TERALAB_LIVE_MCP        default 0; set 1 to run the optional MCP scenario
 //   TERALAB_LIVE_CAPTURE_OUT  temp root for capture pcapng (default os.tmpdir())
 //   TERALAB_DUMPCAP / TERALAB_TSHARK / TERALAB_CAPINFOS
 //                           installed tool paths (defaults under /usr/bin)
@@ -72,6 +73,7 @@ const run = createLiveRun({
   expectVersion,
   chromePath,
   runCapture: captureEnabled,
+  runMcp: process.env.TERALAB_LIVE_MCP === '1',
   captureOptions: { tempRoot: captureTempRoot, tools: defaultTools(process.env) }
 })
 

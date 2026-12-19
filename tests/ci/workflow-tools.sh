@@ -226,6 +226,28 @@ verify() {
 
 expect_ok "live-check baseline static validation" validate "$base_evidence" "$base_stamp"
 
+# MCP opt-in must be explicit, must be recorded in evidence checks, and must
+# fail closed when the evidence lacks a passing mcp check.
+cp "$base_evidence" "$fixture_dir/mcp-evidence.json"
+python3 - "$fixture_dir/mcp-evidence.json" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    document = json.load(handle)
+document["suites"]["smoke"]["checks"] = [{"name": "mcp", "pass": True}]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(document, handle, indent=2)
+    handle.write("\n")
+PY
+expect_failure "live-check MCP opt-in requires mcp evidence" "mcp check" \
+	env TERALAB_LIVE_MCP=1 bash "$LIVE" --validate-only --evidence "$base_evidence" --stamp "$base_stamp"
+expect_ok "live-check MCP opt-in accepts passing mcp evidence" \
+	env TERALAB_LIVE_MCP=1 bash "$LIVE" --validate-only --evidence "$fixture_dir/mcp-evidence.json" --stamp "$base_stamp"
+expect_failure "live-check rejects invalid TERALAB_LIVE_MCP" "TERALAB_LIVE_MCP" \
+	env TERALAB_LIVE_MCP=yes bash "$LIVE" --validate-only --evidence "$base_evidence" --stamp "$base_stamp"
+
 # 4. Verify negatives, with a temp --stamp and the copied temp-repo script.
 cp "$base_evidence" "$fixture_dir/skip-evidence.json"
 make_stamp "$fixture_dir/skip-stamp.json" "$TMP_HEAD" "$TMP_BRANCH" "$TMP_VERSION" "$deployed" 0 1 1 1

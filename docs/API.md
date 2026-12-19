@@ -719,9 +719,9 @@ legacy hash.
 | GET | `/api/v2/labs/{id}` | Metadata and revision |
 | PUT | `/api/v2/labs/{id}` | Save; send `revision` for conflict detection |
 | DELETE | `/api/v2/labs/{id}` | Wipe a stopped lab's runtime, then trash it |
-| POST | `/api/v2/labs/import` | Import a `.unl` or YAML lab (multipart `file`) |
-| POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing |
-| POST | `/api/v2/projects/plan` | Plan/validate a flat `teralab.io/v2` project (no writes) |
+| POST | `/api/v2/labs/import` | Import a `.unl`, YAML or staged project (`{uploadId, root?}`) lab |
+| POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing (read tokens allowed) |
+| POST | `/api/v2/projects/plan` | Plan/validate a flat `teralab.io/v2` project (no writes; read tokens allowed) |
 | POST | `/api/v2/project-uploads` | Create an owner-bound staged project upload session |
 | PUT | `/api/v2/project-uploads/{id}/files` | Upload one project file into a staged session |
 | GET | `/api/v2/project-uploads/{id}` | Inspect staged file list/limits/root candidates (no validation) |
@@ -1412,6 +1412,10 @@ metadata.
   restores labs/templates/settings/metadata and stages the database.
 - `GET|POST /api/v2/system/tokens` and `DELETE /system/tokens/{id}` manage
   scoped bearer tokens.
+- `GET /api/v2/system/mcp/metrics` is administrator-only and returns recent
+  local MCP tool/rate-limit counts, outcomes and latency aggregates under
+  `data` (optional `window` seconds, default 86400). The remote MCP server
+  itself is documented in [MCP](MCP.md) and is disabled by default.
 - `GET|POST /api/v2/images`, `GET|DELETE /api/v2/images/{id}`, `PATCH` to rename.
   Reads (`GET`) stay available to every authenticated user; upload, rename,
   delete, template mapping, and legacy import require the `admin` role.
@@ -1617,7 +1621,10 @@ database. A valid archive smaller than every limit restores normally.
 
 Create a token with `POST /api/v2/system/tokens`. Use it as
 `Authorization: Bearer <token>`; CSRF headers are not required for bearer
-requests. Read-only tokens reject non-GET methods. Bearer authentication writes
+requests. Read-only tokens reject non-GET methods except the explicit
+semantically read-only POST allowlist: `POST /api/v2/labs/validate` and
+`POST /api/v2/projects/plan` (both keep their existing editor-role
+precondition). Bearer authentication writes
 `api_tokens.last_used_at` at most once every 60 seconds, so a read-heavy client
 does not turn every request into a SQLite write.
 

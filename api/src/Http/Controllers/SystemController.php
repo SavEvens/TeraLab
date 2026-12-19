@@ -19,6 +19,7 @@ use TeraLab\Api\Http\Json;
 use TeraLab\Api\Http\RequestIp;
 use TeraLab\Api\Http\RouteId;
 use TeraLab\Api\Labs\LabRepository;
+use TeraLab\Api\Mcp\McpMetrics;
 use TeraLab\Api\System\BackupService;
 use TeraLab\Api\System\DemoPolicy;
 use TeraLab\Api\System\DemoSweeper;
@@ -82,6 +83,19 @@ final class SystemController
             'users' => $users === false ? 0 : (int) $users->fetchColumn(),
             'labs' => $this->labs->count(),
         ]);
+    }
+
+    public function mcpMetrics(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        $user = $this->access->user($request);
+        $this->access->requireRole($user, 'admin');
+        $query = $request->getQueryParams();
+        $window = is_string($query['window'] ?? null) && ctype_digit($query['window'])
+            ? (int) $query['window']
+            : 86400;
+        $metrics = new McpMetrics($this->pdo);
+
+        return Json::response($response, ['data' => $metrics->summary($window)]);
     }
 
     public function settings(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface

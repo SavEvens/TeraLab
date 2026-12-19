@@ -19,6 +19,7 @@ import {
   checkHealth,
   checkLabStart,
   checkLogin,
+  checkMcp,
   checkSetupClosed,
   checkStandaloneNetwork,
   checkTemplates,
@@ -119,6 +120,7 @@ export function createRecorder(initial = 'environment') {
  *   randomSuffix?: string,
  *   fetchImpl?: typeof fetch,
  *   runCapture?: boolean,
+ *   runMcp?: boolean,
  *   captureOptions?: object
  * }} options
  */
@@ -137,6 +139,7 @@ export function createLiveRun({
   randomSuffix,
   fetchImpl,
   runCapture = false,
+  runMcp = false,
   captureOptions = {}
 }) {
   const client = createLiveClient({ base, adminUser, password, expectVersion, timeouts, fetchImpl })
@@ -248,6 +251,9 @@ export function createLiveRun({
       await step('setup-closed', () => checkSetupClosed(client))
       await step('login', () => checkLogin(client))
       await step('auth-me', () => checkAuthMe(client))
+      if (runMcp) {
+        await step('mcp', () => checkMcp(client))
+      }
       await step('templates', () => checkTemplates(client))
       await step('catalogues', () => checkCatalogues(client))
 

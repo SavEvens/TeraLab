@@ -1686,8 +1686,10 @@ paths:
       tags: [labs]
       summary: Dry-run compile a YAML lab (no writes)
       description: |
-        Requires the editor role and CSRF. Compiles and resolves templates but
-        writes nothing. Returns HTTP 200 even for an invalid document; `valid`
+        Requires the editor role; CSRF applies to cookie sessions. Compiles and
+        resolves templates but writes nothing. This is one of the explicitly
+        allowed semantically read-only POSTs for a read-scoped bearer token.
+        Returns HTTP 200 even for an invalid document; `valid`
         is false and `errors` holds the first compile error. `counts.networks`
         counts every compiled network; declared standalone networks are
         retained on import and apply.
@@ -1820,7 +1822,9 @@ paths:
       tags: [labs]
       summary: Plan and validate a flat teralab.io/v2 project (no writes)
       description: |
-        Requires the editor role and CSRF. Accepts exactly one of `{root?,
+        Requires the editor role; CSRF applies to cookie sessions. This is one
+        of the explicitly allowed semantically read-only POSTs for a
+        read-scoped bearer token. Accepts exactly one of `{root?,
         files, includeResolved?}`, a single `{yaml, filename?}` document,
         `{uploadId, root?, includeResolved?}` for a completed staged upload, or
         `{labId, projectRevision, includeResolved?}` for a saved working copy,
@@ -3019,6 +3023,22 @@ paths:
                   data: { $ref: '#/components/schemas/NodeStatus' }
         '403': { description: "Lab read role required" }
         '404': { description: Lab or node not found }
+  /api/v2/system/mcp/metrics:
+    get:
+      tags: [system]
+      summary: Local MCP tool and rate-limit metrics (admin)
+      description: |
+        Administrator only. Aggregates recent local `mcp.tool` and
+        `mcp.rate_limit` audit rows into per-tool call counts, outcome counts,
+        duration statistics and a rate-limit total. Optional `window` is the
+        lookback in seconds (default 86400, minimum 60). No telemetry or
+        phone-home is involved.
+      parameters:
+        - { name: window, in: query, schema: { type: integer, minimum: 60, default: 86400 } }
+      responses:
+        '200': { description: Local MCP metrics under data }
+        '401': { description: Authentication required }
+        '403': { description: Administrator role required }
   /api/v2/system/status:
     get:
       tags: [system]

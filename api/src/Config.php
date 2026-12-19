@@ -47,6 +47,19 @@ final class Config
         public readonly int $projectUploadMaxSessionsPerOwner = 16,
         public readonly int $projectUploadMaxFilesPerOwner = 1024,
         public readonly int $projectUploadMaxBytesPerOwner = 67108864,
+        public readonly bool $mcpEnabled = false,
+        /** @var list<string> */
+        public readonly array $mcpAllowedOrigins = [],
+        /** @var list<string> */
+        public readonly array $mcpAllowedHosts = [],
+        /** @var list<string> */
+        public readonly array $mcpDisabledTools = [],
+        /** @var list<string> */
+        public readonly array $mcpDisabledGroups = [],
+        public readonly int $mcpMaxBodyBytes = 1048576,
+        public readonly int $mcpMaxFileBytes = 262144,
+        public readonly int $mcpRateLimitMax = 120,
+        public readonly int $mcpRateLimitWindow = 60,
     ) {
         $this->projectStagingDir = $projectStagingDir ?? $dataDir . '/project-uploads';
         $this->projectStoreDir = $projectStoreDir ?? $dataDir . '/projects';
@@ -175,11 +188,54 @@ final class Config
                 'TERALAB_PROJECT_UPLOAD_MAX_BYTES_PER_OWNER',
                 self::intValue($values, 'project_upload_max_bytes_per_owner', 67108864),
             ),
+            mcpEnabled: self::boolEnv(
+                'TERALAB_MCP_ENABLED',
+                self::boolValue($values, 'mcp_enabled', false),
+            ),
+            mcpAllowedOrigins: self::parseStringList(self::env(
+                'TERALAB_MCP_ALLOWED_ORIGINS',
+                self::listValue($values, 'mcp_allowed_origins'),
+            )),
+            mcpAllowedHosts: self::parseStringList(self::env(
+                'TERALAB_MCP_ALLOWED_HOSTS',
+                self::listValue($values, 'mcp_allowed_hosts'),
+            )),
+            mcpDisabledTools: self::parseStringList(self::env(
+                'TERALAB_MCP_DISABLED_TOOLS',
+                self::listValue($values, 'mcp_disabled_tools'),
+            )),
+            mcpDisabledGroups: self::parseStringList(self::env(
+                'TERALAB_MCP_DISABLED_GROUPS',
+                self::listValue($values, 'mcp_disabled_groups'),
+            )),
+            mcpMaxBodyBytes: self::intEnv(
+                'TERALAB_MCP_MAX_BODY_BYTES',
+                self::intValue($values, 'mcp_max_body_bytes', 1048576),
+            ),
+            mcpMaxFileBytes: self::intEnv(
+                'TERALAB_MCP_MAX_FILE_BYTES',
+                self::intValue($values, 'mcp_max_file_bytes', 262144),
+            ),
+            mcpRateLimitMax: self::intEnv(
+                'TERALAB_MCP_RATE_LIMIT_MAX',
+                self::intValue($values, 'mcp_rate_limit_max', 120),
+            ),
+            mcpRateLimitWindow: self::intEnv(
+                'TERALAB_MCP_RATE_LIMIT_WINDOW',
+                self::intValue($values, 'mcp_rate_limit_window', 60),
+            ),
         );
     }
 
     /**
      * @param list<string> $trustedProxies
+     */
+    /**
+     * @param list<string> $trustedProxies
+     * @param list<string> $mcpAllowedOrigins
+     * @param list<string> $mcpAllowedHosts
+     * @param list<string> $mcpDisabledTools
+     * @param list<string> $mcpDisabledGroups
      */
     public static function forTests(
         string $root,
@@ -188,6 +244,15 @@ final class Config
         ?int $projectUploadMaxSessionsPerOwner = null,
         ?int $projectUploadMaxFilesPerOwner = null,
         ?int $projectUploadMaxBytesPerOwner = null,
+        ?bool $mcpEnabled = null,
+        array $mcpAllowedOrigins = [],
+        array $mcpAllowedHosts = [],
+        array $mcpDisabledTools = [],
+        array $mcpDisabledGroups = [],
+        ?int $mcpMaxBodyBytes = null,
+        ?int $mcpMaxFileBytes = null,
+        ?int $mcpRateLimitMax = null,
+        ?int $mcpRateLimitWindow = null,
     ): self {
         return new self(
             root: $root,
@@ -207,6 +272,15 @@ final class Config
             projectUploadMaxSessionsPerOwner: $projectUploadMaxSessionsPerOwner ?? 16,
             projectUploadMaxFilesPerOwner: $projectUploadMaxFilesPerOwner ?? 1024,
             projectUploadMaxBytesPerOwner: $projectUploadMaxBytesPerOwner ?? 67108864,
+            mcpEnabled: $mcpEnabled ?? false,
+            mcpAllowedOrigins: $mcpAllowedOrigins,
+            mcpAllowedHosts: $mcpAllowedHosts,
+            mcpDisabledTools: $mcpDisabledTools,
+            mcpDisabledGroups: $mcpDisabledGroups,
+            mcpMaxBodyBytes: $mcpMaxBodyBytes ?? 1048576,
+            mcpMaxFileBytes: $mcpMaxFileBytes ?? 262144,
+            mcpRateLimitMax: $mcpRateLimitMax ?? 120,
+            mcpRateLimitWindow: $mcpRateLimitWindow ?? 60,
         );
     }
 
@@ -328,6 +402,14 @@ final class Config
      * @return list<string>
      */
     private static function parseTrustedProxies(string $value): array
+    {
+        return self::parseStringList($value);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function parseStringList(string $value): array
     {
         $entries = [];
         foreach (explode(',', $value) as $entry) {
