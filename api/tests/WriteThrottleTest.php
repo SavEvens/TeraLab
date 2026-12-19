@@ -17,6 +17,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Database\Migrator;
 use TeraLab\Api\System\SettingsService;
+use TeraLab\Api\Tests\Support\PasswordHash;
 
 final class WriteThrottleTest extends TestCase
 {
@@ -106,7 +107,7 @@ final class WriteThrottleTest extends TestCase
         $statement->execute([
             ':id' => $id,
             ':username' => $id,
-            ':hash' => password_hash('unused-password', PASSWORD_ARGON2ID),
+            ':hash' => PasswordHash::forFixture('unused-password'),
             ':role' => 'admin',
             ':created' => time(),
         ]);

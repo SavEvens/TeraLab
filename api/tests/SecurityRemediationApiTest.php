@@ -19,6 +19,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Http\V1Session;
 use TeraLab\Api\Labs\UnlParser;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
 
@@ -536,7 +537,7 @@ final class SecurityRemediationApiTest extends TestCase
         $statement->execute([
             ':id' => bin2hex(random_bytes(16)),
             ':username' => $username,
-            ':hash' => password_hash(self::USER_PASSWORD, PASSWORD_ARGON2ID),
+            ':hash' => PasswordHash::forFixture(self::USER_PASSWORD),
             ':role' => $role,
             ':guest' => $guest,
             ':now' => time(),

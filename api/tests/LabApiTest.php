@@ -16,6 +16,7 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
 
@@ -1015,7 +1016,7 @@ final class LabApiTest extends TestCase
         $statement->execute([
             ':id' => $id,
             ':username' => $username,
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => $role,
             ':now' => time(),
         ]);

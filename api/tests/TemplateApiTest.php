@@ -18,6 +18,7 @@ use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Templates\TemplateRepository;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 /**
@@ -571,7 +572,7 @@ final class TemplateApiTest extends TestCase
         $statement->execute([
             ':id' => 'editor-template',
             ':username' => 'editor-template',
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => 'editor',
             ':created_at' => time(),
             ':updated_at' => time(),
@@ -611,7 +612,7 @@ final class TemplateApiTest extends TestCase
         $statement->execute([
             ':id' => 'guest-template',
             ':username' => 'guest-template',
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => 'editor',
             ':expiration' => time() + 600,
             ':guest' => 1,

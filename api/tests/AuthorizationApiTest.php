@@ -17,6 +17,7 @@ use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Http\V1Session;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
 
@@ -717,7 +718,7 @@ final class AuthorizationApiTest extends TestCase
         $statement->execute([
             ':id' => $id,
             ':username' => $username,
-            ':password_hash' => password_hash($password, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture($password),
             ':role' => $role,
             ':now' => time(),
         ]);
@@ -734,7 +735,7 @@ final class AuthorizationApiTest extends TestCase
         $statement->execute([
             ':id' => $username,
             ':username' => $username,
-            ':password_hash' => password_hash(self::USER_PASSWORD, PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture(self::USER_PASSWORD),
             ':role' => 'editor',
             ':expiration' => time() + 3600,
             ':now' => time(),

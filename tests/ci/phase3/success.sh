@@ -229,6 +229,9 @@ fi
 root_after="$(p3_ns "$P3_W" find "$P3_W/root" -maxdepth 1 -printf '%f %s\n' | sort)"
 if grep -Fq 'deploy-local: PASS' "$P3_OUT" &&
 	grep -Fq "Next: ./scripts/live-check.sh --verify $P3_HEAD" "$P3_OUT" &&
+	grep -Eq 'deploy-local: test gate elapsed: [0-9]+\.[0-9]{3}s' "$P3_OUT" &&
+	grep -Eq 'deploy-local: package build elapsed: [0-9]+\.[0-9]{3}s' "$P3_OUT" &&
+	grep -Eq 'deploy-local: deploy elapsed: [0-9]+\.[0-9]{3}s' "$P3_OUT" &&
 	[ "$(p3_mode "$P3_W/evidence")" = "750" ] &&
 	[ "$(p3_mode "$stamp")" = "644" ] &&
 	[ "$(p3_owner_uid "$stamp")" = "0" ] &&

@@ -16,6 +16,7 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
+use TeraLab\Api\Tests\Support\PasswordHash;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
 
@@ -99,7 +100,7 @@ final class NetworkControllerTest extends TestCase
         $statement->execute([
             ':id' => 'editor-1',
             ':username' => 'editor-1',
-            ':hash' => password_hash(self::PASSWORD, PASSWORD_ARGON2ID),
+            ':hash' => PasswordHash::forFixture(self::PASSWORD),
             ':role' => 'editor',
             ':expiration' => time() + 3600,
             ':now' => time(),

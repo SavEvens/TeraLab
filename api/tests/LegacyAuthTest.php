@@ -15,6 +15,7 @@ use TeraLab\Api\Auth\RateLimiter;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Database\Migrator;
+use TeraLab\Api\Tests\Support\PasswordHash;
 
 final class LegacyAuthTest extends TestCase
 {
@@ -53,7 +54,7 @@ final class LegacyAuthTest extends TestCase
         $statement->execute([
             ':id' => bin2hex(random_bytes(16)),
             ':username' => 'legacyadmin',
-            ':password_hash' => password_hash(bin2hex(random_bytes(16)), PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture('Unusable-Legacy-Filler-2026!'),
             ':legacy' => hash('sha256', $legacyPassword),
             ':role' => 'admin',
             ':now' => time(),
@@ -160,7 +161,7 @@ final class LegacyAuthTest extends TestCase
         $statement->execute([
             ':id' => bin2hex(random_bytes(16)),
             ':username' => 'legacyadmin',
-            ':password_hash' => password_hash(bin2hex(random_bytes(16)), PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture('Unusable-Legacy-Filler-2026!'),
             ':legacy' => hash('sha256', $legacyPassword),
             ':role' => 'admin',
             ':now' => time(),
@@ -176,7 +177,7 @@ final class LegacyAuthTest extends TestCase
         $statement->execute([
             ':id' => bin2hex(random_bytes(16)),
             ':username' => 'idleuser',
-            ':password_hash' => password_hash('Idle-Pass-2026!', PASSWORD_ARGON2ID),
+            ':password_hash' => PasswordHash::forFixture('Idle-Pass-2026!'),
             ':role' => 'editor',
             ':now' => time(),
         ]);
