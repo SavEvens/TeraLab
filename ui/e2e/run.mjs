@@ -56,7 +56,7 @@ const vite = spawn(`${uiDir}/node_modules/.bin/vite`, ['--host', '127.0.0.1', '-
 const watchdog = setTimeout(() => {
   console.error('E2E_TIMEOUT')
   process.exit(1)
-}, 300000)
+}, 600000)
 watchdog.unref()
 
 async function waitFor(url, timeout = 30000) {

@@ -29,7 +29,7 @@
   "scripts": {
     "lint": "find src public tests -name '*.php' -print0 | sort -z | xargs -0 -r -n 100 sh -c 'php -l \"$@\" || exit 1' sh",
     "stan": "phpstan analyse --no-progress",
-    "test": "phpunit"
+    "test": "python3 scripts/phpunit_parallel.py"
   },
   "config": {
     "sort-packages": true,

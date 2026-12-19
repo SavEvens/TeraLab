@@ -208,7 +208,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
       - name: ShellCheck TeraLab scripts
         run: |
-          shellcheck \
+          bash scripts/shellcheck-parallel.sh \
+            scripts/shellcheck-parallel.sh \
             scripts/check-licence-headers.sh \
             scripts/check-artifact-policy.sh \
             scripts/php-lint.sh \
@@ -257,7 +258,8 @@ jobs:
           cache-dependency-path: ui/package-lock.json
       - name: ShellCheck workflow tooling
         run: |
-          shellcheck \
+          bash scripts/shellcheck-parallel.sh \
+            scripts/shellcheck-parallel.sh \
             scripts/test-all.sh \
             scripts/live-check.sh \
             scripts/deploy-local.sh \
@@ -287,7 +289,7 @@ jobs:
         run: |
           find tests/ci tests/vm -type f \
             \( -name '*.sh' -o -path '*/shims/*' -o -path '*/bin/npm' -o -path '*/bin/iptables' \) \
-            -print0 | xargs -0 shellcheck -x
+            -print0 | xargs -0 bash scripts/shellcheck-parallel.sh
       - name: Install UI dependencies
         # Phase 4 needs ui/node_modules to exist; the Phase 5 mock suite
         # imports the `ws` client that the live harness uses.

@@ -65,7 +65,8 @@ done < <(find "$CI_REPO/tests/ci/shims" -type f -print0 | sort -z)
 # P0-STAT-001: shellcheck is clean on the new and changed shell files.
 if command -v shellcheck >/dev/null 2>&1; then
 	shellcheck_out="$CI_WORK/shellcheck.out"
-	if shellcheck "${SHELL_FILES[@]}" >"$shellcheck_out" 2>&1; then
+	if bash "$CI_REPO/scripts/shellcheck-parallel.sh" \
+		"${SHELL_FILES[@]}" >"$shellcheck_out" 2>&1; then
 		ok "P0-STAT-001 shellcheck is clean"
 	else
 		cat "$shellcheck_out" >&2

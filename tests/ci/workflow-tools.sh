@@ -543,4 +543,132 @@ else
 	fail "test-all timing, retry attempt timing, and JUnit diagnostics"
 fi
 
+# 12. The parallel ShellCheck helper checks every given file separately,
+#     preserves the shim source flag, and propagates a failing file.
+sc_work="$WORK/shellcheck-parallel"
+mkdir -p "$sc_work/bin" "$sc_work/shims"
+: >"$sc_work/one.sh"
+: >"$sc_work/shims/two.sh"
+: >"$sc_work/bad.sh"
+cat >"$sc_work/bin/shellcheck" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >>"${TERALAB_SC_TEST_LOG:?}"
+case "${1:-}" in
+	-x) shift ;;
+esac
+case "${1:-}" in
+	*bad.sh) exit 1 ;;
+esac
+exit 0
+SH
+chmod 0755 "$sc_work/bin/shellcheck"
+sc_log="$sc_work/calls.log"
+: >"$sc_log"
+sc_rc=0
+env PATH="$sc_work/bin:$PATH" TERALAB_SHELLCHECK_JOBS=2 \
+	TERALAB_SC_TEST_LOG="$sc_log" bash "$REPO/scripts/shellcheck-parallel.sh" \
+	"$sc_work/one.sh" "$sc_work/shims/two.sh" >/dev/null 2>&1 || sc_rc=$?
+if [ "$sc_rc" -eq 0 ] && [ "$(wc -l <"$sc_log" | tr -d ' ')" = "2" ] &&
+	grep -Fq "$sc_work/one.sh" "$sc_log" &&
+	grep -Fq -- "-x $sc_work/shims/two.sh" "$sc_log"; then
+	pass "shellcheck helper runs each file and follows shim sources"
+else
+	fail "shellcheck helper runs each file and follows shim sources (rc=$sc_rc)"
+fi
+: >"$sc_log"
+sc_rc=0
+env PATH="$sc_work/bin:$PATH" TERALAB_SHELLCHECK_JOBS=2 \
+	TERALAB_SC_TEST_LOG="$sc_log" bash "$REPO/scripts/shellcheck-parallel.sh" \
+	"$sc_work/one.sh" "$sc_work/bad.sh" >/dev/null 2>&1 || sc_rc=$?
+if [ "$sc_rc" -ne 0 ] && [ "$(wc -l <"$sc_log" | tr -d ' ')" = "2" ]; then
+	pass "shellcheck helper propagates a failing file"
+else
+	fail "shellcheck helper propagates a failing file (rc=$sc_rc)"
+fi
+
+# 13. The parallel PHPUnit runner splits files across workers, merges the
+#     JUnit reports, and propagates a failing worker.
+pu_work="$WORK/phpunit-parallel"
+mkdir -p "$pu_work/api/scripts" "$pu_work/api/tests" "$pu_work/api/vendor/bin"
+cp "$REPO/api/scripts/phpunit_parallel.py" "$pu_work/api/scripts/phpunit_parallel.py"
+printf '<?php\n' >"$pu_work/api/tests/FirstTest.php"
+printf '<?php\n' >"$pu_work/api/tests/SecondTest.php"
+cat >"$pu_work/api/vendor/bin/phpunit" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf 'run' >>"${PU_TEST_LOG:?}"
+for arg in "$@"; do printf ' %s' "$arg" >>"${PU_TEST_LOG:?}"; done
+printf '\n' >>"${PU_TEST_LOG:?}"
+junit=""
+cache=""
+files=()
+prev=""
+for arg in "$@"; do
+	case "$prev" in
+		--log-junit) junit="$arg"; prev=""; continue ;;
+		--cache-directory) cache="$arg"; prev=""; continue ;;
+	esac
+	case "$arg" in
+		--log-junit|--cache-directory) prev="$arg" ;;
+		-*) ;;
+		*) files+=("$arg") ;;
+	esac
+done
+if [ -n "${PU_TEST_FAIL:-}" ]; then
+	for file in "${files[@]}"; do
+		if [ "${file##*/}" = "$PU_TEST_FAIL" ]; then
+			exit 1
+		fi
+	done
+fi
+if [ -n "$junit" ]; then
+	{
+		printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>'
+		printf '%s\n' '<testsuites><testsuite name="fake" tests="1" time="0.1">'
+		for file in "${files[@]}"; do
+			name="$(basename "$file" .php)"
+			printf '<testcase name="test%s" class="%s" time="0.1"/>\n' "$name" "$name"
+		done
+		printf '%s\n' '</testsuite></testsuites>'
+	} >"$junit"
+fi
+if [ -n "$cache" ]; then
+	mkdir -p "$cache"
+fi
+exit 0
+SH
+chmod 0755 "$pu_work/api/vendor/bin/phpunit"
+pu_log="$pu_work/calls.log"
+pu_report="$pu_work/report.xml"
+pu_cache="$pu_work/cache"
+: >"$pu_log"
+pu_rc=0
+env TERALAB_PHPUNIT_JOBS=2 PU_TEST_LOG="$pu_log" \
+	python3 "$pu_work/api/scripts/phpunit_parallel.py" \
+	--cache-directory "$pu_cache" --log-junit "$pu_report" \
+	>/dev/null 2>&1 || pu_rc=$?
+if [ "$pu_rc" -eq 0 ] &&
+	grep -Fq 'tests/FirstTest.php' "$pu_log" &&
+	grep -Fq 'tests/SecondTest.php' "$pu_log" &&
+	[ -d "$pu_cache/worker-0" ] && [ -d "$pu_cache/worker-1" ] &&
+	[ "$(grep -c '<testcase ' "$pu_report" || true)" = "2" ] &&
+	grep -Fq 'testFirstTest' "$pu_report" &&
+	grep -Fq 'testSecondTest' "$pu_report"; then
+	pass "PHPUnit parallel runner splits files and merges JUnit reports"
+else
+	fail "PHPUnit parallel runner splits files and merges JUnit reports (rc=$pu_rc)"
+fi
+: >"$pu_log"
+pu_rc=0
+env TERALAB_PHPUNIT_JOBS=2 PU_TEST_LOG="$pu_log" PU_TEST_FAIL=SecondTest.php \
+	python3 "$pu_work/api/scripts/phpunit_parallel.py" \
+	--cache-directory "$pu_cache" --log-junit "$pu_report" \
+	>/dev/null 2>&1 || pu_rc=$?
+if [ "$pu_rc" -ne 0 ]; then
+	pass "PHPUnit parallel runner propagates a failing worker"
+else
+	fail "PHPUnit parallel runner propagates a failing worker"
+fi
+
 printf 'workflow tool tests: PASS\n'

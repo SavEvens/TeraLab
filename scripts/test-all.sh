@@ -43,15 +43,17 @@ export PYTHONDONTWRITEBYTECODE=1
 
 MODE=full
 ACTION=run
+JOBS=""
 
 usage() {
 	cat <<EOF
-Usage: scripts/test-all.sh [--fast] [--list] [--help]
+Usage: scripts/test-all.sh [--fast] [--jobs N] [--list] [--help]
 
 Run the TeraLab local unit/static/mock gate without root or host changes.
 
 Options:
   --fast      Skip the UI production build and the mock browser E2E.
+  --jobs N    Run up to N independent suites concurrently (default: min(cpus, 8)).
   --list      Print the gate commands without running them.
   -h, --help  Show this help.
 
@@ -63,6 +65,10 @@ harness (tests/ci/run-all.sh --phase 0), the shared evidence-module unit
 tests, and the read-only install-permission checker when the data directory is
 readable.
 
+Independent suites run in a bounded parallel pool; --jobs or TERALAB_TEST_JOBS
+sets the pool size. Suite output is buffered per suite but keeps the suite
+order and per-suite elapsed times.
+
 Missing prerequisites (api/vendor, ui/node_modules, Go, Node) are reported
 with the install command; the script never installs dependencies silently.
 EOF
@@ -73,6 +79,15 @@ while [ "$#" -gt 0 ]; do
 		--fast)
 			MODE=fast
 			shift
+			;;
+		--jobs)
+			if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+				printf 'test-all: --jobs requires a positive integer\n' >&2
+				usage >&2
+				exit 2
+			fi
+			JOBS="$2"
+			shift 2
 			;;
 		--list)
 			ACTION=list
@@ -89,6 +104,21 @@ while [ "$#" -gt 0 ]; do
 			;;
 	esac
 done
+
+if [ -n "$JOBS" ]; then
+	case "$JOBS" in
+		''|*[!0-9]*)
+			printf 'test-all: --jobs requires a positive integer\n' >&2
+			usage >&2
+			exit 2
+			;;
+	esac
+	[ "$JOBS" -ge 1 ] || {
+		printf 'test-all: --jobs requires a positive integer\n' >&2
+		usage >&2
+		exit 2
+	}
+fi
 
 list_suites() {
 	cat <<'EOF'
@@ -114,7 +144,7 @@ helper/build             linux/windows/macOS builds into a temp dir
 ui/test                  (cd ui) npm test
 ui/build                 (cd ui) npm run build (output in a temp dir)
 ui/e2e                   (cd ui) npm run e2e (artifacts in a temp dir)
-shellcheck               shellcheck <project scripts>
+shellcheck               bash scripts/shellcheck-parallel.sh <project scripts>
 tests/workflow-tools     bash tests/ci/workflow-tools.sh
 tests/legacy-ui          node --test tests/legacy-ui/escape-html.test.mjs tests/legacy-ui/xss-sites.test.mjs
 tests/artifact-policy    bash tests/ci/artifact-policy-test.sh
@@ -191,28 +221,219 @@ if [ "${#missing[@]}" -gt 0 ]; then
 	exit 2
 fi
 
+RESULTS="$WORK/results"
+mkdir -p "$RESULTS"
+
+if [ -z "$JOBS" ]; then
+	JOBS="${TERALAB_TEST_JOBS:-}"
+fi
+if [ -z "$JOBS" ]; then
+	if command -v nproc >/dev/null 2>&1; then
+		JOBS="$(nproc)"
+	else
+		JOBS=4
+	fi
+	[ "$JOBS" -gt 6 ] && JOBS=6
+fi
+case "$JOBS" in
+	''|*[!0-9]*) JOBS=1 ;;
+esac
+[ "$JOBS" -ge 1 ] || JOBS=1
+UI_TEST_JOBS="$JOBS"
+[ "$UI_TEST_JOBS" -gt 4 ] && UI_TEST_JOBS=4
+
+TASK_IDS=()
+TASK_DESCS=()
+TASK_MODES=()
+TASK_SKIP_REASONS=()
+TASK_KEYS=()
+RUNNING_TASKS=0
+
+task_key() {
+	local id="$1"
+	printf '%s' "${id//[^A-Za-z0-9_.-]/_}"
+}
+
+task_register() {
+	local id="$1" desc="$2" mode="$3" skip_reason="${4:-}"
+	TASK_IDS+=("$id")
+	TASK_DESCS+=("$desc")
+	TASK_MODES+=("$mode")
+	TASK_SKIP_REASONS+=("$skip_reason")
+	TASK_KEYS+=("$(task_key "$id")")
+}
+
+launch_task() {
+	local mode="$1" id="$2" desc="$3" workdir="$4"
+	shift 4
+	if [ "$RUNNING_TASKS" -ge "$JOBS" ]; then
+		wait -n 2>/dev/null || true
+		RUNNING_TASKS=$((RUNNING_TASKS - 1))
+	fi
+	local key
+	key="$(task_key "$id")"
+	(
+		_worker "$mode" "$id" "$desc" "$workdir" "$WORK/logs/$key.log" "$key" "$@"
+	) >/dev/null 2>&1 &
+	RUNNING_TASKS=$((RUNNING_TASKS + 1))
+}
+
+# Execute one suite inside its own process and write its transcript and result
+# next to the per-suite work logs. The parent emits transcripts in declaration
+# order after the pool finishes, so concurrent suites never interleave output.
+_worker() {
+	local mode="$1" id="$2" desc="$3" workdir="$4" log="$5" key="$6"
+	shift 6
+	local transcript="$RESULTS/$key.transcript"
+	local rc=0 started=0 elapsed=0 attempt=0 attempt_started=0 attempt_elapsed=0
+	local total_elapsed=0 files="" target os arch output name tlog trc status=1
+	local -a targets=(windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64)
+	local -a runner=()
+	# Keep the long browser E2E at normal priority; run every other suite at
+	# lower priority so its interactive waits are not starved by parallel work.
+	if [ "$id" != "ui/e2e" ] && command -v nice >/dev/null 2>&1; then
+		runner=(nice -n 10)
+	fi
+	set +e
+	case "$mode" in
+		argv)
+			started="$(now_ms)"
+			{
+				printf '\n== %s: %s ==\n' "$id" "$desc"
+				if [ "$workdir" = "." ]; then
+					( cd "$ROOT" && "${runner[@]}" "$@" ) >"$log" 2>&1
+				else
+					( cd "$ROOT/$workdir" && "${runner[@]}" "$@" ) >"$log" 2>&1
+				fi
+				rc=$?
+				cat "$log" 2>/dev/null || true
+				if [ "$rc" -ne 0 ]; then
+					printf '\n-- %s failed (exit %d); last log lines: --\n' "$id" "$rc"
+					tail -n 40 "$log" 2>/dev/null || true
+				fi
+			} >"$transcript"
+			elapsed=$(( $(now_ms) - started ))
+			;;
+		retry)
+			: >"$transcript"
+			started="$(now_ms)"
+			total_elapsed=0
+			attempt=1
+			while [ "$attempt" -le 2 ]; do
+				rc=0
+				attempt_started="$(now_ms)"
+				{
+					printf '\n== %s: %s (attempt %d) ==\n' "$id" "$desc" "$attempt"
+					if [ "$workdir" = "." ]; then
+						( cd "$ROOT" && "${runner[@]}" "$@" ) >"$log" 2>&1
+					else
+						( cd "$ROOT/$workdir" && "${runner[@]}" "$@" ) >"$log" 2>&1
+					fi
+					rc=$?
+					cat "$log" 2>/dev/null || true
+					attempt_elapsed=$(( $(now_ms) - attempt_started ))
+					printf -- '-- %s attempt %d elapsed: %s (exit %d) --\n' \
+						"$id" "$attempt" "$(format_elapsed "$attempt_elapsed")" "$rc"
+				} >>"$transcript"
+				total_elapsed=$((total_elapsed + attempt_elapsed))
+				[ "$rc" -eq 0 ] && break
+				if [ "$attempt" -eq 1 ]; then
+					{
+						printf '\n-- %s failed (exit %d); retrying once to distinguish a flake (plan 07 risk 9.7) --\n' "$id" "$rc"
+						tail -n 20 "$log" 2>/dev/null || true
+					} >>"$transcript"
+				fi
+				attempt=$((attempt + 1))
+			done
+			elapsed="$total_elapsed"
+			if [ "$rc" -ne 0 ]; then
+				{
+					printf '\n-- %s failed twice (exit %d); last log lines: --\n' "$id" "$rc"
+					tail -n 40 "$log" 2>/dev/null || true
+				} >>"$transcript"
+			fi
+			;;
+		gofmt)
+			started="$(now_ms)"
+			{
+				printf '\n== %s: %s ==\n' "$id" "$desc"
+				files="$( cd "$ROOT/$workdir" && "${runner[@]}" gofmt -l . )"
+				rc=$?
+				if [ "$rc" -eq 0 ] && [ -z "$files" ]; then
+					:
+				else
+					if [ -n "$files" ]; then
+						printf 'unformatted files:\n%s\n' "$files"
+					fi
+					printf 'gofmt failed (exit %d)\n' "$rc"
+				fi
+			} >"$transcript"
+			elapsed=$(( $(now_ms) - started ))
+			;;
+		helper_build)
+			started="$(now_ms)"
+			printf '\n== %s: %s ==\n' "$id" "$desc" >"$transcript"
+			mkdir -p "$WORK/helper-build-logs"
+			: >"$log"
+			for target in "${targets[@]}"; do
+				os="${target%/*}"
+				arch="${target#*/}"
+				output="$WORK/helper-dist/$os-$arch"
+				mkdir -p "$output"
+				name="teralab-capture-helper"
+				if [ "$os" = windows ]; then
+					name="teralab-capture-helper.exe"
+				fi
+				tlog="$WORK/helper-build-logs/$os-$arch.log"
+				trc="$WORK/helper-build-logs/$os-$arch.rc"
+				(
+					(
+						cd "$ROOT/helper" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+							"${runner[@]}" \
+							go build -p 2 -trimpath -o "$output/$name" ./cmd/teralab-capture-helper
+					) >"$tlog" 2>&1
+					printf '%s\n' "$?" >"$trc"
+				) &
+			done
+			wait
+			rc=0
+			for target in "${targets[@]}"; do
+				os="${target%/*}"
+				arch="${target#*/}"
+				tlog="$WORK/helper-build-logs/$os-$arch.log"
+				trc="$WORK/helper-build-logs/$os-$arch.rc"
+				cat "$tlog" >>"$log" 2>/dev/null || true
+				status=1
+				if [ -f "$trc" ]; then
+					status="$(cat "$trc" 2>/dev/null || printf '1')"
+				fi
+				case "$status" in
+					''|*[!0-9]*) status=1 ;;
+				esac
+				if [ "$status" -ne 0 ]; then
+					printf 'helper build failed for %s (exit %d)\n' "$target" "$status" >>"$log"
+					rc="$status"
+				fi
+			done
+			if [ "$rc" -ne 0 ]; then
+				{
+					printf 'helper cross-platform builds failed; last log lines: --\n'
+					tail -n 40 "$log" 2>/dev/null || true
+				} >>"$transcript"
+			fi
+			elapsed=$(( $(now_ms) - started ))
+			;;
+	esac
+	printf '%s\n' "$rc" >"$RESULTS/$key.rc"
+	printf '%s\n' "$elapsed" >"$RESULTS/$key.ms"
+	return 0
+}
+
 run_argv() {
 	local id="$1" desc="$2" workdir="$3"
 	shift 3
-	local log="$WORK/logs/${id//[^A-Za-z0-9_.-]/_}.log"
-	local rc=0 started elapsed
-	started="$(now_ms)"
-	printf '\n== %s: %s ==\n' "$id" "$desc"
-	if [ "$workdir" = "." ]; then
-		( cd "$ROOT" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
-	else
-		( cd "$ROOT/$workdir" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
-	fi
-	elapsed=$(( $(now_ms) - started ))
-	if [ "$rc" -eq 0 ]; then
-		record PASS "$id" "$desc" "$elapsed"
-	else
-		printf '\n-- %s failed (exit %d); last log lines: --\n' "$id" "$rc" >&2
-		tail -n 40 "$log" >&2 || true
-		record FAIL "$id" "$desc" "$elapsed"
-		FAIL=1
-	fi
-	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$elapsed")"
+	task_register "$id" "$desc" argv ""
+	launch_task argv "$id" "$desc" "$workdir" "$@"
 }
 
 # Parse PHPUnit's JUnit report for timing only, never printing XML, failure
@@ -297,43 +518,13 @@ PY
 run_argv_retry() {
 	local id="$1" desc="$2" workdir="$3"
 	shift 3
-	local log="$WORK/logs/${id//[^A-Za-z0-9_.-]/_}.log"
-	local rc=0 attempt=1 total_elapsed=0 started elapsed
-	while [ "$attempt" -le 2 ]; do
-		rc=0
-		started="$(now_ms)"
-		printf '\n== %s: %s (attempt %d) ==\n' "$id" "$desc" "$attempt"
-		if [ "$workdir" = "." ]; then
-			( cd "$ROOT" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
-		else
-			( cd "$ROOT/$workdir" && "$@" ) 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
-		fi
-		elapsed=$(( $(now_ms) - started ))
-		total_elapsed=$((total_elapsed + elapsed))
-		printf -- '-- %s attempt %d elapsed: %s (exit %d) --\n' \
-			"$id" "$attempt" "$(format_elapsed "$elapsed")" "$rc"
-		[ "$rc" -eq 0 ] && break
-		if [ "$attempt" -eq 1 ]; then
-			printf '\n-- %s failed (exit %d); retrying once to distinguish a flake (plan 07 risk 9.7) --\n' "$id" "$rc" >&2
-			tail -n 20 "$log" >&2 || true
-		fi
-		attempt=$((attempt + 1))
-	done
-	if [ "$rc" -eq 0 ]; then
-		record PASS "$id" "$desc" "$total_elapsed"
-	else
-		printf '\n-- %s failed twice (exit %d); last log lines: --\n' "$id" "$rc" >&2
-		tail -n 40 "$log" >&2 || true
-		record FAIL "$id" "$desc" "$total_elapsed"
-		FAIL=1
-	fi
-	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$total_elapsed")"
+	task_register "$id" "$desc" retry ""
+	launch_task retry "$id" "$desc" "$workdir" "$@"
 }
 
 skip_suite() {
 	local id="$1" desc="$2" reason="$3"
-	printf '\n== %s: SKIP: %s ==\n' "$id" "$reason"
-	record SKIP "$id" "$reason" ""
+	task_register "$id" "$desc" skip "$reason"
 }
 
 # The install-permission checker is read-only, but /var/lib/teralab is
@@ -373,58 +564,77 @@ run_go_suite() {
 
 run_gofmt_for() {
 	local module="$1" id="$2" description="$3"
-	local log="$WORK/logs/${id//\//_}.log" rc=0 files="" started elapsed
-	started="$(now_ms)"
-	printf '\n== %s: %s ==\n' "$id" "$description"
-	files="$( cd "$ROOT/$module" && gofmt -l . )" || rc=$?
-	elapsed=$(( $(now_ms) - started ))
-	if [ "$rc" -eq 0 ] && [ -z "$files" ]; then
-		record PASS "$id" "$description" "$elapsed"
-	else
-		if [ -n "$files" ]; then
-			printf 'unformatted files:\n%s\n' "$files" >&2
-		fi
-		printf 'gofmt failed (exit %d)\n' "$rc" >&2
-		record FAIL "$id" "$description" "$elapsed"
-		FAIL=1
-	fi
-	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$elapsed")"
+	task_register "$id" "$description" gofmt ""
+	launch_task gofmt "$id" "$description" "$module"
 }
 
 run_helper_builds() {
 	local id="helper/build" description="Capture helper cross-platform builds"
-	local log="$WORK/logs/helper_build.log" rc=0
-	local target os arch output name started elapsed
-	started="$(now_ms)"
-	printf '\n== %s: %s ==\n' "$id" "$description"
-	for target in windows/amd64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do
-		os="${target%/*}"
-		arch="${target#*/}"
-		output="$WORK/helper-dist/$os-$arch"
-		mkdir -p "$output"
-		name="teralab-capture-helper"
-		if [ "$os" = windows ]; then
-			name="teralab-capture-helper.exe"
+	task_register "$id" "$description" helper_build ""
+	launch_task helper_build "$id" "$description" .
+}
+
+flush_tasks() {
+	wait || true
+	local index id detail mode reason key transcript rc elapsed
+	for index in "${!TASK_IDS[@]}"; do
+		id="${TASK_IDS[$index]}"
+		detail="${TASK_DESCS[$index]}"
+		mode="${TASK_MODES[$index]}"
+		if [ "$mode" = skip ]; then
+			reason="${TASK_SKIP_REASONS[$index]}"
+			printf '\n== %s: SKIP: %s ==\n' "$id" "$reason"
+			record SKIP "$id" "$reason" ""
+			continue
 		fi
-		( cd "$ROOT/helper" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-			go build -trimpath -o "$output/$name" ./cmd/teralab-capture-helper ) \
-			>>"$log" 2>&1 || rc=$?
-		if [ "$rc" -ne 0 ]; then
-			printf 'helper build failed for %s (exit %d)\n' "$target" "$rc" >&2
-			break
+		key="${TASK_KEYS[$index]}"
+		transcript="$RESULTS/$key.transcript"
+		if [ -f "$transcript" ]; then
+			cat "$transcript"
+		fi
+		rc=1
+		if [ -f "$RESULTS/$key.rc" ]; then
+			rc="$(cat "$RESULTS/$key.rc" 2>/dev/null || printf '1')"
+		fi
+		case "$rc" in
+			''|*[!0-9]*) rc=1 ;;
+		esac
+		elapsed=0
+		if [ -f "$RESULTS/$key.ms" ]; then
+			elapsed="$(cat "$RESULTS/$key.ms" 2>/dev/null || printf '0')"
+		fi
+		case "$elapsed" in
+			''|*[!0-9]*) elapsed=0 ;;
+		esac
+		if [ "$rc" -eq 0 ]; then
+			record PASS "$id" "$detail" "$elapsed"
+		else
+			record FAIL "$id" "$detail" "$elapsed"
+			FAIL=1
+		fi
+		printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$elapsed")"
+		if [ "$id" = "api/test" ]; then
+			report_phpunit_timing "$WORK/phpunit-junit.xml"
+			rm -f -- "$WORK/phpunit-junit.xml"
 		fi
 	done
-	elapsed=$(( $(now_ms) - started ))
-	if [ "$rc" -eq 0 ]; then
-		record PASS "$id" "$description" "$elapsed"
-	else
-		printf 'helper cross-platform builds failed; last log lines: --\n' >&2
-		tail -n 40 "$log" >&2 || true
-		record FAIL "$id" "$description" "$elapsed"
-		FAIL=1
-	fi
-	printf -- '-- %s elapsed: %s --\n' "$id" "$(format_elapsed "$elapsed")"
 }
+
+wait_for_tasks() {
+	wait || true
+	RUNNING_TASKS=0
+}
+
+if [ "$MODE" = fast ]; then
+	skip_suite "ui/e2e" "UI mock browser E2E" "--fast"
+	skip_suite "ui/build" "UI production build" "--fast"
+else
+	# The mock browser E2E is the longest suite and is sensitive to CPU
+	# contention, so run it alone before starting the parallel pool.
+	run_argv_retry "ui/e2e" "UI mock browser E2E" ui env TERALAB_E2E_OUT="$WORK/ui-e2e" npm run e2e
+	wait_for_tasks
+	run_argv "ui/build" "UI production build" ui npm run build -- --outDir "$WORK/ui-dist" --emptyOutDir
+fi
 
 run_argv "policy/artifact" "tracked-file artifact policy" . ./scripts/check-artifact-policy.sh --tracked
 run_argv "policy/licence" "SPDX licence headers" . ./scripts/check-licence-headers.sh
@@ -436,8 +646,6 @@ run_argv "api/stan" "API PHPStan level 6" api ./vendor/bin/phpstan analyse --no-
 run_argv "api/test" "API PHPUnit" api composer test -- \
 	--cache-directory "$WORK/phpunit-cache" --do-not-cache-result \
 	--log-junit "$WORK/phpunit-junit.xml"
-report_phpunit_timing "$WORK/phpunit-junit.xml"
-rm -f -- "$WORK/phpunit-junit.xml"
 run_argv "api/audit" "API dependency advisories" api composer audit --locked --no-interaction
 run_gofmt_for agent go/fmt "Go formatting"
 run_argv "go/vet" "Go vet" agent go vet ./...
@@ -449,19 +657,13 @@ run_go_suite helper/vet "Capture helper vet" helper go vet ./...
 run_go_suite helper/test "Capture helper unit tests" helper go test ./...
 run_go_suite helper/race "Capture helper race tests" helper go test -race ./...
 run_helper_builds
-run_argv "ui/test" "UI unit tests" ui npm test
-
-if [ "$MODE" = fast ]; then
-	skip_suite "ui/build" "UI production build" "--fast"
-	skip_suite "ui/e2e" "UI mock browser E2E" "--fast"
-else
-	run_argv "ui/build" "UI production build" ui npm run build -- --outDir "$WORK/ui-dist" --emptyOutDir
-	run_argv_retry "ui/e2e" "UI mock browser E2E" ui env TERALAB_E2E_OUT="$WORK/ui-e2e" npm run e2e
-fi
+run_argv "ui/test" "UI unit tests" ui npm test -- --maxWorkers "$UI_TEST_JOBS"
 
 if command -v shellcheck >/dev/null 2>&1; then
 	# shellcheck disable=SC2046 # the find output is one file per word
-	run_argv "shellcheck" "ShellCheck project scripts" . shellcheck \
+	run_argv "shellcheck" "ShellCheck project scripts" . \
+		bash scripts/shellcheck-parallel.sh \
+		scripts/shellcheck-parallel.sh \
 		scripts/check-licence-headers.sh \
 		scripts/check-artifact-policy.sh \
 		scripts/php-lint.sh \
@@ -520,6 +722,8 @@ if install_perms_skippable; then
 else
 	run_argv "install/perms" "install permission matrix (read-only)" . ./scripts/check-install-perms.sh
 fi
+
+flush_tasks
 
 printf '\n%-6s %-22s %-10s %s\n' RESULT SUITE ELAPSED DETAIL
 printf '%-6s %-22s %-10s %s\n' ------ ---------------------- ---------- ------------------------------

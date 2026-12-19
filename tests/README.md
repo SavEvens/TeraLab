@@ -29,6 +29,7 @@ bash tests/ci/workflow-tools.sh
 
 # The whole local gate (runs the above plus PHP, Go, UI, and policy suites)
 scripts/test-all.sh --fast
+scripts/test-all.sh --jobs 8
 
 # Phase 8 against a real Debian 13 VM (slow, opt-in). Without the variable
 # the phase reports SKIPs and fails: a skipped phase never passes.
@@ -37,7 +38,10 @@ TERALAB_VM_TESTS=1 tests/ci/run-all.sh --phase 8
 
 `run-all.sh` flags: `--fast` (phases 0, 1, 2, 4, 6, 7), `--vm` (phase 3 with
 namespace support and phase 8 when `TERALAB_VM_TESTS=1`), `--live` (phase 5),
-`--phase LIST` (`0`, `0-2,4`), `--inventory` (implemented vs planned counts).
+`--phase LIST` (`0`, `0-2,4`), `--jobs N` (concurrent phases, default
+min(cpus, 5)), `--inventory` (implemented vs planned counts). A single selected
+phase keeps its internal parallelism; multiple selected phases run concurrently
+while each phase's own case groups stay serial.
 A phase is implemented when `ci/phase<N>/run.sh` exists; it must also declare
 its floor in `ci/phase<N>/minimum`. A phase without either exits 2, and a
 phase that runs fewer *executed* (non-skipped) cases than its declared
@@ -220,6 +224,19 @@ redaction to keep a fixture safe.
 mode, the shared shellcheck list, and in full mode the stability fast and mock
 layers. `--fast` skips the latter two because the `workflow-tools` CI job
 already runs them.
+
+## Parallelism
+
+`scripts/test-all.sh` runs the UI mock E2E alone first because it is the longest
+and most contention-sensitive suite. The remaining independent suites then run
+in a bounded pool with `--jobs N` (default min(cpus, 6));
+`TERALAB_TEST_JOBS` overrides the default. Other suites run at lower priority.
+Suite output is buffered per suite and emitted in declaration order with the
+usual per-suite elapsed times. ShellCheck files are checked one file per worker via
+`scripts/shellcheck-parallel.sh`; `composer test` in `api/` uses
+`api/scripts/phpunit_parallel.py` to distribute test files across workers and
+merge the JUnit reports. `helper/build` cross-platform targets and selected
+phase groups also run concurrently.
 
 The `workflow-tools` CI job runs Phase 0, shellchecks every `tests/ci/*.sh`,
 runs the remaining fast phases with `run-all.sh --phase 1,2,4,6,7` (phase 0 is
