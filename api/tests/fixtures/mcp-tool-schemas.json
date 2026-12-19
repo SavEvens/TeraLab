@@ -2508,6 +2508,11 @@
                     "type": "integer",
                     "description": "Optional 1-based last line (inclusive).",
                     "minimum": 1
+                },
+                "line_byte_offset": {
+                    "type": "integer",
+                    "description": "Optional UTF-8 byte offset within line_start for lossless line-range continuation.",
+                    "minimum": 0
                 }
             },
             "required": [
@@ -2516,7 +2521,7 @@
             ],
             "additionalProperties": false
         },
-        "description": "Read one stored project source/config file with explicit truncation metadata. Supports optional byte range (byte_offset/byte_limit) or line range (line_start/line_end, 1-based inclusive). Requires read access. Requires a read-scoped API token; existing user and lab read permissions apply.",
+        "description": "Read one stored project source/config file with explicit truncation metadata. Supports optional byte range (byte_offset/byte_limit) or line range (line_start/line_end, 1-based inclusive). Truncated line ranges return nextLine and nextLineByteOffset for lossless continuation; pass them back as line_start and line_byte_offset. Requires read access. Requires a read-scoped API token; existing user and lab read permissions apply.",
         "annotations": {
             "readOnlyHint": true
         },

@@ -14,6 +14,8 @@ use Slim\Psr7\Factory\StreamFactory;
 use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
+use TeraLab\Api\Labs\Compose\ProjectSnapshot;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use TeraLab\Api\Tests\Support\SetupToken;
 use TeraLab\Api\Tests\Support\StaticAssets;
 
@@ -871,6 +873,84 @@ final class McpApiTest extends TestCase
         // A normal tool call still negotiates JSON with an event-stream-capable client.
         $listed = $this->callTool($full, 'list_templates', []);
         self::assertTrue($listed['ok']);
+    }
+
+    public function testProjectReadFileLineContinuationIsLossless(): void
+    {
+        $read = $this->createToken('read-only', ['read']);
+        $create = $this->adminRequest('POST', '/api/v2/labs', ['name' => 'Large Read Lab']);
+        self::assertSame(201, $create->getStatusCode(), (string) $create->getBody());
+        $labId = (string) $this->json($create)['data']['id'];
+
+        $cap = 262144;
+        $bigSingle = "prefix-é-漢-" . str_repeat('é', 140000) . '-tail';
+        $multiLines = str_repeat('é', 50000) . "\n" . str_repeat('漢', 40000) . "\n" . str_repeat('z', 60000);
+        $boundaryLines = str_repeat('x', $cap) . "\n" . 'tail';
+        $utf8Boundary = str_repeat('a', $cap - 1) . 'é' . str_repeat('b', 100);
+        $files = [
+            'lab.yaml' => "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: large-read, name: Large Read}\n",
+            'big-single.txt' => $bigSingle,
+            'multi-lines.txt' => $multiLines,
+            'boundary-lines.txt' => $boundaryLines,
+            'utf8-boundary.txt' => $utf8Boundary,
+        ];
+        $store = new ProjectWorkingCopyStore($this->config);
+        $store->replace($labId, ProjectSnapshot::fromMap($files), 'lab.yaml', 0);
+
+        $readAll = function (string $path, int $lineStart, int $lineEnd) use ($read, $labId): array {
+            $chunks = [];
+            $calls = 0;
+            $nextLine = null;
+            $lineOffset = 0;
+            do {
+                $arguments = [
+                    'lab_id' => $labId,
+                    'path' => $path,
+                    'line_start' => $nextLine ?? $lineStart,
+                    'line_end' => $lineEnd,
+                ];
+                if ($nextLine !== null) {
+                    $arguments['line_byte_offset'] = $lineOffset;
+                }
+                $result = $this->callTool($read, 'project_read_file', $arguments);
+                self::assertTrue($result['ok'], json_encode($result));
+                $truncation = $result['data']['truncation'];
+                $chunks[] = (string) $result['data']['content'];
+                $calls++;
+                if ($truncation['truncated'] === true) {
+                    self::assertIsInt($truncation['nextLine']);
+                    self::assertGreaterThanOrEqual(1, $truncation['nextLine'], 'nextLine below first line');
+                    self::assertLessThanOrEqual($truncation['totalLines'], $truncation['nextLine'], 'nextLine out of bounds');
+                    self::assertIsInt($truncation['nextLineByteOffset']);
+                    self::assertGreaterThanOrEqual(0, $truncation['nextLineByteOffset']);
+                    $nextLine = (int) $truncation['nextLine'];
+                    $lineOffset = (int) $truncation['nextLineByteOffset'];
+                } else {
+                    self::assertNull($truncation['nextLine']);
+                    self::assertNull($truncation['nextLineByteOffset']);
+                    $nextLine = null;
+                }
+                self::assertLessThan(20, $calls, 'continuation did not make bounded progress');
+            } while ($nextLine !== null);
+
+            return [implode('', $chunks), $calls];
+        };
+
+        [$singleText, $singleCalls] = $readAll('big-single.txt', 1, 1);
+        self::assertSame($bigSingle, $singleText);
+        self::assertGreaterThan(1, $singleCalls);
+        self::assertStringNotContainsString("\n", $singleText);
+
+        [$multiText, $multiCalls] = $readAll('multi-lines.txt', 1, 3);
+        self::assertSame($multiLines, $multiText);
+        self::assertGreaterThan(1, $multiCalls);
+
+        [$boundaryText, $boundaryCalls] = $readAll('boundary-lines.txt', 1, 2);
+        self::assertSame($boundaryLines, $boundaryText);
+        self::assertSame(2, $boundaryCalls);
+
+        [$utf8Text] = $readAll('utf8-boundary.txt', 1, 1);
+        self::assertSame($utf8Boundary, $utf8Text);
     }
 
     public function testProtocolErrorsUnknownToolsAndInputValidation(): void

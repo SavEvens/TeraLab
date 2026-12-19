@@ -229,9 +229,6 @@ final class Config
 
     /**
      * @param list<string> $trustedProxies
-     */
-    /**
-     * @param list<string> $trustedProxies
      * @param list<string> $mcpAllowedOrigins
      * @param list<string> $mcpAllowedHosts
      * @param list<string> $mcpDisabledTools

@@ -320,7 +320,7 @@ final class McpCatalog
             self::readTool(
                 'project_read_file',
                 'projects',
-                'Read one stored project source/config file with explicit truncation metadata. Supports optional byte range (byte_offset/byte_limit) or line range (line_start/line_end, 1-based inclusive). Requires read access.',
+                'Read one stored project source/config file with explicit truncation metadata. Supports optional byte range (byte_offset/byte_limit) or line range (line_start/line_end, 1-based inclusive). Truncated line ranges return nextLine and nextLineByteOffset for lossless continuation; pass them back as line_start and line_byte_offset. Requires read access.',
                 self::object([
                     'lab_id' => self::idProperty('Control-plane lab id.'),
                     'path' => self::stringProperty('Relative forward-slash stored project path.', McpLimits::MAX_PATH_BYTES),
@@ -328,6 +328,7 @@ final class McpCatalog
                     'byte_limit' => self::intProperty('Optional byte count, max ' . McpLimits::MAX_READ_BYTES . '.', 1, McpLimits::MAX_READ_BYTES),
                     'line_start' => self::intProperty('Optional 1-based first line.', 1),
                     'line_end' => self::intProperty('Optional 1-based last line (inclusive).', 1),
+                    'line_byte_offset' => self::intProperty('Optional UTF-8 byte offset within line_start for lossless line-range continuation.', 0),
                 ], ['lab_id', 'path']),
                 [self::class, 'toolProjectReadFile'],
             ),
@@ -1308,8 +1309,14 @@ final class McpCatalog
         $byteLimit = McpValidation::integer($arguments, 'byte_limit', false, 1, McpLimits::MAX_READ_BYTES);
         $lineStart = McpValidation::integer($arguments, 'line_start', false, 1);
         $lineEnd = McpValidation::integer($arguments, 'line_end', false, 1);
-        if (($lineStart !== null || $lineEnd !== null) && ($byteOffset !== null || $byteLimit !== null)) {
+        $lineByteOffset = McpValidation::integer($arguments, 'line_byte_offset', false, 0);
+        if (($lineStart !== null || $lineEnd !== null || $lineByteOffset !== null)
+            && ($byteOffset !== null || $byteLimit !== null)
+        ) {
             throw new McpException('invalid_arguments', 'Use either a byte range or a line range, not both.', 422);
+        }
+        if ($lineByteOffset !== null && $lineStart === null && $lineEnd === null) {
+            throw new McpException('invalid_arguments', 'line_byte_offset requires a line range.', 422);
         }
         $response = $context->gateway->request('GET', '/api/v2/labs/{id}/project/files', ['id' => $labId], ['path' => $path]);
         $file = self::requireDataArray($response, 'project file');
@@ -1324,7 +1331,7 @@ final class McpCatalog
             'projectRevision' => (int) ($file['projectRevision'] ?? 0),
             'root' => $file['root'] ?? null,
         ];
-        if ($lineStart !== null || $lineEnd !== null) {
+        if ($lineStart !== null || $lineEnd !== null || $lineByteOffset !== null) {
             $lines = explode("\n", $content);
             $totalLines = count($lines);
             $start = max(1, $lineStart ?? 1);
@@ -1332,9 +1339,23 @@ final class McpCatalog
             if ($start > $totalLines || $end < $start) {
                 throw new McpException('invalid_arguments', 'line range is outside the file.', 422);
             }
+            $lineOffset = $lineByteOffset ?? 0;
+            $firstLine = $lines[$start - 1] ?? '';
+            if ($lineOffset > strlen($firstLine)) {
+                throw new McpException('invalid_arguments', 'line_byte_offset is outside the first selected line.', 422);
+            }
+            if ($lineOffset > 0 && preg_match('//u', substr($firstLine, $lineOffset)) !== 1) {
+                throw new McpException('invalid_arguments', 'line_byte_offset must be on a UTF-8 character boundary.', 422);
+            }
             $selected = array_slice($lines, $start - 1, $end - $start + 1);
+            if ($lineOffset > 0) {
+                $selected[0] = substr($selected[0], $lineOffset);
+            }
             $text = implode("\n", $selected);
             $slice = McpResponder::sliceBytes($text, 0, McpLimits::MAX_READ_BYTES);
+            $continuation = $slice['truncated']
+                ? self::lineRangeContinuation($lines, $start, $end, $lineOffset, $slice['returnedBytes'])
+                : null;
             $data['content'] = $slice['text'];
             $data['truncation'] = [
                 'truncated' => $slice['truncated'],
@@ -1343,7 +1364,8 @@ final class McpCatalog
                 'totalLines' => $totalLines,
                 'lineStart' => $start,
                 'lineEnd' => $end,
-                'nextLine' => $slice['truncated'] ? $end + 1 : null,
+                'nextLine' => $continuation['line'] ?? null,
+                'nextLineByteOffset' => $continuation['byteOffset'] ?? null,
             ];
         } else {
             $offset = $byteOffset ?? 0;
@@ -2068,6 +2090,45 @@ MD;
             }
             throw $exception;
         }
+    }
+
+    /**
+     * Locate the next unreturned byte in a line-range response. The returned
+     * line may be the current line with a byte offset (including the newline
+     * boundary at the line end), so concatenating continuation calls is
+     * lossless and nextLine never leaves the requested range.
+     *
+     * @param list<string> $lines
+     * @return array{line: int, byteOffset: int}
+     */
+    private static function lineRangeContinuation(
+        array $lines,
+        int $start,
+        int $end,
+        int $lineOffset,
+        int $returnedBytes,
+    ): array {
+        $remaining = $returnedBytes;
+        for ($lineNo = $start; $lineNo <= $end; $lineNo++) {
+            $line = $lines[$lineNo - 1] ?? '';
+            $offset = $lineNo === $start ? $lineOffset : 0;
+            $lineBytes = strlen($line) - $offset;
+            if ($remaining < $lineBytes) {
+                return ['line' => $lineNo, 'byteOffset' => $offset + $remaining];
+            }
+            $remaining -= $lineBytes;
+            if ($lineNo < $end) {
+                if ($remaining === 0) {
+                    return ['line' => $lineNo, 'byteOffset' => strlen($line)];
+                }
+                $remaining -= 1;
+                if ($remaining === 0) {
+                    return ['line' => $lineNo + 1, 'byteOffset' => 0];
+                }
+            }
+        }
+
+        return ['line' => $end, 'byteOffset' => strlen($lines[$end - 1] ?? '')];
     }
 
     /**

@@ -178,7 +178,7 @@ forward-slash paths; traversal, archives and invalid UTF-8 are rejected.
 | `project_validate` | R | Validate a completed upload or saved `lab_id`+`project_revision` without writing a lab |
 | `project_import` | W | Create a lab from a completed upload and store its working copy |
 | `project_get` | R | Stored project manifest, file tree, revisions and staleness |
-| `project_read_file` | R | Read one stored file with explicit byte (`byte_offset`/`byte_limit`) or line (`line_start`/`line_end`) truncation metadata |
+| `project_read_file` | R | Read one stored file with explicit byte (`byte_offset`/`byte_limit`) or line (`line_start`/`line_end`/`line_byte_offset`) truncation metadata; line continuations return `nextLine`/`nextLineByteOffset` for lossless reconstruction |
 | `project_save_file` | W | Add/replace a draft file with expected `project_revision` (409 when stale) |
 | `project_delete_file` | D | Delete a draft file; requires exact `confirm_path` and `project_revision` |
 | `project_replace` | D | Atomically replace working copy from a completed upload; requires `project_revision` and `confirm_replace` matching lab name or id |
@@ -269,14 +269,17 @@ Two host-owned inputs need attention on an upgrade:
 - `/etc/apache2/conf-available/teralab.conf` is a dpkg conffile. On an existing
   host `--force-confold` preserves the old file, and package `postinst` runs
   `apply-state.sh --package`, which deliberately leaves dpkg conffiles
-  untouched. The updated template is installed at
-  `/opt/teralab/packaging/teralab/teralab.apache.conf` (with `@ROOT@` replaced
-  by `/opt/teralab` in the rendered file). Reconcile the installed conffile
-  with owner approval so `/mcp`, `CGIPassAuth`, `SetEnvIfNoCase ^Authorization$`
-  and the `/mcp` TLS-state `LocationMatch` are present, then run
-  `apache2ctl -t` and reload Apache (`systemctl reload apache2`, or restart if
-  a reload is not sufficient). A fresh package install receives the new
-  conffile; source-mode `apply-state.sh` renders it directly and reloads.
+  untouched. The packaged `/etc/apache2/conf-available/teralab.conf` conffile
+  is the rendered file, while the copy installed at
+  `/opt/teralab/packaging/teralab/teralab.apache.conf` is the unrendered
+  template. To reconcile the installed conffile, substitute `@ROOT@` with
+  `/opt/teralab` from that template (or apply the equivalent directives with
+  owner approval) so `/mcp`, `CGIPassAuth`,
+  `SetEnvIfNoCase ^Authorization$` and the `/mcp` TLS-state `LocationMatch`
+  are present, then run `apache2ctl -t` and reload Apache
+  (`systemctl reload apache2`, or restart if a reload is not sufficient). A
+  fresh package install receives the rendered conffile; source-mode
+  `apply-state.sh` renders it directly and reloads.
 - `/etc/teralab/config.php` is not shipped or overwritten by the package or
   deploy helper. Add `mcp_enabled`, allowed hosts/origins and any tool/limit
   settings there (or in the PHP-FPM environment), then reload
