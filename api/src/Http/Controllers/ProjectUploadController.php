@@ -57,7 +57,7 @@ final class ProjectUploadController
             'project_upload.file',
             $id,
             'success',
-            ['path' => $data['path'], 'sha256' => $data['sha256'], 'bytes' => $data['bytes']],
+            ['bytes' => $data['bytes']],
         );
 
         return Json::response($response, ['status' => 'success', 'data' => $data]);
@@ -88,7 +88,6 @@ final class ProjectUploadController
         $this->audit->log((string) $user['id'], RequestIp::resolve($request->getServerParams(), $this->config->trustedProxies), 'project_upload.complete', $id, 'success', [
             'file_count' => $data['file_count'],
             'bytes' => $data['bytes'],
-            'root_candidates' => $data['rootCandidates'],
         ]);
 
         return Json::response($response, ['status' => 'success', 'data' => $data]);

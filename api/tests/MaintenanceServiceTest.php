@@ -141,6 +141,25 @@ final class MaintenanceServiceTest extends TestCase
         self::assertDirectoryDoesNotExist($storeRoot . '/.old-orphan');
     }
 
+    public function testMaintenancePurgesExpiredAndOldImportedAiProposals(): void
+    {
+        $this->insertUser('proposal-owner');
+        $now = time();
+        $this->insertProposal($this->proposalId('expired-valid'), 'valid', $now - 10, null, null);
+        $this->insertProposal($this->proposalId('expired-imported'), 'imported', $now + 3600, null, $now - 8 * 86400);
+        $this->insertProposal($this->proposalId('expired-importing'), 'importing', $now + 3600, $now - 8 * 86400, null);
+        $this->insertProposal($this->proposalId('current-valid'), 'valid', $now + 3600, null, null);
+        $this->insertProposal($this->proposalId('recent-imported'), 'imported', $now + 3600, null, $now - 60);
+
+        $summary = $this->maintenance->runNow();
+
+        self::assertSame(3, $summary['ai_proposals_deleted']);
+        $remaining = $this->pdo->query('SELECT id FROM ai_generation_proposals ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
+        $expected = [$this->proposalId('current-valid'), $this->proposalId('recent-imported')];
+        sort($expected);
+        self::assertSame($expected, $remaining);
+    }
+
     public function testMaintenanceKeysAreNotSettingsDefaults(): void
     {
         self::assertArrayNotHasKey(MaintenanceService::LAST_RUN_KEY, SettingsService::DEFAULTS);
@@ -181,6 +200,40 @@ final class MaintenanceServiceTest extends TestCase
             ':hash' => 'unused',
             ':role' => 'admin',
             ':created' => time(),
+        ]);
+    }
+
+    private function proposalId(string $label): string
+    {
+        return substr(hash('sha256', $label), 0, 32);
+    }
+
+    private function insertProposal(
+        string $id,
+        string $status,
+        int $expiresAt,
+        ?int $importStartedAt,
+        ?int $importedAt,
+    ): void {
+        $now = time();
+        $statement = $this->pdo->prepare(
+            'INSERT INTO ai_generation_proposals '
+            . '(id, user_id, status, revision, request_text, root, lab_name, description, files_json, preview_json, '
+            . 'diagnostics_json, required_images_json, proposal_hash, created_at, updated_at, expires_at, '
+            . 'import_started_at, imported_at) '
+            . 'VALUES (:id, :user_id, :status, 1, "", "lab.yaml", "Lab", "", "{}", "{}", "[]", "[]", :hash, '
+            . ':created_at, :updated_at, :expires_at, :import_started_at, :imported_at)'
+        );
+        $statement->execute([
+            ':id' => $id,
+            ':user_id' => 'proposal-owner',
+            ':status' => $status,
+            ':hash' => hash('sha256', $id),
+            ':created_at' => $now,
+            ':updated_at' => $now,
+            ':expires_at' => $expiresAt,
+            ':import_started_at' => $importStartedAt,
+            ':imported_at' => $importedAt,
         ]);
     }
 

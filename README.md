@@ -98,6 +98,7 @@ Install the Debian 13 package, or build from a source checkout — both paths ar
 
 - [API reference](docs/API.md) and the [OpenAPI contract](docs/openapi.yaml)
 - [Remote MCP server](docs/MCP.md) (optional, disabled by default)
+- [Read-only AI assistant](docs/AI-ASSISTANT.md) (optional, disabled by default)
 - [Lab format](docs/LAB-FORMAT.md) and [Lab YAML](docs/LAB-YAML.md)
 - [Software bill of materials](docs/SBOM.md)
 - [Changelog](docs/CHANGELOG.md) and [release notes](docs/RELEASE-NOTES.md)

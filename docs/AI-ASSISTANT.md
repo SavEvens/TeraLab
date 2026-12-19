@@ -1,0 +1,334 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 TeraLab contributors -->
+
+# Read-only AI assistant (editor)
+
+TeraLab v1.7 adds a read-only AI assistant for the lab editor and per-user
+AI/MCP connection settings. It is **disabled by default** and requires
+administrator configuration. It uses no telemetry or phone-home.
+
+The assistant explains the saved lab topology, suggests read-only network
+improvements and helps troubleshoot topology from bounded MCP read-tool
+evidence. It cannot start, stop, wipe, create or edit labs/nodes, and it never
+loads node configurations or console output automatically.
+
+## Administrator configuration
+
+Enable the feature and approve endpoints in `/etc/teralab/config.php` (or the
+matching environment variables). Approved model endpoints are the only model
+URLs the server will call.
+
+```php
+return [
+    'ai_enabled' => true,
+    'ai_providers' => [
+        [
+            'id' => 'openai-compatible',
+            'label' => 'Approved model endpoint',
+            'url' => 'https://model.example.test/v1',
+            'models' => ['example-model'],
+        ],
+        // A keyless/self-hosted loopback endpoint is also possible:
+        // 'local' => 'http://127.0.0.1:11434/v1',
+    ],
+    // Optional administrator-approved remote TeraLab MCP servers. The
+    // built-in `builtin` target is always this installation's /mcp endpoint.
+    'ai_mcp_servers' => [
+        // 'peer' => 'https://peer.example.test/mcp',
+    ],
+];
+```
+
+| Environment variable | Config key | Default | Meaning |
+|---|---|---|---|
+| `TERALAB_AI_ENABLED` | `ai_enabled` | `false` | Enable the assistant API/UI |
+| `TERALAB_AI_PROVIDERS` | `ai_providers` | empty | Comma-separated approved OpenAI-compatible base URLs (config file supports entry maps with `id`, `label`, `url`, optional `models`) |
+| `TERALAB_AI_MCP_SERVERS` | `ai_mcp_servers` | empty | Comma-separated approved remote MCP endpoint URLs (config file supports maps; the `builtin` id is reserved for this installation) |
+| `TERALAB_AI_REQUEST_TIMEOUT` | `ai_request_timeout_seconds` | `30` | Bounded outbound model/MCP timeout |
+| `TERALAB_AI_MAX_CONTEXT_BYTES` | `ai_max_context_bytes` | `65536` | Maximum bounded lab context sent to the model |
+| `TERALAB_AI_MAX_MESSAGE_BYTES` | `ai_max_message_bytes` | `4096` | Maximum free-form follow-up length |
+| `TERALAB_AI_MAX_OUTPUT_TOKENS` | `ai_max_output_tokens` | `1024` | Maximum model completion tokens |
+
+Provider/MCP URLs must be HTTPS, except loopback HTTP (`localhost`,
+`127.0.0.1`, `::1`) for local self-hosted development. URLs with embedded
+credentials, queries or fragments are ignored. The existing MCP enablement
+settings (`TERALAB_MCP_ENABLED`, allowed hosts/origins, disabled tools) continue
+to apply.
+
+## Per-user settings and credentials
+
+Open **AI & MCP** from the top bar or the assistant drawer. The UI is also at
+`/ai-settings`.
+
+- Nonsecret choices persist per user: selected MCP server/connection info,
+  approved provider endpoint and model name.
+- Provider API keys and MCP bearer tokens are **write-only and session-scoped**.
+  They are stored encrypted server-side keyed to the current login session,
+  never returned by the API, never placed in browser storage, chat, MCP/tool
+  arguments or logs, and are deleted when that session logs out or is revoked.
+  Logging in again requires re-entering them.
+- For the built-in `/mcp` target, a saved MCP token must belong to the signed-in
+  user, be active and include `read` scope for assistant chat; Generate a Lab
+  and Inject a Fault require a write-capable token with `read` and `write`
+  scopes. Create local tokens in **System → API tokens** and paste them into
+  the settings form. A token for another user is rejected with 403;
+  invalid, expired, revoked or scope-missing tokens are rejected with 422.
+- For an administrator-approved remote MCP server, the saved secret is that
+  remote server's bearer token (validated only for bounded token shape, not
+  local ownership/scopes) and is sent only to that remote endpoint. Changing
+  the selected MCP server or provider endpoint clears the previously stored
+  credential unless a new token/key is supplied in the same request; stored
+  credentials are bound to their target identity and are never decrypted or
+  sent to a different target. Re-enter credentials after a target switch.
+- The built-in MCP target is dispatched in-process through the real MCP
+  protocol/transport boundary and inner REST authorization, RBAC and audit
+  pipeline; it does not call loopback HTTP. No alternate tool backend exists.
+
+**Test MCP connection** performs a read-scoped `list_labs` call without
+contacting the model. **Test model connection** sends a tiny bounded probe to
+the approved provider without using MCP. Save settings before testing.
+
+## Editor workflow and exact revision
+
+The editor's **AI Assistant** drawer pins the conversation to the current lab
+and saved revision. Starter actions are:
+
+- **Explain the lab topology** (`get_lab`, `get_lab_topology`)
+- **Suggest improvements to the network** (adds `get_lab_runtime`)
+- **Troubleshoot the topology** (adds `get_node_status` for running nodes)
+
+A free-form follow-up uses the same bounded read-only evidence. Context preview
+shows the exact bounded context and exclusions before sending.
+
+If there are unsaved canvas edits, the drawer disables sends and offers **Save
+and refresh context**. Saving updates the pinned revision and reports the
+revision used. A stale revision sent directly to the API answers 409 before any
+model call. Node configurations are excluded (`include_config=false`); console
+output and other labs are never requested.
+
+The server separates system instructions from the serialized untrusted lab
+evidence, applies the configured byte limit with explicit truncation markers,
+and treats model text as non-authoritative. Only read-only MCP tools are
+available; write/lifecycle tools are never invoked or offered to the model.
+
+## Inject a Fault (editor practice challenges)
+
+The editor's **AI Assistant** drawer offers **Inject a Fault**. It requires the
+editor role, a fresh stored composed `teralab.io/v2` project working copy whose
+compiled topology is current, the AI/MCP feature, and the same user-owned
+write-capable MCP token as Generate a Lab (read+write scopes for built-in
+`/mcp`; approved remote targets must expose the project read/upload/import
+tools). Canvas-only, schema-1, legacy, missing and stale source projects are
+rejected with clear 409 diagnostics; the source project is never repaired
+automatically and read-only assistant chat remains unaffected.
+
+The form selects a **category** (`config` or `wiring`), **difficulty**
+(`beginner`, `intermediate`, `advanced`), optional **target**, optional
+**learning goal** and **mode**:
+
+- **Show changes** (`review`) shows the model-selected scenario and the exact
+  generated diff before confirmation.
+- **Surprise me** (`surprise`) shows only the scope and expected symptom; the
+  recipe ID, target, narrative, objective, changed files and diff stay hidden
+  until the explicit **Reveal fault** action. The model receives only the
+  allowlisted recipe/target catalogue and request fields, never source file
+  contents, line diffs or generated changes. Reveal is a bounded POST action.
+
+The model can only choose one allowlisted recipe ID and one compatible target
+ID from server-discovered targets and write bounded narrative/objective text.
+The server ignores extra model fields and rejects unknown recipes/targets or
+unsafe text. The fixed recipe engine supports:
+
+- Configuration recipes on device startup config fragments (inline or sourced):
+  `wrong_gateway` (default gateway/default-route next hop),
+  `wrong_static_route` (one static IPv4 route next hop) and `wrong_vlan` (one
+  explicit access/dot1Q/native VLAN value).
+- Wiring recipes: `disconnect_link` (remove one explicit `links` entry from a
+  topology file) and `swap_interfaces` (swap the interface names of two linked
+  endpoints on one device).
+
+Transformations are deterministic, bounded, line-oriented edits that preserve
+unrelated files, comments, variables and allocation data where practical. No
+model-written code or arbitrary paths/commands run, and no live netem/link
+impairment or packet delay/loss/jitter is implemented or advertised.
+
+A preview stages and validates the transformed project through the existing
+MCP project upload/complete/validate workflow; invalid transformations are
+rejected and their temporary upload is aborted rather than stored as an
+invalid practice lab. Confirmation is bound to the exact proposal hash,
+manifest hash, source lab id, source project revision and source project hash
+(plus recipe/target metadata). **Create practice lab** imports through MCP
+`project_import` into a separate stopped lab with its own editable working copy;
+the source lab, its compiled topology and its project files remain unchanged.
+If the source project revision/hash or staleness changes after preview,
+confirmation returns 409 instead of using a stale base. Import is serialized
+and idempotent, duplicate confirmation returns the stored result, and a timeout
+follows the same uncertain-result/retry reconciliation as Generate a Lab.
+Cancel/discard cleans up the staged upload best-effort and closes only after a
+successful discard or 404/already-gone response; non-404 errors (including 409
+pending/uncertain imports) keep the dialog open with the server error,
+preserved/refreshed proposal status and retry/reconcile actions. Backend upload
+abort failure still returns a successful discard with `upload_cleaned: false`
+(TTL expiry remains the fallback). Fault metadata is never placed in the new
+lab name, description or metadata.
+
+Active proposals expire with the normal proposal TTL. Imported rows (and
+unresolved `importing` rows) are retained for bounded idempotency/reconciliation
+for seven days, then purged by maintenance and by fault options/preview cleanup;
+no `reveal_json`, transformed files or upload metadata persists past that bound.
+
+Confirmation is refused while an import is pending/uncertain until it is
+reconciled; discard is serialized with import/revise under the per-proposal
+lock, re-checks the row after locking, never deletes imported rows, and cannot
+delete an `importing` row whose outcome is unresolved. The UI disables
+cancel/discard while a generation/preview or import request is in flight.
+
+The preview response includes bounded state and hashes for review mode; review
+and revealed responses include recipe/target labels, narrative, objective and
+exact changed-file diffs/hashes. Surprise responses omit those fields until
+reveal and the file endpoint refuses surprise source reads before reveal.
+Generation routes reject fault proposal IDs so they cannot bypass reveal. Audit
+rows record safe action/proposal/lab ids, category/difficulty/mode, provider/
+model id, outcome and duration only; learning goals, prompts, narrative, file
+paths/contents, diffs, tokens and keys are never logged. MCP project tool audit
+likewise records tool/lab/revision/outcome only.
+
+## Failures
+
+Clear errors are returned without secrets, tool payloads or model bodies:
+
+- AI disabled or MCP disabled → 409 with an administrator setup message.
+- Missing session MCP token → 409.
+- Invalid, expired or revoked MCP token → 422/409 depending on the stage.
+- Disabled/unavailable MCP tool → 409 naming the tool.
+- Stale lab revision → 409 with the current revision in `details`.
+- Model/MCP connection rejection or timeout → 502/504 without credentials.
+
+Local audit rows record action, lab id, revision, tool names, model/provider id,
+outcome and duration only; prompts, answers, lab evidence, tokens and keys are
+never logged.
+
+## API summary
+
+- `GET /api/v2/ai/settings` — nonsecret settings, allowlists, setup flags, no secrets.
+- `PUT /api/v2/ai/settings` — save preferences and/or write-only session credentials (CSRF).
+- `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF).
+- `POST /api/v2/labs/{id}/ai/assistant` — pinned-revision read-only answer (CSRF).
+- `POST /api/v2/labs/{id}/ai/context` — bounded context preview without model call (CSRF).
+- `POST /api/v2/ai/generate/chat` — generate conversation/clarification/proposal (editor + write token).
+- `GET /api/v2/ai/generate/proposals/{id}` — owned active/imported proposal preview.
+- `GET /api/v2/ai/generate/proposals/{id}/files?path=...` — explicit bounded source file.
+- `POST /api/v2/ai/generate/proposals/{id}/revise` — bounded correction revision.
+- `POST /api/v2/ai/generate/proposals/{id}/import` — hash-bound idempotent MCP import.
+- `DELETE /api/v2/ai/generate/proposals/{id}` — discard and clean up temporary upload.
+- `GET /api/v2/labs/{id}/ai/faults/options` — allowlisted recipes/targets for a fresh composed source lab.
+- `POST /api/v2/labs/{id}/ai/faults/preview` — structured fault scenario preview (review or surprise mode).
+- `GET /api/v2/ai/faults/proposals/{id}` — owned fault proposal preview; surprise details stay hidden until reveal.
+- `POST /api/v2/ai/faults/proposals/{id}/reveal` — explicit bounded reveal of the exact recipe/target/changes (CSRF).
+- `GET /api/v2/ai/faults/proposals/{id}/files?path=...` — bounded transformed source file (review or after reveal).
+- `POST /api/v2/ai/faults/proposals/{id}/import` — hash/source-bound idempotent creation of a stopped practice copy.
+- `DELETE /api/v2/ai/faults/proposals/{id}` — discard and clean up the temporary fault upload.
+
+The full schema is in [openapi.yaml](openapi.yaml).
+
+## Generate a Lab (Labs list)
+
+The Labs list has a **Generate a Lab** entry beside **Create project** and
+**Import lab**. It opens a chat surface that asks for topic, type, difficulty
+and scale and optionally answers follow-up questions. Discussing or generating
+a proposal creates no lab, and a clarification question creates no proposal or
+upload.
+
+Generation uses the same model adapter and session-scoped MCP token as the
+assistant, but requires:
+
+- the `editor` / lab-create role (non-editors receive 403);
+- a user-owned MCP token with **read and write** scopes for the built-in
+  `/mcp` target (read-only tokens still work for read-only assistant chat);
+  approved remote targets are checked for the required tools via `tools/list`;
+- the required MCP tools (`list_templates`, `get_template`, project upload,
+  completion, abort, validation, import, plus read tools for reconciliation)
+  enabled; disabled tools fail clearly before generation.
+
+The model is asked for a bounded flat `teralab.io/v2` project with exactly one
+root `Lab` document, no `spec:` wrapper, no null/required/TODO placeholders, no
+archives/ZIP, no secrets/host paths/agent internals and no reference-deployment
+content. Template references and required image references are checked against
+the live MCP template catalogue and the existing image catalogue (public
+metadata only; no host paths). Limits are configurable (defaults in brackets):
+
+| Environment variable | Config key | Default | Meaning |
+|---|---|---|---|
+| `TERALAB_AI_GENERATE_MAX_FILES` | `ai_generate_max_files` | `16` | Maximum generated project files |
+| `TERALAB_AI_GENERATE_MAX_FILE_BYTES` | `ai_generate_max_file_bytes` | `16384` | Per-file byte cap (also clamped by the MCP per-file cap) |
+| `TERALAB_AI_GENERATE_MAX_TOTAL_BYTES` | `ai_generate_max_total_bytes` | `32768` | Total project byte cap (max 64 KiB) |
+| `TERALAB_AI_GENERATE_MAX_PROMPT_BYTES` | `ai_generate_max_prompt_bytes` | `65536` | Bounded catalogue/conversation/repair prompt cap |
+| `TERALAB_AI_GENERATE_MAX_OUTPUT_TOKENS` | `ai_generate_max_output_tokens` | `2048` | Model output token cap for generation |
+| `TERALAB_AI_GENERATE_MAX_REVISIONS` | `ai_generate_max_revisions` | `3` | Maximum proposal revisions (initial + corrections) |
+
+### Proposal preview, validation and correction
+
+A generated proposal is staged using the existing MCP project workflow tools:
+`project_upload_begin` → one `project_upload_file` per file →
+`project_upload_complete` → `project_validate`. No lab is imported during
+preview. The preview shows the proposed lab metadata/description/objectives,
+topology counts, file manifest (no full contents), required images and
+availability, validation diagnostics, root and name. Source files open only on
+an explicit click through a bounded `no-store` endpoint; full files are never
+dumped into model context or logs automatically.
+
+Invalid proposals show diagnostics and cannot be confirmed. **Request
+correction** sends the previous files/diagnostics as untrusted data plus the
+user's correction to the model, stages/revalidates a new revision and aborts
+the previous temporary upload best-effort. Every correction changes the
+proposal revision and hashes; revision attempts are bounded (429 when
+exhausted). Generated content guards reject archive files, `spec` wrappers,
+null/placeholders, secrets/tokens, host paths, agent internals and
+reference-deployment names without echoing the offending content.
+
+### Confirmation, idempotency and timeout reconciliation
+
+The preview returns a `proposal_hash` and the frozen upload `manifest_hash`.
+**Create lab** sends both; the server recomputes the proposal identity from its
+stored files/root/revision and verifies the staged upload manifest through MCP
+`project_upload_complete`. Any change to the proposal, upload or manifest
+rejects confirmation with 409 rather than trusting UI text.
+
+Import is performed through MCP `project_import` and creates a **stopped** lab
+with an editable YAML project working copy. The response returns the real lab
+id/name/revision; the UI refreshes the Labs list and offers **Open lab**.
+Existing labs are untouched.
+
+Proposal state is stored server-side only while active (migration 012), with
+generated files cleared after import or discard. Import is serialized per
+proposal (file lock) and idempotent:
+
+- Repeating confirmation after success returns the stored result
+  (`reused: true`) without a second lab or import.
+- A timeout during import returns 504 with `details.uncertain=true` and
+  `retryable=true`; the UI clearly reports the uncertain outcome before
+  offering **Retry import**.
+- Retry reconciles by listing/getting accessible labs through MCP read tools
+  and comparing the exact project content hash. If the lab exists it is
+  returned (`reused: true`, `reconciled: true`); if no matching lab exists and
+  the frozen upload still exists, import runs once. If the upload is gone and
+  no lab matches, the server returns a clear uncertain conflict instead of
+  silently creating another lab.
+
+**Discard/Cancel** aborts the active temporary upload through MCP best-effort
+and deletes the proposal row only for safe `valid`/`invalid` states; imported
+or unresolved `importing` proposals are refused with 409 (and a matching
+imported lab is finalized/reported instead of deleting). Backend upload-cleanup
+failure still returns a successful discard with `upload_cleaned: false` so the
+upload TTL is the fallback. The UI closes/resets the dialog only after a
+successful discard or a 404/already-gone response; other discard failures
+(including 409 pending/uncertain import) keep the dialog open, show the server
+error/uncertain state, refresh/preserve the proposal status, and leave retry /
+reconcile / open-lab actions available. Audit rows record action/proposal/lab
+ids/outcome/duration only — never prompts, generated files, tokens or keys.
+
+Out of scope in this release: live link impairment or packet delay/loss/jitter
+emulation, local stdio MCP, OAuth and console tools. Fault challenges operate
+only on a separate stopped practice copy through deterministic allowlisted
+project-file recipes; future write actions remain bounded by MCP scopes, RBAC,
+lab permissions and confirmations.

@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 TeraLab contributors
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
+
+const flowMocks = vi.hoisted(() => ({ selected: null }))
+
+vi.mock('@vue-flow/core', async () => {
+  const { ref } = await import('vue')
+  const selected = ref([])
+  flowMocks.selected = selected
+  return {
+    VueFlow: {
+      name: 'VueFlow',
+      props: [
+        'nodes', 'edges', 'connectionMode', 'connectionRadius', 'connectOnClick', 'isValidConnection'
+      ],
+      template: '<div class="vflow"><slot /></div>'
+    },
+    useVueFlow: () => ({
+      screenToFlowCoordinate: ({ x, y }) => ({ x, y }),
+      fitView: () => {},
+      zoomIn: () => {},
+      zoomOut: () => {},
+      setInteractive: () => {},
+      nodesDraggable: ref(true),
+      nodesConnectable: ref(true),
+      elementsSelectable: ref(true),
+      getSelectedNodes: selected,
+      getViewport: () => ({ x: 0, y: 0, zoom: 1 }),
+      setViewport: () => {},
+      viewport: ref({ x: 0, y: 0, zoom: 1 })
+    })
+  }
+})
+
+vi.mock('@vue-flow/controls', () => ({
+  Controls: { name: 'Controls', template: '<div><slot /></div>' },
+  ControlButton: { name: 'ControlButton', template: '<button><slot /></button>' }
+}))
+
+vi.mock('../src/api', () => ({
+  api: {
+    lab: vi.fn(),
+    labNodes: vi.fn(),
+    saveLab: vi.fn(),
+    startLab: vi.fn(),
+    stopLab: vi.fn(),
+    wipeLab: vi.fn(),
+    labNodeStart: vi.fn(),
+    labNodeStop: vi.fn(),
+    labNodeWipe: vi.fn(),
+    job: vi.fn(),
+    snapshots: vi.fn(),
+    createSnapshot: vi.fn(),
+    restoreSnapshot: vi.fn(),
+    deleteSnapshot: vi.fn(),
+    templates: vi.fn(),
+    images: vi.fn(),
+    engines: vi.fn(),
+    dockerImages: vi.fn(),
+    host: vi.fn(),
+    health: vi.fn(),
+    logout: vi.fn(),
+    aiSettings: vi.fn(),
+    saveAiSettings: vi.fn(),
+    aiTest: vi.fn(),
+    aiAssistant: vi.fn(),
+    aiContext: vi.fn()
+  },
+  setCsrf: vi.fn(),
+  setCsrfRefreshHandler: vi.fn(),
+  setUnauthorizedHandler: vi.fn(),
+  ApiError: class ApiError extends Error {
+    constructor(status, message, details = {}) {
+      super(message)
+      this.status = status
+      this.details = details
+    }
+  }
+}))
+
+import { api, ApiError } from '../src/api'
+import EditorView from '../src/views/EditorView.vue'
+import AiAssistantDrawer from '../src/components/AiAssistantDrawer.vue'
+import AiSettingsPanel from '../src/components/AiSettingsPanel.vue'
+import AiSettingsView from '../src/views/AiSettingsView.vue'
+import App from '../src/App.vue'
+import { session } from '../src/stores/session'
+
+const LAB = {
+  name: 'Assistant Lab',
+  revision: 3,
+  node_list: [{
+    id: '1',
+    name: 'R1',
+    type: 'vpcs',
+    template: 'vpcs',
+    left: 100,
+    top: 100,
+    interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '0' }]
+  }],
+  network_list: [{ id: '0', name: 'Net-1', type: 'bridge', left: 220, top: 100 }]
+}
+
+function settingsState({
+  aiEnabled = true,
+  mcpEnabled = true,
+  mcpToken = true,
+  providerKey = true,
+  providers = [{
+    id: 'local',
+    label: 'Local test model',
+    url: 'https://model.example/v1',
+    models: ['test-model']
+  }],
+  mcpServers = [{ id: 'builtin', label: 'This TeraLab server', url: '/mcp', builtin: true }],
+  settings = {}
+} = {}) {
+  return {
+    data: {
+      ai_enabled: aiEnabled,
+      mcp_enabled: mcpEnabled,
+      configured: { mcp_token: mcpToken, provider_api_key: providerKey },
+      settings: {
+        mcp_server: 'builtin',
+        mcp_server_url: '/mcp',
+        mcp_server_approved: true,
+        provider: 'local',
+        model: 'test-model',
+        endpoint: 'https://model.example/v1',
+        provider_endpoint_approved: true,
+        updated_at: 1,
+        ...settings
+      },
+      providers,
+      mcp_servers: mcpServers,
+      starter_actions: [
+        { id: 'explain_topology', label: 'Explain the lab topology' },
+        { id: 'suggest_improvements', label: 'Suggest improvements to the network' },
+        { id: 'troubleshoot_topology', label: 'Troubleshoot the topology' }
+      ],
+      context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.'
+    }
+  }
+}
+
+function assistantResponse(action = 'explain_topology', revision = 3) {
+  return {
+    data: {
+      lab_id: 'lab1',
+      revision,
+      action,
+      answer: 'R1 is linked to Net-1 at saved revision ' + revision + '.',
+      model: 'test-model',
+      provider: 'local',
+      provider_label: 'Local test model',
+      evidence: [
+        { tool: 'get_lab', summary: 'Lab Assistant Lab is at revision ' + revision, revision },
+        { tool: 'get_lab_topology', summary: 'Topology: 1 node, 1 network', revision, counts: { nodes: 1, networks: 1, links: 1 } }
+      ],
+      warnings: [],
+      context: {
+        bytes: 420,
+        truncated: false,
+        includes_node_configs: false,
+        includes_console_output: false,
+        sent_to_external_model: true
+      }
+    }
+  }
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  flowMocks.selected.value = []
+  localStorage.clear()
+  sessionStorage.clear()
+  session.ready = true
+  session.user = { id: 'user1', username: 'editor', role: 'editor' }
+  api.lab.mockResolvedValue({ data: LAB })
+  api.labNodes.mockResolvedValue({ data: { nodes: [] } })
+  api.templates.mockResolvedValue({ data: [] })
+  api.images.mockResolvedValue({ data: [] })
+  api.engines.mockResolvedValue({ data: [] })
+  api.dockerImages.mockResolvedValue({ data: [] })
+  api.host.mockResolvedValue({ data: { host_uplinks: [], interfaces: [] } })
+  api.health.mockResolvedValue({ version: '1.6.0' })
+  api.logout.mockResolvedValue({ status: 'success' })
+  api.saveLab.mockResolvedValue({ data: { revision: 4 } })
+  api.aiSettings.mockResolvedValue(settingsState())
+  api.saveAiSettings.mockResolvedValue(settingsState())
+  api.aiAssistant.mockResolvedValue(assistantResponse())
+  api.aiContext.mockResolvedValue({
+    data: {
+      lab_id: 'lab1',
+      revision: 3,
+      action: 'explain_topology',
+      context: {
+        lab: { id: 'lab1', name: 'Assistant Lab', revision: 3 },
+        topology: { nodes: [{ id: '1', name: 'R1' }], networks: [{ id: '0', name: 'Net-1' }] }
+      },
+      bytes: 320,
+      truncated: false,
+      evidence: [{ tool: 'get_lab_topology', summary: 'Topology: 1 node' }],
+      warnings: [],
+      model_target: { provider: 'local', provider_label: 'Local test model', model: 'test-model', endpoint: 'https://model.example/v1' },
+      exclusions: {
+        includes_node_configs: false,
+        includes_console_output: false,
+        includes_api_tokens: false,
+        includes_provider_keys: false,
+        includes_other_labs: false
+      }
+    }
+  })
+  api.aiTest.mockResolvedValue({ data: { ok: true, target: 'mcp', message: 'MCP connection succeeded.' } })
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+async function mountEditor() {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/labs', name: 'labs', component: { template: '<div>Labs</div>' } },
+      { path: '/labs/:id', name: 'lab', component: EditorView, props: true },
+      { path: '/login', name: 'login', component: { template: '<div>Login</div>' } }
+    ]
+  })
+  await router.push('/labs/lab1')
+  await router.isReady()
+  const wrapper = mount({ template: '<router-view />' }, {
+    global: {
+      plugins: [router],
+      stubs: {
+        RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+        Background: true,
+        MiniMap: true
+      }
+    }
+  })
+  await flushPromises()
+  return { wrapper, router }
+}
+
+async function openAssistant(wrapper) {
+  await wrapper.get('[data-test="open-assistant"]').trigger('click')
+  await flushPromises()
+}
+
+describe('Editor AI Assistant drawer', () => {
+  it('opens from the editor without dirtying the lab and sends pinned revision requests', async () => {
+    const { wrapper } = await mountEditor()
+    expect(wrapper.get('[data-test="open-assistant"]').attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.save-state').text()).toMatch(/^Saved/)
+
+    await openAssistant(wrapper)
+
+    const button = wrapper.get('[data-test="open-assistant"]')
+    expect(button.attributes('aria-expanded')).toBe('true')
+    expect(button.attributes('aria-controls')).toBe('ai-assistant-drawer')
+    expect(wrapper.find('.save-state').text()).toMatch(/^Saved/)
+    expect(api.saveLab).not.toHaveBeenCalled()
+
+    const drawer = wrapper.get('#ai-assistant-drawer')
+    expect(drawer.attributes('role')).toBe('dialog')
+    expect(drawer.attributes('aria-label')).toBe('AI Assistant')
+    expect(wrapper.get('[data-test="assistant-pin"]').text()).toContain('Assistant Lab')
+    expect(wrapper.get('[data-test="assistant-pin"]').text()).toContain('saved revision 3')
+    expect(wrapper.findAll('.ai-starter').map((item) => item.text())).toEqual([
+      'Explain the lab topology',
+      'Suggest improvements to the network',
+      'Troubleshoot the topology'
+    ])
+    expect(wrapper.get('[data-test="assistant-action-explain_topology"]').element.disabled).toBe(false)
+    expect(api.aiSettings).toHaveBeenCalledTimes(1)
+
+    await wrapper.get('[data-test="assistant-action-explain_topology"]').trigger('click')
+    await flushPromises()
+
+    expect(api.aiAssistant).toHaveBeenCalledWith('lab1', {
+      action: 'explain_topology',
+      revision: 3
+    })
+    const messages = wrapper.get('[data-test="assistant-messages"]')
+    expect(messages.text()).toContain('R1 is linked to Net-1 at saved revision 3.')
+    expect(wrapper.get('[data-test="assistant-evidence"]').text()).toContain('get_lab_topology')
+    expect(wrapper.get('[data-test="assistant-evidence"]').text()).toContain('Topology: 1 node, 1 network')
+    expect(messages.text()).toContain('Source: saved revision 3')
+    expect(wrapper.findAll('.ai-message').map((message) => message.classes())).toEqual([
+      expect.arrayContaining(['user']),
+      expect.arrayContaining(['assistant'])
+    ])
+
+    // Follow-up sends free-form text pinned to the same revision.
+    await wrapper.get('textarea[aria-label="Follow-up question"]').setValue('Why is R1 only attached to one network?')
+    await wrapper.get('.ai-followup').trigger('submit')
+    await flushPromises()
+    expect(api.aiAssistant).toHaveBeenLastCalledWith('lab1', {
+      action: 'followup',
+      message: 'Why is R1 only attached to one network?',
+      revision: 3
+    })
+    expect(wrapper.get('textarea[aria-label="Follow-up question"]').element.value).toBe('')
+
+    // Context preview is shown before sending and excludes configs/console.
+    await wrapper.get('[data-test="assistant-preview-context"]').trigger('click')
+    await flushPromises()
+    expect(api.aiContext).toHaveBeenCalledWith('lab1', { revision: 3, action: 'explain_topology' })
+    const preview = wrapper.get('[data-test="assistant-preview-result"]')
+    expect(preview.text()).toContain('Revision 3')
+    expect(preview.text()).toContain('configs included: no')
+    expect(preview.text()).toContain('console output included: no')
+    expect(preview.text()).toContain('"R1"')
+    expect(preview.text()).not.toContain('sk-')
+    expect(localStorage.length).toBe(0)
+    expect(sessionStorage.length).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('offers Save and refresh context while dirty and reports the new revision', async () => {
+    const { wrapper } = await mountEditor()
+    await wrapper.find('.lab-name').setValue('Draft Assistant Lab')
+    expect(wrapper.get('.save-state').text()).toBe('Unsaved changes')
+
+    await openAssistant(wrapper)
+    expect(wrapper.get('[data-test="assistant-dirty"]').text()).toContain('Unsaved canvas edits')
+    expect(wrapper.get('[data-test="assistant-action-explain_topology"]').element.disabled).toBe(true)
+    expect(wrapper.get('textarea[aria-label="Follow-up question"]').element.disabled).toBe(true)
+    expect(wrapper.get('[data-test="assistant-preview-context"]').element.disabled).toBe(true)
+    expect(api.aiAssistant).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-test="assistant-save-refresh"]').trigger('click')
+    await flushPromises()
+
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(api.saveLab.mock.calls[0][0]).toBe('lab1')
+    expect(api.saveLab.mock.calls[0][1].name).toBe('Draft Assistant Lab')
+    expect(wrapper.get('.save-state').text()).toMatch(/^Saved/)
+    expect(wrapper.get('[data-test="assistant-pin"]').text()).toContain('saved revision 4')
+    expect(wrapper.get('[data-test="assistant-refresh-notice"]').text()).toContain('saved revision 4')
+    expect(wrapper.find('[data-test="assistant-dirty"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="assistant-action-explain_topology"]').element.disabled).toBe(false)
+    expect(api.aiAssistant).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('opens the shared AI and MCP settings dialog as a shortcut and closes with Escape', async () => {
+    const { wrapper } = await mountEditor()
+    await openAssistant(wrapper)
+    await wrapper.get('[data-test="assistant-open-settings"]').trigger('click')
+    await flushPromises()
+
+    const dialog = wrapper.get('.ai-settings-dialog')
+    expect(dialog.attributes('role')).toBe('dialog')
+    expect(dialog.text()).toContain('AI & MCP settings')
+    expect(dialog.find('select[aria-label="MCP server"]').exists()).toBe(true)
+    expect(wrapper.find('#ai-assistant-drawer').exists()).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('.ai-settings-dialog').exists()).toBe(false)
+    expect(wrapper.find('#ai-assistant-drawer').exists()).toBe(true)
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('#ai-assistant-drawer').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('shows setup warnings and assistant errors clearly without echoing credentials', async () => {
+    api.aiSettings.mockResolvedValue(settingsState({
+      aiEnabled: false,
+      mcpEnabled: false,
+      mcpToken: false,
+      providerKey: false
+    }))
+    api.aiAssistant.mockRejectedValue(new ApiError(409, 'No MCP API token is configured for this session.'))
+    const { wrapper } = await mountEditor()
+    await openAssistant(wrapper)
+
+    const drawer = wrapper.get('#ai-assistant-drawer')
+    expect(drawer.text()).toContain('AI assistant is disabled by an administrator.')
+    expect(drawer.text()).toContain('MCP is disabled on this server.')
+    expect(drawer.text()).toContain('No MCP API token is configured for this session.')
+
+    await wrapper.get('[data-test="assistant-action-suggest_improvements"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="assistant-error"]').text()).toContain('No MCP API token is configured')
+    wrapper.unmount()
+  })
+})
+
+describe('AI assistant drawer component', () => {
+  it('emits settings shortcut and keeps starter actions accessible', async () => {
+    const wrapper = mount(AiAssistantDrawer, {
+      props: { labId: 'lab1', labName: 'Assistant Lab', revision: 3, dirty: false, saving: false }
+    })
+    await flushPromises()
+    await wrapper.get('[data-test="assistant-open-settings"]').trigger('click')
+    expect(wrapper.emitted('open-settings')).toHaveLength(1)
+    expect(wrapper.get('[data-test="assistant-pin"]').text()).toContain('saved revision 3')
+    expect(wrapper.get('[role="group"]').attributes('aria-label')).toBe('Starter actions')
+    wrapper.unmount()
+  })
+
+  it('has narrow-width drawer styling in the shared stylesheet', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const css = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8')
+    expect(css).toContain('.ai-drawer')
+    const media = css.slice(css.indexOf('@media (max-width: 640px)', css.indexOf('.ai-drawer')))
+    expect(media).toContain('.ai-drawer')
+    expect(media).toContain('left: 12px')
+    expect(media).toContain('max-height: 60vh')
+    expect(media).toContain('.ai-starters { flex-direction: column; }')
+  })
+})
+
+describe('AI & MCP settings panel', () => {
+  it('saves write-only credentials once never echoes them and clears secret inputs', async () => {
+    const wrapper = mount(AiSettingsPanel)
+    await flushPromises()
+
+    expect(wrapper.get('select[aria-label="MCP server"]').element.value).toBe('builtin')
+    expect(wrapper.get('select[aria-label="Model provider"]').element.value).toBe('local')
+    expect(wrapper.get('input[aria-label="Model"]').element.value).toBe('test-model')
+    expect(wrapper.get('input[aria-label="MCP API token"]').attributes('type')).toBe('password')
+    expect(wrapper.get('input[aria-label="MCP API token"]').element.value).toBe('')
+    expect(wrapper.get('input[aria-label="Provider API key"]').attributes('type')).toBe('password')
+    expect(wrapper.text()).toContain('Write-only and session-scoped')
+    expect(wrapper.text()).toContain('read+write')
+    expect(wrapper.text()).toContain('remote server')
+    expect(wrapper.text()).toContain('Changing the selected server clears')
+    expect(wrapper.text()).toContain('Provider keys are bound to the selected provider endpoint')
+    expect(wrapper.get('input[aria-label="MCP API token"]').attributes('placeholder')).toContain('read+write')
+
+    const mcpSecret = 'tl_secret-session-token-123'
+    const providerSecret = 'sk-secret-provider-key-456'
+    await wrapper.get('input[aria-label="MCP API token"]').setValue(mcpSecret)
+    await wrapper.get('input[aria-label="Provider API key"]').setValue(providerSecret)
+    api.saveAiSettings.mockResolvedValue(settingsState({ mcpToken: true, providerKey: true }))
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(api.saveAiSettings).toHaveBeenCalledTimes(1)
+    expect(api.saveAiSettings).toHaveBeenCalledWith({
+      mcp_server: 'builtin',
+      provider: 'local',
+      endpoint: 'https://model.example/v1',
+      model: 'test-model',
+      mcp_token: mcpSecret,
+      provider_api_key: providerSecret
+    })
+    expect(wrapper.get('input[aria-label="MCP API token"]').element.value).toBe('')
+    expect(wrapper.get('input[aria-label="Provider API key"]').element.value).toBe('')
+    expect(wrapper.text()).toContain('AI settings saved')
+    expect(wrapper.text()).toContain('Configured for this session')
+    expect(wrapper.html()).not.toContain(mcpSecret)
+    expect(wrapper.html()).not.toContain(providerSecret)
+    expect(localStorage.length).toBe(0)
+    expect(sessionStorage.length).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('sends clear flags without requiring secrets to be re-entered', async () => {
+    api.aiSettings.mockResolvedValue(settingsState({ mcpToken: true, providerKey: true }))
+    api.saveAiSettings.mockResolvedValue(settingsState({ mcpToken: false, providerKey: false }))
+    const wrapper = mount(AiSettingsPanel)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Configured for this session')
+    await wrapper.get('input[aria-label="Clear MCP API token"]').setValue(true)
+    await wrapper.get('input[aria-label="Clear provider API key"]').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    const payload = api.saveAiSettings.mock.calls[0][0]
+    expect(payload.clear_mcp_token).toBe(true)
+    expect(payload.clear_provider_api_key).toBe(true)
+    expect(payload).not.toHaveProperty('mcp_token')
+    expect(payload).not.toHaveProperty('provider_api_key')
+    expect(wrapper.text()).toContain('Not configured')
+    wrapper.unmount()
+  })
+
+  it('tests MCP and model connections independently and shows failures', async () => {
+    api.aiTest.mockImplementation(({ target }) => {
+      if (target === 'mcp') return Promise.resolve({ data: { ok: true, target: 'mcp', message: 'MCP connection succeeded.' } })
+      return Promise.reject(new ApiError(502, 'The model provider rejected the request (HTTP 500).'))
+    })
+    const wrapper = mount(AiSettingsPanel)
+    await flushPromises()
+
+    await wrapper.get('[data-test="test-mcp"]').trigger('click')
+    await flushPromises()
+    expect(api.aiTest).toHaveBeenCalledWith({ target: 'mcp' })
+    expect(wrapper.text()).toContain('MCP: MCP connection succeeded.')
+    expect(wrapper.text()).not.toContain('Model:')
+
+    await wrapper.get('[data-test="test-model"]').trigger('click')
+    await flushPromises()
+    expect(api.aiTest).toHaveBeenLastCalledWith({ target: 'model' })
+    expect(wrapper.text()).toContain('Model: The model provider rejected the request (HTTP 500).')
+    wrapper.unmount()
+  })
+
+  it('shows administrator and setup status errors', async () => {
+    api.aiSettings.mockResolvedValue(settingsState({
+      aiEnabled: false,
+      mcpEnabled: false,
+      providers: [],
+      settings: {
+        mcp_server_approved: false,
+        provider: '',
+        model: '',
+        endpoint: '',
+        provider_endpoint_approved: false
+      }
+    }))
+    const wrapper = mount(AiSettingsPanel)
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('AI assistant is disabled')
+    expect(wrapper.text()).toContain('MCP is disabled on this server.')
+    expect(wrapper.text()).toContain('No model endpoints have been administrator-approved.')
+    expect(wrapper.text()).toContain('selected MCP server is no longer approved')
+    wrapper.unmount()
+  })
+
+  it('shows a load error with retry instead of an empty form', async () => {
+    api.aiSettings.mockRejectedValueOnce(new ApiError(500, 'settings unavailable'))
+    api.aiSettings.mockResolvedValueOnce(settingsState())
+    const wrapper = mount(AiSettingsPanel)
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('settings unavailable')
+    expect(wrapper.find('form').exists()).toBe(false)
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Retry').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('form').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('AI & MCP settings reachability', () => {
+  it('renders the dedicated settings view', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/labs', name: 'labs', component: { template: '<div>Labs</div>' } },
+        { path: '/ai-settings', name: 'ai-settings', component: AiSettingsView }
+      ]
+    })
+    await router.push('/ai-settings')
+    await router.isReady()
+    const wrapper = mount({ template: '<router-view />' }, {
+      global: {
+        plugins: [router],
+        stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } }
+      }
+    })
+    await flushPromises()
+    expect(wrapper.get('.page-head h1').text()).toBe('AI & MCP')
+    expect(wrapper.find('.ai-settings-panel form').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('links to AI & MCP settings from the account top bar', async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/labs', name: 'labs', component: { template: '<div>Labs</div>' } },
+        { path: '/ai-settings', name: 'ai-settings', component: { template: '<div>AI settings</div>' } }
+      ]
+    })
+    await router.push('/labs')
+    await router.isReady()
+    const wrapper = mount(App, {
+      global: {
+        plugins: [router],
+        stubs: {
+          ConsoleDock: true,
+          ToastHost: true,
+          RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' }
+        }
+      }
+    })
+    await flushPromises()
+    const link = wrapper.get('a[aria-label="AI and MCP settings"]')
+    expect(link.attributes('href')).toBe('/ai-settings')
+    expect(link.text()).toBe('AI & MCP')
+    wrapper.unmount()
+  })
+})

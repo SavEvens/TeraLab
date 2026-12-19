@@ -27,6 +27,12 @@ final class ConfigTest extends TestCase
             'TERALAB_MCP_ENABLED', 'TERALAB_MCP_ALLOWED_ORIGINS', 'TERALAB_MCP_ALLOWED_HOSTS',
             'TERALAB_MCP_DISABLED_TOOLS', 'TERALAB_MCP_DISABLED_GROUPS', 'TERALAB_MCP_MAX_BODY_BYTES',
             'TERALAB_MCP_MAX_FILE_BYTES', 'TERALAB_MCP_RATE_LIMIT_MAX', 'TERALAB_MCP_RATE_LIMIT_WINDOW',
+            'TERALAB_AI_ENABLED', 'TERALAB_AI_PROVIDERS', 'TERALAB_AI_MCP_SERVERS',
+            'TERALAB_AI_REQUEST_TIMEOUT', 'TERALAB_AI_MAX_CONTEXT_BYTES',
+            'TERALAB_AI_MAX_MESSAGE_BYTES', 'TERALAB_AI_MAX_OUTPUT_TOKENS',
+            'TERALAB_AI_GENERATE_MAX_FILES', 'TERALAB_AI_GENERATE_MAX_FILE_BYTES',
+            'TERALAB_AI_GENERATE_MAX_TOTAL_BYTES', 'TERALAB_AI_GENERATE_MAX_PROMPT_BYTES',
+            'TERALAB_AI_GENERATE_MAX_OUTPUT_TOKENS', 'TERALAB_AI_GENERATE_MAX_REVISIONS',
         ] as $key) {
             $this->original[$key] = getenv($key);
             putenv($key);
@@ -279,6 +285,137 @@ PHP);
         self::assertSame(1024, $config->mcpMaxFileBytes);
         self::assertSame(5, $config->mcpRateLimitMax);
         self::assertSame(30, $config->mcpRateLimitWindow);
+    }
+
+    public function testAiConfigDefaultsEnvironmentAndConfigFileAllowlists(): void
+    {
+        putenv('TERALAB_CONFIG=/nonexistent/teralab-config.php');
+        $defaults = Config::fromEnvironment();
+        self::assertFalse($defaults->aiEnabled);
+        self::assertSame([], $defaults->aiProviders);
+        self::assertSame([], $defaults->aiMcpServers);
+        self::assertSame(30, $defaults->aiRequestTimeout);
+        self::assertSame(65536, $defaults->aiMaxContextBytes);
+        self::assertSame(4096, $defaults->aiMaxMessageBytes);
+        self::assertSame(1024, $defaults->aiMaxOutputTokens);
+        self::assertSame(16, $defaults->aiGenerateMaxFiles);
+        self::assertSame(16384, $defaults->aiGenerateMaxFileBytes);
+        self::assertSame(32768, $defaults->aiGenerateMaxTotalBytes);
+        self::assertSame(65536, $defaults->aiGenerateMaxPromptBytes);
+        self::assertSame(2048, $defaults->aiGenerateMaxOutputTokens);
+        self::assertSame(3, $defaults->aiGenerateMaxRevisions);
+
+        putenv('TERALAB_AI_ENABLED=1');
+        putenv('TERALAB_AI_PROVIDERS=https://a.example/v1, https://b.example/v1, http://insecure.example/v1, https://user:pass@c.example/v1, not-a-url, https://a.example/v1');
+        putenv('TERALAB_AI_MCP_SERVERS=https://peer.example/mcp, http://127.0.0.1:9000/mcp');
+        putenv('TERALAB_AI_REQUEST_TIMEOUT=12');
+        putenv('TERALAB_AI_MAX_CONTEXT_BYTES=2048');
+        putenv('TERALAB_AI_MAX_MESSAGE_BYTES=512');
+        putenv('TERALAB_AI_MAX_OUTPUT_TOKENS=128');
+        putenv('TERALAB_AI_GENERATE_MAX_FILES=7');
+        putenv('TERALAB_AI_GENERATE_MAX_FILE_BYTES=4096');
+        putenv('TERALAB_AI_GENERATE_MAX_TOTAL_BYTES=8192');
+        putenv('TERALAB_AI_GENERATE_MAX_PROMPT_BYTES=12000');
+        putenv('TERALAB_AI_GENERATE_MAX_OUTPUT_TOKENS=512');
+        putenv('TERALAB_AI_GENERATE_MAX_REVISIONS=5');
+        $env = Config::fromEnvironment();
+        self::assertTrue($env->aiEnabled);
+        self::assertSame([
+            [
+                'id' => 'https://a.example/v1',
+                'label' => 'a.example/v1',
+                'url' => 'https://a.example/v1',
+                'models' => [],
+            ],
+            [
+                'id' => 'https://b.example/v1',
+                'label' => 'b.example/v1',
+                'url' => 'https://b.example/v1',
+                'models' => [],
+            ],
+        ], $env->aiProviders);
+        self::assertSame([
+            [
+                'id' => 'https://peer.example/mcp',
+                'label' => 'peer.example/mcp',
+                'url' => 'https://peer.example/mcp',
+                'models' => [],
+            ],
+            [
+                'id' => 'http://127.0.0.1:9000/mcp',
+                'label' => '127.0.0.1/mcp',
+                'url' => 'http://127.0.0.1:9000/mcp',
+                'models' => [],
+            ],
+        ], $env->aiMcpServers);
+        self::assertSame(12, $env->aiRequestTimeout);
+        self::assertSame(2048, $env->aiMaxContextBytes);
+        self::assertSame(512, $env->aiMaxMessageBytes);
+        self::assertSame(128, $env->aiMaxOutputTokens);
+        self::assertSame(7, $env->aiGenerateMaxFiles);
+        self::assertSame(4096, $env->aiGenerateMaxFileBytes);
+        self::assertSame(8192, $env->aiGenerateMaxTotalBytes);
+        self::assertSame(12000, $env->aiGenerateMaxPromptBytes);
+        self::assertSame(512, $env->aiGenerateMaxOutputTokens);
+        self::assertSame(5, $env->aiGenerateMaxRevisions);
+
+        $file = tempnam(sys_get_temp_dir(), 'teralab-ai-config-');
+        self::assertIsString($file);
+        file_put_contents($file, <<<'PHP'
+<?php
+return [
+    'ai_enabled' => true,
+    'ai_providers' => [
+        ['id' => 'local', 'label' => 'Local model', 'url' => 'https://model.example/v1', 'models' => ['m1', 'm2']],
+        'alt' => 'https://alt.example/v1',
+        ['id' => 'bad', 'url' => 'ftp://bad.example/v1'],
+    ],
+    'ai_mcp_servers' => [
+        'peer' => 'https://peer.example/mcp',
+        ['id' => 'builtin', 'url' => 'https://ignored.example/mcp'],
+    ],
+];
+PHP);
+        try {
+            putenv('TERALAB_CONFIG=' . $file);
+            foreach ([
+                'TERALAB_AI_ENABLED', 'TERALAB_AI_PROVIDERS', 'TERALAB_AI_MCP_SERVERS',
+                'TERALAB_AI_REQUEST_TIMEOUT', 'TERALAB_AI_MAX_CONTEXT_BYTES',
+                'TERALAB_AI_MAX_MESSAGE_BYTES', 'TERALAB_AI_MAX_OUTPUT_TOKENS',
+                'TERALAB_AI_GENERATE_MAX_FILES', 'TERALAB_AI_GENERATE_MAX_FILE_BYTES',
+                'TERALAB_AI_GENERATE_MAX_TOTAL_BYTES', 'TERALAB_AI_GENERATE_MAX_PROMPT_BYTES',
+                'TERALAB_AI_GENERATE_MAX_OUTPUT_TOKENS', 'TERALAB_AI_GENERATE_MAX_REVISIONS',
+            ] as $key) {
+                putenv($key);
+            }
+            $config = Config::fromEnvironment();
+            self::assertTrue($config->aiEnabled);
+            self::assertSame([
+                [
+                    'id' => 'local',
+                    'label' => 'Local model',
+                    'url' => 'https://model.example/v1',
+                    'models' => ['m1', 'm2'],
+                ],
+                [
+                    'id' => 'alt',
+                    'label' => 'alt.example/v1',
+                    'url' => 'https://alt.example/v1',
+                    'models' => [],
+                ],
+            ], $config->aiProviders);
+            // The reserved `builtin` MCP id cannot be overridden by config.
+            self::assertSame([
+                [
+                    'id' => 'peer',
+                    'label' => 'peer.example/mcp',
+                    'url' => 'https://peer.example/mcp',
+                    'models' => [],
+                ],
+            ], $config->aiMcpServers);
+        } finally {
+            unlink($file);
+        }
     }
 
     public function testPlainHttpDefaultsToNonSecureCookies(): void

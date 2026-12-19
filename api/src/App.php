@@ -14,6 +14,17 @@ use Psr\Log\LoggerInterface;
 use Slim\App as SlimApp;
 use Slim\Factory\AppFactory;
 use TeraLab\Api\Agent\AgentClient;
+use TeraLab\Api\Ai\AiHttpClient;
+use TeraLab\Api\Ai\AiSettingsService;
+use TeraLab\Api\Ai\AssistantService;
+use TeraLab\Api\Ai\FaultRecipeEngine;
+use TeraLab\Api\Ai\FaultService;
+use TeraLab\Api\Ai\FaultSourceReader;
+use TeraLab\Api\Ai\GenerationProposalStore;
+use TeraLab\Api\Ai\GenerationService;
+use TeraLab\Api\Ai\McpAssistantClient;
+use TeraLab\Api\Ai\McpProjectWorkflowClient;
+use TeraLab\Api\Ai\OpenAiCompatibleChatClient;
 use TeraLab\Api\Auth\AuditLogger;
 use TeraLab\Api\Auth\AuthService;
 use TeraLab\Api\Auth\PasswordPolicy;
@@ -24,6 +35,9 @@ use TeraLab\Api\Auth\TurnstileVerifier;
 use TeraLab\Api\Database\Bootstrap;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Database\Migrator;
+use TeraLab\Api\Http\Controllers\AiController;
+use TeraLab\Api\Http\Controllers\AiFaultController;
+use TeraLab\Api\Http\Controllers\AiGenerationController;
 use TeraLab\Api\Http\Controllers\AuthController;
 use TeraLab\Api\Http\Controllers\CaptureController;
 use TeraLab\Api\Http\Controllers\EngineController;
@@ -77,6 +91,7 @@ final class App
         private readonly ?AgentClient $agent = null,
         private readonly ?TurnstileVerifier $turnstile = null,
         private readonly ?HostMemory $hostMemory = null,
+        private readonly ?AiHttpClient $aiHttp = null,
     ) {
     }
 
@@ -84,6 +99,9 @@ final class App
     public function create(): SlimApp
     {
         $config = $this->config ?? Config::fromEnvironment();
+        $kernelFactory = function () use ($config): SlimApp {
+            return (new self($config, $this->agent, $this->turnstile, $this->hostMemory, $this->aiHttp))->create();
+        };
 
         $container = new Container();
         $container->set(Config::class, $config);
@@ -193,6 +211,111 @@ final class App
         $container->set(PasswordPolicy::class, static fn (): PasswordPolicy => new PasswordPolicy());
         $container->set(RateLimiter::class, static fn (PDO $pdo): RateLimiter => new RateLimiter($pdo));
         $container->set(AuditLogger::class, static fn (PDO $pdo): AuditLogger => new AuditLogger($pdo));
+        $aiHttp = $this->aiHttp;
+        $container->set(
+            AiHttpClient::class,
+            static fn (): AiHttpClient => $aiHttp ?? new AiHttpClient(),
+        );
+        $container->set(
+            AiSettingsService::class,
+            static fn (
+                PDO $pdo,
+                Config $config,
+                TokenService $tokens,
+            ): AiSettingsService => new AiSettingsService($pdo, $config, $tokens),
+        );
+        $container->set(
+            OpenAiCompatibleChatClient::class,
+            static fn (Config $config, AiHttpClient $http): OpenAiCompatibleChatClient => new OpenAiCompatibleChatClient(
+                $config,
+                $http,
+            ),
+        );
+        $container->set(
+            McpEndpoint::class,
+            static fn (
+                Config $config,
+                TokenService $tokens,
+                AuditLogger $audit,
+                RateLimiter $rateLimiter,
+            ): McpEndpoint => new McpEndpoint($config, $tokens, $audit, $rateLimiter, $kernelFactory),
+        );
+        $container->set(
+            McpAssistantClient::class,
+            static fn (
+                Config $config,
+                AiSettingsService $settings,
+                McpEndpoint $mcpEndpoint,
+                AiHttpClient $http,
+            ): McpAssistantClient => new McpAssistantClient($config, $settings, $mcpEndpoint, $http),
+        );
+        $container->set(
+            AssistantService::class,
+            static fn (
+                Config $config,
+                AiSettingsService $settings,
+                McpAssistantClient $mcp,
+                OpenAiCompatibleChatClient $model,
+                AuditLogger $audit,
+            ): AssistantService => new AssistantService($config, $settings, $mcp, $model, $audit),
+        );
+        $container->set(
+            GenerationProposalStore::class,
+            static fn (Config $config, PDO $pdo): GenerationProposalStore => new GenerationProposalStore($config, $pdo),
+        );
+        $container->set(
+            McpProjectWorkflowClient::class,
+            static fn (
+                Config $config,
+                AiSettingsService $settings,
+                McpEndpoint $mcpEndpoint,
+                AiHttpClient $http,
+            ): McpProjectWorkflowClient => new McpProjectWorkflowClient($config, $settings, $mcpEndpoint, $http),
+        );
+        $container->set(
+            GenerationService::class,
+            static fn (
+                Config $config,
+                GenerationProposalStore $store,
+                AiSettingsService $settings,
+                McpProjectWorkflowClient $mcp,
+                OpenAiCompatibleChatClient $model,
+                ImageStore $images,
+                AuditLogger $audit,
+            ): GenerationService => new GenerationService($config, $store, $settings, $mcp, $model, $images, $audit),
+        );
+        $container->set(
+            FaultSourceReader::class,
+            static fn (Config $config, McpProjectWorkflowClient $mcp): FaultSourceReader => new FaultSourceReader(
+                $config,
+                $mcp,
+            ),
+        );
+        $container->set(FaultRecipeEngine::class, static fn (): FaultRecipeEngine => new FaultRecipeEngine());
+        $container->set(
+            FaultService::class,
+            static fn (
+                Config $config,
+                GenerationProposalStore $store,
+                AiSettingsService $settings,
+                McpProjectWorkflowClient $mcp,
+                FaultSourceReader $sourceReader,
+                FaultRecipeEngine $engine,
+                OpenAiCompatibleChatClient $model,
+                GenerationService $generation,
+                AuditLogger $audit,
+            ): FaultService => new FaultService(
+                $config,
+                $store,
+                $settings,
+                $mcp,
+                $sourceReader,
+                $engine,
+                $model,
+                $generation,
+                $audit,
+            ),
+        );
         $container->set(
             SetupToken::class,
             static fn (Config $config): SetupToken => new SetupToken($config->setupTokenFile)
@@ -281,6 +404,65 @@ final class App
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
         $app->post('/api/v2/auth/logout', fn ($request, $response) => $container->get(AuthController::class)->logout($request, $response))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $ai = $container->get(AiController::class);
+        $app->get('/api/v2/ai/settings', fn ($request, $response) => $ai->settings($request, $response))
+            ->add($container->get(AuthMiddleware::class));
+        $app->put('/api/v2/ai/settings', fn ($request, $response) => $ai->updateSettings($request, $response))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/test', fn ($request, $response) => $ai->test($request, $response))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/labs/{id}/ai/assistant', fn ($request, $response, array $args) => $ai->assistant($request, $response, $args))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/labs/{id}/ai/context', fn ($request, $response, array $args) => $ai->preview($request, $response, $args))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $generation = $container->get(AiGenerationController::class);
+        $app->post('/api/v2/ai/generate/chat', fn ($request, $response) => $generation->chat($request, $response))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/generate/proposals/{id}/revise', fn ($request, $response, array $args) => $generation->revise($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/generate/proposals/{id}/import', fn ($request, $response, array $args) => $generation->import($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->get('/api/v2/ai/generate/proposals/{id}', fn ($request, $response, array $args) => $generation->present($request, $response, $args))
+            ->add($container->get(AuthMiddleware::class));
+        $app->get('/api/v2/ai/generate/proposals/{id}/files', fn ($request, $response, array $args) => $generation->file($request, $response, $args))
+            ->add($container->get(AuthMiddleware::class));
+        $app->delete('/api/v2/ai/generate/proposals/{id}', fn ($request, $response, array $args) => $generation->discard($request, $response, $args))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $faults = $container->get(AiFaultController::class);
+        $app->get('/api/v2/labs/{id}/ai/faults/options', fn ($request, $response, array $args) => $faults->options($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/labs/{id}/ai/faults/preview', fn ($request, $response, array $args) => $faults->preview($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->get('/api/v2/ai/faults/proposals/{id}', fn ($request, $response, array $args) => $faults->present($request, $response, $args))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/faults/proposals/{id}/reveal', fn ($request, $response, array $args) => $faults->reveal($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->get('/api/v2/ai/faults/proposals/{id}/files', fn ($request, $response, array $args) => $faults->file($request, $response, $args))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/faults/proposals/{id}/import', fn ($request, $response, array $args) => $faults->import($request, $response, $args))
+            ->add($editorRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->delete('/api/v2/ai/faults/proposals/{id}', fn ($request, $response, array $args) => $faults->discard($request, $response, $args))
+            ->add($editorRole())
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
         $app->get('/api/v2/system/status', fn ($request, $response) => $container->get(SystemController::class)->status($request, $response))
@@ -608,16 +790,7 @@ final class App
             ->add($container->get(AuthMiddleware::class));
 
         if ($config->mcpEnabled) {
-            $kernelFactory = function () use ($config): SlimApp {
-                return (new self($config, $this->agent, $this->turnstile, $this->hostMemory))->create();
-            };
-            $mcp = new McpEndpoint(
-                $config,
-                $container->get(TokenService::class),
-                $container->get(AuditLogger::class),
-                $container->get(RateLimiter::class),
-                $kernelFactory,
-            );
+            $mcp = $container->get(McpEndpoint::class);
             $app->map(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], '/mcp', fn ($request, $response) => $mcp->handle($request));
         }
 

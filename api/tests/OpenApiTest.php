@@ -355,7 +355,7 @@ final class OpenApiTest extends TestCase
 
         // Maintenance response documents project cleanup counters.
         $maintenance = $schemas['MaintenanceResponse']['properties']['data'];
-        foreach (['project_uploads_deleted', 'project_orphans_deleted'] as $field) {
+        foreach (['project_uploads_deleted', 'project_orphans_deleted', 'ai_proposals_deleted'] as $field) {
             self::assertContains($field, $maintenance['required']);
             self::assertArrayHasKey($field, $maintenance['properties']);
         }
@@ -369,6 +369,142 @@ final class OpenApiTest extends TestCase
         self::assertSame(['type' => 'string'], $apply['properties']['files']['additionalProperties']);
         self::assertStringContainsString('{files, root?}', (string) $apply['description']);
         self::assertStringContainsString('string-keyed JSON object', (string) $schemas['CompositionResult']['properties']['node_ids']['description']);
+    }
+
+    public function testAiAssistantContractIsDocumented(): void
+    {
+        $paths = $this->spec['paths'];
+        foreach ([
+            '/api/v2/ai/settings',
+            '/api/v2/ai/test',
+            '/api/v2/labs/{id}/ai/assistant',
+            '/api/v2/labs/{id}/ai/context',
+        ] as $path) {
+            self::assertArrayHasKey($path, $paths, 'missing AI path ' . $path);
+        }
+        $settings = $paths['/api/v2/ai/settings'];
+        self::assertArrayHasKey('get', $settings);
+        self::assertArrayHasKey('put', $settings);
+        self::assertStringContainsString('CSRF', (string) $settings['put']['description']);
+        $schemas = $this->spec['components']['schemas'];
+        $update = $schemas['AiSettingsUpdate'];
+        self::assertTrue($update['properties']['mcp_token']['writeOnly']);
+        self::assertTrue($update['properties']['provider_api_key']['writeOnly']);
+        self::assertStringContainsString('never returned', (string) $update['properties']['mcp_token']['description']);
+        self::assertSame(
+            ['mcp', 'model'],
+            $schemas['AiTestRequest']['properties']['target']['enum']
+        );
+        $assistant = $paths['/api/v2/labs/{id}/ai/assistant']['post'];
+        self::assertStringContainsString('read-only MCP', (string) $assistant['description']);
+        self::assertStringContainsString('never loaded', (string) $assistant['description']);
+        self::assertSame(
+            ['explain_topology', 'suggest_improvements', 'troubleshoot_topology', 'followup'],
+            $schemas['AiAssistantRequest']['properties']['action']['enum']
+        );
+        self::assertSame(
+            '#/components/schemas/AiAssistantResponse',
+            $assistant['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+        self::assertSame(
+            '#/components/schemas/AiContextResponse',
+            $paths['/api/v2/labs/{id}/ai/context']['post']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+    }
+
+    public function testAiGenerationContractIsDocumented(): void
+    {
+        $paths = $this->spec['paths'];
+        foreach ([
+            '/api/v2/ai/generate/chat',
+            '/api/v2/ai/generate/proposals/{id}',
+            '/api/v2/ai/generate/proposals/{id}/files',
+            '/api/v2/ai/generate/proposals/{id}/revise',
+            '/api/v2/ai/generate/proposals/{id}/import',
+        ] as $path) {
+            self::assertArrayHasKey($path, $paths, 'missing generation path ' . $path);
+        }
+        $chat = $paths['/api/v2/ai/generate/chat']['post'];
+        self::assertStringContainsString('CSRF', (string) $chat['description']);
+        self::assertStringContainsString('write-capable', (string) $chat['description']);
+        $schemas = $this->spec['components']['schemas'];
+        self::assertSame(['user', 'assistant'], $schemas['AiGenerateMessage']['properties']['role']['enum']);
+        self::assertSame(
+            ['valid', 'invalid', 'importing', 'imported'],
+            $schemas['AiGenerateProposal']['properties']['status']['enum']
+        );
+        self::assertSame(
+            '#/components/schemas/AiGenerateImportRequest',
+            $paths['/api/v2/ai/generate/proposals/{id}/import']['post']['requestBody']['content']['application/json']['schema']['$ref']
+        );
+        self::assertStringContainsString(
+            'idempotent',
+            (string) $paths['/api/v2/ai/generate/proposals/{id}/import']['post']['description']
+        );
+        self::assertSame(
+            '#/components/schemas/AiGenerateImportResult',
+            $paths['/api/v2/ai/generate/proposals/{id}/import']['post']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+        self::assertSame(
+            '#/components/schemas/AiGenerateFileResponse',
+            $paths['/api/v2/ai/generate/proposals/{id}/files']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+        self::assertSame(
+            '#/components/schemas/AiGenerateDiscardResult',
+            $paths['/api/v2/ai/generate/proposals/{id}']['delete']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+        self::assertStringContainsString('uncertain', (string) $paths['/api/v2/ai/generate/proposals/{id}/import']['post']['responses']['504']['description']);
+    }
+
+    public function testAiFaultContractIsDocumented(): void
+    {
+        $paths = $this->spec['paths'];
+        foreach ([
+            '/api/v2/labs/{id}/ai/faults/options',
+            '/api/v2/labs/{id}/ai/faults/preview',
+            '/api/v2/ai/faults/proposals/{id}',
+            '/api/v2/ai/faults/proposals/{id}/reveal',
+            '/api/v2/ai/faults/proposals/{id}/files',
+            '/api/v2/ai/faults/proposals/{id}/import',
+        ] as $path) {
+            self::assertArrayHasKey($path, $paths, 'missing fault path ' . $path);
+        }
+        $schemas = $this->spec['components']['schemas'];
+        $preview = $paths['/api/v2/labs/{id}/ai/faults/preview']['post'];
+        $faultFile = $paths['/api/v2/ai/faults/proposals/{id}/files']['get'];
+        $reveal = $paths['/api/v2/ai/faults/proposals/{id}/reveal']['post'];
+        $import = $paths['/api/v2/ai/faults/proposals/{id}/import']['post'];
+        self::assertStringContainsString('CSRF', (string) $preview['description']);
+        self::assertStringContainsString('write-capable', (string) $preview['description']);
+        self::assertStringContainsString('surprise', strtolower((string) $preview['description']));
+        self::assertStringContainsString('Never mutates the source lab', (string) $preview['description']);
+        self::assertSame(
+            '#/components/schemas/AiFaultPreviewRequest',
+            $preview['requestBody']['content']['application/json']['schema']['$ref']
+        );
+        self::assertSame(
+            '#/components/schemas/AiFaultPreviewResponse',
+            $preview['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+        self::assertStringContainsString('reveal', strtolower((string) $faultFile['description']));
+        self::assertStringContainsString('surprise', strtolower((string) $reveal['description']));
+        self::assertStringContainsString('changed source', strtolower((string) $import['description']));
+        self::assertStringContainsString('idempotent', (string) $import['description']);
+        self::assertSame(
+            '#/components/schemas/AiFaultImportResult',
+            $import['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+        self::assertSame(
+            '#/components/schemas/AiFaultProposal',
+            $paths['/api/v2/ai/faults/proposals/{id}']['get']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
+        );
+        self::assertSame(['config', 'wiring'], $schemas['AiFaultPreviewRequest']['properties']['category']['enum']);
+        self::assertSame(['review', 'surprise'], $schemas['AiFaultPreviewRequest']['properties']['mode']['enum']);
+        self::assertSame(['valid', 'invalid', 'importing', 'imported'], $schemas['AiFaultProposal']['properties']['status']['enum']);
+        self::assertSame('fault', $schemas['AiFaultProposal']['properties']['kind']['enum'][0]);
+        self::assertContains('changes', $schemas['AiFaultReveal']['required']);
+        self::assertContains('diff', $schemas['AiFaultChange']['required']);
+        self::assertTrue($schemas['AiGenerateFileResponse']['properties']['bounded']['enum'][0]);
     }
 
     public function testEveryOperationHasSummaryAndResponses(): void

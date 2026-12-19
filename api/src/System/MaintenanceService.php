@@ -8,6 +8,7 @@ namespace TeraLab\Api\System;
 
 use PDO;
 use Throwable;
+use TeraLab\Api\Ai\GenerationProposalStore;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\BusyRetry;
 use TeraLab\Api\Labs\Compose\ProjectUploadStore;
@@ -107,6 +108,7 @@ final class MaintenanceService
             'trash_deleted' => 0,
             'project_uploads_deleted' => 0,
             'project_orphans_deleted' => 0,
+            'ai_proposals_deleted' => 0,
         ];
 
         BusyRetry::retry(function () use (
@@ -154,6 +156,7 @@ final class MaintenanceService
         }
         $summary['project_uploads_deleted'] = (new ProjectUploadStore($this->config))->cleanupExpired();
         $summary['project_orphans_deleted'] = (new ProjectWorkingCopyStore($this->config))->cleanupOrphans();
+        $summary['ai_proposals_deleted'] = (new GenerationProposalStore($this->config, $this->pdo))->cleanupExpired($now);
         $this->writeLastRun($now);
 
         return $summary;
