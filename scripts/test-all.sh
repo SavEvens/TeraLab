@@ -359,13 +359,13 @@ _worker() {
 				printf '\n== %s: %s ==\n' "$id" "$desc"
 				files="$( cd "$ROOT/$workdir" && "${runner[@]}" gofmt -l . )"
 				rc=$?
-				if [ "$rc" -eq 0 ] && [ -z "$files" ]; then
-					:
-				else
-					if [ -n "$files" ]; then
-						printf 'unformatted files:\n%s\n' "$files"
-					fi
+				if [ "$rc" -ne 0 ]; then
 					printf 'gofmt failed (exit %d)\n' "$rc"
+				fi
+				if [ -n "$files" ]; then
+					printf 'unformatted files:\n%s\n' "$files"
+					# gofmt -l reports files on stdout without failing itself.
+					[ "$rc" -ne 0 ] || rc=1
 				fi
 			} >"$transcript"
 			elapsed=$(( $(now_ms) - started ))

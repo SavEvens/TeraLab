@@ -6,7 +6,7 @@
 #
 # Everything runs unprivileged and offline: a temp git repository stands in for
 # the checkout through GIT_DIR/GIT_WORK_TREE, the host commands are the
-# recording shims from tests/ci/shims, `npm` is a fake in a temp HOME, and
+# recording shims from tests/ci/shims in a temp HOME, `npm` is a fake, and
 # evidence lives in a temp directory outside the repository. No real service,
 # Docker daemon, bridge, lab, or host file is touched.
 #
@@ -39,18 +39,10 @@ p4_init() {
 	ci_init
 	P4_WORK="$CI_WORK"
 	P4_PATH="/usr/local/bin:/usr/bin:/bin"
-
-	P4_SHIM="$P4_WORK/shims"
-	mkdir -p "$P4_SHIM"
-	cp -f -- "$CI_SHIM_SRC"/* "$P4_SHIM"/
-	chmod 0755 "$P4_SHIM"/*
-	p4_install_systemctl_unit_shim
+	P4_PYTHON="$(command -v python3)"
 
 	P4_HOME="$P4_WORK/home"
-	P4_HOME_PLAIN="$P4_WORK/home-plain"
-	P4_ACTIVE_HOME="$P4_HOME"
 	p4_build_home "$P4_HOME"
-	mkdir -p "$P4_HOME_PLAIN/.local/node/bin"
 
 	P4_PW="$P4_WORK/password"
 	printf '%s\n' "$P4_PASSWORD" >"$P4_PW"
@@ -95,18 +87,26 @@ p4_init() {
 }
 
 p4_build_home() {
-	local home="$1"
-	mkdir -p "$home/.local/node/bin"
-	cp -f -- "$CI_SHIM_SRC"/* "$home/.local/node/bin"/
-	cp -f -- "$P4_BIN/npm" "$home/.local/node/bin/npm"
-	cp -f -- "$P4_BIN/iptables" "$home/.local/node/bin/iptables"
-	chmod 0755 "$home/.local/node/bin"/*
+	local bin="$1/.local/node/bin"
+	mkdir -p "$bin"
+	cp -f -- "$CI_SHIM_SRC"/* "$bin/"
+	cp -f -- "$P4_BIN/npm" "$P4_BIN/iptables" "$bin/"
+	p4_install_systemctl_unit_shim "$bin/systemctl"
+	cat >"$bin/python3" <<'SH'
+#!/usr/bin/env bash
+set -eu
+if [ "${1:-}" = "$P4_FIXTURE_EVIDENCE_PY" ]; then
+	exec "$P4_FIXTURE_PYTHON" "$P4_FIXTURE_CLOCK_SCRIPT" "$P4_FIXTURE_NOW" "$@"
+fi
+exec "$P4_FIXTURE_PYTHON" "$@"
+SH
+	chmod 0755 "$bin"/*
 }
 
 # systemctl-unit fails `is-active` for exactly one configured unit and
 # delegates everything else to the shared recording shim.
 p4_install_systemctl_unit_shim() {
-	cat >"$P4_SHIM/systemctl-unit" <<'SH'
+	cat >"$1" <<'SH'
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -u
@@ -123,7 +123,6 @@ if [ -n "$unit" ] && [ "$current" = "$unit" ]; then
 fi
 exec bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_dispatch.sh" systemctl "$@"
 SH
-	chmod 0755 "$P4_SHIM/systemctl-unit"
 }
 
 p4_cleanup_extra() {
@@ -161,7 +160,6 @@ p4_case_dir() {
 	: >"$P4_NPM_CALLS"
 	P4_ENV=()
 	P4_CLOCK=""
-	P4_ACTIVE_HOME="$P4_HOME"
 	P4_HEALTH="$P4_HEALTH_OK"
 	P4_LAST_OUT="$P4_WORK/$1.out"
 	P4_LAST_ERR="$P4_WORK/$1.err"
@@ -184,6 +182,7 @@ p4_invoke() {
 	P4_LAST_RC=0
 	env -u TERALAB_TEST_IMAGE -u TERALAB_TEST_ISO -u TERALAB_ADMIN_PASSWORD \
 		-u TERALAB_ADMIN_PASSWORD_FILE -u TERALAB_LIVE_URL \
+		-u TERALAB_TEST_MODE -u TERALAB_TEST_NOW -u TERALAB_SYSTEMCTL -u TERALAB_CURL -u TERALAB_NPM \
 		-u TERALAB_EVIDENCE_MAX_AGE -u TERALAB_EVIDENCE_DIR \
 		-u TERALAB_TEST_EXIT_CURL -u TERALAB_TEST_EXIT_SYSTEMCTL \
 		-u P4_NPM_LIVE_EXIT -u P4_NPM_APACHE_EXIT -u P4_NPM_SLEEP_LIVE \
@@ -192,10 +191,9 @@ p4_invoke() {
 		-u P4_NPM_STARTED -u P4_EVIDENCE_PROBE -u P4_EVIDENCE_MUST_NOT_EXIST \
 		-u P4_SETUP_PROBE -u P4_SYSTEMCTL_FAIL_UNIT \
 		GIT_DIR="$repo/.git" GIT_WORK_TREE="$repo" \
-		HOME="$P4_ACTIVE_HOME" PATH="$P4_PATH" PYTHONDONTWRITEBYTECODE=1 \
-		TERALAB_TEST_MODE=1 TERALAB_TEST_NOW="${P4_CLOCK:-$P4_NOW}" \
-		TERALAB_SYSTEMCTL="$P4_SHIM/systemctl" \
-		TERALAB_CURL="$P4_SHIM/curl" \
+		HOME="$P4_HOME" PATH="$P4_PATH" PYTHONDONTWRITEBYTECODE=1 \
+		P4_FIXTURE_EVIDENCE_PY="$P4_PY" P4_FIXTURE_PYTHON="$P4_PYTHON" \
+		P4_FIXTURE_CLOCK_SCRIPT="$CI_FIXTURES/evidence_clock.py" P4_FIXTURE_NOW="${P4_CLOCK:-$P4_NOW}" \
 		TERALAB_TEST_CALLS="$P4_CALLS" \
 		TERALAB_TEST_FAILURES="$P4_FAILS" \
 		TERALAB_TEST_EXPECT="$P4_EXPECT" \
@@ -221,6 +219,7 @@ p4_spawn() {
 	setsid env --default-signal=INT \
 		-u TERALAB_TEST_IMAGE -u TERALAB_TEST_ISO -u TERALAB_ADMIN_PASSWORD \
 		-u TERALAB_ADMIN_PASSWORD_FILE -u TERALAB_LIVE_URL \
+		-u TERALAB_TEST_MODE -u TERALAB_TEST_NOW -u TERALAB_SYSTEMCTL -u TERALAB_CURL -u TERALAB_NPM \
 		-u TERALAB_EVIDENCE_MAX_AGE -u TERALAB_EVIDENCE_DIR \
 		-u TERALAB_TEST_EXIT_CURL -u TERALAB_TEST_EXIT_SYSTEMCTL \
 		-u P4_NPM_LIVE_EXIT -u P4_NPM_APACHE_EXIT -u P4_NPM_SLEEP_LIVE \
@@ -229,10 +228,9 @@ p4_spawn() {
 		-u P4_NPM_STARTED -u P4_EVIDENCE_PROBE -u P4_EVIDENCE_MUST_NOT_EXIST \
 		-u P4_SETUP_PROBE -u P4_SYSTEMCTL_FAIL_UNIT \
 		GIT_DIR="$repo/.git" GIT_WORK_TREE="$repo" \
-		HOME="$P4_ACTIVE_HOME" PATH="$P4_PATH" PYTHONDONTWRITEBYTECODE=1 \
-		TERALAB_TEST_MODE=1 TERALAB_TEST_NOW="${P4_CLOCK:-$P4_NOW}" \
-		TERALAB_SYSTEMCTL="$P4_SHIM/systemctl" \
-		TERALAB_CURL="$P4_SHIM/curl" \
+		HOME="$P4_HOME" PATH="$P4_PATH" PYTHONDONTWRITEBYTECODE=1 \
+		P4_FIXTURE_EVIDENCE_PY="$P4_PY" P4_FIXTURE_PYTHON="$P4_PYTHON" \
+		P4_FIXTURE_CLOCK_SCRIPT="$CI_FIXTURES/evidence_clock.py" P4_FIXTURE_NOW="${P4_CLOCK:-$P4_NOW}" \
 		TERALAB_TEST_CALLS="$P4_CALLS" \
 		TERALAB_TEST_FAILURES="$P4_FAILS" \
 		TERALAB_TEST_EXPECT="$P4_EXPECT" \
@@ -270,7 +268,7 @@ p4_wait_bg() {
 # ---------------------------------------------------------------------------
 p4_write_stamp() {
 	local dir="$1" commit="$2" branch="$3" at="${4:-$P4_DEPLOY_AT}"
-	TERALAB_TEST_MODE=1 TERALAB_TEST_NOW="$at" python3 "$P4_PY" write-stamp \
+	"$P4_PYTHON" "$CI_FIXTURES/evidence_clock.py" "$at" "$P4_PY" write-stamp \
 		--stamp "$dir/live-deploy.json" \
 		--mirror "$dir/mirror-live-deploy.json" \
 		--commit "$commit" --branch "$branch" \
@@ -296,8 +294,7 @@ p4_write_evidence() {
 	for suite in "$@"; do
 		args+=(--suite "$suite=$P4_DETAILS")
 	done
-	TERALAB_TEST_MODE=1 TERALAB_TEST_NOW="$P4_NOW" \
-		python3 "$P4_PY" write-evidence "${args[@]}"
+	"$P4_PYTHON" "$P4_PY" write-evidence "${args[@]}"
 }
 
 # p4_write_pair DIR COMMIT BRANCH [SUITE...]

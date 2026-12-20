@@ -124,7 +124,8 @@ assert a different outcome.
 ## Harness API (`ci/lib.sh`)
 
 Source it from a test script; never execute it. It sets
-`TERALAB_TEST_MODE=1` for the tools under test and exports the call files.
+`TERALAB_TEST_MODE=1` for deploy fixtures and exports the call files. The
+live-check fixture runner does not pass deploy test mode through.
 
 - Assertions: `ok`, `fail`, `skip`, `ci_summary`, `tap_plan`.
 - Assertions with diagnostics: `assert_eq`, `assert_ne`, `assert_ok`,
@@ -156,11 +157,10 @@ touches the host.
 `_<CMD>` is the upper-case command name with `-` replaced by `_`
 (`TERALAB_TEST_STDOUT_DF`, `TERALAB_TEST_EXIT_APT_GET`).
 
-## Test-only overrides
+## Deploy fixture overrides
 
-`scripts/deploy-local.sh` and `scripts/live-check.sh` honour the overrides
-below **only** when `TERALAB_TEST_MODE=1`. Production runs always use the real
-commands and the real clock.
+In disposable deploy fixtures, `scripts/deploy-local.sh` honours the fake
+`/proc` root and command overrides below **only** when `TERALAB_TEST_MODE=1`.
 
 | Variable | Default |
 |---|---|
@@ -174,7 +174,6 @@ commands and the real clock.
 | `TERALAB_APT_GET` | `apt-get` |
 | `TERALAB_DPKG` | `dpkg-query` |
 | `TERALAB_DPKG_DEB`, `TERALAB_TAR`, `TERALAB_GETENT` | `dpkg-deb`, `tar`, `getent` |
-| `TERALAB_TEST_NOW` | real clock (ISO-8601) |
 
 Safety rules that stay in force in test mode: a root deploy still refuses the
 production `/opt/teralab`, `/var/lib/teralab`, `/var/backups`, and evidence
@@ -187,6 +186,23 @@ record is not written outside the temp directory.
 When asserting a production refusal (for example the fixed-path rule), unset
 `TERALAB_TEST_MODE` for that invocation so the production branch is exercised.
 
+## Live-check fixtures and clocks
+
+The authoritative `scripts/live-check.sh` modes (smoke, full, and `--verify`)
+refuse enabled `TERALAB_TEST_MODE` and reject `TERALAB_TEST_NOW`,
+`TERALAB_SYSTEMCTL`, `TERALAB_CURL`, and `TERALAB_NPM` even when set to empty
+values. `--validate-only` checks an explicit evidence/stamp pair offline; it
+does not produce merge-gate evidence. The evidence helper CLI uses the real
+UTC clock, including for offline validation.
+
+For deterministic evidence tests, pass an explicit `now` to the in-process
+verifier or use the fixed-clock adapter (`ci/fixtures/evidence_clock.py`)
+inside a disposable fixture. The adapter takes an explicit ISO-8601 timestamp.
+Phase 3 uses it for deploy stamp and failure writes; `TERALAB_TEST_NOW` there
+is read by the fixture shim, not by either production CLI. Phase 4 uses the
+adapter for its evidence helper calls, with `P4_NOW` as the default fixture
+time and `P4_CLOCK` for per-case changes.
+
 ## Flake policy
 
 - No retries in unit, static, or mock layers. A failing case is a bug.
@@ -196,8 +212,9 @@ When asserting a production refusal (for example the fixed-path rule), unset
 - A flaky case is fixed or quarantined within 48 hours with an issue link. A
   quarantined case does not count toward the release minimum.
 - No `sleep`-based synchronisation where an event can be awaited. Timeouts
-  kill the whole process group. Inject `TERALAB_TEST_NOW` instead of waiting
-  for wall-clock time.
+  kill the whole process group. Use explicit clocks in disposable fixtures
+  instead of waiting for wall-clock time. For cases that exercise the real
+  CLI clock, generate fixture timestamps relative to current UTC.
 - Unique temp directories, cleanup traps, no shared ports. No real `/var`,
   `/opt`, `/etc`, or Docker state in unit tests.
 

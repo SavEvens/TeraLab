@@ -18,7 +18,14 @@ P0-EQ-014	0	EQ	schema validator flags bad commit, digest, checks, and extra keys
 P0-EQ-015	0	EQ	redaction removes password token csrf and cookie values	L1	0.1	REL-SEC-1	shrink the secret alternation	evidence
 P0-EQ-016	0	EQ	atomic write replaces content and refuses symlinks	L1	0.2	REL-EVID-15	write through the symlink instead of refusing	evidence
 P0-EQ-017	0	EQ	committed fixtures parse and match their schema	L1	0.1	REL-EVID-16	relax the fixture schema check	evidence
-P0-EQ-018	0	EQ	TERALAB_TEST_NOW is honoured only in test mode	L1	0.1	REL-ISO-3	read the injected clock in production mode	evidence
+P0-EQ-018	0	EQ	in-process validation accepts an explicit reference clock	L1	0.1	REL-ISO-3	ignore an explicit reference clock in the verifier API	evidence
+P0-EQ-019	0	EQ	authoritative live modes reject fixture environment overrides	L1	1	H20	accept fixture environment overrides in smoke, full or verify	live-gate
+P0-EQ-020	0	EQ	authoritative live modes reject the fixture password flag	L1	0.3	H20	accept the fixture password flag in live modes	live-gate
+P0-EQ-021	0	EQ	live timestamp CLI ignores the fixture clock	L1	0.1	H20	read the fixture clock from the CLI environment	evidence
+P0-EQ-022	0	EQ	static validator CLI ignores the fixture clock	L1	0.1	H20	use a fixture reference clock for CLI freshness validation	evidence
+P0-EQ-023	0	EQ	verify CLI rejects a dead health endpoint	L1	0.3	H20	pass after static verification when health is unreachable	live-gate
+P0-EQ-024	0	EQ	verify CLI rejects stale and mismatched evidence before health checks	L1	0.5	H20	ignore age or exact evidence identity on verify	live-gate
+P0-EQ-025	0	EQ	Go formatting workers propagate formatting violations and errors to the aggregate	L1	0.5	H20	record a pass despite gofmt listing unformatted files	gate
 P0-HARN-001	0	HARN	assertion pass prints ok and increments the pass count	L1	0.05	REL-GATE-1	invert the ok/fail counters	harness
 P0-HARN-002	0	HARN	assertion fail prints not ok and fails the summary	L1	0.05	REL-GATE-2	make ci_summary ignore CI_FAILED	harness
 P0-HARN-003	0	HARN	assertion skip is counted separately and non-fatal	L1	0.05	REL-GATE-3	count skips as failures	harness
@@ -424,7 +431,7 @@ P4-PRE-012	4	PRE	an empty password file is rejected	L2	0.3	REL-LIVE-PRE-12	accep
 P4-PRE-013	4	PRE	the password file uses the first line and trims CR	L2	0.3	REL-LIVE-PRE-13	use the whole password file instead of the first line	live-gate
 P4-PRE-014	4	PRE	a world-readable password file is refused	L2	0.3	REL-LIVE-PRE-14	add the password-file mode check (this gap case must then change)	live-gate
 P4-PRE-015	4	PRE	a non-writable evidence directory is rejected	L2	0.3	REL-LIVE-PRE-15	accept a non-writable evidence directory	live-gate
-P4-PRE-016	4	PRE	a missing npm is rejected	L2	0.3	REL-LIVE-PRE-16	fall back to a real npm when missing	live-gate
+P4-PRE-016	4	PRE	the npm fixture override is rejected before host checks	L2	0.3	REL-LIVE-PRE-16	accept a fixture npm override in smoke mode	live-gate
 P4-PRE-017	4	PRE	--full without an image is rejected	L2	0.3	REL-LIVE-PRE-17	run --full without an image	live-gate
 P4-PRE-018	4	PRE	--full with an unreadable image is rejected	L2	0.3	REL-LIVE-PRE-18	accept an unreadable image	live-gate
 P4-PRE-019	4	PRE	--full without an ISO is rejected	L2	0.3	REL-LIVE-PRE-19	run --full without an ISO	live-gate
@@ -433,7 +440,7 @@ P4-SUI-001	4	SUI	a passing smoke suite exits 0 with a PASS line	L2	0.3	REL-LIVE-
 P4-SUI-002	4	SUI	a passing smoke run writes pass evidence	L2	0.3	REL-LIVE-SUI-02	write pass evidence after a failed suite	live-gate
 P4-SUI-003	4	SUI	a failing smoke suite exits 1 with a FAILED line	L2	0.3	REL-LIVE-SUI-03	exit 0 on a suite failure	live-gate
 P4-SUI-004	4	SUI	a failing smoke run writes fail evidence	L2	0.3	REL-LIVE-SUI-04	write pass evidence when the smoke suite fails	live-gate
-P4-SUI-005	4	SUI	evidence startedAt uses the injected test clock	L2	0.3	REL-LIVE-SUI-05	use the wall clock instead of TERALAB_TEST_NOW	live-gate
+P4-SUI-005	4	SUI	evidence startedAt uses the injected test clock	L2	0.3	REL-LIVE-SUI-05	ignore the fixture clock adapter	live-gate
 P4-SUI-006	4	SUI	the failing suite exit code is reported	L2	0.3	REL-LIVE-SUI-06	discard the suite exit code	live-gate
 P4-SUI-007	4	SUI	a passing full run records both suites	L2	0.3	REL-LIVE-SUI-07	record only the smoke suite in full mode	live-gate
 P4-SUI-008	4	SUI	a failing full suite fails the run and the evidence	L2	0.3	REL-LIVE-SUI-08	report pass when the full suite fails	live-gate
