@@ -42,6 +42,13 @@ git merge-base --is-ancestor 8ef51974b448318697e5dd18a4e10496f2f56b39 HEAD
   binaries/installers stay in ignored build directories and signing keys are
   never committed.
 
+## CI test tooling
+
+`tests/ci/fixtures/evidence_clock.py` is original TeraLab test tooling,
+licensed AGPL-3.0-or-later. It runs the evidence helper with a fixed clock
+in a disposable test fixture and uses only the Python standard library,
+adding no third-party dependency.
+
 ## Replaced upstream assets
 
 Two upstream UNetLab favicon binaries were replaced in place on 2026-11-30

@@ -3,6 +3,8 @@ TeraLab v1.6.0 — component notices
 TeraLab original code:
   Licence: AGPL-3.0-or-later
   See: LICENSE
+  Includes the CI test fixture tests/ci/fixtures/evidence_clock.py
+  (Python standard library only; no added third-party dependency).
 
 UNetLab-derived code:
   Upstream: https://github.com/dainok/unetlab
