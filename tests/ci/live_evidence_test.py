@@ -21,6 +21,8 @@ import datetime
 import importlib.util
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -271,24 +273,12 @@ class ContractTests(PairCase):
         self.assertNotIn("abc123", json.dumps(cleaned))
         self.assertEqual(cleaned, live_evidence.redact(cleaned))
 
-    def test_test_clock_injection_is_gated(self):
-        saved = {name: os.environ.get(name) for name in ("TERALAB_TEST_MODE", "TERALAB_TEST_NOW")}
-        try:
-            os.environ["TERALAB_TEST_NOW"] = "2030-01-01T00:00:00+00:00"
-            os.environ.pop("TERALAB_TEST_MODE", None)
-            self.assertFalse(live_evidence.iso_now().startswith("2030-"))
-            os.environ["TERALAB_TEST_MODE"] = "1"
-            injected = live_evidence.parse_timestamp("2030-01-01T00:00:00+00:00", "test")
-            stamped = live_evidence.parse_timestamp(live_evidence.iso_now(), "iso_now")
-            self.assertEqual(injected, stamped)
-            self.assertEqual(2030, live_evidence.utc_now().year)
-            self.assertEqual(injected, live_evidence.local_now())
-        finally:
-            for name, value in saved.items():
-                if value is None:
-                    os.environ.pop(name, None)
-                else:
-                    os.environ[name] = value
+    def test_explicit_reference_clock_for_in_process_validation(self):
+        started = live_evidence.parse_timestamp("2026-01-01T00:00:00Z")
+        self.write(self.evidence_path, valid_evidence({"startedAt": iso(started)}))
+        self.write(self.stamp_path, valid_stamp({"deployedAt": iso(started)}))
+        self.assertEqual([], self.verify(now=started))
+        self.assertRejected(self.verify(now=started + datetime.timedelta(days=8)), "old; limit is")
 
     def test_atomic_write_is_atomic_and_refuses_symlink(self):
         path = self.dir / "stamp.json"
@@ -342,6 +332,180 @@ class FixtureShapeTests(unittest.TestCase):
                 self.assertTrue(errors, f"{path.name} should be structurally invalid")
             else:
                 self.assertEqual([], errors, msg=f"{path}: {errors}")
+
+
+class LiveCliTests(PairCase):
+    def setUp(self):
+        super().setUp()
+        checkout = self.dir / "checkout"
+        scripts = checkout / "scripts"
+        (scripts / "lib").mkdir(parents=True)
+        self.live = scripts / "live-check.sh"
+        shutil.copyfile(REPO / "scripts" / self.live.name, self.live)
+        shutil.copyfile(MODULE_PATH, scripts / "lib" / MODULE_PATH.name)
+        (checkout / "TERALAB_VERSION").write_text(VERSION, encoding="utf-8")
+        self.evidence_path = self.dir / f"{COMMIT}.json"
+        self.stamp_path = self.dir / "live-deploy.json"
+
+        home = self.dir / "home"
+        tools = home / ".local" / "go" / "bin"
+        tools.mkdir(parents=True)
+        self.calls = self.dir / "calls"
+        self.env = {"HOME": str(home), "PATH": os.defpath, "CALLS": str(self.calls)}
+        self.shim(tools / "git", f'''case "$*" in
+  *"rev-parse HEAD") printf '%s\\n' '{COMMIT}' ;;
+  *"rev-parse --abbrev-ref HEAD") printf '%s\\n' '{BRANCH}' ;;
+  *"status --porcelain --untracked-files=no") exit 0 ;;
+  *) exit 99 ;;
+esac''')
+        self.tools = tools
+        for tool in ("curl", "systemctl", "npm"):
+            self.shim(tools / tool, f'printf "%s\\n" {tool} >>"$CALLS"\nexit 7')
+
+    @staticmethod
+    def shim(path, body):
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o700)
+
+    def invoke(self, *args, **extra_env):
+        self.calls.write_text("", encoding="utf-8")
+        return subprocess.run(
+            ["/bin/bash", str(self.live), "--evidence-dir", str(self.dir), *args],
+            env={**self.env, **extra_env}, capture_output=True, text=True, timeout=10,
+        )
+
+    def test_authoritative_modes_reject_fixture_configuration(self):
+        self.write(self.evidence_path, valid_evidence())
+        self.write(self.stamp_path, valid_stamp())
+        for mode in ("--smoke", "--full", "--verify"):
+            for variable, value in {
+                "TERALAB_TEST_MODE": "1",
+                "TERALAB_TEST_NOW": "2000-01-01T00:00:00+00:00",
+                "TERALAB_SYSTEMCTL": str(self.tools / "systemctl"),
+                "TERALAB_CURL": str(self.tools / "curl"),
+                "TERALAB_NPM": str(self.tools / "npm"),
+            }.items():
+                with self.subTest(mode=mode, variable=variable):
+                    result = self.invoke(mode, **{variable: value})
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(f"{variable} is fixture-only", result.stderr)
+                    self.assertEqual("", self.calls.read_text(encoding="utf-8"))
+
+    def test_authoritative_modes_reject_fixture_password_flag(self):
+        for mode in ("--smoke", "--full", "--verify"):
+            with self.subTest(mode=mode):
+                result = self.invoke(mode, "--allow-insecure-password-file", TERALAB_TEST_MODE="1")
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn("--allow-insecure-password-file is fixture-only", result.stderr)
+                self.assertEqual("", self.calls.read_text(encoding="utf-8"))
+
+    def test_verify_cli_rejects_stale_and_mismatched_evidence_before_health(self):
+        old = utc_now() - datetime.timedelta(days=9)
+        cases = (
+            ({"startedAt": iso(old)}, {"deployedAt": iso(old)}, "old; limit is"),
+            ({"commit": OTHER_COMMIT}, {}, "evidence commit"),
+            ({"branch": "test/other"}, {}, "evidence branch"),
+            ({"version": "0.0.0"}, {}, "evidence version"),
+        )
+        for evidence, stamp, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                self.write(self.evidence_path, valid_evidence(evidence))
+                self.write(self.stamp_path, valid_stamp(stamp))
+                result = self.invoke("--verify", COMMIT)
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual("", self.calls.read_text(encoding="utf-8"))
+
+    def test_verify_cli_rejects_dead_health_endpoint_after_static_validation(self):
+        self.write(self.evidence_path, valid_evidence())
+        self.write(self.stamp_path, valid_stamp())
+        result = self.invoke("--verify", COMMIT)
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("stamp and evidence fields OK", result.stdout)
+        self.assertIn("health endpoint is not reachable", result.stderr)
+        self.assertEqual("curl\n", self.calls.read_text(encoding="utf-8"))
+
+    def test_live_timestamp_cli_ignores_fixture_clock(self):
+        result = subprocess.run(
+            [sys.executable, str(MODULE_PATH), "now"],
+            env={**self.env, "TERALAB_TEST_MODE": "1", "TERALAB_TEST_NOW": "not-a-date"},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        timestamp = live_evidence.parse_timestamp(result.stdout.strip())
+        self.assertLess(abs(utc_now() - timestamp), datetime.timedelta(seconds=10))
+
+    def test_static_validator_cli_ignores_fixture_clock(self):
+        old = iso(utc_now() - datetime.timedelta(days=9))
+        self.write(self.evidence_path, valid_evidence({"startedAt": old}))
+        self.write(self.stamp_path, valid_stamp({"deployedAt": old}))
+        result = subprocess.run(
+            [sys.executable, str(MODULE_PATH), "validate", "--evidence", str(self.evidence_path),
+             "--stamp", str(self.stamp_path), "--commit", COMMIT, "--branch", BRANCH,
+             "--version", VERSION, "--max-age", str(MAX_AGE)],
+            env={**self.env, "TERALAB_TEST_MODE": "1", "TERALAB_TEST_NOW": "not-a-date"},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("old; limit is", result.stderr)
+
+
+class AggregateFormatTests(PairCase):
+    def test_gofmt_worker_and_aggregate_results(self):
+        # Execute only named function definitions. The gate entrypoint and all
+        # top-level registrations are deliberately excluded from the fixture.
+        source = (REPO / "scripts" / "test-all.sh").read_text(encoding="utf-8")
+        names = (
+            "now_ms", "format_elapsed", "record", "task_key", "task_register",
+            "launch_task", "_worker", "run_gofmt_for", "flush_tasks",
+        )
+        definitions = []
+        for name in names:
+            match = re.search(rf"^{name}\(\) \{{\n.*?^\}}$", source, re.M | re.S)
+            self.assertIsNotNone(match, f"missing worker fixture definition: {name}")
+            definitions.append(match.group())
+        tools = self.dir / "bin"
+        tools.mkdir()
+        LiveCliTests.shim(tools / "gofmt", '''[ "$*" = '-l .' ] || exit 98
+[ "${PWD##*/}" = "$MODULE" ] || exit 99
+case "$SCENARIO" in
+  clean) exit 0 ;;
+  unformatted) printf '%s\\n' 'fixture.go' ;;
+  error) exit 2 ;;
+esac''')
+        script = "\n".join(definitions) + '''
+ROOT=$PWD WORK=$PWD RESULTS=$PWD/results JOBS=1
+FAIL=0 RUNNING_TASKS=0
+TASK_IDS=() TASK_DESCS=() TASK_MODES=() TASK_SKIP_REASONS=() TASK_KEYS=()
+SUITE_IDS=() SUITE_STATUS=() SUITE_DETAILS=() SUITE_MS=()
+'''
+        report = '''
+flush_tasks
+printf 'status=%s\\n' "${SUITE_STATUS[0]}"
+printf 'worker_rc=%s\\n' "$(<"$RESULTS/$(task_key "$SUITE").rc")"
+exit "$FAIL"
+'''
+        (self.dir / "logs").mkdir()
+        (self.dir / "results").mkdir()
+        for module, suite in (("agent", "go/fmt"), ("helper", "helper/fmt")):
+            (self.dir / module).mkdir()
+            registration = re.search(rf'^run_gofmt_for {module} {suite} "[^"\n]+"$', source, re.M)
+            self.assertIsNotNone(registration, f"missing formatter registration: {suite}")
+            for scenario, worker_rc in (("clean", 0), ("unformatted", 1), ("error", 2)):
+                with self.subTest(module=module, scenario=scenario):
+                    result = subprocess.run(
+                        ["/bin/bash", "-Eeuo", "pipefail", "-c", script + registration.group() + report],
+                        cwd=self.dir, env={"MODULE": module, "SUITE": suite,
+                                          "SCENARIO": scenario, "PATH": f"{tools}:{os.defpath}"},
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    self.assertEqual(int(worker_rc != 0), result.returncode, result.stdout + result.stderr)
+                    self.assertIn(f"worker_rc={worker_rc}\n", result.stdout)
+                    self.assertIn(f"status={'FAIL' if worker_rc else 'PASS'}\n", result.stdout)
+                    if scenario == "unformatted":
+                        self.assertIn("unformatted files:\nfixture.go", result.stdout)
+                    if scenario == "error":
+                        self.assertIn("gofmt failed (exit 2)", result.stdout)
 
 
 if __name__ == "__main__":

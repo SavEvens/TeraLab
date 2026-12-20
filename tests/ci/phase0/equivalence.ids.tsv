@@ -20,4 +20,11 @@ test_schema_shapes	P0-EQ-014	schema validator flags bad commit, digest, checks, 
 test_redaction_removes_secrets	P0-EQ-015	redaction removes password token csrf and cookie values
 test_atomic_write_is_atomic_and_refuses_symlink	P0-EQ-016	atomic write replaces content and refuses symlinks
 test_committed_fixtures_parse	P0-EQ-017	committed fixtures parse and match their schema
-test_test_clock_injection_is_gated	P0-EQ-018	TERALAB_TEST_NOW is honoured only in test mode
+test_explicit_reference_clock_for_in_process_validation	P0-EQ-018	in-process validation accepts an explicit reference clock
+test_authoritative_modes_reject_fixture_configuration	P0-EQ-019	authoritative live modes reject fixture environment overrides
+test_authoritative_modes_reject_fixture_password_flag	P0-EQ-020	authoritative live modes reject the fixture password flag
+test_live_timestamp_cli_ignores_fixture_clock	P0-EQ-021	live timestamp CLI ignores the fixture clock
+test_static_validator_cli_ignores_fixture_clock	P0-EQ-022	static validator CLI ignores the fixture clock
+test_verify_cli_rejects_dead_health_endpoint_after_static_validation	P0-EQ-023	verify CLI rejects a dead health endpoint
+test_verify_cli_rejects_stale_and_mismatched_evidence_before_health	P0-EQ-024	verify CLI rejects stale and mismatched evidence before health checks
+test_gofmt_worker_and_aggregate_results	P0-EQ-025	Go formatting workers propagate formatting violations and errors to the aggregate

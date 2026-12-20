@@ -70,7 +70,6 @@ p4_finish
 # --- P4-PRE-004: inactive php8.4-fpm ----------------------------------
 p4_case_dir pre-004
 p4_start P4-PRE-004 "an inactive php8.4-fpm is rejected"
-p4_env_set TERALAB_SYSTEMCTL "$P4_SHIM/systemctl-unit"
 p4_env_set P4_SYSTEMCTL_FAIL_UNIT php8.4-fpm
 p4_live pre-004 --smoke
 p4_expect_rc 1
@@ -201,12 +200,12 @@ p4_expect_rc 1
 p4_expect_err "password file is group or world readable"
 p4_expect_no_file "$(p4_evidence_path)"
 
-# The explicit test flag accepts the same file, proving the refusal is the
-# mode check and not an unrelated failure.
+# The retired test flag cannot bypass the password file mode check.
 p4_invoke pre-014-flagged "$P4_REPO" --smoke --evidence-dir "$P4_EV" \
 	--password-file "$P4_WORK/password-world" --allow-insecure-password-file
-p4_expect_rc 0
-p4_expect_json "$(p4_evidence_path)" pass true
+p4_expect_rc 1
+p4_expect_err "--allow-insecure-password-file is fixture-only"
+p4_expect_no_file "$(p4_evidence_path)"
 p4_finish
 
 # --- P4-PRE-015: non-writable evidence directory ----------------------
@@ -223,15 +222,16 @@ p4_expect_no_file "$P4_EV_RO/$P4_COMMIT.json"
 chmod 0755 "$P4_EV_RO"
 p4_finish
 
-# --- P4-PRE-016: npm is not available ---------------------------------
+# --- P4-PRE-016: npm fixture override is refused -----------------------
 p4_case_dir pre-016
-p4_start P4-PRE-016 "a missing npm is rejected"
-# shellcheck disable=SC2034 # consumed by the sourced helpers
-P4_ACTIVE_HOME="$P4_HOME_PLAIN"
+p4_start P4-PRE-016 "the npm fixture override is rejected before host checks"
 p4_env_set TERALAB_NPM "$P4_WORK/absent/npm"
 p4_live pre-016 --smoke
 p4_expect_rc 1
-p4_expect_err "npm is not available"
+p4_expect_err "TERALAB_NPM is fixture-only"
+if [ -s "$P4_CALLS" ] || [ -s "$P4_NPM_CALLS" ]; then
+	p4_fail_note "the rejected override reached host checks or npm"
+fi
 p4_expect_no_file "$(p4_evidence_path)"
 p4_expect_no_pass_evidence "$(p4_evidence_path)"
 p4_finish

@@ -27,8 +27,8 @@ CI_SHIM_SRC="$CI_LIB_DIR/shims"
 CI_FIXTURES="$CI_LIB_DIR/fixtures"
 export CI_REPO CI_SHIM_SRC CI_FIXTURES
 
-# Test mode is opt-in for the tools under test: the shell scripts honour the
-# TERALAB_* command overrides and TERALAB_TEST_NOW only when it is set to 1.
+# Deploy fixture tools use opt-in test mode. Live-check fixtures run without
+# this setting and provide their stand-ins separately from the product CLI.
 TERALAB_TEST_MODE=1
 export TERALAB_TEST_MODE
 

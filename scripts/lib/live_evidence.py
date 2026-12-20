@@ -10,8 +10,8 @@ at the bottom of this file; the test suite imports the functions directly.
 
 Standard library only. No third-party validator, no network, no host access.
 
-The clock is injectable. ``TERALAB_TEST_NOW`` is honoured only when
-``TERALAB_TEST_MODE=1``; production runs always read the real clock.
+The CLI always reads the real clock. In-process fixtures can pass an explicit
+reference instant to the verifier or explicit timestamps to document builders.
 
 Subcommands::
 
@@ -63,35 +63,14 @@ _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 # ---------------------------------------------------------------------------
 # Clock
 # ---------------------------------------------------------------------------
-def test_now() -> datetime.datetime | None:
-    """Return the injected clock, but only in explicit test mode."""
-    if os.environ.get("TERALAB_TEST_MODE") != "1":
-        return None
-    raw = os.environ.get("TERALAB_TEST_NOW", "")
-    if not raw:
-        return None
-    return parse_timestamp(raw, "TERALAB_TEST_NOW")
-
-
-def local_now() -> datetime.datetime:
-    """An aware local-time datetime, honouring the injected test clock."""
-    injected = test_now()
-    if injected is not None:
-        return injected.astimezone()
-    return datetime.datetime.now().astimezone()
-
-
 def utc_now() -> datetime.datetime:
-    """An aware UTC datetime, honouring the injected test clock."""
-    injected = test_now()
-    if injected is not None:
-        return injected.astimezone(datetime.timezone.utc)
+    """An aware UTC datetime from the system clock."""
     return datetime.datetime.now(datetime.timezone.utc)
 
 
 def iso_now() -> str:
     """The timestamp format written to stamps and failure records."""
-    return local_now().isoformat(timespec="seconds")
+    return utc_now().astimezone().isoformat(timespec="seconds")
 
 
 # ---------------------------------------------------------------------------

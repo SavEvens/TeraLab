@@ -25,8 +25,7 @@
 #
 # The stamp/evidence schema, timestamp, redaction, and atomic-write logic lives
 # in scripts/lib/live_evidence.py so the shell and the Python tests share one
-# implementation. When TERALAB_TEST_MODE=1 the tool commands and the clock can
-# be overridden for the test suite; production runs always use the real ones.
+# implementation. Fixtures are controlled by the test harness, not live mode.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	set -Eeuo pipefail
 fi
@@ -45,23 +44,10 @@ ADMIN_USER="${TERALAB_ADMIN_USER:-admin}"
 TIMEOUT=""
 REQUIRE_FULL=0
 ALLOW_SHORT=0
-ALLOW_INSECURE_PASSWORD=0
 VALIDATE_EVIDENCE=""
 STAMP_OVERRIDE=""
 SUITE_PID=""
 EVIDENCE_WRITTEN=0
-
-# Test-only command overrides, honoured only when TERALAB_TEST_MODE=1. The
-# production defaults are the unchanged real commands.
-if [ "${TERALAB_TEST_MODE:-0}" = "1" ]; then
-	SYSTEMCTL="${TERALAB_SYSTEMCTL:-systemctl}"
-	CURL="${TERALAB_CURL:-curl}"
-	NPM="${TERALAB_NPM:-npm}"
-else
-	SYSTEMCTL=systemctl
-	CURL=curl
-	NPM=npm
-fi
 
 # Run each suite in its own session so an interrupt can kill the whole child
 # group without touching the caller's terminal or the test harness.
@@ -101,9 +87,6 @@ Options:
 Internal test options (never a merge gate):
   --validate-only        Validate explicit --evidence/--stamp files and exit.
   --evidence FILE        Evidence file for --validate-only.
-  --allow-insecure-password-file
-                         Accept a group/world-readable password file; only
-                         valid with TERALAB_TEST_MODE=1.
 
 Environment:
   TERALAB_ADMIN_PASSWORD       Admin password, when no file is used
@@ -215,8 +198,7 @@ parse_args() {
 				shift
 				;;
 			--allow-insecure-password-file)
-				ALLOW_INSECURE_PASSWORD=1
-				shift
+				die "--allow-insecure-password-file is fixture-only; use a private password file"
 				;;
 			--validate-only)
 				MODE="validate-only"
@@ -246,6 +228,13 @@ parse_args() {
 }
 
 validate_cli() {
+	if [ "$MODE" != "validate-only" ]; then
+		local fixture_var
+		[ "${TERALAB_TEST_MODE:-0}" = "0" ] || die "TERALAB_TEST_MODE is fixture-only"
+		for fixture_var in TERALAB_TEST_NOW TERALAB_SYSTEMCTL TERALAB_CURL TERALAB_NPM; do
+			[ -z "${!fixture_var+x}" ] || die "$fixture_var is fixture-only"
+		done
+	fi
 	if [ "$MODE" != "validate-only" ] && [ -n "$VALIDATE_EVIDENCE" ]; then
 		die "--evidence is only valid with --validate-only"
 	fi
@@ -263,9 +252,6 @@ validate_cli() {
 	fi
 	if [ "$ALLOW_SHORT" -eq 1 ] && { [ "$MODE" = "smoke" ] || [ "$MODE" = "full" ]; }; then
 		die "--allow-short is a validate-only test flag"
-	fi
-	if [ "$ALLOW_INSECURE_PASSWORD" -eq 1 ] && [ "${TERALAB_TEST_MODE:-0}" != "1" ]; then
-		die "--allow-insecure-password-file is a test-only flag"
 	fi
 	case "$LIVE_MCP" in
 		0|1) ;;
@@ -441,7 +427,7 @@ run_verify() {
 		die "evidence has no passing mcp check while TERALAB_LIVE_MCP=1"
 	fi
 
-	HEALTH_JSON="$("$CURL" -fsS --max-time 15 "$URL/api/v2/health" 2>/dev/null)" \
+	HEALTH_JSON="$(curl -fsS --max-time 15 "$URL/api/v2/health" 2>/dev/null)" \
 		|| die "health endpoint is not reachable at $URL/api/v2/health"
 	read -r HEALTH_STATUS HEALTH_VERSION <<<"$(health_fields "$HEALTH_JSON")"
 	[ "$HEALTH_STATUS" = "ok" ] || die "health status is '$HEALTH_STATUS', expected ok"
@@ -449,7 +435,7 @@ run_verify() {
 		|| die "running version '$HEALTH_VERSION' does not match TERALAB_VERSION '$VERSION'"
 
 	for unit in teralab-agent apache2 php8.4-fpm; do
-		if ! "$SYSTEMCTL" is-active --quiet "$unit"; then
+		if ! systemctl is-active --quiet "$unit"; then
 			die "required service is not active: $unit"
 		fi
 	done
@@ -503,23 +489,21 @@ run_suites() {
 	[ "$CURRENT_BRANCH" != "HEAD" ] || die "detached HEAD; check out the candidate branch"
 
 	for unit in teralab-agent apache2 php8.4-fpm; do
-		"$SYSTEMCTL" is-active --quiet "$unit" || die "required service is not active: $unit"
+		systemctl is-active --quiet "$unit" || die "required service is not active: $unit"
 	done
 
 	if [ -n "$PASSWORD_FILE" ]; then
 		if [ ! -f "$PASSWORD_FILE" ] || [ ! -r "$PASSWORD_FILE" ]; then
 			die "password file is not readable: $PASSWORD_FILE"
 		fi
-		if [ "$ALLOW_INSECURE_PASSWORD" -ne 1 ]; then
-			local file_mode
-			file_mode="$(stat -c '%a' -- "$PASSWORD_FILE" 2>/dev/null)" \
-				|| die "cannot determine the password file mode: $PASSWORD_FILE"
-			case "$file_mode" in
-				''|*[!0-7]*) die "cannot determine the password file mode: $PASSWORD_FILE" ;;
-			esac
-			if (( 8#$file_mode & 044 )); then
-				die "password file is group or world readable: $PASSWORD_FILE (use chmod 600)"
-			fi
+		local file_mode
+		file_mode="$(stat -c '%a' -- "$PASSWORD_FILE" 2>/dev/null)" \
+			|| die "cannot determine the password file mode: $PASSWORD_FILE"
+		case "$file_mode" in
+			''|*[!0-7]*) die "cannot determine the password file mode: $PASSWORD_FILE" ;;
+		esac
+		if (( 8#$file_mode & 044 )); then
+			die "password file is group or world readable: $PASSWORD_FILE (use chmod 600)"
 		fi
 		PASSWORD="$(head -n 1 "$PASSWORD_FILE" | tr -d '\r')"
 	else
@@ -528,7 +512,7 @@ run_suites() {
 	fi
 	[ -n "$PASSWORD" ] || die "the password source is empty"
 
-	HEALTH_JSON="$("$CURL" -fsS --max-time 15 "$URL/api/v2/health" 2>/dev/null)" \
+	HEALTH_JSON="$(curl -fsS --max-time 15 "$URL/api/v2/health" 2>/dev/null)" \
 		|| die "health endpoint is not reachable at $URL/api/v2/health"
 	read -r HEALTH_STATUS HEALTH_VERSION <<<"$(health_fields "$HEALTH_JSON")"
 	[ "$HEALTH_STATUS" = "ok" ] || die "health status is '$HEALTH_STATUS', expected ok"
@@ -536,8 +520,8 @@ run_suites() {
 		|| die "running version '$HEALTH_VERSION' does not match TERALAB_VERSION '$VERSION'"
 
 	[ -d "$ROOT/ui/node_modules" ] || die "ui/node_modules is missing; run: cd ui && npm ci"
-	command -v "$NPM" >/dev/null 2>&1 \
-		|| die "npm is not available: $NPM (expected ~/.local/node/bin/npm)"
+	command -v npm >/dev/null 2>&1 \
+		|| die "npm is not available (expected ~/.local/node/bin/npm)"
 
 	mkdir -p "$EVIDENCE_DIR"
 	[ -w "$EVIDENCE_DIR" ] || die "evidence directory is not writable: $EVIDENCE_DIR"
@@ -576,7 +560,7 @@ run_suites() {
 		fi
 	fi
 
-	run_suite smoke "$SMOKE_LOG" "$SMOKE_DETAILS" "$SMOKE_OUT" "$NPM" run e2e:live
+	run_suite smoke "$SMOKE_LOG" "$SMOKE_DETAILS" "$SMOKE_OUT" npm run e2e:live
 	SMOKE_STATUS="$SUITE_RESULT"
 	if [ "$LIVE_MCP" = "1" ] && [ "$SMOKE_STATUS" = "pass" ] &&
 		! mcp_evidence_recorded "$SMOKE_DETAILS"; then
@@ -586,7 +570,7 @@ run_suites() {
 
 	if [ "$MODE" = "full" ]; then
 		run_suite full "$FULL_LOG" "$FULL_DETAILS" "$FULL_OUT" \
-			env TERALAB_TEST_IMAGE="$TERALAB_TEST_IMAGE" TERALAB_TEST_ISO="$TERALAB_TEST_ISO" "$NPM" run e2e:apache
+			env TERALAB_TEST_IMAGE="$TERALAB_TEST_IMAGE" TERALAB_TEST_ISO="$TERALAB_TEST_ISO" npm run e2e:apache
 		FULL_STATUS="$SUITE_RESULT"
 	fi
 

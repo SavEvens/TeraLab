@@ -18,7 +18,14 @@ P0-EQ-014	0	EQ	schema validator flags bad commit, digest, checks, and extra keys
 P0-EQ-015	0	EQ	redaction removes password token csrf and cookie values	L1	0.1	REL-SEC-1	shrink the secret alternation	evidence
 P0-EQ-016	0	EQ	atomic write replaces content and refuses symlinks	L1	0.2	REL-EVID-15	write through the symlink instead of refusing	evidence
 P0-EQ-017	0	EQ	committed fixtures parse and match their schema	L1	0.1	REL-EVID-16	relax the fixture schema check	evidence
-P0-EQ-018	0	EQ	TERALAB_TEST_NOW is honoured only in test mode	L1	0.1	REL-ISO-3	read the injected clock in production mode	evidence
+P0-EQ-018	0	EQ	in-process validation accepts an explicit reference clock	L1	0.1	REL-ISO-3	ignore an explicit reference clock in the verifier API	evidence
+P0-EQ-019	0	EQ	authoritative live modes reject fixture environment overrides	L1	1	H20	accept fixture environment overrides in smoke, full or verify	live-gate
+P0-EQ-020	0	EQ	authoritative live modes reject the fixture password flag	L1	0.3	H20	accept the fixture password flag in live modes	live-gate
+P0-EQ-021	0	EQ	live timestamp CLI ignores the fixture clock	L1	0.1	H20	read the fixture clock from the CLI environment	evidence
+P0-EQ-022	0	EQ	static validator CLI ignores the fixture clock	L1	0.1	H20	use a fixture reference clock for CLI freshness validation	evidence
+P0-EQ-023	0	EQ	verify CLI rejects a dead health endpoint	L1	0.3	H20	pass after static verification when health is unreachable	live-gate
+P0-EQ-024	0	EQ	verify CLI rejects stale and mismatched evidence before health checks	L1	0.5	H20	ignore age or exact evidence identity on verify	live-gate
+P0-EQ-025	0	EQ	Go formatting workers propagate formatting violations and errors to the aggregate	L1	0.5	H20	record a pass despite gofmt listing unformatted files	gate
 P0-HARN-001	0	HARN	assertion pass prints ok and increments the pass count	L1	0.05	REL-GATE-1	invert the ok/fail counters	harness
 P0-HARN-002	0	HARN	assertion fail prints not ok and fails the summary	L1	0.05	REL-GATE-2	make ci_summary ignore CI_FAILED	harness
 P0-HARN-003	0	HARN	assertion skip is counted separately and non-fatal	L1	0.05	REL-GATE-3	count skips as failures	harness

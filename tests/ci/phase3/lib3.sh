@@ -153,6 +153,11 @@ EOF
 	cat >"$P3_W/home/.local/go/bin/python3" <<'EOF'
 #!/usr/bin/env bash
 printf 'python3\t%s\n' "$*" >>"${TERALAB_TEST_ORDER:-/dev/null}"
+case "${1:-}:${2:-}" in
+	*/live_evidence.py:write-stamp|*/live_evidence.py:write-failure)
+		exec /usr/bin/python3 "$P3_FIXTURE_CLOCK_SCRIPT" "$TERALAB_TEST_NOW" "$@"
+		;;
+esac
 exec /usr/bin/python3 "$@"
 EOF
 	chmod 0755 "$P3_W/home/.local/go/bin/python3"
@@ -181,6 +186,7 @@ EOF
 		"TERALAB_TEST_DEB_VERSION=$P3_DEB_VERSION"
 		"TERALAB_TEST_STAMP_COUNTER=$P3_W/stamp-id"
 		"TERALAB_TEST_STAMP=$P3_W/evidence/live-deploy.json"
+		"P3_FIXTURE_CLOCK_SCRIPT=$CI_FIXTURES/evidence_clock.py"
 		"TERALAB_TEST_NOW=2026-11-29T00:00:00+00:00"
 	)
 	p3_args
@@ -378,16 +384,16 @@ p3_live_check_verify() {
 	cp -f -- "$CI_REPO/scripts/lib/live_evidence.py" "$P3_W/repo/scripts/lib/live_evidence.py"
 	chmod 0755 "$P3_W/repo/scripts/live-check.sh"
 	printf '{}\n' >"$details"
-	TERALAB_TEST_MODE=1 TERALAB_TEST_NOW="2026-11-29T00:05:00+00:00" \
-		python3 "$P3_W/repo/scripts/lib/live_evidence.py" write-evidence \
+	python3 "$P3_W/repo/scripts/lib/live_evidence.py" write-evidence \
 		--path "$P3_W/evidence/$P3_HEAD.json" \
 		--commit "$P3_HEAD" --branch "$P3_BRANCH" --version "$P3_VERSION" \
-		--url http://127.0.0.1 --started-at "2026-11-29T00:05:00+00:00" \
+		--url http://127.0.0.1 --started-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		--duration-ms 5000 --overall pass --suite "smoke=pass=$details" \
 		>/dev/null 2>&1 || true
 	P3_VERIFY_RC=0
 	P3_VERIFY_OUT="$P3_W/verify.out"
 	# shellcheck disable=SC2034 # read by the case script that sources this file
-	bash "$P3_W/repo/scripts/live-check.sh" --verify "$P3_HEAD" \
+	env -u TERALAB_TEST_MODE -u TERALAB_TEST_NOW -u TERALAB_SYSTEMCTL -u TERALAB_CURL -u TERALAB_NPM \
+		HOME="$P3_W/home" bash "$P3_W/repo/scripts/live-check.sh" --verify "$P3_HEAD" \
 		--evidence-dir "$P3_W/evidence" >"$P3_VERIFY_OUT" 2>&1 || P3_VERIFY_RC=$?
 }
