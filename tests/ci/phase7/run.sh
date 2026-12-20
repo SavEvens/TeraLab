@@ -17,6 +17,8 @@ set -Eeuo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck disable=SC1091
+source "$HERE/../lib.sh"
 
 base="${TERALAB_TEST_TMP:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "$base/teralab-p7.XXXXXX")"
@@ -26,17 +28,42 @@ LOG="$WORK/tap.log"
 : >"$LOG"
 rc=0
 
-run_part() {
-	local script="$1" offset="$2"
-	printf '\n# phase 7: %s\n' "${script%.sh}"
-	if ! P7_BASE="$offset" bash "$HERE/$script" 2>&1 | tee -a "$LOG"; then
+parts=(pre.sh mode.sh ci.sh)
+offsets=(0 20 41)
+jobs="$(ci_jobs_default)"
+running=0
+for index in "${!parts[@]}"; do
+	script="${parts[$index]}"
+	if [ "$running" -ge "$jobs" ]; then
+		wait -n 2>/dev/null || true
+		running=$((running - 1))
+	fi
+	offset="${offsets[$index]}"
+	(
+		set +e
+		P7_BASE="$offset" bash "$HERE/$script" >"$WORK/$script.out" 2>&1
+		printf '%s\n' "$?" >"$WORK/$script.rc"
+	) &
+	running=$((running + 1))
+done
+wait || true
+for script in "${parts[@]}"; do
+	printf '\n# phase 7: %s\n' "${script%.sh}" >>"$LOG"
+	if [ -f "$WORK/$script.out" ]; then
+		cat "$WORK/$script.out" >>"$LOG"
+	fi
+	status=1
+	if [ -f "$WORK/$script.rc" ]; then
+		status="$(cat "$WORK/$script.rc" 2>/dev/null || printf '1')"
+	fi
+	case "$status" in
+		''|*[!0-9]*) status=1 ;;
+	esac
+	if [ "$status" -ne 0 ]; then
 		rc=1
 	fi
-}
-
-run_part pre.sh 0
-run_part mode.sh 20
-run_part ci.sh 41
+done
+cat "$LOG"
 
 tap_ids="$WORK/tap.ids"
 inv_ids="$WORK/inv.ids"

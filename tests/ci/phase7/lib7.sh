@@ -112,6 +112,9 @@ p7_build_fixture() {
 	if ! p7_rewrite_path "$dest/repo/scripts/test-all.sh"; then
 		return 1
 	fi
+	cp "$CI_REPO/scripts/shellcheck-parallel.sh" \
+		"$dest/repo/scripts/shellcheck-parallel.sh"
+	chmod 0755 "$dest/repo/scripts/shellcheck-parallel.sh"
 
 	for suite in check-artifact-policy check-licence-headers check-secrets \
 		php-lint check-install-perms; do

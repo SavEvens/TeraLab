@@ -231,4 +231,118 @@ else
 	fail "timing: stability phase runner reports per-phase and total elapsed (rc=$phase_rc)"
 fi
 
+# 7. test-all --jobs runs independent suites concurrently and --jobs 1
+#    serializes them. A sleeping fake composer records overlapping spans.
+events_overlap() {
+	"$REAL_PYTHON" - "$1" <<'PY'
+import sys
+
+events = {}
+with open(sys.argv[1], encoding="utf-8") as handle:
+    for line in handle:
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        kind, pid, stamp = parts
+        events.setdefault(pid, {})[kind] = int(stamp)
+
+spans = [
+    (item["start"], item["end"])
+    for item in events.values()
+    if "start" in item and "end" in item
+]
+overlap = any(
+    start < other_end and other_start < end
+    for index, (start, end) in enumerate(spans)
+    for other_start, other_end in spans[index + 1 :]
+)
+print("yes" if overlap else "no")
+PY
+}
+
+fix="$CI_WORK/jobs-test-all"
+parallel_out="$CI_WORK/jobs-test-all-parallel.out"
+serial_out="$CI_WORK/jobs-test-all-serial.out"
+events="$fix/composer-events.log"
+p7_build_fixture "$fix" || true
+cat >"$fix/tools/composer" <<SH
+#!/usr/bin/env bash
+set -u
+printf 'start %s %s\n' "\$\$" "\$(date +%s%N)" >>"$events"
+sleep 0.25
+printf 'end %s %s\n' "\$\$" "\$(date +%s%N)" >>"$events"
+exit 0
+SH
+chmod 0755 "$fix/tools/composer"
+: >"$events"
+p7_gate "$parallel_out" "$fix" --fast --jobs 2
+parallel_rc=$P7_RC
+parallel_overlap="$(events_overlap "$events")"
+: >"$events"
+p7_gate "$serial_out" "$fix" --fast --jobs 1
+serial_rc=$P7_RC
+serial_overlap="$(events_overlap "$events")"
+if [ "$parallel_rc" -eq 0 ] && [ "$parallel_overlap" = "yes" ] &&
+	[ "$serial_rc" -eq 0 ] && [ "$serial_overlap" = "no" ] &&
+	grep -Fq 'test-all: PASS' "$parallel_out" &&
+	grep -Fq 'test-all: PASS' "$serial_out"; then
+	ok "parallelism: test-all --jobs runs suites concurrently and 1 serializes"
+else
+	printf '# parallel output:\n' >&2
+	sed 's/^/#   /' "$parallel_out" >&2 || true
+	fail "parallelism: test-all --jobs runs suites concurrently and 1 serializes (parallel_rc=$parallel_rc overlap=$parallel_overlap serial_rc=$serial_rc serial_overlap=$serial_overlap)"
+fi
+
+# 8. run-all --jobs runs independent phases concurrently and --jobs 1
+#    serializes them while preserving per-phase output order.
+phase_root="$CI_WORK/phase-parallel"
+mkdir -p "$phase_root/phase0" "$phase_root/phase1"
+cp "$CI_REPO/tests/ci/run-all.sh" "$phase_root/run-all.sh"
+for phase in 0 1; do
+	cat >"$phase_root/phase$phase/run.sh" <<'SH'
+#!/usr/bin/env bash
+printf 'start %s %s\n' "$$" "$(date +%s%N)" >>"${TERALAB_PHASE_TEST_LOG:?}"
+sleep 0.3
+printf 'end %s %s\n' "$$" "$(date +%s%N)" >>"${TERALAB_PHASE_TEST_LOG:?}"
+printf 'ok 1 - synthetic phase case\n'
+exit 0
+SH
+	printf '1\n' >"$phase_root/phase$phase/minimum"
+done
+phase_log="$CI_WORK/phase-parallel-events.log"
+parallel_out="$CI_WORK/phase-parallel.out"
+serial_out="$CI_WORK/phase-parallel-serial.out"
+: >"$phase_log"
+parallel_rc=0
+TERALAB_PHASE_TEST_LOG="$phase_log" bash "$phase_root/run-all.sh" \
+	--phase 0,1 --jobs 2 >"$parallel_out" 2>&1 || parallel_rc=$?
+parallel_overlap="$(events_overlap "$phase_log")"
+: >"$phase_log"
+serial_rc=0
+TERALAB_PHASE_TEST_LOG="$phase_log" bash "$phase_root/run-all.sh" \
+	--phase 0,1 --jobs 1 >"$serial_out" 2>&1 || serial_rc=$?
+serial_overlap="$(events_overlap "$phase_log")"
+if [ "$parallel_rc" -eq 0 ] && [ "$parallel_overlap" = "yes" ] &&
+	[ "$serial_rc" -eq 0 ] && [ "$serial_overlap" = "no" ] &&
+	grep -Eq '^# phase 0: 1 cases' "$parallel_out" &&
+	grep -Eq '^# phase 1: 1 cases' "$parallel_out" &&
+	grep -Fq 'run-all: PASS' "$parallel_out"; then
+	ok "parallelism: run-all --jobs runs phases concurrently and 1 serializes"
+else
+	printf '# phase parallel output:\n' >&2
+	sed 's/^/#   /' "$parallel_out" >&2 || true
+	fail "parallelism: run-all --jobs runs phases concurrently and 1 serializes (parallel_rc=$parallel_rc overlap=$parallel_overlap serial_rc=$serial_rc serial_overlap=$serial_overlap)"
+fi
+
+# 9. Both runners reject a non-positive/non-numeric --jobs with exit 2.
+testall_bad_rc=0
+bash "$CI_REPO/scripts/test-all.sh" --jobs 0 >/dev/null 2>&1 || testall_bad_rc=$?
+phase_bad_rc=0
+bash "$CI_REPO/tests/ci/run-all.sh" --jobs nope >/dev/null 2>&1 || phase_bad_rc=$?
+if [ "$testall_bad_rc" -eq 2 ] && [ "$phase_bad_rc" -eq 2 ]; then
+	ok "parallelism: invalid --jobs values are refused with exit 2"
+else
+	fail "parallelism: invalid --jobs values are refused with exit 2 (testall=$testall_bad_rc phase=$phase_bad_rc)"
+fi
+
 ci_summary

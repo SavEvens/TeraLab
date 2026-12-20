@@ -56,16 +56,18 @@ ACTION="run"
 MODE="fast"
 PHASE_LIST=""
 WORK=""
+JOBS=""
 
 usage() {
 	cat <<EOF
-Usage: tests/ci/run-all.sh [--fast|--vm|--live] [--phase LIST] [--inventory]
+Usage: tests/ci/run-all.sh [--fast|--vm|--live] [--phase LIST] [--jobs N] [--inventory]
 
 Options:
   --fast          Run the implemented fast-layer phases (default).
   --vm            Run the VM-layer phases (3, 8).
   --live          Run the live-harness phases (4, 5).
   --phase LIST    Run the listed phases, e.g. 0, 0-2,4,6-7.
+  --jobs N        Run up to N phases concurrently (default: min(cpus, 8)).
   --inventory     Print implemented vs planned case counts and exit.
   -h, --help      Show this help.
 
@@ -96,6 +98,14 @@ while [ "$#" -gt 0 ]; do
 			PHASE_LIST="$2"
 			shift 2
 			;;
+		--jobs)
+			if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+				printf 'run-all: --jobs requires a positive integer\n' >&2
+				exit 2
+			fi
+			JOBS="$2"
+			shift 2
+			;;
 		--inventory)
 			ACTION="inventory"
 			shift
@@ -111,6 +121,19 @@ while [ "$#" -gt 0 ]; do
 			;;
 	esac
 done
+
+if [ -n "$JOBS" ]; then
+	case "$JOBS" in
+		''|*[!0-9]*)
+			printf 'run-all: --jobs requires a positive integer\n' >&2
+			exit 2
+			;;
+	esac
+	[ "$JOBS" -ge 1 ] || {
+		printf 'run-all: --jobs requires a positive integer\n' >&2
+		exit 2
+	}
+fi
 
 # Planned totals from the v1.6 stability program, reported by --inventory.
 planned_total() {
@@ -235,19 +258,41 @@ print(f"\n{len(rows)} unique cases")
 PY
 }
 
-run_phase() {
-	local phase="$1"
-	local dir log rc=0 total failed skipped minimum started elapsed
-	dir="$(phase_dir "$phase")"
+run_phase_job() {
+	local phase="$1" dir="$2" log rc=0 started elapsed
 	log="$WORK/phase-$phase.log"
 	: >"$log"
 	started="$(now_ms)"
-	printf '\n# phase %s\n' "$phase"
 	set +e
-	bash "$dir/run.sh" 2>&1 | tee -a "$log"
-	rc=${PIPESTATUS[0]}
+	bash "$dir/run.sh" >"$log" 2>&1
+	rc=$?
 	set -e
+	elapsed=$(( $(now_ms) - started ))
+	printf '%s\n' "$rc" >"$WORK/phase-$phase.rc"
+	printf '%s\n' "$elapsed" >"$WORK/phase-$phase.ms"
+	return 0
+}
 
+print_phase() {
+	local phase="$1" log rc=1 total failed skipped minimum executed elapsed
+	log="$WORK/phase-$phase.log"
+	if [ -f "$WORK/phase-$phase.rc" ]; then
+		rc="$(cat "$WORK/phase-$phase.rc" 2>/dev/null || printf '1')"
+	fi
+	case "$rc" in
+		''|*[!0-9]*) rc=1 ;;
+	esac
+	elapsed=0
+	if [ -f "$WORK/phase-$phase.ms" ]; then
+		elapsed="$(cat "$WORK/phase-$phase.ms" 2>/dev/null || printf '0')"
+	fi
+	case "$elapsed" in
+		''|*[!0-9]*) elapsed=0 ;;
+	esac
+	printf '\n# phase %s\n' "$phase"
+	if [ -f "$log" ]; then
+		cat "$log"
+	fi
 	total="$(grep -cE '^(ok|not ok)( [0-9]+)? - ' "$log" || true)"
 	failed="$(grep -cE '^not ok( [0-9]+)? - ' "$log" || true)"
 	skipped="$(grep -cE '^(ok)( [0-9]+)? - .* # SKIP ' "$log" || true)"
@@ -255,7 +300,6 @@ run_phase() {
 	failed="${failed:-0}"
 	skipped="${skipped:-0}"
 	executed=$((total - skipped))
-	elapsed=$(( $(now_ms) - started ))
 	printf '# phase %s: %s cases, %s failed, %s skipped' "$phase" "$total" "$failed" "$skipped"
 	if minimum="$(phase_minimum "$phase")"; then
 		printf ' (minimum %s executed)' "$minimum"
@@ -318,6 +362,22 @@ fi
 PATH="$HOME/.local/go/bin:$HOME/.local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 export PATH
 
+if [ -z "$JOBS" ]; then
+	JOBS="${TERALAB_TEST_JOBS:-}"
+fi
+if [ -z "$JOBS" ]; then
+	if command -v nproc >/dev/null 2>&1; then
+		JOBS="$(nproc)"
+	else
+		JOBS=4
+	fi
+	[ "$JOBS" -gt 5 ] && JOBS=5
+fi
+case "$JOBS" in
+	''|*[!0-9]*) JOBS=1 ;;
+esac
+[ "$JOBS" -ge 1 ] || JOBS=1
+
 base="${TERALAB_TEST_TMP:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "$base/teralab-phase.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -325,10 +385,37 @@ trap 'rm -rf "$WORK"' EXIT
 PHASE_TOTAL=0
 PHASE_FAILED=0
 PHASE_RC=0
-while IFS= read -r phase; do
+mapfile -t PHASE_ARRAY <<<"$PHASES"
+PHASE_COUNT=0
+for phase in "${PHASE_ARRAY[@]}"; do
+	[ -n "$phase" ] && PHASE_COUNT=$((PHASE_COUNT + 1))
+done
+if [ "$PHASE_COUNT" -gt 1 ]; then
+	# Phases already overlap, so keep each phase's own scripts serial. This
+	# avoids a nested worker explosion while a phase's wall time is dominated
+	# by its slowest group.
+	INNER_JOBS=1
+else
+	INNER_JOBS="$JOBS"
+fi
+RUNNING_PHASES=0
+for phase in "${PHASE_ARRAY[@]}"; do
 	[ -n "$phase" ] || continue
-	run_phase "$phase"
-done <<<"$PHASES"
+	if [ "$RUNNING_PHASES" -ge "$JOBS" ]; then
+		wait -n 2>/dev/null || true
+		RUNNING_PHASES=$((RUNNING_PHASES - 1))
+	fi
+	(
+		export TERALAB_TEST_JOBS="$INNER_JOBS"
+		run_phase_job "$phase" "$(phase_dir "$phase")"
+	) &
+	RUNNING_PHASES=$((RUNNING_PHASES + 1))
+done
+wait || true
+for phase in "${PHASE_ARRAY[@]}"; do
+	[ -n "$phase" ] || continue
+	print_phase "$phase"
+done
 
 printf '\n# summary: %s cases, %s failed across phase(s) %s\n' \
 	"$PHASE_TOTAL" "$PHASE_FAILED" "$(printf '%s' "$PHASES" | tr '\n' ' ')"

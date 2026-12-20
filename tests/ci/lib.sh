@@ -91,6 +91,25 @@ ci_temp_base() {
 	printf '%s' "$base"
 }
 
+# Print the worker count for parallel test runners. TERALAB_TEST_JOBS wins;
+# otherwise use the available cores, capped at 8, with a portable fallback.
+ci_jobs_default() {
+	local jobs="${TERALAB_TEST_JOBS:-}"
+	if [ -z "$jobs" ]; then
+		if command -v nproc >/dev/null 2>&1; then
+			jobs="$(nproc)"
+		else
+			jobs=4
+		fi
+		[ "$jobs" -gt 4 ] && jobs=4
+	fi
+	case "$jobs" in
+		''|*[!0-9]*) jobs=1 ;;
+	esac
+	[ "$jobs" -ge 1 ] || jobs=1
+	printf '%s' "$jobs"
+}
+
 # Create a temp directory and register it for cleanup. Sets CI_NEW_TMP; call it
 # without command substitution so the registration stays in the caller shell.
 ci_new_tmp() {

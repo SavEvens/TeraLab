@@ -26,6 +26,8 @@ if ! python3 "$DRIVER" check "$INVENTORY"; then
 	exit 1
 fi
 
+ids=()
+titles=()
 while IFS= read -r line; do
 	[ -n "$line" ] || continue
 	case "$line" in
@@ -33,16 +35,44 @@ while IFS= read -r line; do
 	esac
 	IFS=$'\t' read -r -a fields <<<"$line"
 	[ "${fields[0]}" = "ID" ] && continue
-	id="${fields[0]}"
-	title="${fields[3]}"
-	case_log="$CI_WORK/$id.log"
-	if python3 "$DRIVER" run "$id" >"$case_log" 2>&1; then
+	ids+=("${fields[0]}")
+	titles+=("${fields[3]}")
+done <"$INVENTORY"
+
+jobs="$(ci_jobs_default)"
+running=0
+for index in "${!ids[@]}"; do
+	id="${ids[$index]}"
+	if [ "$running" -ge "$jobs" ]; then
+		wait -n 2>/dev/null || true
+		running=$((running - 1))
+	fi
+	(
+		set +e
+		python3 "$DRIVER" run "$id" >"$CI_WORK/$id.log" 2>&1
+		printf '%s\n' "$?" >"$CI_WORK/$id.rc"
+	) &
+	running=$((running + 1))
+done
+wait || true
+
+for index in "${!ids[@]}"; do
+	id="${ids[$index]}"
+	title="${titles[$index]}"
+	rc=1
+	if [ -f "$CI_WORK/$id.rc" ]; then
+		rc="$(cat "$CI_WORK/$id.rc" 2>/dev/null || printf '1')"
+	fi
+	case "$rc" in
+		''|*[!0-9]*) rc=1 ;;
+	esac
+	if [ "$rc" -eq 0 ]; then
 		ok "$id $title"
 	else
 		fail "$id $title"
-		sed 's/^/#   /' "$case_log" >&2 || true
+		sed 's/^/#   /' "$CI_WORK/$id.log" >&2 || true
 	fi
-done <"$INVENTORY"
+done
 
 if ci_summary; then
 	exit 0
