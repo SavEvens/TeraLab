@@ -79,11 +79,21 @@ bundled with the helper, and no Wireshark artwork or logo is imported.
 | @vue-flow/core, background, controls, minimap | MIT | Topology canvas |
 | @xterm/xterm, @xterm/addon-fit | MIT | Telnet console |
 | @novnc/novnc | MPL-2.0 | VNC console client (unmodified, source available upstream) |
-| vite, @vitejs/plugin-vue, jsdom, @vue/test-utils | MIT | Build/test tooling |
+| vite, @vitejs/plugin-vue, @vue/test-utils | MIT | Build/test tooling |
+| jsdom 27.4.0 (upgraded from 26.1.0; range `^27.1.0`) with parse5 8.1.1 | MIT; updated test-only transitive graph also uses MIT-0, BSD-2-Clause, BSD-3-Clause, BlueOak-1.0.0 and CC0-1.0 | Patched test-only DOM for Vitest for GHSA-wp8c-jm64-5g84; not shipped |
 | vitest 5.1.2 (upgraded from 3.2.0) | MIT | Unit test runner (dev/test only) |
 | playwright-core | Apache-2.0 | Browser E2E (dev/test only) |
 | ws | MIT | Mock WebSocket in E2E (dev/test only) |
 | js-beautify 2.0.3 (transitive, dev/test) with `editorconfig` 4.0.1, `glob` 14.0.6 and `minimatch` 11.0.10 overrides | MIT | Patched transitive test-tool graph for GHSA-3924-r96c-gp9w; not shipped |
+
+The jsdom 27.4.0 update adds the test-only transitive packages
+`@acemir/cssom` (MIT), `@asamuzakjp/dom-selector` and
+`@asamuzakjp/nwsapi` (MIT), `bidi-js` (MIT), `css-tree` (MIT),
+`@exodus/bytes` (MIT), `@csstools/css-syntax-patches-for-csstree` (MIT-0),
+`require-from-string` (MIT), `data-urls`'s `whatwg-mimetype` 5.0.0 (MIT) and
+`mdn-data` (CC0-1.0), and updates its CSS, URL and cookie helpers under MIT,
+MIT-0, BSD-2-Clause, BSD-3-Clause and BlueOak-1.0.0. These packages are
+dev/test-only and are not part of the production bundle.
 
 ## Vendored legacy-UI libraries (static files, not npm dependencies)
 
