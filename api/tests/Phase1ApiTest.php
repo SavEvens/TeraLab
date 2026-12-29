@@ -18,11 +18,13 @@ use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Tests\Support\PasswordHash;
+use TeraLab\Api\Tests\Support\RestoreFixture;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class Phase1ApiTest extends TestCase
 {
     use SetupToken;
+    use RestoreFixture;
 
     private const PASSWORD = 'Teralab-Admin-2026!';
     private const EDITOR_PASSWORD = 'Teralab-Editor-2026!';
@@ -299,6 +301,40 @@ final class Phase1ApiTest extends TestCase
         $backup = $this->request('GET', '/api/v2/system/backup', [], [], $this->adminCookie);
         self::assertSame(200, $backup->getStatusCode());
         self::assertStringStartsWith('PK', (string) $backup->getBody());
+    }
+
+    public function testRestoreRejectsInvalidArchiveWithoutLeavingStagedState(): void
+    {
+        $config = Config::forTests($this->root, $this->root . '/data');
+        $cases = [
+            'late invalid settings' => [
+                'database.sdb' => $this->fixtureDatabaseBytes($config),
+                'labs/RestoreRejected.unl' => '<lab/>',
+                'settings.json' => json_encode(['timezone' => 'Mars/Olympus'], JSON_THROW_ON_ERROR),
+            ],
+            'corrupt database' => [
+                'database.sdb' => 'broken',
+                'labs/RestoreRejected.unl' => '<lab/>',
+            ],
+        ];
+        foreach ($cases as $label => $entries) {
+            $upload = $this->uploadArchiveBytes($this->zipBytes($entries));
+            $response = $this->request(
+                'POST',
+                '/api/v2/system/restore',
+                [],
+                [],
+                $this->adminCookie,
+                $this->adminCsrf,
+                $upload,
+            );
+            self::assertSame(422, $response->getStatusCode(), $label . ': ' . (string) $response->getBody());
+            self::assertFileDoesNotExist($this->root . '/labs/RestoreRejected.unl', $label);
+            self::assertFileDoesNotExist($this->root . '/data/restore/database.sdb', $label);
+            self::assertFileDoesNotExist($this->root . '/data/restore/pending', $label);
+            $health = $this->request('GET', '/api/v2/health', [], [], $this->adminCookie);
+            self::assertSame(200, $health->getStatusCode(), $label);
+        }
     }
 
     public function testTokenNamesAreBoundedAndControlFree(): void

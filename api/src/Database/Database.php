@@ -34,6 +34,10 @@ final class Database
             @chmod($directory, 0750);
         }
 
+        // Hold the shared guard before opening any handle so an exclusive
+        // restore replacement waits for this request to finish.
+        DatabaseGuard::holdShared($this->config);
+
         // The database, its WAL and its shared-memory index must be readable
         // only by the API identity. Pin the umask while SQLite creates files
         // and then chmod explicitly so the guarantee does not depend on the

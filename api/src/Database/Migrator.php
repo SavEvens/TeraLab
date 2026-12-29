@@ -12,6 +12,9 @@ use Throwable;
 
 final class Migrator
 {
+    /** @var resource|null */
+    private mixed $lockHandle = null;
+
     public function __construct(
         private readonly PDO $pdo,
         private readonly string $directory,
@@ -19,6 +22,63 @@ final class Migrator
     }
 
     public function migrate(): void
+    {
+        $this->withLock(function (): void {
+            $this->migrateUnlocked();
+        });
+    }
+
+    /**
+     * Run a callback under the cross-process migration lock for this database
+     * file. Re-entrant for the same Migrator instance.
+     *
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    public function withLock(callable $callback): mixed
+    {
+        if ($this->lockHandle !== null) {
+            return $callback();
+        }
+        $lockPath = $this->lockPath();
+        if ($lockPath === null) {
+            return $callback();
+        }
+        $handle = ProcessLock::acquire($lockPath, true);
+        $this->lockHandle = $handle;
+        try {
+            return $callback();
+        } finally {
+            $this->lockHandle = null;
+            ProcessLock::release($handle);
+        }
+    }
+
+    private function lockPath(): ?string
+    {
+        try {
+            $statement = $this->pdo->query('PRAGMA database_list');
+            $rows = $statement === false ? [] : $statement->fetchAll(PDO::FETCH_ASSOC);
+            if ($statement instanceof \PDOStatement) {
+                $statement->closeCursor();
+            }
+        } catch (Throwable) {
+            return null;
+        }
+        foreach ($rows as $row) {
+            if (is_array($row) && ($row['name'] ?? '') === 'main') {
+                $file = $row['file'] ?? '';
+                if (is_string($file) && $file !== '') {
+                    return dirname($file) . '/.' . basename($file) . '.migrate.lock';
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function migrateUnlocked(): void
     {
         $this->pdo->exec(
             'CREATE TABLE IF NOT EXISTS schema_migrations ('
@@ -75,14 +135,20 @@ final class Migrator
 
     private function runInTransaction(string $version, callable $operation): void
     {
-        $this->pdo->beginTransaction();
+        $this->pdo->exec('BEGIN IMMEDIATE');
         try {
             $operation();
             $this->record($version);
-            $this->pdo->commit();
+            $this->pdo->exec('COMMIT');
         } catch (Throwable $exception) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
+            } else {
+                try {
+                    $this->pdo->exec('ROLLBACK');
+                } catch (Throwable) {
+                    // No transaction remains to roll back.
+                }
             }
             throw $exception;
         }

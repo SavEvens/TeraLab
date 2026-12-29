@@ -164,6 +164,92 @@ final class MigrationTest extends TestCase
         self::assertCount(1, glob($this->config->dataDir . '/backups/users-role-default-*.sdb') ?: []);
     }
 
+    public function testConcurrentMigratorsSerializeOnAFileDatabase(): void
+    {
+        if (!function_exists('proc_open')) {
+            self::markTestSkipped('proc_open is required for the concurrent migration test');
+        }
+        $migrations = $this->root . '/migrations-race';
+        mkdir($migrations, 0770, true);
+        $race = $this->root . '/race';
+        mkdir($race, 0770, true);
+        $migration = <<<'PHP'
+<?php
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 TeraLab contributors
+return static function (PDO $pdo): void {
+    $directory = (string) getenv('TERALAB_RACE_DIR');
+    $worker = (string) getenv('TERALAB_RACE_WORKER');
+    file_put_contents($directory . '/ready-' . $worker, '1');
+    for ($i = 0; $i < 80; $i++) {
+        if (is_file($directory . '/ready-0') && is_file($directory . '/ready-1')) {
+            break;
+        }
+        usleep(10000);
+    }
+    file_put_contents($directory . '/applied.log', $worker . "\n", FILE_APPEND | LOCK_EX);
+    $pdo->exec('CREATE TABLE race_probe (id INTEGER PRIMARY KEY)');
+};
+PHP;
+        file_put_contents($migrations . '/001_race.php', $migration);
+        $database = $this->root . '/data/race.sdb';
+        $autoload = dirname(__DIR__) . '/vendor/autoload.php';
+        $code = <<<'CHILD'
+require getenv('TERALAB_RACE_AUTOLOAD');
+$pdo = new PDO('sqlite:' . getenv('TERALAB_RACE_DB'), null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+$pdo->exec('PRAGMA busy_timeout = 1000');
+(new TeraLab\Api\Database\Migrator($pdo, getenv('TERALAB_RACE_MIGRATIONS')))->migrate();
+echo 'ok';
+CHILD;
+        $processes = [];
+        try {
+            for ($worker = 0; $worker < 2; $worker++) {
+                $env = getenv();
+                $env['TERALAB_RACE_AUTOLOAD'] = $autoload;
+                $env['TERALAB_RACE_DB'] = $database;
+                $env['TERALAB_RACE_MIGRATIONS'] = $migrations;
+                $env['TERALAB_RACE_DIR'] = $race;
+                $env['TERALAB_RACE_WORKER'] = (string) $worker;
+                $process = proc_open(
+                    [PHP_BINARY, '-d', 'display_errors=0', '-r', $code],
+                    [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                    $pipes,
+                    null,
+                    $env,
+                );
+                self::assertIsResource($process);
+                $processes[] = ['process' => $process, 'pipes' => $pipes];
+            }
+            foreach ($processes as $entry) {
+                $stdout = stream_get_contents($entry['pipes'][1]);
+                $stderr = stream_get_contents($entry['pipes'][2]);
+                foreach ($entry['pipes'] as $pipe) {
+                    if (is_resource($pipe)) {
+                        fclose($pipe);
+                    }
+                }
+                $status = proc_close($entry['process']);
+                self::assertSame(0, $status, 'a concurrent migrator worker failed: ' . $stderr . $stdout);
+            }
+        } finally {
+            foreach ($processes as $entry) {
+                foreach ($entry['pipes'] as $pipe) {
+                    if (is_resource($pipe)) {
+                        fclose($pipe);
+                    }
+                }
+            }
+        }
+        $appliedLog = array_map('trim', file($race . '/applied.log') ?: []);
+        self::assertCount(1, $appliedLog);
+        self::assertContains($appliedLog[0], ['0', '1']);
+        $pdo = new PDO('sqlite:' . $database, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        self::assertSame(1, (int) $pdo->query(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = '001_race.php'"
+        )->fetchColumn());
+        $pdo = null;
+    }
+
     private function buildOldMigrations(string $directory): void
     {
         $initial = (string) file_get_contents($this->config->migrationsDir() . '/001_initial.sql');

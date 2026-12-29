@@ -101,6 +101,86 @@ final class BootstrapTest extends TestCase
         self::assertFileExists($this->config->dataDir . '/.bootstrap.json');
     }
 
+    public function testConcurrentFirstBootWorkersMigrateOnceAndExitCleanly(): void
+    {
+        if (!function_exists('proc_open')) {
+            self::markTestSkipped('proc_open is required for the concurrent bootstrap test');
+        }
+        $autoload = dirname(__DIR__) . '/vendor/autoload.php';
+        $code = <<<'CHILD'
+require getenv('TERALAB_AUTOLOAD');
+$root = getenv('TERALAB_ROOT');
+$worker = getenv('TERALAB_WORKER');
+$config = TeraLab\Api\Config::forTests($root, $root . '/data');
+file_put_contents($root . '/ready-' . $worker, '1');
+for ($i = 0; $i < 500 && !is_file($root . '/go'); $i++) {
+    usleep(10000);
+}
+(new TeraLab\Api\App($config))->create();
+echo 'ok';
+CHILD;
+        $processes = [];
+        try {
+            for ($worker = 0; $worker < 4; $worker++) {
+                $env = getenv();
+                $env['TERALAB_AUTOLOAD'] = $autoload;
+                $env['TERALAB_ROOT'] = $this->root;
+                $env['TERALAB_WORKER'] = (string) $worker;
+                $process = proc_open(
+                    [PHP_BINARY, '-d', 'display_errors=0', '-r', $code],
+                    [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                    $pipes,
+                    null,
+                    $env,
+                );
+                self::assertIsResource($process);
+                $processes[] = ['process' => $process, 'pipes' => $pipes];
+            }
+            for ($attempt = 0; $attempt < 500; $attempt++) {
+                $ready = true;
+                for ($worker = 0; $worker < 4; $worker++) {
+                    $ready = $ready && is_file($this->root . '/ready-' . $worker);
+                }
+                if ($ready) {
+                    break;
+                }
+                usleep(10000);
+            }
+            file_put_contents($this->root . '/go', '1');
+            foreach ($processes as $entry) {
+                $stdout = stream_get_contents($entry['pipes'][1]);
+                $stderr = stream_get_contents($entry['pipes'][2]);
+                foreach ($entry['pipes'] as $pipe) {
+                    if (is_resource($pipe)) {
+                        fclose($pipe);
+                    }
+                }
+                $status = proc_close($entry['process']);
+                self::assertSame(0, $status, 'a concurrent first boot worker failed: ' . $stderr . $stdout);
+            }
+        } finally {
+            foreach ($processes as $entry) {
+                foreach ($entry['pipes'] as $pipe) {
+                    if (is_resource($pipe)) {
+                        fclose($pipe);
+                    }
+                }
+            }
+        }
+
+        $pdo = (new Database($this->config))->pdo();
+        $versions = $pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
+        $expected = [];
+        foreach (glob($this->config->migrationsDir() . '/*') ?: [] as $file) {
+            $expected[] = basename($file);
+        }
+        sort($expected);
+        self::assertSame($expected, $versions);
+        $marker = json_decode((string) file_get_contents($this->config->dataDir . '/.bootstrap.json'), true);
+        self::assertIsArray($marker);
+        self::assertIsString($marker['fingerprint'] ?? null);
+    }
+
     private function remove(string $directory): void
     {
         if (!is_dir($directory)) {
