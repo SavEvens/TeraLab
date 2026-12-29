@@ -100,8 +100,24 @@ func newGatewayServerWithGateway(t *testing.T, manager *Manager, logger *slog.Lo
 	gateway := NewGateway(manager, allowedCaptureOrigin, nil, logger)
 	server := httptest.NewServer(gateway.Handler())
 	t.Cleanup(server.Close)
-	// Cancel sessions before httptest waits for active handlers on Close.
-	t.Cleanup(manager.Shutdown)
+	// Close upgraded connections, cancel any remaining sessions, and wait for
+	// handlers to release their leases before closing httptest and before the
+	// next test can mutate package configuration.
+	t.Cleanup(func() {
+		gateway.connections.closeAll()
+		deadline := time.Now().Add(time.Second)
+		for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		manager.Shutdown()
+		deadline = time.Now().Add(time.Second)
+		for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if remaining := gateway.connections.activeCount(); remaining != 0 {
+			t.Errorf("capture gateway still has %d active WebSocket handlers at cleanup", remaining)
+		}
+	})
 	return gateway, server
 }
 
@@ -209,12 +225,11 @@ func TestRawStreamIgnoresIntIsKilledAfterGrace(t *testing.T) {
 		env: []string{"HEADER=HEADER!", "MARKER=" + marker},
 	}
 	manager.starter = starter.start
-	server := newGatewayServer(t, manager, nil)
-	opened, stop := openRawToken(t, manager)
-
 	previous := gracefulStopTimeout
 	gracefulStopTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { gracefulStopTimeout = previous })
+	server := newGatewayServer(t, manager, nil)
+	opened, stop := openRawToken(t, manager)
 
 	request, _ := http.NewRequest(http.MethodPost, server.URL+StreamPath, nil)
 	request.Header.Set(StreamHeader, opened.Token)
@@ -988,6 +1003,49 @@ func TestCaptureWebSocketLivenessReleasesCapacity(t *testing.T) {
 	}, "unresponsive capture WebSocket was not released by liveness timeout")
 	recovered := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-1", 0).Token)
 	_ = recovered.Close()
+}
+
+// Regression: the watchdog grace period is snapshotted when the gateway is
+// constructed instead of reading mutable global configuration from a live
+// handler. Changing the package default after construction must not alter an
+// existing gateway's graceful-stop escalation deadline.
+func TestGatewayWatchdogUsesCreationGraceSnapshot(t *testing.T) {
+	manager, _ := newTestManager(t)
+	previous := gracefulStopTimeout
+	t.Cleanup(func() { gracefulStopTimeout = previous })
+
+	gracefulStopTimeout = 100 * time.Millisecond
+	gateway := NewGateway(manager, allowedCaptureOrigin, nil, nil)
+	gracefulStopTimeout = 5 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	session := &Session{
+		Binding: Binding{Options: Options{MaxSeconds: 3600}},
+		ctx:     ctx,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+	}
+	read, write := io.Pipe()
+	stream := &captureStream{dumpcapOut: read, dumpcapOutW: write}
+	stopWatchdog := gateway.watchdog(session, stream)
+	defer stopWatchdog()
+
+	readResult := make(chan error, 1)
+	go func() {
+		buffer := make([]byte, 1)
+		_, err := read.Read(buffer)
+		readResult <- err
+	}()
+	session.stop(EndUser)
+
+	select {
+	case <-readResult:
+	case <-time.After(time.Second):
+		abortStreamPipes(stream)
+		closeStream(stream)
+		<-readResult
+		t.Fatal("watchdog did not use the grace timeout snapshotted at gateway creation")
+	}
 }
 
 // MED-32/HIGH-10: shutdown cancels active capture, preserves a final event

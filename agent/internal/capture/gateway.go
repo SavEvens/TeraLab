@@ -60,6 +60,7 @@ type Gateway struct {
 	readLimit    int64
 	pingInterval time.Duration
 	pongWait     time.Duration
+	graceTimeout time.Duration
 	connections  *wsTracker
 }
 
@@ -75,6 +76,7 @@ func NewGateway(manager *Manager, allowedOrigins []string, fallback http.Handler
 		readLimit:    captureWSReadLimit,
 		pingInterval: pingInterval,
 		pongWait:     captureWSPongWait,
+		graceTimeout: gracefulStopTimeout,
 		connections:  newWSTracker(defaultWSLimits()),
 	}
 	gateway.upgrader = websocket.Upgrader{
@@ -298,9 +300,9 @@ func (g *Gateway) reject(request *http.Request, reason string) {
 // watchdog unblocks reads when a session is stopped and enforces the hard
 // duration limit even if dumpcap's own autostop misbehaves.
 func (g *Gateway) watchdog(session *Session, stream *captureStream) func() {
-	// Snapshot the configured grace period before starting the goroutine so
-	// tests can shorten it without racing a live watchdog.
-	grace := gracefulStopTimeout
+	// Use the immutable per-gateway snapshot taken at construction so a live
+	// handler never reads mutable test/configuration state.
+	grace := g.graceTimeout
 	done := make(chan struct{})
 	var once sync.Once
 	finish := func() {
