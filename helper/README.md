@@ -86,6 +86,14 @@ then copies only the pcapng response body bytes into that socket with a fixed
 buffer. Closing Wireshark cancels the HTTP request; a remote stop or limit
 closes the local socket. Nothing is buffered to a file.
 
+The exchange request uses a bounded 15-second timeout. The capture stream uses
+bounded connection/TLS and response-header waits with no whole-body timeout, so
+a legitimate long capture is not truncated; intentional local cancellation
+(Wireshark closing) succeeds, while a post-header body or framing failure is
+reported as `relay_failed`. Local API failure rate-limit history is bounded to
+the configured failure count per key within its window and to 1024 tracked
+client keys, pruning expired entries.
+
 ## Installation and updates
 
 See `packaging/helper/README.md` for Windows, macOS and Linux per-user

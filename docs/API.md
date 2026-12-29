@@ -620,10 +620,11 @@ bounded; a normal request pays only a cheap interval check:
   `retention_audit_log_days`, terminal jobs older than `retention_jobs_days`,
   terminal jobs beyond `retention_jobs_max_rows` (newest kept), snapshots beyond
   `demo_max_snapshots_per_lab` per lab, trash entries past the 30-day window,
-  expired staged project upload sessions, and orphaned working-copy staging/old
-  directories. It runs lazily on the demo sweep at most once every
-  `maintenance_interval_seconds` (default 3600). Active `queued`/`running` jobs
-  are never deleted.
+  expired staged project upload sessions, and stale orphaned working-copy
+  staging/old directories (preserving unknown/ambiguous trees and recovering a
+  unique valid old copy when the live project tree is missing). It runs lazily
+  on the demo sweep at most once every `maintenance_interval_seconds` (default
+  3600). Active `queued`/`running` jobs are never deleted.
 
 The demo sweep response does not include the retention counters; call the
 maintenance endpoint explicitly to see them.
@@ -745,7 +746,7 @@ legacy hash.
 | GET | `/api/v2/labs` | List labs |
 | POST | `/api/v2/labs` | Create a lab from a JSON topology |
 | GET | `/api/v2/labs/{id}` | Metadata and revision |
-| PUT | `/api/v2/labs/{id}` | Save; send `revision` for conflict detection |
+| PUT | `/api/v2/labs/{id}` | Save; optional integer `revision` for conflict detection |
 | DELETE | `/api/v2/labs/{id}` | Wipe a stopped lab's runtime, then trash it |
 | POST | `/api/v2/labs/import` | Import a `.unl`, YAML or staged project (`{uploadId, root?}`) lab |
 | POST | `/api/v2/labs/validate` | Dry-run compile YAML; writes nothing (read tokens allowed) |
@@ -792,6 +793,40 @@ also deletes its snapshots; a restore from trash brings the lab file back but no
 its snapshots. The per-lab count and total XML byte caps are enforced when a
 snapshot is created (see [Per-lab demo limits](#per-lab-demo-limits)).
 
+Snapshot restore requires every engine node to be confirmed stopped before it
+writes anything. The check performs read-only agent node-status lookups (no
+stop, wipe, start, runtime-cleanup or file write); an agent `404` (no runtime
+record) counts as stopped, while a running state, an unknown state, or an agent
+status error (treated as unknown) returns `409 Stop and wipe the lab before
+restoring a snapshot.` and leaves the lab file, revision, snapshot selection
+and runtime untouched (no snapshot replacement occurs). A stored lab with
+ambiguous node identity returns `409` before those node-status lookups.
+Restore is serialized with save/apply/snapshot operations under the per-lab
+mutation lock. After the new revision is written it stops and wipes removed/changed
+stopped node runtime (keeping surviving node run directories; a reorder/rename
+that breaks the id-to-name mapping wipes all old run directories and reports a
+`run_state_reset` warning). If post-write cleanup fails the lab file is **not**
+rolled back: the response is `500` saying the new revision was saved, with
+`details.saved: true`, `details.revision`, `details.node`, `details.node_name`
+and `details.runtime_cleanup_failed: true`; stop/wipe the node or reconcile run
+state before retrying.
+
+Saves (`PUT /api/v2/labs/{id}`) keep `revision` optional for compatibility:
+omitting the key skips only the revision conflict check. Lab authorization
+(editor role, CSRF and lab access), the running/runtime lease lock, mutation
+serialization and guest quota/policy checks still apply. If the key is present
+it must be a JSON integer — explicit `null`, strings, floats, booleans and
+arrays answer `422 revision must be an integer.` A supplied stale integer
+answers `409` with the current revision in `details.revision`. Apply keeps its
+own optional semantics: omitted or explicit `null` `revision` skips only the
+revision conflict check (authorization, stopped-lab, policy and lock checks
+still apply), while any other supplied non-integer value answers `422`.
+Concurrent save/apply calls with the same revision serialize and yield one
+success and one `409` with the current revision; snapshot restore waits on the
+same lock but takes no revision parameter (it rejects running/unknown state with
+`409` before writing). A failed precondition never wipes disks or runtime
+state.
+
 `POST /api/v2/labs/{id}/move` (effective editor role, CSRF) takes
 `{folder}` — empty or omitted for the labs root — and moves the lab file
 into that folder, answering with the refreshed lab metadata in `data`. The
@@ -816,6 +851,32 @@ snapshots deleted at trash time are not restored. Stopping alone still
 preserves runtime state and its slot. Slots leaked by older builds or by labs
 already in Trash need one administrator reconcile after upgrade; the delete
 path does not migrate them automatically.
+
+Trash restore and permanent delete resolve `{id}` by canonical lab id first,
+then by a unique display name. An ambiguous id or name (for example same-name
+labs from different owners) returns `409` (`Ambiguous lab name in trash;
+restore or purge by canonical lab id.`) and changes no entry. Authorization is
+checked on the resolved entry, and restore/purge always operate on and audit
+that entry's canonical lab id under the same per-lab mutation lock as save and
+delete.
+
+Deletion publishes the trash metadata atomically before moving the `.unl`:
+a metadata write failure leaves the original lab live, and a failed lab rename
+removes the metadata. If snapshot cleanup fails after the lab was moved, deletion
+attempts to roll the lab back to its original path and remove the metadata; if
+rollback cannot complete, the published metadata and trash entry remain
+discoverable and restorable rather than leaving an invisible orphan.
+
+### Editor navigation and async saves
+
+The editor binds the displayed graph, revision, dirty baseline, undo/redo
+history, autosave timer and queued saves to the loaded lab id and a load
+generation. A dirty switch to another lab prompts; cancelling keeps the draft
+and current lab, while accepting loads the target and never sends the previous
+lab's graph or revision. Writes stay disabled until the active load succeeds.
+Late load, save, conflict, snapshot or node-status responses and timers from a
+previous lab are discarded, and undo/redo history is cleared whenever conflict
+reload, snapshot restore, YAML apply or project apply replaces the graph.
 
 ### Docker image and template policy
 
@@ -869,8 +930,21 @@ additive `yaml_kind` field: `simple` for schema-1 TeraLab YAML provenance
 provenance (`extensions.compose`), or `null` for canvas, EVE-NG, legacy and
 other non-YAML labs. The existing `composed` boolean is retained.
 
-`GET /api/v2/labs/{id}` includes `lock` when the lab is running. While a lab is
-locked, saves from another user return 409 with the owner and expiry.
+`GET /api/v2/labs/{id}` includes `lock` when a runtime lease is active. Pending
+lab mutations are serialized per canonical lab id with a stable cross-process
+lock under `<labsDir>/.locks/` (independent of the replaceable `.unl` inode);
+guest quota-check-and-publish mutations also take a per-guest lock first, and
+project-store locks follow the lab lock. Runtime leases are atomic with a
+12-hour expiry: renewal by the same user refreshes expiry without changing
+`created_at`, another non-admin sees `409 The lab is running under another user.`
+with `owner`/`expires_at`, and an administrator may take over. Expiry deletion
+and release apply only to the exact observed lease (a stale release cannot
+delete a newer lease). A failed lab/node start releases only a newly created
+lease from that failed attempt (and only when no sibling is running/unknown);
+stopping or wiping one node keeps the lease until no running or unknown sibling
+remains, then releases the observed lease. Guest quota operations are likewise
+serialized per guest so concurrent cap-one creates or byte-limited replacements
+produce deterministic results without consuming quota on failure.
 
 Declared networks are standalone objects. A network is kept with zero, one or
 many attached interfaces until it is explicitly deleted; deleting a node
@@ -1012,7 +1086,11 @@ the same lab model on import and apply; see [`LAB-YAML.md`](LAB-YAML.md).
 selects the XML parser; any other extension is sniffed (content whose first
 non-whitespace byte is `<` is XML, otherwise YAML). A failing XML parse of a
 non-XML-looking file is retried as YAML. If both fail, the `422` message
-contains both errors, prefixed `XML:` and `YAML:`. YAML imports are created
+contains both errors, prefixed `XML:` and `YAML:`. Invalid `apiVersion:
+teralab.io/v2` documents (including archive filenames, invalid UTF-8 and
+schema/path validation failures) return a structured `422` error whose
+`details.diagnostics` carries the plan diagnostic objects; they never surface
+as a `500` and create or change no lab. YAML imports are created
 through the normal create pipeline: new lab id, revision 1, uploader as owner,
 and the YAML `author` when present. The audit entry is `lab.import` with
 `{"source":"yaml"}`.
@@ -1084,8 +1162,18 @@ apply the same path, UTF-8, archive-rejection, path-prefix-collision and
 256-file/10 MB limits as uploads. Persisted manifests are validated on load and
 backup restore (normalized paths, no non-adjacent prefix conflicts, recomputed
 content hash match, confined under `<labDir>/files/`, symlink escapes rejected).
-There is no source history and
-no project-archive download endpoint.
+Working-copy readers hold a shared per-lab lock and replacements hold it
+exclusively, so a reader waits through the swap gap and observes a complete old
+or new revision rather than a partial tree. Bootstrap/maintenance orphan
+cleanup recognizes only `.staging-<labId>-<12hex>` and
+`.old-<labId>-<12hex>` trees plus the per-lab lock files; it skips active or
+locked trees, removes stale orphans only after a 300-second grace period, and
+preserves unknown/suffixless names and ambiguous leftovers. If the live tree is
+absent and exactly one valid `.old-<labId>-<12hex>` copy (valid manifest and
+file hashes) exists, cleanup restores it to the live path without deleting it;
+a corrupt/present-but-invalid live tree or multiple valid old copies are left
+untouched for manual review. There is no source history and no project-archive
+download endpoint.
 `GET /api/v2/labs/{id}/composition` returns schema version, applied manifest,
 instance tree, node-ID mapping (string-keyed JSON object even for numeric
 device IDs), allocations, project revision/hash, nested `project` with
@@ -1144,7 +1232,11 @@ stopped lab's name, description, body, tags, nodes and networks from YAML:
 
 Only `yaml` is required. `filename` supplies the provenance file name
 (otherwise the existing name is kept, or `lab.yaml` for a lab without a
-marker); `revision` makes the call conditional on the current lab revision. On
+marker); `revision` makes the call conditional on the current lab revision
+(omitted or explicit `null` skips only that revision check; authorization,
+stopped-lab, policy and lock checks still apply; any other supplied
+non-integer value answers `422`). Invalid `apiVersion: teralab.io/v2` apply input returns
+the same structured `422` with `details.diagnostics`. On
 success it preserves the lab id, path/folder, owner and `created_at`,
 increments `revision` by one, restamps the YAML provenance, and handles node
 run directories by identity: surviving ids keep their run dirs only when every
@@ -1156,11 +1248,14 @@ directories to prevent cross-inheritance. Response:
 {"status": "success", "data": {"id": "…", "revision": 8, "…": "…"}, "meta": {"warnings": []}}
 ```
 
-Errors: `409` if any node is not stopped (`Stop and wipe the lab before
+Errors: `409` if any node is not confirmed stopped (read-only status check;
+running, unknown or agent-status error answers `Stop and wipe the lab before
 applying YAML.`) or if the supplied `revision` is stale (`details.revision` is
-the current revision); `422` on a compile error or when the compiled `.unl`
-would exceed 10 MB (nothing is written in either case); `404` for an unknown
-lab and `403` without access to it.
+the current revision); `422` on a compile/structured v2 validation error, a
+non-integer supplied `revision`, or when the compiled `.unl` would exceed 10 MB
+(nothing is written in either case); `404` for an unknown lab and `403` without
+access to it. Post-write runtime-cleanup failures on apply use the same honest
+`500`/`saved: true` shape as save and snapshot restore.
 
 Both import and apply report the same warning objects as `.unl` import in
 `meta.warnings`: `{"type","message","node"?,"network"?,"value"?}`. For YAML
@@ -1213,6 +1308,33 @@ Every route resolves the canonical lab, requires the effective `edit` role
 (`read` for status and the lab node list), and derives the agent node id from
 the authorized lab+node pair. The client never sends an agent node id.
 
+**Canonical node resolution.** Engine node ids are persisted verbatim and must
+be non-empty, unique within the lab, and map to distinct derived agent ids after
+unsafe-character replacement and 64-character truncation. JSON create/save keep
+the existing node-id grammar; `.unl` import and snapshot restore validate engine
+node ids, including derived agent-id collisions, before writing and answer
+`422` without creating or changing a file or snapshot. Display-only text/picture
+elements stay in their own namespace and are exempt from engine identity checks.
+A node route `{node}` matches an exact engine node id first, then a unique node
+name (engine nodes are preferred over display-only elements); a reference that
+matches more than one node answers `409` before any agent call. Node ids and
+names are never silently renamed or remapped.
+
+**Already-stored ambiguous labs.** Stored-lab loading remains tolerant, so an
+existing lab with blank, duplicate or colliding engine node ids remains readable
+and exportable, but runtime and mutation actions — lab/node start, stop, wipe,
+status/list, console, capture open/stop, delete, save, apply, snapshot create
+and snapshot restore — refuse it with `409` (`This lab has ambiguous node
+identity and cannot run until it is repaired: … No agent action was taken.`) or
+`422` for strict import/snapshot writes; no agent action runs and stored runtime
+state is not wiped. TeraLab performs no automatic node-id, agent-id, run
+directory, console or capture remapping. For safe recovery, keep a copy of the
+lab (for example the exported `.unl`), resolve the duplicate/blank/colliding
+engine node ids to distinct values in that copy, and re-import the corrected
+file as a new lab; runtime directories are keyed by the original derived agent
+ids, so review or remove leftover old runtime state separately rather than
+assuming it belongs to the recovered lab.
+
 Console responses return:
 
 ```json
@@ -1244,6 +1366,14 @@ console sockets, so a token cannot be replayed from another origin. Node
 start re-checks the demo caps, the memory floor and the template policy; stop and
 wipe require the same lab role but are never blocked by an authoring cap, so a
 guest can always tear down its own lab.
+
+The console WebSocket gateway admits at most 32 concurrent connections globally,
+8 per authenticated user and 4 per node; an excess handshake answers `429`
+(`too many console WebSocket connections`). Inbound messages are capped at
+1 MiB, the gateway sends pings every 30 seconds, requires a pong within 90
+seconds, and enforces a 10-second write deadline. Capacity is released on
+failed handshakes, close, liveness expiry and shutdown. Shutdown stops new
+admissions and closes upgraded connections.
 
 The former raw `/api/v2/nodes/start|stop|wipe|status|console` routes were
 removed. Clients that built `<lab-id>-<node-id>` themselves must switch to the
@@ -1328,7 +1458,21 @@ teralab.capture.<capability>`. Binary frames are consecutive unmodified pcapng
 bytes; text frames are bounded JSON events (`ready`, `packet`, `status`,
 `end`, `error`). Concatenating the binary frames produces a valid pcapng export.
 An interrupted socket is partial: replaying its capability is refused, and a
-new capture must be created.
+new capture must be created. If the browser cannot construct the WebSocket
+after a successful creation, it removes the failed tab, restores the previous
+active selection and best-effort deletes the server capture once.
+
+Capture WebSocket inbound control frames are capped at 64 KiB; capture and
+console gateways send pings every 30 seconds, require a pong within 90 seconds,
+and enforce a 10-second write deadline. Each capture gateway admits at most 32
+concurrent connections globally, 8 per authenticated user and 4 per node; an
+excess upgrade answers `429` (`too many capture WebSocket connections`) after
+finishing the session. Raw and browser streams are cancelled when the client
+disconnects idle; closing a stream stops the capture, escalates to kill
+surviving capture children if needed and waits for reaping before cleaning its
+workspace. Agent shutdown stops capture admissions, cancels active captures
+before HTTP shutdown and closes upgraded connections, preserving final capture
+events when draining in time.
 
 ### Desktop Wireshark launch
 
@@ -1369,7 +1513,11 @@ parameters to the helper only. The helper never receives session cookies,
 CSRF tokens, long-lived API tokens or browser capabilities, and starts
 `wireshark -k -i TCP@127.0.0.1:<port>` with a single authenticated loopback
 relay. Wireshark itself is user-installed and is not bundled or launched by
-the server.
+the server. The helper bounds the exchange request to a short timeout while the
+capture stream keeps bounded connection/TLS and response-header waits with no
+whole-body timeout, follows cancellation, reports post-header body/framing
+errors as `relay_failed`, and bounds local API failure history per key and
+globally.
 
 ### Stop and errors
 
@@ -1382,13 +1530,13 @@ WebSocket stream is the normal stop path; DELETE is for automation and for
 stopping a stream owned by another client connection.
 
 Errors follow `401` unauthenticated, `403` role/CSRF/scope, `404` unknown
-lab/node/capture, `409` stopped node, disconnected interface or active
-capture, `422` invalid route/options, `429` user/global capacity, and
-`502/503` agent or capture-program failure. No host path, program stderr, BPF
-string, packet field, capability, launch code or PKCE material appears in an
-API response or an audit record. Creation, successful and failed desktop
-exchanges, and explicit stops are audited with only server- or agent-validated
-metadata.
+lab/node/capture, `409` stopped node, disconnected interface, active capture or
+ambiguous stored node/lab identity, `422` invalid route/options, `429`
+user/global capacity or WebSocket connection admission, and `502/503` agent or
+capture-program failure. No host path, program stderr, BPF string, packet
+field, capability, launch code or PKCE material appears in an API response or
+an audit record. Creation, successful and failed desktop exchanges, and
+explicit stops are audited with only server- or agent-validated metadata.
 
 ## Networks, engines, images
 
@@ -1452,6 +1600,17 @@ metadata.
   diagnostics. Portable `reference`, `sha256`, `format`, `size`, `template`,
   `external` and catalogue reads are unchanged, and internal `ImageStore`
   resolution and admin mutation responses keep their existing shape.
+- QCOW2 image upload and legacy adoption inspect the file through the agent
+  with the unprivileged engine credential and the configured image group
+  (`TERALAB_IMAGE_GID`, deduplicated, omitting unset ids and the primary gid).
+  A group-readable image (for example `0640` owned by the image group) is
+  inspected in place without a temporary copy. If the inspecting identity
+  cannot read the file, the agent copies it into a private `0700` temporary
+  directory containing a `0600` copy owned by the inspecting identity; the
+  fallback copy is bounded to 4 GiB, honors cancellation and is removed on
+  success and every failure. A file larger than 4 GiB that needs fallback
+  fails inspection instead of being copied, and the live image-store file and
+  mode are never changed.
 - Template and image catalogue mutations require the `admin` role; editors,
   users, and demo guests are read-only. This prevents an editor from shadowing
   an allowlisted built-in template or replacing a shared image.
@@ -1626,24 +1785,99 @@ repository.
 ### Backup and restore limits
 
 `GET /api/v2/system/backup` and `POST /api/v2/system/restore` are
-administrator-only; both responses are `Cache-Control: no-store`. Before
-extracting anything, a restore validates the archive against these settings and
-rejects an archive that breaks any of them:
+administrator-only; both responses are `Cache-Control: no-store`.
 
-| Limit | Setting | Rejection |
+Backup archives are streamed (with `Content-Length` when the size is known) and
+are owner-only (`0600` archive in a `0700` backup directory). They contain:
+`database.sdb` when a consistent SQLite snapshot can be created, `labs/*.unl`,
+`templates/*.yaml`, `projects/<labId>/manifest.json` plus
+`projects/<labId>/files/...`, `settings.json`, and `images.json`.
+Project-store lock, staging and old directories are excluded. `images.json`
+carries each row's portable `reference` and `notes` as well as the other image
+metadata, so references and notes round-trip. A failed entry write or archive
+close removes the partial archive. The database snapshot is best-effort: if it
+cannot be created, labs, templates, projects, settings and image metadata are
+still archived.
+
+Before extracting anything, a restore validates the uploaded zip against these
+limits and rules and rejects an archive that breaks any of them:
+
+| Limit / rule | Setting | Rejection |
 |---|---|---|
 | Uploaded archive bytes | `backup_max_archive_bytes` | `413 The backup archive exceeds the configured size limit.` |
 | Entry count | `backup_max_entries` | `413 The backup archive contains too many entries.` |
 | Total uncompressed bytes | `backup_max_uncompressed_bytes` | `413 The backup archive expands beyond the configured size limit.` |
 | `database.sdb` size | `backup_max_database_bytes` | `413 The backup database exceeds the configured size limit.` |
+| `settings.json` / `images.json` size | fixed 4 MiB per metadata entry | `413 The backup metadata exceeds the configured size limit.` |
 | Unsafe entry path | — | `422 The backup archive contains an unsafe path.` |
+| Duplicate entry name | — | `422 The backup archive contains duplicate entries.` |
 | Nested archive | — | `422 Nested archives are not supported in a backup restore.` |
+| Unsupported or non-matching entry | — | `422` (`unsupported entry`, `truncated entry`, or `unreadable entry`) |
+| Invalid project tree/manifest | — | `422 The backup project tree is invalid.` / `The backup project manifest is invalid.` / `The backup project manifest does not match its files.` |
 
 Unsafe paths include absolute paths, `..`, backslashes, NUL bytes, and empty
 names. Nested `.zip`, `.tar`, `.gz`, `.7z`, `.rar`, `.iso`, and similar entries
-are refused even when their path is otherwise safe. Validation is a separate
-pass, so a rejected archive writes no labs, templates, settings, or staged
-database. A valid archive smaller than every limit restores normally.
+are refused even when their path is otherwise safe. Only the documented archive
+entries are accepted; project-store lock, staging and old entries are rejected.
+Project trees are validated against their manifest before extraction: every
+manifest path must be normalized and non-conflicting, every recorded file must
+match its byte count and SHA-256, and no unlisted or escaping file is allowed.
+Validation is a separate pass, so a rejected archive writes no labs, templates,
+settings, project files or staged database.
+
+#### Restore safety, compatibility and recovery
+
+Restores are staged in an owner-only per-operation directory under
+`<data_dir>/restore` (`0700` directories, `0600` files). Uploads are read in
+bounded chunks; JSON metadata is bounded before decoding; every entry, project
+tree, settings value and image row is validated before any live write. Normal
+restores are serialized by a restore lock, and a second restore while a pending
+descriptor exists answers `409 Another restore is already pending.` without
+changing the pending work or live files. Archive files for an existing lab or
+template are published under a unique `-restored-<UTC>` name instead of
+overwriting it. Filesystem publication is journaled with reversible backups and
+atomic temp-file renames; a rejection or partial write restores previous files
+and settings and counts only successful writes, leaving any earlier valid
+pending operation intact. Project-store locks are honored across restore and
+restart recovery.
+
+A `database.sdb` entry is validated and migrated on a private copy before it can
+replace anything live. The restore checks SQLite integrity and the TeraLab base
+tables, rejects corrupt, unrelated or newer/unsupported migration histories with
+`422` before any live change, and migrates a supported older TeraLab database
+forward on the copy. `settings.json` and `images.json` are validated and
+reconciled in that staged database transaction (or, for a metadata-only archive
+without `database.sdb`, in the live database transaction). Older image metadata
+with missing optional fields is accepted (`reference` and `notes` remain null);
+`external` must be `0`/`1` (or boolean) and is preserved; external rows whose
+stored path is missing are skipped and counted in `images_skipped` (stale rows
+with those ids are removed), while valid external references keep resolving.
+
+When a restore includes `database.sdb`, the prepared file and a pending
+descriptor (operation id, SHA-256, byte size) are staged for the next API
+request; the handoff runs before the application boots. Application is
+serialized across workers by the database guard and a restore lock, waits up to
+30 seconds for other request handles to drain, and a process already holding a
+shared guard hands the pending restore to a later request instead of upgrading
+it. The live database is replaced by a same-filesystem rename after taking a
+WAL-consistent pre-restore snapshot (`VACUUM INTO`, with raw-file/sidecar
+fallback) named `<db>.pre-restore-<UTC>-<random>` (mode `0600`; distinct even
+for same-second restores). Old `-wal`/`-shm` sidecars are cleared under
+exclusive access, the installed schema is verified, and the bootstrap marker is
+refreshed only after successful migration/verification. If application fails,
+the previous database is restored and the pre-restore snapshot is retained next
+to the database for manual recovery; invalid pending work is quarantined under
+`<data_dir>/restore/quarantine/` so later requests do not fail repeatedly.
+Existing legacy pending marker pairs are still accepted for compatibility.
+
+Interrupted filesystem publications are rolled back from their journal on the
+next request (waits for the same project locks), and a valid pending database
+operation is left for its apply step. Fresh-start bootstrap and migrations are
+serialized under a per-database migration lock, so concurrent first-boot or
+migrator workers complete cleanly and migrate once. Keep the generated
+`<db>.pre-restore-*` snapshot until the restored state is verified, and inspect
+`<data_dir>/restore/quarantine/` for rejected pending work rather than deleting
+live lab or project files by hand.
 
 ## API tokens
 

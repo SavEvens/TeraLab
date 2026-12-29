@@ -55,6 +55,11 @@ credentials, queries or fragments are ignored. The existing MCP enablement
 settings (`TERALAB_MCP_ENABLED`, allowed hosts/origins, disabled tools) continue
 to apply.
 
+When `ai_enabled` is `false`, every AI route fails closed. In particular
+`POST /api/v2/ai/test` answers `409 The AI assistant is disabled by an
+administrator.` for both `mcp` and `model` targets without making any model or
+MCP transport call; the failure audit row records `http_409`.
+
 ## Per-user settings and credentials
 
 Open **AI & MCP** from the top bar or the assistant drawer. The UI is also at
@@ -86,7 +91,9 @@ Open **AI & MCP** from the top bar or the assistant drawer. The UI is also at
 
 **Test MCP connection** performs a read-scoped `list_labs` call without
 contacting the model. **Test model connection** sends a tiny bounded probe to
-the approved provider without using MCP. Save settings before testing.
+the approved provider without using MCP. Save settings before testing. Both
+tests answer `409` without any outbound model or MCP call when the AI feature is
+disabled by the administrator.
 
 ## Editor workflow and exact revision
 
@@ -108,8 +115,12 @@ output and other labs are never requested.
 
 The server separates system instructions from the serialized untrusted lab
 evidence, applies the configured byte limit with explicit truncation markers,
-and treats model text as non-authoritative. Only read-only MCP tools are
-available; write/lifecycle tools are never invoked or offered to the model.
+and treats model text as non-authoritative. Bounded context fields, audit/
+diagnostic text and assistant answers are truncated on UTF-8 character
+boundaries; the `…` suffix counts toward the byte budget, so context preview
+stays valid JSON and answers remain within their byte cap. Only read-only MCP
+tools are available; write/lifecycle tools are never invoked or offered to the
+model.
 
 ## Inject a Fault (editor practice challenges)
 
@@ -148,9 +159,15 @@ unsafe text. The fixed recipe engine supports:
   endpoints on one device).
 
 Transformations are deterministic, bounded, line-oriented edits that preserve
-unrelated files, comments, variables and allocation data where practical. No
-model-written code or arbitrary paths/commands run, and no live netem/link
-impairment or packet delay/loss/jitter is implemented or advertised.
+unrelated files, comments, variables and allocation data where practical.
+Configuration edits are scoped to the resolved owner's source range (a
+standalone config source or the selected device's inline block scalar). If the
+selected line matches more than once inside that range, or if identical inline
+startup blocks in one YAML file make the owner ambiguous, preview refuses with
+`409` instead of editing another device. Wiring link discovery accepts a
+`links:` header carrying a trailing YAML comment. No model-written code or
+arbitrary paths/commands run, and no live netem/link impairment or packet
+delay/loss/jitter is implemented or advertised.
 
 A preview stages and validates the transformed project through the existing
 MCP project upload/complete/validate workflow; invalid transformations are
@@ -198,21 +215,29 @@ likewise records tool/lab/revision/outcome only.
 Clear errors are returned without secrets, tool payloads or model bodies:
 
 - AI disabled or MCP disabled → 409 with an administrator setup message.
+  `/api/v2/ai/test` returns 409 for both targets with zero model/MCP calls.
 - Missing session MCP token → 409.
 - Invalid, expired or revoked MCP token → 422/409 depending on the stage.
 - Disabled/unavailable MCP tool → 409 naming the tool.
 - Stale lab revision → 409 with the current revision in `details`.
+- Ambiguous fault config edit/owner or model suggestion mismatch → 409 with no
+  proposal created and no source mutation.
+- Structured model answer over the size cap (Generate a Lab chat or Inject a
+  Fault preview) → 502 `The model provider answer exceeded the maximum size
+  limit.`, with a failure audit row (`http_502`); structured JSON is never
+  truncated or reported as a generic invalid-JSON error. Assistant prose
+  answers over their cap are truncated at a UTF-8 boundary instead (200).
 - Model/MCP connection rejection or timeout → 502/504 without credentials.
 
 Local audit rows record action, lab id, revision, tool names, model/provider id,
-outcome and duration only; prompts, answers, lab evidence, tokens and keys are
-never logged.
+outcome, safe error code and duration only; prompts, answers, lab evidence,
+tokens and keys are never logged.
 
 ## API summary
 
 - `GET /api/v2/ai/settings` — nonsecret settings, allowlists, setup flags, no secrets.
 - `PUT /api/v2/ai/settings` — save preferences and/or write-only session credentials (CSRF).
-- `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF).
+- `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF); `409` when AI is disabled with no outbound call.
 - `POST /api/v2/labs/{id}/ai/assistant` — pinned-revision read-only answer (CSRF).
 - `POST /api/v2/labs/{id}/ai/context` — bounded context preview without model call (CSRF).
 - `POST /api/v2/ai/generate/chat` — generate conversation/clarification/proposal (editor + write token).

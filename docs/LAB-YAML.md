@@ -555,8 +555,18 @@ manifest in a private per-lab store outside `labsDir` and the `.unl`
 records monotonically increasing `projectRevision`, root, file list with
 SHA-256/bytes and a deterministic snapshot hash. There is no source history:
 replacement is atomic and deletes superseded trees; startup/maintenance cleanup
-removes crash orphans. Failed validation/apply leaves the saved draft and
+removes stale crash orphans. Failed validation/apply leaves the saved draft and
 compiled lab untouched.
+
+Working-copy readers hold a shared per-lab lock and replacements hold it
+exclusively, so a reader waits through the swap gap and sees a complete old or
+new revision rather than a partial tree. Cleanup recognizes only
+`.staging-<labId>-<12hex>` and `.old-<labId>-<12hex>` trees (plus per-lab lock
+files), skips active or locked trees, deletes stale orphans only after a
+300-second grace period, and preserves unknown/suffixless names. If the live
+tree is absent and exactly one valid `.old-<labId>-<12hex>` copy (valid manifest
+and file hashes) exists, cleanup restores it to the live path; a corrupt
+live tree or multiple valid old copies are preserved for manual review.
 
 Composed labs store `extensions.compose` in the `.unl` instead of raw source.
 It records the v2 kind/definition id, root and topology source, applied source
@@ -613,7 +623,8 @@ working-copy manifests are validated on load and backup restore: every entry
 path is normalized, non-adjacent prefix conflicts are rejected, the recorded
 manifest hash is recomputed and compared with the canonical file list, and
 resolved result files must remain under `<labDir>/files/` (symlink escapes
-fail safely). There is no
+fail safely). Restore and restart recovery honor the same per-lab locks and
+reject lock/staging entries from archives. There is no
 project-archive download endpoint: read files individually through the
 API/workspace, or export the ordinary topology-only `.unl`. No source history
 is retained; each save or replace atomically deletes the superseded tree.
@@ -634,7 +645,10 @@ saved/applied revision and SHA-256 hashes, staleness, instance tree, resource
 counts and allocation ledger. Editors can open and edit files, save drafts,
 add or delete files, validate the saved revision, replace the working copy
 from a folder upload, preview/download resolved YAML, and apply the saved
-revision when stopped. Viewers get a read-only file view and individual file
+revision when stopped. Switching files, reloading or closing with an unsaved
+draft prompts for confirmation; Cancel keeps the draft and current file, and
+confirming discards it; add/delete/replace also ask before discarding an
+unsaved draft. Viewers get a read-only file view and individual file
 access. Schema 1 labs keep the existing YAML button/panel and flow unchanged.
 
 The project store retains raw source/config assets and is **not encrypted**;
@@ -655,7 +669,10 @@ Composed from the document envelope (`schema: 1` versus
 `apiVersion: teralab.io/v2`) while leaving server dispatch unchanged. Folder
 files upload with bounded concurrency (at most three at once), per-file
 progress plus aggregate counts, failed-file retry and abort; Validate stays
-disabled until every file uploads and the session is frozen. Ambiguous/no-Lab
+disabled until every file uploads and the session is frozen. Aborting a stalled
+upload and starting a new one isolates the new session from late completion or
+validation responses, which cannot clear or render into it, and the dialog stays
+busy through the completion request until it settles. Ambiguous/no-Lab
 roots show a root chooser before Validate; structured diagnostics show
 file/field details. The apply flow keeps the same staged session, can preview
 the resolved plan, and links the normal `.unl` export. There is no
@@ -1167,7 +1184,10 @@ as owner, and the YAML `author` when it is present. The top-level `name`
 becomes the lab name. An empty or oversized upload (over 10 MB) is rejected
 with `422`. A YAML document within the input cap can still compile to a `.unl`
 over the separate 10 MB compiled-lab cap; that is also rejected with `422`,
-before a lab is created.
+before a lab is created. Invalid `apiVersion: teralab.io/v2` documents
+(including archive filenames, invalid UTF-8 and schema/path validation
+failures) return a structured `422` whose `details.diagnostics` carries the
+plan diagnostic objects; they never become a `500` and create no lab.
 
 The import response has the usual shape, with warnings in `meta.warnings`:
 
@@ -1197,7 +1217,10 @@ to the lab. The body is:
 
 Only `yaml` is required. `filename` is optional; when omitted, the existing
 provenance file name is kept (or `lab.yaml` when the lab has no marker).
-`revision` is optional; when supplied it must equal the lab's current revision.
+`revision` is optional: omitting it or sending explicit `null` skips only the
+revision conflict check (authorization, stopped-lab, policy and lock checks
+still apply), while any other supplied non-integer value answers `422`; a
+supplied integer must equal the lab's current revision.
 
 Apply compiles the document and replaces the lab **wholesale**:
 
@@ -1219,8 +1242,9 @@ Guards and errors:
 | Condition | Response |
 |---|---|
 | Any node is not `stopped` | `409` — `Stop and wipe the lab before applying YAML.` |
+| `revision` is supplied as a non-integer (other than `null`) | `422` — `revision must be an integer.` |
 | `revision` is supplied and does not match | `409` — `The lab was modified by another session.`, with `details.revision` set to the current revision |
-| Compile error | `422` with the compiler message |
+| Compile error or invalid v2 project source | `422` with the compiler message; v2 validation carries structured `details.diagnostics` |
 | Compiled lab would exceed 10 MB | `422`; nothing is written, and the lab file and revision are unchanged |
 | Unknown lab | `404` |
 | No access, wrong role, or missing CSRF | `403` |

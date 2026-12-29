@@ -5,7 +5,10 @@
 
 TeraLab stores every lab in a portable XML format that is a superset of the
 modern EVE-NG `.unl` format. The reader stays tolerant: it opens TeraLab v1.x
-and v2 files as well as legacy UNetLab and modern EVE-NG labs.
+and v2 files as well as legacy UNetLab and modern EVE-NG labs. Import, snapshot
+validation and new writes still reject ambiguous engine node identities (see the
+rules below); an already-stored ambiguous file stays readable and exportable but
+is refused at runtime until repaired.
 
 To author a lab as YAML instead of XML, see [`LAB-YAML.md`](LAB-YAML.md).
 YAML is compiled into this format on import and apply; `.unl` remains the only
@@ -60,8 +63,23 @@ Import accepts all three. Save always writes v2.
 
 ### Rules
 
-- **Networks are numbered from 1.** `network_id="0"` means “not connected”.
-  (A legacy file that defines a real network with id `0` keeps that meaning.)
+- **Networks are numbered from 1.** `network_id="0"` means “not connected”
+  only when the lab declares no network with id `0`. (A legacy file that defines
+  a real network with id `0` keeps that meaning.) The editor likewise treats
+  `"0"` as a free interface only while network 0 is absent; with a declared
+  network 0 it is an attachment like any other.
+- **Zero coordinates are valid.** Numeric `left`/`top` values of `0` are
+  preserved by authoring, save and the editor; only absent coordinates receive
+  layout defaults.
+- **Engine node identity.** Every engine node must have a non-empty id that is
+  unique within the lab and maps to a distinct derived agent id after
+  unsafe-character replacement and 64-character truncation. Invalid, duplicate
+  or colliding engine ids on import, save/create or snapshot restore answer
+  `422` before any file is written. Display-only text and picture elements stay
+  in their own namespace and are exempt. Stored labs with pre-existing
+  ambiguous ids remain readable and exportable, but runtime and mutation actions
+  refuse them without remapping or wiping state (see
+  [`API.md`](API.md#nodes-and-consoles)).
 - **Network objects are standalone.** A declared `<network>` may have zero, one
   or many attached interfaces and stays in the file until it is explicitly
   deleted. Deleting a node detaches that node's interfaces but does not delete
