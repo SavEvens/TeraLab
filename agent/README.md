@@ -181,7 +181,17 @@ sysfs IO error) remain HTTP 500 `network_failed`.
 `GET /v1/system/status` reports `host_uplinks` (the configured allowlist, empty
 when the feature is disabled) and, per interface, `bridge` (Linux bridge
 detection) and `uplink` (name is in the allowlist). The web tier forwards that
-payload to administrators for the uplink picker.
+payload to administrators for the uplink picker. It also publishes the
+versioned runtime image inventory (`image_inventory_version: 1`) and, per
+node, its `state` (`running` or `stopped`) and `images` list of canonical
+absolute host paths for the primary image, ISO, kernel, initrd and template
+extra-disk image paths (blank `size_gb` disks excluded; empty `[]` for Docker,
+VPCS and nodes without host images). A stopped node whose recorded paths are
+unavailable reports `[]` instead of stale paths, so it does not block unrelated
+image deletion. The version marker is omitted whenever a node state is unknown
+or a running node's attached path cannot be resolved, so image deletion fails
+closed. The ordinary `/v1/node.status` response intentionally omits host image
+paths.
 
 The console gateway listens on loopback and bridges WebSocket binary frames to
 the QEMU serial pty (`/ws`), the loopback VNC server (`/vnc`), or an engine's
@@ -241,15 +251,22 @@ start; a guest that never shows a prompt is left `ready: false`.
   effective command line is logged once per start.
 - **VPCS:** one tap bridged to the lab network; the agent relays raw Ethernet
   frames between the tap and VPCS's loopback UDP sockets, and exposes the VPCS
-  CLI on a pty. Works without `/dev/tapX` or root VPCS.
+  CLI on a pty. Works without `/dev/tapX` or root VPCS. MAC offsets (`-m`) are
+  reserved per L2 bridge scope so colliding node hashes are deterministically
+  remapped; exhaustion fails closed. Startup verifies the spawned process owns
+  its loopback UDP port before registration.
 - **Dynamips:** direct-mode argv with tap slots and a loopback TCP console.
   Requires the separate `teralab-dynamips` package and a user-supplied IOS
-  image; TeraLab never bundles one.
+  image; TeraLab never bundles one. Startup verifies the spawned process owns
+  the loopback console listener before registration.
 - **IOL:** user-supplied x86-64 `.bin` plus `iourc`, run as the lab uid with
-  a deterministic application id, `LD_LIBRARY_PATH`, and per-node `iourc` /
-  `NETMAP` files. Every IOL Ethernet interface gets a tap on the lab bridge and a
-  Unix-datagram netio relay; `NETMAP` pairs each IOL port with the relay, and
-  frames are translated between the 8-byte IOU header and the tap.
+  deterministic application and peer ids, `LD_LIBRARY_PATH`, and per-node
+  `iourc` / `NETMAP` files. Both ids are reserved as a disjoint pair in the
+  actual per-uid `netio<uid>` and `netl1<uid>` socket namespace (including
+  shared-uid mode); colliding hashes are deterministically remapped and
+  exhaustion fails closed. Every IOL Ethernet interface gets a tap on the lab
+  bridge and a Unix-datagram netio relay; `NETMAP` pairs each IOL port with the
+  relay, and frames are translated between the 8-byte IOU header and the tap.
   For the layer-2 image the agent inserts `vtp mode transparent` before the
   first `vlan` definition of the startup configuration, because IOS otherwise
   keeps VLANs in `vlan.dat` and ignores them. After boot the agent also replays
@@ -399,17 +416,32 @@ management NIC or a bridge carrying real traffic.
   rejected; uploads continue to target the primary store only.
 - QEMU, qemu-img, IOL and Dynamips run as the per-lab uid (or `teralab-vm` in
   rollback mode), not root. qemu-img receives a minimal environment and a
-  timeout; a 0600 upload is staged as a temporary 0644 copy for inspection, and
-  the live image store is never made writable. Image and overlay files must stay
-  readable by the engine identity (the installer grants that read access, or
-  `TERALAB_IMAGE_GID` supplies a shared group).
+  timeout; an image not readable by the inspecting credential (for example a
+  `0600` upload) is staged in a private `0700` directory as a `0600` temporary
+  copy owned by the inspecting identity, capped at 4 GiB and removed on every
+  exit; the live image store is never made writable. Image and overlay files
+  must stay readable by the engine identity (the installer grants that read
+  access, or `TERALAB_IMAGE_GID` supplies a shared group).
 - QEMU runs with `-sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny`.
+  VNC console startup verifies the spawned QEMU process owns the loopback VNC
+  listener before registration.
   If an operator disables it, the agent logs the compensating controls: the VM
   credential, the minimal environment and the engine allowlist.
 - Dynamips uses `-T` and `--console-binding-addr 127.0.0.1`; its console is
   loopback-only.
+- Console/UDP readiness probes verify the expected engine PID owns the socket
+  inode via `/proc/<pid>/fd`. Under the systemd capability bounding set (which
+  intentionally omits `CAP_SYS_PTRACE`), the agent retries that exact-child
+  check by temporarily assuming the child's filesystem uid/gid with its
+  existing `CAP_SETUID`/`CAP_SETGID` on a locked thread; if fd visibility or
+  uniform engine credentials cannot be verified it fails closed rather than
+  accepting a same-UID sibling listener.
 - Docker nodes may join only lab-owned `tl*` bridges; the container template
   `config_path` is allowlisted to `/etc/frr/frr.conf` and `/etc/frr/daemons`.
+  Existing containers are reused only when inspected normalized capabilities
+  (including `CAP_` prefix/case/order), dropped capabilities, memory and CPU
+  limits match the spec; missing `HostConfig` or any mismatch refuses reuse with
+  a wipe-to-recreate recovery path and preserves stopped container/run state.
   `SYS_ADMIN` remains opt-in for the admin-authored FRR templates (owner-signed
   residual). Read-only catalogue access alone is **not** the trust boundary:
   the API must derive image selection from the administrator-authored template

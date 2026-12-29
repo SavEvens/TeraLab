@@ -148,12 +148,64 @@ func (s *Server) handleHealth(writer http.ResponseWriter, request *http.Request)
 	})
 }
 
+// systemStatusNode is the status-only view of a node. It adds the versioned
+// image inventory list without serialising host paths on the ordinary node
+// status route (engine.NodeInfo marks Images json:"-").
+type systemStatusNode struct {
+	engine.NodeInfo
+	Images []string `json:"images"`
+}
+
+// systemStatusPayload extends the shared status payload with the versioned
+// image inventory fields. The direct Nodes field dominates the embedded
+// system.Status Nodes field in JSON encoding so each node carries its images.
+type systemStatusPayload struct {
+	*system.Status
+	ImageInventoryVersion int                `json:"image_inventory_version,omitempty"`
+	Nodes                 []systemStatusNode `json:"nodes"`
+}
+
+// buildSystemStatus adds the image inventory marker only when every tracked
+// node has a known state and a complete, canonical image list. Unknown states,
+// missing lists or unresolved paths omit the marker so image deletion fails
+// closed instead of trusting a partial inventory.
+func buildSystemStatus(status system.Status) systemStatusPayload {
+	payload := systemStatusPayload{
+		Status: &status,
+		Nodes:  make([]systemStatusNode, 0, len(status.Nodes)),
+	}
+	complete := true
+	for _, node := range status.Nodes {
+		if node.State != "running" && node.State != "stopped" {
+			complete = false
+		}
+		if !node.ImageInventoryComplete {
+			complete = false
+		}
+		images := node.Images
+		if images == nil {
+			images = make([]string, 0)
+			complete = false
+		}
+		payload.Nodes = append(payload.Nodes, systemStatusNode{
+			NodeInfo: node,
+			Images:   images,
+		})
+	}
+	if complete {
+		payload.ImageInventoryVersion = 1
+	}
+
+	return payload
+}
+
 func (s *Server) handleSystemStatus(writer http.ResponseWriter, request *http.Request) {
 	ctx, cancel := context.WithTimeout(request.Context(), 5*time.Second)
 	defer cancel()
+	status := system.Collect(ctx, s.cfg, s.manager)
 	writeJSON(writer, http.StatusOK, apiResponse{
 		OK:     true,
-		Result: system.Collect(ctx, s.cfg, s.manager),
+		Result: buildSystemStatus(status),
 	})
 }
 

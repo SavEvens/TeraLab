@@ -87,6 +87,13 @@ type NodeInfo struct {
 	// Ready reports that the engine console can be driven: a prompt was
 	// seen for IOL and VPCS, or a QEMU guest produced console output.
 	Ready bool `json:"ready"`
+	// Images is the canonical absolute host image inventory attached to this
+	// node. It is never serialised on the ordinary node status route; only the
+	// versioned /v1/system/status image inventory publishes it.
+	Images []string `json:"-"`
+	// ImageInventoryComplete is true when every attached image path resolved
+	// and Images is trustworthy for the versioned status inventory.
+	ImageInventoryComplete bool `json:"-"`
 }
 
 type Node struct {
@@ -115,8 +122,12 @@ type Node struct {
 	// stay zero in rollback mode.
 	LabUID uint32
 	LabGID uint32
-	Done   chan struct{}
-	Ready  atomic.Bool
+	// iolReservation/vpcsReservation are held while this node owns the
+	// corresponding per-uid socket IDs or L2 MAC offset.
+	iolReservation  *iolIDReservation
+	vpcsReservation *vpcsMACReservation
+	Done            chan struct{}
+	Ready           atomic.Bool
 
 	historyMu   sync.Mutex
 	history     []byte
@@ -165,6 +176,12 @@ type Manager struct {
 	// each lab, so cleanup/reconcile keeps their bridges and host-uplink veth
 	// pairs until the owning network is cleaned or no longer running.
 	activeNetworks map[string]map[string]network.Network
+
+	// idMu protects collision-free IOL socket identifiers and VPCS MAC
+	// offsets while nodes are starting or running.
+	idMu     sync.Mutex
+	iolIDs   map[string]map[int]*iolIDReservation
+	vpcsMACs map[string]map[int]*vpcsMACReservation
 
 	// captureHook is the composition-root cleanup hook. The engine stays
 	// unaware of the concrete capture package; see capture.go.
@@ -695,7 +712,13 @@ func (m *Manager) wipeNodeLocked(id string, node *Node) error {
 		return nil
 	}
 	delete(m.nodes, id)
+	iolReservation := node.iolReservation
+	node.iolReservation = nil
+	vpcsReservation := node.vpcsReservation
+	node.vpcsReservation = nil
 	m.mu.Unlock()
+	m.releaseIOLReservation(iolReservation)
+	m.releaseVPCSMACReservation(vpcsReservation)
 
 	m.removeStatePath(node.StatePath)
 	if !pathWithinRoot(m.runRoot(), filepath.Clean(node.RunDir)) {
@@ -927,7 +950,13 @@ func (m *Manager) wait(node *Node) {
 	node.CgroupPath = ""
 	statePath := node.StatePath
 	node.StatePath = ""
+	iolReservation := node.iolReservation
+	node.iolReservation = nil
+	vpcsReservation := node.vpcsReservation
+	node.vpcsReservation = nil
 	m.mu.Unlock()
+	m.releaseIOLReservation(iolReservation)
+	m.releaseVPCSMACReservation(vpcsReservation)
 
 	if pty != nil {
 		_ = pty.Close()
@@ -983,6 +1012,9 @@ func (m *Manager) info(node *Node) NodeInfo {
 		VNCPort:      node.VNCPort,
 		Ready:        node.State == "running" && node.Ready.Load(),
 	}
+	images, complete := nodeImageInventory(node.Spec, node.State)
+	info.Images = images
+	info.ImageInventoryComplete = complete
 	if node.Cmd != nil && node.Cmd.Process != nil {
 		info.PID = node.Cmd.Process.Pid
 	} else if node.ContainerPID > 0 {

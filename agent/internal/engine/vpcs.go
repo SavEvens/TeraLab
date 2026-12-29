@@ -159,6 +159,17 @@ func (m *Manager) startVPCSAttempt(spec Spec, runDir string, attempt *startAttem
 	defer handle.close()
 	runDir = handle.path
 
+	macOffset, vpcsReservation, err := m.reserveVPCSMACOffset(spec)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	registered := false
+	defer func() {
+		if !registered {
+			m.releaseVPCSMACReservation(vpcsReservation)
+		}
+	}()
+
 	tap := spec.TapName(0)
 	bridge := spec.Networks[0]
 	if err := m.createLabTap(spec, identity, tap, bridge); err != nil {
@@ -197,7 +208,7 @@ func (m *Manager) startVPCSAttempt(spec Spec, runDir string, attempt *startAttem
 		"-s", fmt.Sprint(listenPort),
 		"-c", fmt.Sprint(sendPort),
 		"-t", "127.0.0.1",
-		"-m", fmt.Sprint(vpcsMACOffset(spec)),
+		"-m", fmt.Sprint(macOffset),
 	)
 	command.Dir = runDir
 	command.Env = engineEnvironment([]string{
@@ -249,20 +260,21 @@ func (m *Manager) startVPCSAttempt(spec Spec, runDir string, attempt *startAttem
 	}
 
 	node := &Node{
-		Spec:        spec,
-		Cmd:         command,
-		PTY:         ptmx,
-		Relays:      []io.Closer{relay},
-		RunDir:      runDir,
-		Taps:        []string{tap},
-		CgroupPath:  cgroupPath,
-		LabUID:      identity.UID,
-		LabGID:      identity.GID,
-		State:       "running",
-		Started:     time.Now(),
-		Done:        make(chan struct{}),
-		consoleDone: make(chan struct{}),
-		subscribers: map[chan []byte]struct{}{},
+		Spec:            spec,
+		Cmd:             command,
+		PTY:             ptmx,
+		Relays:          []io.Closer{relay},
+		RunDir:          runDir,
+		Taps:            []string{tap},
+		CgroupPath:      cgroupPath,
+		LabUID:          identity.UID,
+		LabGID:          identity.GID,
+		State:           "running",
+		Started:         time.Now(),
+		vpcsReservation: vpcsReservation,
+		Done:            make(chan struct{}),
+		consoleDone:     make(chan struct{}),
+		subscribers:     map[chan []byte]struct{}{},
 	}
 	go m.pumpPTY(node)
 
@@ -270,6 +282,7 @@ func (m *Manager) startVPCSAttempt(spec Spec, runDir string, attempt *startAttem
 	if err != nil {
 		return info, err
 	}
+	registered = true
 	// VPCS is ready once its prompt answers on the console.
 	m.startConsoleProbe(node, nil)
 

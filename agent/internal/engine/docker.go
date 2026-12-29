@@ -18,6 +18,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -531,6 +532,16 @@ type dockerInspectState struct {
 	Error    string `json:"Error"`
 }
 
+type dockerHostConfig struct {
+	Memory    int64    `json:"Memory"`
+	NanoCpus  int64    `json:"NanoCpus"`
+	NanoCPUs  int64    `json:"NanoCPUs"`
+	CpuQuota  int64    `json:"CpuQuota"`
+	CpuPeriod int64    `json:"CpuPeriod"`
+	CapAdd    []string `json:"CapAdd"`
+	CapDrop   []string `json:"CapDrop"`
+}
+
 type dockerInspect struct {
 	ID     string `json:"Id"`
 	Name   string `json:"Name"`
@@ -540,10 +551,121 @@ type dockerInspect struct {
 		Tty       bool              `json:"Tty"`
 		OpenStdin bool              `json:"OpenStdin"`
 	} `json:"Config"`
+	HostConfig      *dockerHostConfig  `json:"HostConfig"`
 	State           dockerInspectState `json:"State"`
 	NetworkSettings struct {
 		SandboxKey string `json:"SandboxKey"`
 	} `json:"NetworkSettings"`
+}
+
+func normalizeDockerCapabilities(values []string) []string {
+	seen := map[string]bool{}
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		capability := strings.TrimSpace(strings.ToUpper(value))
+		capability = strings.TrimPrefix(capability, "CAP_")
+		if capability == "" || seen[capability] {
+			continue
+		}
+		seen[capability] = true
+		normalized = append(normalized, capability)
+	}
+	sort.Strings(normalized)
+
+	return normalized
+}
+
+func expectedDockerCapabilities(spec Spec) []string {
+	capabilities := append([]string{}, dockerBaselineCaps...)
+	capabilities = append(capabilities, dockerCapAdd(spec.Docker)...)
+	return normalizeDockerCapabilities(capabilities)
+}
+
+func dockerHostCPUEquivalent(cpu int, host *dockerHostConfig) bool {
+	wantNano := int64(cpu) * 1_000_000_000
+	checked := false
+	nano := host.NanoCpus
+	if nano == 0 {
+		nano = host.NanoCPUs
+	}
+	if nano > 0 {
+		if nano != wantNano {
+			return false
+		}
+		checked = true
+	}
+	if host.CpuQuota > 0 || host.CpuPeriod > 0 {
+		if host.CpuQuota <= 0 || host.CpuPeriod <= 0 {
+			return false
+		}
+		if host.CpuQuota != int64(cpu)*host.CpuPeriod {
+			return false
+		}
+		checked = true
+	}
+
+	return checked
+}
+
+func dockerHostConfigMismatches(spec Spec, host *dockerHostConfig) []string {
+	if host == nil {
+		return []string{"inspect reported no HostConfig; capabilities and resources cannot be verified"}
+	}
+	reasons := make([]string, 0, 4)
+	wantMemory := int64(spec.RAM) * 1024 * 1024
+	if host.Memory != wantMemory {
+		reasons = append(reasons, fmt.Sprintf("memory is %d bytes, expected %d bytes", host.Memory, wantMemory))
+	}
+	if !dockerHostCPUEquivalent(spec.CPU, host) {
+		reasons = append(reasons, fmt.Sprintf("cpu limit is not %d", spec.CPU))
+	}
+	wantCaps := expectedDockerCapabilities(spec)
+	gotCaps := normalizeDockerCapabilities(host.CapAdd)
+	wantSet := map[string]bool{}
+	for _, capability := range wantCaps {
+		wantSet[capability] = true
+	}
+	gotSet := map[string]bool{}
+	for _, capability := range gotCaps {
+		gotSet[capability] = true
+	}
+	missing := make([]string, 0)
+	for _, capability := range wantCaps {
+		if !gotSet[capability] {
+			missing = append(missing, capability)
+		}
+	}
+	extra := make([]string, 0)
+	for _, capability := range gotCaps {
+		if !wantSet[capability] {
+			extra = append(extra, capability)
+		}
+	}
+	if len(missing) > 0 {
+		reasons = append(reasons, "missing capabilities: "+strings.Join(missing, ","))
+	}
+	if len(extra) > 0 {
+		reasons = append(reasons, "extra capabilities: "+strings.Join(extra, ","))
+	}
+	gotDrop := normalizeDockerCapabilities(host.CapDrop)
+	if len(gotDrop) != 1 || gotDrop[0] != "ALL" {
+		reasons = append(reasons, "capability drop set is ["+strings.Join(gotDrop, ",")+"], expected [ALL]")
+	}
+
+	return reasons
+}
+
+func validateDockerReuse(spec Spec, name string, existing *dockerInspect) error {
+	reasons := dockerHostConfigMismatches(spec, existing.HostConfig)
+	if len(reasons) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"docker container %s cannot be reused: %s; wipe the node to recreate it with the current template settings (stopped data is preserved until wipe)",
+		name,
+		strings.Join(reasons, "; "),
+	)
 }
 
 func (m *Manager) inspectContainer(ctx context.Context, reference string) (*dockerInspect, error) {
@@ -792,6 +914,9 @@ func (m *Manager) startDockerAttempt(spec Spec, runDir string, attempt *startAtt
 				)
 			}
 		} else {
+			if err := validateDockerReuse(spec, name, existing); err != nil {
+				return NodeInfo{}, err
+			}
 			containerID = existing.ID
 		}
 	}

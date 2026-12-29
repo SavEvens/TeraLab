@@ -98,8 +98,16 @@ func (m *Manager) startIOLAttempt(spec Spec, runDir string, attempt *startAttemp
 	defer handle.close()
 	runDir = handle.path
 
-	appID := iolAppID(spec)
-	peerID := iolPeerID(appID)
+	appID, peerID, iolReservation, err := m.reserveIOLIDs(spec, identity)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	registered := false
+	defer func() {
+		if !registered {
+			m.releaseIOLReservation(iolReservation)
+		}
+	}()
 	l1Keepalive := m.iolImageSupportsL1(identity, spec.Image)
 	if !l1Keepalive {
 		m.logger.Info("iol image does not advertise layer-1 keepalives; interface state will not follow the topology",
@@ -224,20 +232,21 @@ func (m *Manager) startIOLAttempt(spec Spec, runDir string, attempt *startAttemp
 	}
 
 	node := &Node{
-		Spec:        spec,
-		Cmd:         command,
-		PTY:         ptmx,
-		Relays:      relays,
-		RunDir:      runDir,
-		Taps:        taps,
-		CgroupPath:  cgroupPath,
-		LabUID:      identity.UID,
-		LabGID:      identity.GID,
-		State:       "running",
-		Started:     time.Now(),
-		Done:        make(chan struct{}),
-		consoleDone: make(chan struct{}),
-		subscribers: map[chan []byte]struct{}{},
+		Spec:           spec,
+		Cmd:            command,
+		PTY:            ptmx,
+		Relays:         relays,
+		RunDir:         runDir,
+		Taps:           taps,
+		CgroupPath:     cgroupPath,
+		LabUID:         identity.UID,
+		LabGID:         identity.GID,
+		State:          "running",
+		Started:        time.Now(),
+		iolReservation: iolReservation,
+		Done:           make(chan struct{}),
+		consoleDone:    make(chan struct{}),
+		subscribers:    map[chan []byte]struct{}{},
 	}
 	go m.pumpPTY(node)
 
@@ -245,6 +254,7 @@ func (m *Manager) startIOLAttempt(spec Spec, runDir string, attempt *startAttemp
 	if err != nil {
 		return info, err
 	}
+	registered = true
 	// The probe only runs once the node is registered: it attaches through
 	// the same console session as a client. It never fails the start.
 	m.startIOLPostBoot(node)

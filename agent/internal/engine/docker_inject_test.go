@@ -215,7 +215,7 @@ inspect)
     echo "Error: No such object: $2" >&2
     exit 1
   fi
-  echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]'
+  echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]'
   ;;
 create) echo fakeid ;;
 cp) cat >/dev/null; exit %d ;;
@@ -233,7 +233,7 @@ esac`, cpExit, chownExit)
 func dockerReusedInjectionBody(cpExit int) string {
 	return fmt.Sprintf(`case "$1" in
 image) exit 0 ;;
-inspect) echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]' ;;
+inspect) echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]' ;;
 cp) cat >/dev/null; exit %d ;;
 start) exit 0 ;;
 exec) exit 0 ;;
