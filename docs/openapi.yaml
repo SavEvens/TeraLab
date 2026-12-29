@@ -458,15 +458,18 @@ components:
           type: string
           description: |
             For YAML labs: image_unmapped, image_missing, network_unsupported,
-            or node_unsupported. A `.unl` import by a demo guest adds
-            demo_limited when a node's RAM was clamped to the demo cap. A
+            node_unsupported, interface_normalized (a non-canonical slotted
+            alias such as e0/4 was resolved within the 0..255 physical range and
+            normalized to e1/0), and run_state_reset. A `.unl` import by a demo
+            guest adds demo_limited when a node's RAM was clamped to the demo
+            cap; legacy `.unl` slotted aliases add interface_normalized. A
             legacy picture node whose image is outside the current picture
             policy adds picture_blocked; the value is preserved and the lab
             remains readable.
         message: { type: string }
         node: { type: string, description: "Node name, when the warning is node-specific" }
         network: { type: string, description: "Network id, when the warning is network-specific" }
-        value: { type: string, description: "Offending image reference or network type" }
+        value: { type: string, description: "Offending image reference, network type or original interface spelling" }
     LabYamlCounts:
       type: object
       required: [nodes, networks, links]
@@ -520,7 +523,11 @@ components:
         working-copy `projectRevision`. Project input uses the same immutable
         snapshot validation, path/limit rules, policy checks and stopped-lab
         guards as import; valid applies update the `.unl` and working copy
-        transactionally.
+        transactionally. A JSON `files` map must be an object, not an array
+        (422); numeric-only paths such as `"0"` and sequential `"0"`..`"n"` are
+        preserved as text paths. Slotted interface aliases within 0..255
+        normalize with an interface_normalized warning; out-of-range physical
+        ports and duplicate alias/canonical attachments are rejected.
       properties:
         yaml:
           type: string
@@ -535,10 +542,10 @@ components:
         files:
           type: object
           additionalProperties: { type: string }
-          description: "Logical relative path -> UTF-8 content map for a flat teralab.io/v2 project"
+          description: "JSON object mapping logical relative path -> UTF-8 content for a flat teralab.io/v2 project; must not be an array; numeric-only keys (including 0 and sequential 0..n) stay string paths"
         root:
           type: string
-          description: "Optional explicit project root for uploadId or files"
+          description: "Optional explicit project root (text string, including numeric-only names such as 0) for uploadId or files"
         projectRevision:
           type: integer
           minimum: 1
@@ -561,6 +568,16 @@ components:
               items: { $ref: '#/components/schemas/LabYamlWarning' }
     ComposeDiagnostic:
       type: object
+      description: |
+        Structured plan diagnostic. Warning codes include interface_normalized
+        (non-canonical slotted alias resolved within 0..255, fieldPath points at
+        links[n].endpoints[m].interface) and allocation_changed. Error codes
+        include invalid_interface (unparseable or >255 physical port),
+        duplicate_attachment (alias and canonical spelling of one physical
+        port), invalid_type (for example a numeric key under
+        metadata.annotations), invalid_rendered_value (XML non-characters or
+        unsafe rendered metadata names) and budget_exceeded (including the
+        1,048,576 address-overlap comparison budget).
       required: [severity, code, message, sourceFile, fieldPath, resourceId, line]
       properties:
         severity: { type: string, enum: [error, warning] }
@@ -577,15 +594,18 @@ components:
         (a logical path -> UTF-8 text map, optionally with `root`), a single
         `yaml` document, a completed staged `uploadId`, or a saved working
         copy reference `{labId, projectRevision}`. The plan is read-only: it
-        writes no lab and changes no project state.
+        writes no lab and changes no project state. `files` must be a JSON
+        object/mapping; a JSON array is rejected with 422 (`files must be a
+        mapping of relative paths to file contents.`). Numeric-only keys such
+        as `"0"` and sequential `"0"`..`"n"` are preserved as string paths.
       properties:
         files:
           type: object
           additionalProperties: { type: string }
-          description: "Logical relative path -> file content; max 256 files and 10 MB total"
+          description: "JSON object mapping logical relative path -> UTF-8 content; max 256 files and 10 MB total. Must be an object, not an array; numeric-only keys (including 0 and sequential 0..n) remain string paths."
         root:
           type: string
-          description: "Logical root path; optional when a staged project has one unique Lab header"
+          description: "Logical root path (a text string, including numeric-only names such as 0); optional when a staged project has one unique Lab header"
         yaml:
           type: string
           description: "Single YAML document alternative to files; schema 1 or flat v2 root Topology/Lab"
@@ -772,7 +792,9 @@ components:
       type: object
       required: [path, sha256, bytes]
       properties:
-        path: { type: string }
+        path:
+          type: string
+          description: "Logical text path; numeric-only names (including 0 and sequential 0..n) remain strings"
         sha256: { type: string }
         bytes: { type: integer }
         size: { type: integer }
@@ -790,7 +812,10 @@ components:
         schemaVersion: { type: integer, enum: [1] }
         version: { type: integer }
         labId: { type: string }
-        root: { type: string, nullable: true }
+        root:
+          type: string
+          nullable: true
+          description: "Logical root text path; numeric-only names such as 0 remain strings"
         projectRevision: { type: integer, minimum: 1 }
         projectHash: { type: string }
         hash: { type: string }
@@ -3189,6 +3214,13 @@ paths:
         effective variables, instance tree and lock, and optionally the
         resolved representation. Plan may repeat against the same frozen upload and is
         never consumed; nothing is written and no lab or working copy changes.
+        `files` must be a JSON object map, not an array (422); numeric-only
+        paths such as `"0"` and sequential `"0"`..`"n"` remain string paths.
+        Non-canonical slotted interface aliases within physical index 0..255 are
+        accepted and emit an `interface_normalized` warning; indexes above 255
+        and duplicate alias/canonical physical ports are rejected
+        (`invalid_interface` / `duplicate_attachment`). Address-overlap
+        comparisons are capped at 1,048,576 per plan (`budget_exceeded`).
       requestBody:
         required: true
         content:
@@ -3202,7 +3234,7 @@ paths:
               schema: { $ref: '#/components/schemas/ComposePlanResponse' }
         '403': { description: Editor role or CSRF required }
         '413': { description: Request body too large }
-        '422': { description: "Missing/invalid request fields, invalid files map/path, or unsupported request shape" }
+        '422': { description: "Missing/invalid request fields, JSON array `files` instead of an object map, invalid files map/path, or unsupported request shape" }
   /api/v2/labs/{id}/project:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -3510,6 +3542,11 @@ paths:
         A supplied project upload/working copy is preserved only on success;
         saved-revision apply does not advance the working-copy revision; upload
         and JSON-file applies update `.unl` and working copy transactionally.
+        The JSON `files` value must be an object map, not an array (422), and
+        numeric-only paths including `"0"` and sequential `"0"`..`"n"` remain
+        string paths. Non-canonical slotted interface aliases within 0..255 are
+        normalized with an `interface_normalized` warning; out-of-range ports
+        and duplicate alias/canonical physical attachments are rejected.
         `revision` keeps its optional semantics: omitted or explicit `null`
         skips only the revision conflict check (authorization, stopped-lab,
         policy and lock checks still apply), while any other supplied
@@ -3543,7 +3580,7 @@ paths:
         '403': { description: "Editor role, CSRF, or lab access denied; a host network in the YAML document requires an administrator" }
         '404': { description: Lab not found }
         '409': { description: "A node is not confirmed stopped (running, unknown, or agent-status error), the lab revision is stale, the upload is incomplete, the saved projectRevision is stale, or stored node identity is ambiguous" }
-        '422': { description: "Missing/non-string yaml/files, bad filename or non-integer supplied revision (explicit null is allowed), path conflict/invalid project snapshot, structured v2 validation error (details.diagnostics), YAML compile error or invalid uplink, ambiguous/blank node id or colliding derived agent id, compiled .unl over 10 MB, invalid saved project, or a guest demo limit (lab bytes, node count, template, or RAM)" }
+        '422': { description: "Missing/non-string yaml/files, JSON array files instead of an object map, bad filename or non-integer supplied revision (explicit null is allowed), path conflict/invalid project snapshot, structured v2 validation error (details.diagnostics), YAML compile error or invalid uplink, ambiguous/blank node id or colliding derived agent id, compiled .unl over 10 MB, invalid saved project, or a guest demo limit (lab bytes, node count, template, or RAM)" }
         '500': { description: "New revision was saved but post-write runtime cleanup failed; details carry saved:true, revision, node, node_name and runtime_cleanup_failed" }
   /api/v2/labs/{id}/export:
     get:
@@ -3582,6 +3619,11 @@ paths:
         409 with owner/expires_at; an admin may take over). A network-setup/
         policy/start failure before any node starts releases only a lease newly
         created by that failed attempt; a partially live lab keeps its lease.
+        Docker reuse checks normalized capabilities, CapDrop ALL, memory and CPU
+        limits; missing HostConfig or mismatch refuses start and preserves
+        stopped data until explicit wipe. IOL app/peer IDs are reserved per
+        per-uid socket namespace and VPCS MAC offsets per L2 scope; exhaustion
+        fails closed.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -3658,7 +3700,8 @@ paths:
       description: |
         Stops all nodes and removes lab bridges. Releases the observed runtime
         lease only after cleanup, guarded so a stale or expired lease cannot
-        delete a newer lease.
+        delete a newer lease. Engine identifier reservations for IOL/VPCS are
+        released on stop/wipe.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -3670,7 +3713,8 @@ paths:
       description: |
         Stops and wipes the lab runtime and removes bridges. Releases the
         observed runtime lease only after cleanup, guarded so a stale or expired
-        lease cannot delete a newer lease.
+        lease cannot delete a newer lease. Engine identifier reservations for
+        IOL/VPCS are released on stop/wipe.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -4186,9 +4230,11 @@ paths:
         (`image`, `iso`, `kernel`, `initrd`), a template `options.qemu_disks`
         image (including templates not attached to a lab), or an active running
         node image from the versioned agent inventory (primary, ISO, kernel,
-        initrd and extra-disk images; stopped nodes do not pin). Lab/template
-        refusals name the object; no response exposes an internal image path.
-        Refuses with 503 and deletes nothing when the agent status is
+        initrd and extra-disk images; stopped nodes do not pin; a stopped node
+        with unavailable recorded paths reports no active paths, while an
+        unresolved running-node path omits the inventory version marker). Lab/
+        template refusals name the object; no response exposes an internal image
+        path. Refuses with 503 and deletes nothing when the agent status is
         unavailable, the agent image inventory is missing, mixed-version
         (requires `image_inventory_version: 1` with complete per-node `images`
         lists), incomplete/malformed or reports an unknown runtime state, or
@@ -4334,6 +4380,14 @@ paths:
         unknown. Re-checks the lab's current topology against the demo caps for
         a guest before starting the node. Runs a due demo sweep first, then
         refuses with 409 when host memory is below `demo_memory_floor_mb`.
+        Engine allocation failures fail start closed: IOL reserves a disjoint
+        app/peer socket pair per actual per-uid namespace and VPCS reserves a
+        MAC offset 0..255 per L2 bridge scope, with deterministic probing and
+        exhaustion errors. An existing Docker container is reused only when
+        normalized capabilities, CapDrop ALL, memory and CPU limits match the
+        spec; missing HostConfig or any mismatch refuses start with a
+        wipe-to-recreate recovery message and preserves stopped data until
+        explicit wipe.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }

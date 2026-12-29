@@ -972,6 +972,18 @@ tag; no new registry allowlist is introduced by this change. FRR's shipped
 capabilities are unchanged: only an administrator may combine a custom image
 with the template's Docker block (for example `SYS_ADMIN`).
 
+**Existing Docker container reuse.** On start, an existing container is reused
+only when its inspected configuration matches the requested node spec:
+normalized capabilities (case/`CAP_` prefix/order/deduplication, including the
+expected capability set), `CapDrop: ALL`, memory limit and CPU limit
+(`NanoCpus`/`NanoCPUs` or an equivalent quota/period pair) must match. Missing
+`HostConfig` (legacy/unknown inspect data) or any mismatch refuses reuse with an
+error naming the reasons (`docker container <name> cannot be reused: …; wipe the
+node to recreate it with the current template settings (stopped data is
+preserved until wipe)`). Stopped container data and run state are preserved
+until the node is explicitly wiped and recreated; equivalent normalized
+capability sets/defaults are accepted.
+
 `GET /api/v2/labs` rows carry both `owner` (the user id used for authorization)
 and the additive nullable `owner_username`, resolved in one batch from the
 current user record. An unknown or deleted user yields `null`; an imported
@@ -1137,7 +1149,13 @@ the same lab model on import and apply; see [`LAB-YAML.md`](LAB-YAML.md).
 selects the XML parser; any other extension is sniffed (content whose first
 non-whitespace byte is `<` is XML, otherwise YAML). A failing XML parse of a
 non-XML-looking file is retried as YAML. If both fail, the `422` message
-contains both errors, prefixed `XML:` and `YAML:`. Invalid `apiVersion:
+contains both errors, prefixed `XML:` and `YAML:`. YAML/v2 interface spellings
+accept non-canonical slotted aliases (for example `e0/4`) within the 0–255
+physical port range and normalize them to canonical stored names with an
+`interface_normalized` warning; indexes above 255 are errors, and alias plus
+canonical spelling of the same physical port is refused as a duplicate
+attachment. Schema-1 and v2 plan address-overlap comparisons are capped at
+1,048,576 checks per plan (`budget_exceeded` on exhaustion). Invalid `apiVersion:
 teralab.io/v2` documents (including archive filenames, invalid UTF-8 and
 schema/path validation failures) return a structured `422` error whose
 `details.diagnostics` carries the plan diagnostic objects; they never surface
@@ -1171,7 +1189,13 @@ provenance. Existing schema 1 documents keep their exact compiler output, and
 `{uploadId, root?}`, or `{labId, projectRevision}` and returns structured
 diagnostics (stable keys `severity`, `code`, `message`, `sourceFile`,
 `fieldPath`, `resourceId`, `line`), counts, composition metadata and optional
-resolved output without writing anything. With `includeResolved: true`, the
+resolved output without writing anything. At JSON request boundaries
+(`/projects/plan` and `/labs/{id}/apply` with `files`), `files` must be a JSON
+**object** mapping relative paths to text; a JSON array/list answers `422`
+(`files must be a mapping of relative paths to file contents.`). Numeric-only
+logical paths such as `"0"`, `"123"` and sequential `"0"`..`"n"` remain string
+paths and round-trip unchanged through uploads, snapshots, manifests/hashes,
+plan, import/apply, stored project files and backup restore. With `includeResolved: true`, the
 `resolved` object includes a canonical single-file resolved YAML marked
 `kind: ResolvedPlan`, `resolved: true`, `format: teralab-resolved-v1`; it is an
 inspection/download artifact and is rejected as authored Lab/Topology/Device
@@ -1225,6 +1249,9 @@ file hashes) exists, cleanup restores it to the live path without deleting it;
 a corrupt/present-but-invalid live tree or multiple valid old copies are left
 untouched for manual review. There is no source history and no project-archive
 download endpoint.
+Logical project paths are text strings, including numeric-only names such as
+`0` and sequential `0..n`; they stay strings through upload, snapshot, manifest,
+working-copy and backup round-trips, and `?path=0` addresses the `0` file.
 `GET /api/v2/labs/{id}/composition` returns schema version, applied manifest,
 instance tree, node-ID mapping (string-keyed JSON object even for numeric
 device IDs), allocations, project revision/hash, nested `project` with
@@ -1310,10 +1337,15 @@ access to it. Post-write runtime-cleanup failures on apply use the same honest
 
 Both import and apply report the same warning objects as `.unl` import in
 `meta.warnings`: `{"type","message","node"?,"network"?,"value"?}`. For YAML
-labs the practical warnings are `image_unmapped` (image not in the store) and
-`network_unsupported` (non-bridge network type); `image_missing` (docker node
-without a container reference) and `node_unsupported` (no engine for the type)
-are shared defensive/forward-compatible cases. Apply also reports
+labs the practical warnings are `image_unmapped` (image not in the store),
+`network_unsupported` (non-bridge network type) and `interface_normalized`
+(accepted non-canonical slotted alias such as `e0/4` normalized to `e1/0`,
+within the 0–255 physical port range); `image_missing` (docker node without a
+container reference) and `node_unsupported` (no engine for the type) are shared
+defensive/forward-compatible cases. Schema-1 validate/import/apply, v2 plan
+diagnostics and legacy `.unl` imports report normalized aliases; out-of-range
+indexes above 255 are errors, and alias plus canonical spelling of the same
+physical port is refused as a duplicate attachment. Apply also reports
 `run_state_reset` when changed node order/names forced all old run directories
 to be wiped.
 
@@ -1385,6 +1417,16 @@ engine node ids to distinct values in that copy, and re-import the corrected
 file as a new lab; runtime directories are keyed by the original derived agent
 ids, so review or remove leftover old runtime state separately rather than
 assuming it belongs to the recovered lab.
+
+**Engine identifier allocation.** IOL reserves each node's application and
+peer socket IDs as a disjoint pair in the actual per-uid `netio<uid>` /
+`netl1<uid>` namespace (per-lab UID, or the shared UID namespace across labs in
+shared/rollback mode), preferring the stable hash and probing deterministically
+for a free pair; collisions are remapped without disturbing running nodes. VPCS
+reserves its `-m` MAC offset per L2 bridge scope (first network, or lab/node
+fallback) across 0–255 with deterministic probing. Reservations are released on
+stop, wipe, process exit or failed start; exhaustion fails start closed with an
+engine-unavailable error naming the IOL UID namespace or VPCS L2 scope.
 
 Console responses return:
 
@@ -1667,9 +1709,12 @@ explicit stops are audited with only server- or agent-validated metadata.
   agent image inventory is missing/mixed-version/incomplete/malformed or has an
   unknown runtime state (the versioned inventory contract requires
   `image_inventory_version: 1` with complete per-node `images` lists), or the
-  lab/template inventory is unreadable, incomplete or unavailable. A lock
-  timeout waiting for concurrent image use answers `409 The image store is
-  busy; retry the image deletion.` Deletion holds the exclusive image-usage lock
+  lab/template inventory is unreadable, incomplete or unavailable. A stopped
+  node whose recorded paths are unavailable reports no active paths and does not
+  block deletion; an unresolved path on a running node omits the inventory
+  version marker and blocks deletion fail-closed with `503`. A lock timeout
+  waiting for concurrent image use answers `409 The image store is busy; retry
+  the image deletion.` Deletion holds the exclusive image-usage lock
   across the final reference check and store removal; lab/template persistence,
   lab/node start and apply, snapshot/trash restore, backup restore and
   pending-restore apply hold the shared lock so a new reference cannot slip in.
