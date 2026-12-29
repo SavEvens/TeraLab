@@ -226,7 +226,8 @@ resource subscriptions in v1.7.
   is carried through a trusted in-process value for inner audits, not through
   client-supplied forwarding headers.
 - Tool calls are rate-limited per token/client address using the existing
-  rate-limit storage; rate-limit responses return 429 with `Retry-After`.
+  rate-limit storage; decisions and reservations are atomic so parallel calls
+  cannot exceed the cap, and rate-limit responses return 429 with `Retry-After`.
 - Outer audit rows (`mcp.tool`, `mcp.rate_limit`) record actor, client address,
   tool name, outcome, duration, request id and lab/project ids/error code only.
   Tokens, raw configs, file contents, console output and arbitrary arguments

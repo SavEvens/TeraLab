@@ -9,7 +9,18 @@ info:
     session cookie and the `X-CSRF-Token` header returned by setup, login,
     guest entry, or `/auth/me`. Login and guest entry are public. First-run
     setup is public only until an administrator exists and requires the
-    one-time operator token from `/etc/teralab/setup.token`.
+    one-time operator token from `/etc/teralab/setup.token`. Login, setup and
+    guest entry set `teralab_session` (`Path=/`) and the legacy-compatible
+    `unetlab_session` (`Path=/api/`) to the same new session id and revoke
+    presented superseded sessions; logout clears both paths and revokes every
+    presented session.
+
+    All responses (normal and JSON errors) carry `X-Request-Id`, `Cache-Control:
+    no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+    `Referrer-Policy: no-referrer`, `Permissions-Policy: geolocation=(),
+    camera=(), microphone=()`, and `Content-Security-Policy: default-src 'none';
+    frame-ancestors 'none'`. Errors use the `Error` envelope with
+    `Content-Type: application/json; charset=utf-8`.
 
     The legacy v1 adapter (`/api/auth`, `/api/status`, `/api/folders`,
     `/api/labs`) is registered only when `legacy_v1_enabled=1` (default `0`).
@@ -39,9 +50,21 @@ components:
       type: apiKey
       in: cookie
       name: teralab_session
+      description: |
+        Current session cookie (`Path=/`). The legacy-compatible
+        `unetlab_session` cookie (`Path=/api/`) is also accepted; the current
+        cookie takes precedence and an invalid current cookie never falls back
+        to a legacy session. Login/switch syncs both cookies to the new session
+        and revokes superseded presented sessions; logout clears both paths.
   schemas:
     Error:
       type: object
+      description: |
+        V2 JSON error envelope returned with Content-Type
+        `application/json; charset=utf-8` and the global security headers
+        (including no-store, nosniff, frame/sniff/referrer/permissions/CSP
+        headers and X-Request-Id). `request_id` matches X-Request-Id and is
+        non-empty on generated errors.
       required: [code, status, message]
       properties:
         code: { type: integer }
@@ -237,7 +260,12 @@ components:
         port: { type: integer, description: "TCP proxy port when the agent returns one" }
     NodeStatus:
       type: object
-      description: Agent-reported state and resource usage for one lab node.
+      description: |
+        Agent-reported state and resource usage for one lab node. Internal
+        agent image-inventory fields (`image`, `images`, `iso`, `kernel`,
+        `initrd`, `disks`, `backing_file`, `image_inventory_version`) are
+        stripped before this response; absolute host image paths are not
+        exposed in lab node status.
       additionalProperties: true
       properties:
         id: { type: string }
@@ -1823,7 +1851,9 @@ paths:
         401 when no token was supplied); then input validation (422). The
         transactional re-check also refuses a previously completed setup
         (`setup_complete` marker) with 409. A successful call returns the
-        login session shape, writes `auth.setup`, and attempts to remove the
+        login session shape (sets both `teralab_session` Path=/ and
+        `unetlab_session` Path=/api/ to the new session and revokes presented
+        superseded sessions), writes `auth.setup`, and attempts to remove the
         token file.
       security: []
       parameters:
@@ -1864,6 +1894,23 @@ paths:
     post:
       tags: [auth]
       summary: Create a session and return the CSRF token
+      description: |
+        Public login. Sets both `teralab_session` (`Path=/`) and
+        `unetlab_session` (`Path=/api/`) to the same new session id (HttpOnly,
+        SameSite=Lax, Max-Age; Secure when applicable) and revokes any session
+        ids presented by the client before authentication. Username is bounded
+        before persistence (non-empty UTF-8, at most 128 bytes, no control
+        characters); invalid names answer 422 `Invalid username.` without
+        login-attempt rows, credential verification or failure audit. Valid
+        legacy-style names outside the registration pattern still authenticate.
+        Failure budgets are reserved atomically before lookup/verification:
+        5 per 15 minutes per username+resolved client address and 20 per 15
+        minutes per resolved client address across arbitrary usernames,
+        returning 429 `Too many login attempts. Try again later.` when either is
+        exhausted (a correct password is still refused while throttled). A
+        successful login clears prior per-name failures and only its own IP
+        reservation. Client address uses the trusted-proxy rules; untrusted
+        `X-Forwarded-For` is ignored.
       security: []
       requestBody:
         required: true
@@ -1873,7 +1920,9 @@ paths:
               type: object
               required: [username, password]
               properties:
-                username: { type: string }
+                username:
+                  type: string
+                  description: "Empty, >128 bytes, invalid UTF-8 or control characters answer 422; legacy-style names outside the registration pattern remain valid for login."
                 password: { type: string }
                 cf-turnstile-response:
                   type: string
@@ -1881,10 +1930,10 @@ paths:
                     Cloudflare Turnstile token, required when `turnstile_enabled`
                     is 1. The `CF-Turnstile-Response` header is also accepted.
       responses:
-        '200': { description: "Session cookie, user, CSRF token, and lifetime" }
+        '200': { description: "Both session cookies, user, CSRF token, and lifetime" }
         '401': { description: Invalid credentials }
-        '422': { description: "Captcha rejected or unavailable; the credential check is not attempted" }
-        '429': { description: "Captcha budget (20 per 15 minutes) or failed sign-ins (5 per 15 minutes for one username and address) exhausted" }
+        '422': { description: "Invalid username, captcha rejected/unavailable; invalid username or captcha failure does not attempt credential verification" }
+        '429': { description: "Captcha budget (20 per 15 minutes), per-username+address sign-in failures (5 per 15 minutes), or IP-wide failures (20 per 15 minutes) exhausted" }
   /api/v2/auth/guest:
     post:
       tags: [auth]
@@ -1892,7 +1941,9 @@ paths:
       description: |
         Public, like login: no session and no CSRF header. Creates a throwaway
         `editor` account (username `g-` plus 16 hex characters, no email, no
-        name, no usable password) and returns the login session shape.
+        name, no usable password) and returns the login session shape. Sets both
+        `teralab_session` (`Path=/`) and `unetlab_session` (`Path=/api/`) to the
+        new session id and revokes any session ids presented before entry.
 
         Gate order: 404 when `demo_enabled` is 0, 403 when `demo_max_guests`
         sessions are active, then, when Turnstile is enabled, 429 if the captcha
@@ -1978,8 +2029,13 @@ paths:
     post:
       tags: [auth]
       summary: Revoke the current session
+      description: |
+        Clears both `teralab_session` (`Path=/`) and `unetlab_session`
+        (`Path=/api/`) cookies and revokes every session id presented on the
+        request (current and legacy cookie values), recording one logout audit
+        event. Replaying a revoked session answers 401.
       responses:
-        '200': { description: Logged out }
+        '200': { description: Logged out; both cookie paths cleared }
   /api/v2/auth/password:
     post:
       tags: [auth]
@@ -1987,7 +2043,13 @@ paths:
       description: |
         Revokes every other session of the caller and every API token it owns;
         the calling session is kept. The change also clears any imported legacy
-        hash for the account.
+        hash for the account. Current-password verification reserves a failure
+        budget per account and resolved client address before checking: after 5
+        failures in 15 minutes the next attempt returns 429 `Too many password
+        change attempts. Try again later.` even with the correct current
+        password; other accounts and sources are independent. A correct current
+        password clears that account+source verification budget before policy
+        validation.
       requestBody:
         required: true
         content:
@@ -2003,6 +2065,7 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Current password incorrect }
         '422': { description: "Missing fields or password does not meet the policy" }
+        '429': { description: "Current-password verification budget exhausted (5 failures per 15 minutes per account and resolved client address)" }
   /api/v2/auth/sessions/revoke:
     post:
       tags: [auth]
@@ -3203,6 +3266,8 @@ paths:
         validates, compiles, or changes the `.unl`. Path, UTF-8 text, archive
         rejection, total-byte and file-count rules match staged uploads. A
         stale `projectRevision` returns 409 with `details.projectRevision`.
+        The audit row records the resolved trusted-proxy client address (an
+        untrusted peer's `X-Forwarded-For` is ignored).
         JSON body accepts only `content` and `projectRevision`; an
         `application/octet-stream` body may carry the file text instead.
       requestBody:
@@ -3259,7 +3324,9 @@ paths:
         consumed only after success. It never validates or compiles the lab.
         A stale `projectRevision` returns 409 and leaves the upload available
         for abort/retry. Concurrent readers are serialized with the swap by the
-        per-lab project lock and observe a complete old or new revision.
+        per-lab project lock and observe a complete old or new revision. The
+        audit row records the resolved trusted-proxy client address (an
+        untrusted peer's `X-Forwarded-For` is ignored).
       requestBody:
         required: true
         content:
@@ -3992,6 +4059,10 @@ paths:
     get:
       tags: [images]
       summary: List stored images
+      description: |
+        Any authenticated user. Non-admin rows omit `path` and `backing_file`
+        and never contain store-root host paths; administrators retain both for
+        diagnostics.
       responses:
         '200':
           description: Images
@@ -4080,6 +4151,10 @@ paths:
     get:
       tags: [images]
       summary: Image metadata
+      description: |
+        Any authenticated user. Non-admin responses omit `path` and
+        `backing_file` and never contain store-root host paths; administrators
+        retain both for diagnostics.
       responses:
         '200':
           description: Image
@@ -4103,10 +4178,34 @@ paths:
     delete:
       tags: [images]
       summary: Delete an unreferenced image (admin)
+      description: |
+        Administrator only. Takes the image-usage exclusive lock across the final
+        reference check and store removal (shared by lab/template persistence,
+        start/apply, snapshot/trash restore, backup restore and pending-restore
+        apply). Refuses with 409 when the image is referenced by a lab node
+        (`image`, `iso`, `kernel`, `initrd`), a template `options.qemu_disks`
+        image (including templates not attached to a lab), or an active running
+        node image from the versioned agent inventory (primary, ISO, kernel,
+        initrd and extra-disk images; stopped nodes do not pin). Lab/template
+        refusals name the object; no response exposes an internal image path.
+        Refuses with 503 and deletes nothing when the agent status is
+        unavailable, the agent image inventory is missing, mixed-version
+        (requires `image_inventory_version: 1` with complete per-node `images`
+        lists), incomplete/malformed or reports an unknown runtime state, or
+        when the lab/template inventory is unreadable, incomplete or
+        unavailable. A lock timeout answers 409 `The image store is busy; retry
+        the image deletion.` Store removal is canonical-path limited: a
+        validated managed per-image directory may be removed recursively without
+        following symlinks; flat-layout rows remove only their own store file;
+        adopted external rows remove only the store-side link/file and never the
+        external target; siblings and unmanaged directories are preserved (an
+        unmanaged directory answers 409).
       responses:
         '200': { description: Deleted }
         '403': { description: "Administrator role or CSRF required; editors, users, and demo guests are read-only" }
-        '409': { description: "Image is referenced by a lab or a running node" }
+        '404': { description: Image not found }
+        '409': { description: "Image is referenced by a lab/template/running node, the image store is busy, or the path is an unmanaged directory" }
+        '503': { description: "Agent status/image inventory is unavailable, mixed-version, incomplete or malformed, or the lab/template inventory is incomplete/unavailable; nothing was deleted" }
   /api/v2/images/{id}/template:
     put:
       tags: [images]
@@ -4138,13 +4237,22 @@ paths:
     post:
       tags: [jobs]
       summary: Cancel a queued job
-      description: Admins may cancel any job; other users only their own.
+      description: |
+        Admins may cancel any job; other users only their own. Only a job in
+        `queued` state can be cancelled; a running job or any non-queued job
+        answers 409 `Only queued jobs can be cancelled; running synchronous
+        operations cannot be aborted.` Current lab start/stop/wipe producers
+        create synchronous `running` jobs, so queued-only cancellation is
+        reserved for queued rows and cannot abort those operations. Terminal
+        states (`succeeded`, `failed`, `cancelled`) are never overwritten by
+        late completion, failure or cancel transitions.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        '200': { description: Cancelled }
+        '200': { description: Queued job cancelled }
         '403': { description: Job belongs to another user or CSRF is missing }
-        '409': { description: Job cannot be cancelled safely }
+        '404': { description: Job not found }
+        '409': { description: "Job is not queued (including running synchronous operations) or changed state before cancellation" }
   /api/v2/labs/{id}/snapshots:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -4443,7 +4551,11 @@ paths:
         resolves by exact engine id then unique name; the agent node id is
         derived from the authorized lab+node pair. Ambiguous references or
         stored node identities answer 409 before any agent call. Prefer
-        `GET /api/v2/labs/{id}/nodes` when the whole lab is needed.
+        `GET /api/v2/labs/{id}/nodes` when the whole lab is needed. Internal
+        agent image-inventory fields (`image`, `images`, `iso`, `kernel`,
+        `initrd`, `disks`, `backing_file`, `image_inventory_version`) are
+        stripped from the response; absolute host image paths are not exposed
+        in lab node status.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }
@@ -4763,11 +4875,15 @@ paths:
         excluded) to the agent as the keep-set, so the agent reclaims
         orphaned processes, taps/links, bridges, cgroups, containers and the
         run directories of labs that no longer exist, while never removing a
-        directory that still holds a live node. Refuses with 500 without the
-        live lab list rather than freeing every lab directory. The agent
-        result is returned in `data` (`killed_processes`, `removed_links`,
-        `removed_dirs`, `removed_cgroups`, `removed_containers`,
-        `quarantined_state`; each present only when non-empty).
+        directory that still holds a live node. The lab inventory scan is
+        fail-closed: an unreadable lab directory, unreadable/unparseable `.unl`,
+        missing lab id, symlinked lab file or outside-root resolution refuses
+        with 500 and sends no agent cleanup call instead of treating a partial
+        inventory as an empty keep-set. Only a genuinely readable lab store
+        with no lab files sends an empty keep-set. The agent result is returned
+        in `data` (`killed_processes`, `removed_links`, `removed_dirs`,
+        `removed_cgroups`, `removed_containers`, `quarantined_state`; each
+        present only when non-empty).
       responses:
         '200':
           description: Reconcile result in `data`
@@ -4802,7 +4918,7 @@ paths:
                         items: { type: string }
         '401': { description: Authentication required }
         '403': { description: Administrator role or invalid CSRF token }
-        '500': { description: "Live lab list unreadable; refusing to reconcile without the keep-set" }
+        '500': { description: "Live lab list unreadable or incomplete (including unreadable/unparseable lab files, missing ids or symlinked labs); refusing to reconcile without the complete keep-set" }
         '502': { description: Agent reconcile failed }
   /api/v2/system/backup:
     get:

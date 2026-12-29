@@ -9,6 +9,19 @@ session cookie and `X-CSRF-Token` (returned by setup, login, guest entry, and
 `/auth/me`). The legacy v1 adapter is **disabled by default**; see
 [v1 compatibility](#v1-compatibility).
 
+## Responses and errors
+
+All API responses, including v2 JSON errors, keep the security headers
+`X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+`Referrer-Policy: no-referrer`,
+`Permissions-Policy: geolocation=(), camera=(), microphone=()`,
+`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'` and
+`Cache-Control: no-store`, plus a non-empty `X-Request-Id`. Normal responses
+and error responses (`401`, `403`, `404`, `422`, `429`, `500`, …) preserve
+those headers. V2 JSON errors use `Content-Type: application/json;
+charset=utf-8` and the envelope
+`{code, status: "error", message, details, request_id}`.
+
 ## AI assistant and AI & MCP settings
 
 The optional read-only editor assistant is disabled by default. See
@@ -142,16 +155,36 @@ curl -c jar -X POST -H 'Content-Type: application/json' \
 CSRF=$(curl -b jar $B/api/v2/auth/me | jq -r .csrf_token)
 ```
 
-The cookie is `teralab_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`, plus
-`Secure` when the request arrived over HTTPS). `expires_in` is the session
-lifetime in seconds (`session_ttl`, default `3600`). The returned `user` object
-has `id`, `username`, `email`, `name`, `role`, `expiration`, and `guest`;
-`guest` is `false` for ordinary accounts. Failed password sign-ins are limited
-to 5 per window of 15 minutes for one username and address, and answer 429
-`Too many login attempts. Try again later.` Authenticated requests update
-`sessions.last_seen_at` at most once every 30 seconds per session, so polling
-clients do not turn every read into a SQLite write; idle expiry uses the stored
-value and is therefore accurate to that window.
+Login, setup and guest entry set both session cookies to the same new session
+id: `teralab_session` with `Path=/` and the legacy-compatible
+`unetlab_session` with `Path=/api/` (`HttpOnly`, `SameSite=Lax`, `Max-Age`,
+plus `Secure` when the request arrived over HTTPS). A request authenticates
+from `teralab_session` first, then `unetlab_session`; a present-but-invalid
+current cookie does **not** fall back to a legacy session, while a legacy-only
+cookie still works. A successful login/setup/guest switch revokes any session
+ids presented by the client before authentication, so superseded current and
+legacy cookie sessions stop working. Logout clears both cookie names at their
+original paths and revokes every presented session id (current and legacy),
+recording one logout audit event. `expires_in` is the session lifetime in
+seconds (`session_ttl`, default `3600`). The returned `user` object has `id`,
+`username`, `email`, `name`, `role`, `expiration`, and `guest`; `guest` is
+`false` for ordinary accounts.
+
+Login names are bounded before persistence: an empty name, more than 128 bytes,
+invalid UTF-8, or control characters answers `422 Invalid username.` before
+login-attempt rows, credential verification or the failure audit; valid
+legacy-style names outside the registration pattern still sign in. Failed
+password sign-ins are limited to 5 per 15-minute window for one username and
+resolved client address, and independently to 20 failures per 15 minutes from
+one resolved client address across arbitrary usernames. Both budgets are
+reserved atomically before lookup or password verification; exceeding either
+answers `429 Too many login attempts. Try again later.` (even a correct password
+is refused while throttled). A successful login clears prior failures for that
+username/address and only its own IP reservation, leaving simultaneous other
+failures intact. Authenticated requests update `sessions.last_seen_at` at most
+once every 30 seconds per session, so polling clients do not turn every read
+into a SQLite write; idle expiry uses the stored value and is therefore
+accurate to that window.
 
 `GET /api/v2/auth/me` normally rotates the CSRF token and returns a fresh
 `csrf_token`. One browser exception exists: a request whose
@@ -203,8 +236,10 @@ before. Settings are described under [System settings](#system-settings).
 
 ### Client address and trusted proxies
 
-Audit entries, `sessions.ip`, the login, captcha, and guest rate-limit buckets,
-and the `remoteip` sent to Turnstile all use one resolved client address:
+Audit entries (including project file save/replace audits), `sessions.ip`, the
+login, password-change, captcha, guest, setup, API-token, capture-exchange, MCP
+and other request-budget buckets, and the `remoteip` sent to Turnstile all use
+one resolved client address:
 
 - Default: `REMOTE_ADDR` (the direct peer), whatever `X-Forwarded-For` says.
 - With `TERALAB_TRUSTED_PROXIES` (environment) or `'trusted_proxies' => […]` /
@@ -225,6 +260,12 @@ and the `remoteip` sent to Turnstile all use one resolved client address:
 Keep the list as narrow as possible: any address you list can choose the client
 address that rate limiting and audit records see. Never list a range that
 contains untrusted clients (`0.0.0.0/0` trusts everything).
+
+Count-based request budgets decide and reserve atomically in one SQLite write
+transaction, so parallel workers cannot exceed a cap. Multi-bucket reservations
+(for example setup per-address+global, login per-username+IP-wide, or capture
+exchange address+launch) roll back every bucket when any limit is hit, so a
+refused request consumes nothing.
 
 The same trusted-peer rule governs cookie transport: a direct HTTPS request or
 port 443 still marks the session cookie `Secure`, and `X-Forwarded-Proto:
@@ -269,8 +310,10 @@ A successful call answers 200 with the same session shape as login:
 }
 ```
 
-It also sets the `teralab_session` cookie, so an API client uses the guest
-session and CSRF token exactly like a logged-in account.
+It sets both session cookies (`teralab_session` and `unetlab_session`) to the
+new guest session and revokes any session ids presented by the client before
+entry, so an API client uses the guest session and CSRF token exactly like a
+logged-in account.
 
 Guest identity properties:
 
@@ -612,9 +655,11 @@ Two interval-gated maintenance paths keep the SQLite database and storage
 bounded; a normal request pays only a cheap interval check:
 
 - **Job reconciliation** (`JobService::reconcile`) marks `queued`/`running`
-  jobs older than one hour as failed. It runs at most once every 300 seconds, with
-  its last run stored in the internal `maintenance_last_reconcile_at` settings
-  row.
+  jobs older than one hour as failed. Job terminal transitions are guarded: a
+  late `succeed`/`fail`/`cancel` cannot overwrite an already terminal state
+  (`succeeded`, `failed`, `cancelled`). It runs at most once every 300 seconds,
+  with its last run stored in the internal `maintenance_last_reconcile_at`
+  settings row.
 - **Retention cleanup** deletes expired/idle sessions, login attempts older than
   `retention_login_attempts_days`, audit rows older than
   `retention_audit_log_days`, terminal jobs older than `retention_jobs_days`,
@@ -667,7 +712,13 @@ the product version or migration list changes.
 
 `POST /api/v2/auth/password` accepts `{current_password, new_password}`. A
 wrong current password returns 403; a missing field or a password outside the
-policy returns 422. The change also clears the account's imported legacy hash.
+policy returns 422. Current-password verification reserves failure budget per
+account and resolved client address before checking: at most 5 failures per 15
+minutes, then the next attempt returns `429 Too many password change attempts.
+Try again later.` (even with the correct current password); other accounts and
+sources are independent. A correct current password clears that account+source
+verification budget before policy validation. The change also clears the
+account's imported legacy hash.
 
 ## Users (admin)
 
@@ -1580,7 +1631,11 @@ explicit stops are audited with only server- or agent-validated metadata.
     probe output.
 
   No separate console-ready field or UI badge is added; clients that need a
-  usable prompt for QEMU must check the console themselves.
+  usable prompt for QEMU must check the console themselves. Lab node status
+  responses (list and single-node status) omit internal agent image-inventory
+  fields (`image`, `images`, `iso`, `kernel`, `initrd`, `disks`,
+  `backing_file`, `image_inventory_version`), so absolute host image paths are
+  not exposed there.
 - `GET /api/v2/system/logs?source=api|agent` tails logs (admin).
 - `GET|PUT /api/v2/system/settings` reads/updates runtime settings; see
   [System settings](#system-settings).
@@ -1600,6 +1655,29 @@ explicit stops are audited with only server- or agent-validated metadata.
   diagnostics. Portable `reference`, `sha256`, `format`, `size`, `template`,
   `external` and catalogue reads are unchanged, and internal `ImageStore`
   resolution and admin mutation responses keep their existing shape.
+- `DELETE /api/v2/images/{id}` refuses a referenced image with `409`: the check
+  resolves lab node `image`, `iso`, `kernel` and `initrd` references, template
+  `options.qemu_disks` image references (including templates not attached to a
+  lab), and active images reported by running nodes (primary, ISO, kernel,
+  initrd and extra-disk images; stopped nodes do not pin an image). Lab and
+  template refusals name the referencing object (`The image is referenced by
+  lab "…".` / `template "…".`); a running node answers `The image is in use by a
+  running node.`; no response includes an internal image host path. Deletion
+  answers `503` and changes nothing when the agent status is unavailable, the
+  agent image inventory is missing/mixed-version/incomplete/malformed or has an
+  unknown runtime state (the versioned inventory contract requires
+  `image_inventory_version: 1` with complete per-node `images` lists), or the
+  lab/template inventory is unreadable, incomplete or unavailable. A lock
+  timeout waiting for concurrent image use answers `409 The image store is
+  busy; retry the image deletion.` Deletion holds the exclusive image-usage lock
+  across the final reference check and store removal; lab/template persistence,
+  lab/node start and apply, snapshot/trash restore, backup restore and
+  pending-restore apply hold the shared lock so a new reference cannot slip in.
+  Store cleanup is canonical-path limited: a validated managed per-image
+  directory may be removed recursively without following symlinks, a flat-layout
+  row removes only its own store file, and an adopted external row removes only
+  its store-side link/file (never the external target); sibling files/images and
+  unmanaged directories are preserved (an unmanaged directory answers `409`).
 - QCOW2 image upload and legacy adoption inspect the file through the agent
   with the unprivileged engine credential and the configured image group
   (`TERALAB_IMAGE_GID`, deduplicated, omitting unset ids and the primary gid).
@@ -1671,10 +1749,21 @@ ids, like lab and image ids, must match
 - `GET /api/v2/jobs`, `GET /api/v2/jobs/{id}` report job records; lab
   start/stop/wipe return `job_id`. Admins see every job; every other user sees
   only jobs they created. `POST /api/v2/jobs/{id}/cancel` applies the same
-  creator-or-admin check and cancels a queued/running job.
+  creator-or-admin check and cancels **queued** jobs only; a running job (or
+  any non-queued job) answers `409 Only queued jobs can be cancelled; running
+  synchronous operations cannot be aborted.` Current lab start/stop/wipe
+  producers create synchronous `running` jobs, so queued-only cancellation is
+  reserved for queued rows and cannot abort those synchronous operations.
+  Terminal job states (`succeeded`, `failed`, `cancelled`) are never overwritten
+  by a late completion, failure or cancel transition; transitions are
+  conditional on a non-terminal state.
 - `POST /api/v2/maintenance/reconcile` reclaims orphaned resources; it also
   removes the run directories of labs that no longer exist, using the live
-  lab list (trash excluded) as the keep-set.
+  lab list (trash excluded) as the keep-set. The lab scan is fail-closed: an
+  unreadable lab directory, unreadable/unparseable `.unl`, missing lab id or
+  symlinked lab file refuses reconciliation with `500` and sends no agent
+  cleanup call instead of treating a partial inventory as an empty keep-set.
+  Only a genuinely readable store with no lab files sends an empty keep-set.
 
 Demo guests, editors, and ordinary users are read-only for the shared
 catalogues. Template reads (`GET /api/v2/templates`, `/templates/{id}`,
@@ -1919,15 +2008,21 @@ When enabled it is **read-only and access-filtered**:
 - `POST /api/auth/login`, `GET /api/auth`, `GET /api/auth/logout`,
   `GET /api/status`, `GET /api/folders`, `GET /api/labs`, and
   `GET /api/labs/{path}` are available with `unetlab_session` (or
-  `teralab_session`) cookies.
+  `teralab_session`) cookies. `teralab_session` takes precedence; a
+  present-but-invalid current cookie does not fall back to a legacy session,
+  while a legacy-only cookie still works. V1 and v2 login set both cookies to
+  the same session id at their original paths, login switch revokes presented
+  superseded sessions, and v1/v2 logout clears both paths and revokes every
+  presented current/legacy session.
 - `GET /api/labs` and `GET /api/folders` return only labs the caller can read;
   full node configuration is never returned for an unauthorized lab.
 - `GET /api/labs/{path}` requires the effective `read` role on the canonical
   lab and answers 403 for another user's lab.
 - Node `start|stop|wipe` paths and every lab mutation answer **405**. Use the
   CSRF-protected v2 lab-scoped routes instead.
-- `GET /api/auth/logout` is a documented CSRF exception: it only removes the
-  caller's own session and changes no lab state.
+- `GET /api/auth/logout` is a documented CSRF exception: it removes the
+  caller's presented sessions (current and legacy cookies), clears both cookie
+  paths and changes no lab state.
 
 The v1 adapter does not bypass v2 authentication or the per-lab role matrix.
 The v1 login shares the Turnstile action (`login`) and the legacy-hash cutoff;
