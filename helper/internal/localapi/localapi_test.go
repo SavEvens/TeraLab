@@ -428,6 +428,56 @@ func TestMethodBodyAndRateLimits(t *testing.T) {
 	response.Body.Close()
 }
 
+func TestRateLimiterCapsSustainedRejectedRequests(t *testing.T) {
+	t.Parallel()
+	h := newHarnessWith(t, true, 2, nil)
+	for attempt := 0; attempt < 25; attempt++ {
+		response := h.post(handshakePath, enrolledOrigin, `{"v":2}`, nil)
+		response.Body.Close()
+		switch {
+		case attempt < 2 && response.StatusCode != http.StatusBadRequest:
+			t.Fatalf("attempt %d status = %d, want 400", attempt, response.StatusCode)
+		case attempt >= 2 && response.StatusCode != http.StatusTooManyRequests:
+			t.Fatalf("attempt %d status = %d, want 429", attempt, response.StatusCode)
+		}
+	}
+	h.server.limiter.mu.Lock()
+	defer h.server.limiter.mu.Unlock()
+	if len(h.server.limiter.failures) == 0 {
+		t.Fatal("expected tracked rate-limit failures")
+	}
+	for key, entries := range h.server.limiter.failures {
+		if len(entries) > 2 {
+			t.Fatalf("failure history for %s = %d entries, want <= 2", key, len(entries))
+		}
+	}
+}
+
+func TestRateLimiterStateIsBoundedAcrossKeys(t *testing.T) {
+	t.Parallel()
+	clock := newTestClock()
+	limiter := newRateLimiter(clock.Now, 2, 60*time.Second)
+	for index := 0; index < 1200; index++ {
+		limiter.Fail(fmt.Sprintf("198.51.100.%d", index))
+	}
+	limiter.mu.Lock()
+	tracked := len(limiter.failures)
+	limiter.mu.Unlock()
+	if tracked == 0 || tracked > 1024 {
+		t.Fatalf("tracked rate-limit keys = %d, want bounded and non-zero", tracked)
+	}
+	clock.Advance(61 * time.Second)
+	if limiter.Blocked("203.0.113.1") {
+		t.Fatal("expired failures must not remain blocked")
+	}
+	limiter.mu.Lock()
+	remaining := len(limiter.failures)
+	limiter.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expired rate-limit keys retained: %d", remaining)
+	}
+}
+
 func TestLaunchIDExpiryAndConcurrentReuse(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
