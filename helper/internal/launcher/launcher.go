@@ -128,9 +128,13 @@ func (l *Launcher) Launch(ctx context.Context, proof Proof) (*Handle, error) {
 		return nil, err
 	}
 
+	streamHTTP := l.cfg.Exchange.StreamHTTP
+	if streamHTTP == nil {
+		streamHTTP = l.cfg.Exchange.HTTP
+	}
 	handle := &Handle{Port: port, done: make(chan struct{})}
 	go func() {
-		relayErr := l.cfg.Relay.Stream(ctx, connection, streamURL, capability.StreamHeader, capability.Token, l.cfg.Exchange.HTTP)
+		relayErr := l.cfg.Relay.Stream(ctx, connection, streamURL, capability.StreamHeader, capability.Token, streamHTTP)
 		if relayErr != nil {
 			l.logger.Info("capture relay ended", "code", string(apierr.CodeOf(relayErr)))
 		}

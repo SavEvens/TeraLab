@@ -6,8 +6,11 @@ package httpclient
 import (
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestRefuseRedirectsReturnsLastResponseWithoutMutation(t *testing.T) {
@@ -46,5 +49,71 @@ func TestNewUsesSystemRootsTLS12AndNoRedirects(t *testing.T) {
 	}
 	if transport.TLSClientConfig.RootCAs == nil {
 		t.Fatal("system trust store is required")
+	}
+}
+
+func TestNewUsesNoWholeBodyTimeoutAndBoundedHeaderWait(t *testing.T) {
+	t.Parallel()
+	client := New()
+	if client.Timeout != 0 {
+		t.Fatalf("streaming client must not set a whole-body timeout: %v", client.Timeout)
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport == nil {
+		t.Fatal("expected an HTTP transport")
+	}
+	if transport.ResponseHeaderTimeout <= 0 || transport.ResponseHeaderTimeout > requestTimeout {
+		t.Fatalf("response header timeout = %v, want bounded >0 and <= %v", transport.ResponseHeaderTimeout, requestTimeout)
+	}
+	if transport.DialContext == nil {
+		t.Fatal("dial wait must be bounded")
+	}
+	if transport.TLSHandshakeTimeout <= 0 {
+		t.Fatal("TLS handshake wait must be bounded")
+	}
+}
+
+func TestNewAllowsLongBodyWhenHeaderWaitIsShortened(t *testing.T) {
+	t.Parallel()
+	client := New()
+	if client.Timeout != 0 {
+		t.Fatalf("streaming client must not set a whole-body timeout: %v", client.Timeout)
+	}
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok || transport == nil {
+		t.Fatal("expected an HTTP transport")
+	}
+	transport.ResponseHeaderTimeout = 40 * time.Millisecond
+
+	slowHeader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+		}
+	}))
+	defer slowHeader.Close()
+	if _, err := client.Get(slowHeader.URL); err == nil {
+		t.Fatal("delayed response headers should respect the shortened header deadline")
+	}
+
+	slowBody := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-pcapng")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		time.Sleep(120 * time.Millisecond)
+		_, _ = io.WriteString(w, "streamed-body")
+	}))
+	defer slowBody.Close()
+	response, err := client.Get(slowBody.URL)
+	if err != nil {
+		t.Fatalf("headers should arrive before the shortened deadline: %v", err)
+	}
+	body, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		t.Fatalf("long body must survive the header deadline: %v", err)
+	}
+	if string(body) != "streamed-body" {
+		t.Fatalf("streamed body = %q", body)
 	}
 }

@@ -10,11 +10,17 @@ package httpclient
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"net"
 	"net/http"
 	"time"
 )
 
-const requestTimeout = 15 * time.Second
+const (
+	requestTimeout        = 15 * time.Second
+	responseHeaderTimeout = 15 * time.Second
+	dialTimeout           = 10 * time.Second
+	tlsHandshakeTimeout   = 10 * time.Second
+)
 
 // RefuseRedirects returns a shallow copy of client that receives a 3xx reply
 // without following it. The caller's client is never mutated, and callers see
@@ -31,10 +37,11 @@ func RefuseRedirects(client *http.Client) *http.Client {
 	return &copy
 }
 
-// New builds the production client. There is no option to skip TLS
-// verification: the system root pool is always used and TLS 1.2 is required.
-func New() *http.Client {
+func secureTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext
+	transport.TLSHandshakeTimeout = tlsHandshakeTimeout
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
 	roots, err := x509.SystemCertPool()
 	if err == nil && roots != nil {
 		transport.TLSClientConfig = &tls.Config{
@@ -44,5 +51,21 @@ func New() *http.Client {
 	} else {
 		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	}
-	return RefuseRedirects(&http.Client{Transport: transport, Timeout: requestTimeout})
+	return transport
+}
+
+// New builds the production streaming client. It has no whole-body timeout so
+// a legitimate long capture is not truncated; connection, TLS and response
+// header waits remain bounded and cancellation follows the request context.
+// There is no option to skip TLS verification: the system root pool is always
+// used and TLS 1.2 is required.
+func New() *http.Client {
+	return RefuseRedirects(&http.Client{Transport: secureTransport()})
+}
+
+// NewExchange builds the production exchange client. The exchange is bounded
+// to one short request, while its transport keeps the same TLS, redirect and
+// header-wait policy as the streaming client.
+func NewExchange() *http.Client {
+	return RefuseRedirects(&http.Client{Transport: secureTransport(), Timeout: requestTimeout})
 }

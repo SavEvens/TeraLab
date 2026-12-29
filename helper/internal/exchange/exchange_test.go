@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/SavEvens/TeraLab/helper/internal/apierr"
 	"github.com/SavEvens/TeraLab/helper/internal/origin"
@@ -256,6 +257,25 @@ func TestHTTPClientUsesSystemRootsWithoutSkipOption(t *testing.T) {
 	}
 	if client.CheckRedirect == nil || !errors.Is(client.CheckRedirect(&http.Request{}, nil), http.ErrUseLastResponse) {
 		t.Fatal("production exchange client must refuse redirects")
+	}
+}
+
+func TestProductionClientsSeparateExchangeAndStreamDeadlines(t *testing.T) {
+	t.Parallel()
+	exchangeClient := NewHTTPClient()
+	if exchangeClient.Timeout <= 0 || exchangeClient.Timeout > 15*time.Second {
+		t.Fatalf("exchange timeout = %v, want bounded short deadline", exchangeClient.Timeout)
+	}
+	streamClient := NewStreamHTTPClient()
+	if streamClient.Timeout != 0 {
+		t.Fatalf("stream timeout = %v, want no whole-body deadline", streamClient.Timeout)
+	}
+	if streamClient.CheckRedirect == nil || !errors.Is(streamClient.CheckRedirect(&http.Request{}, nil), http.ErrUseLastResponse) {
+		t.Fatal("production stream client must refuse redirects")
+	}
+	client := NewClient(exchangeClient, enrolled(t, "https://lab.example.com"))
+	if client.StreamHTTP == nil {
+		t.Fatal("NewClient must default StreamHTTP")
 	}
 }
 

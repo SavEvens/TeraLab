@@ -9,7 +9,6 @@ package relay
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -160,15 +159,16 @@ func (r *Relay) Stream(ctx context.Context, conn net.Conn, streamURL, header, to
 	}()
 
 	_, copyErr := r.cfg.Copier(conn, response.Body, make([]byte, CopyBufferSize))
+	// Classify intentional local cancellation before cancel() makes streamCtx
+	// non-nil for every copy error. A remote body or framing error is reported
+	// as relay_failed instead of being mistaken for Wireshark closing the socket.
+	locallyCancelled := streamCtx.Err() != nil
 	cancel()
 	_ = conn.Close()
 	<-closed
 
 	if copyErr != nil {
-		if errors.Is(copyErr, context.Canceled) || streamCtx.Err() != nil {
-			return nil
-		}
-		if errors.Is(copyErr, net.ErrClosed) {
+		if locallyCancelled {
 			return nil
 		}
 		return apierr.Wrap(apierr.CodeRelayFailed, "capture stream was interrupted", copyErr)
