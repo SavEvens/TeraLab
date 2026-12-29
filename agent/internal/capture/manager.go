@@ -189,8 +189,9 @@ type Manager struct {
 	starter    processStarter
 	workDirOps workDirOwnershipOps
 
-	mu       sync.Mutex
-	sessions map[string]*Session
+	mu           sync.Mutex
+	sessions     map[string]*Session
+	shuttingDown bool
 
 	lifecycleMu  sync.Mutex
 	shutdownOnce sync.Once
@@ -310,6 +311,10 @@ func (m *Manager) Open(request OpenRequest) (OpenResult, error) {
 	}
 
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return OpenResult{}, ErrUnavailable
+	}
 	if err := m.checkCapacityLocked(request.UserID, request.NodeID, request.InterfaceIndex); err != nil {
 		m.mu.Unlock()
 		return OpenResult{}, err
@@ -432,6 +437,12 @@ func (m *Manager) Stop(request StopRequest) error {
 // StartSession consumes a capability and registers the session. It deliberately
 // does not spawn processes: the gateway does that only after authorization.
 func (m *Manager) StartSession(capability string, mode Mode) (*Session, error) {
+	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return nil, ErrUnavailable
+	}
+	m.mu.Unlock()
 	pending, ok := m.store.ConsumeRaw(capability)
 	if !ok {
 		return nil, ErrInvalidCapability
@@ -454,6 +465,11 @@ func (m *Manager) StartSession(capability string, mode Mode) (*Session, error) {
 		return nil, ErrUnavailable
 	}
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		m.store.RevokeCapture(pending.ID)
+		return nil, ErrUnavailable
+	}
 	if _, exists := m.sessions[pending.ID]; exists {
 		m.mu.Unlock()
 		m.store.RevokeCapture(pending.ID)
@@ -560,6 +576,7 @@ func (m *Manager) InvalidateNode(nodeID string) {
 func (m *Manager) Shutdown() {
 	m.shutdownOnce.Do(func() {
 		m.mu.Lock()
+		m.shuttingDown = true
 		var sessions []*Session
 		for _, session := range m.sessions {
 			sessions = append(sessions, session)
@@ -590,6 +607,7 @@ type captureStream struct {
 	tsharkOut   *io.PipeReader
 	tsharkOutW  *io.PipeWriter
 	stderr      *cappedBuffer
+	closeOnce   sync.Once
 }
 
 func (m *Manager) startStream(session *Session) (*captureStream, error) {
@@ -635,12 +653,7 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 		tsharkSpec := buildTSharkSpec(m.cfg.TShark, session.Target, session.Binding.Options, session.WorkDir, inRead, ekWrite, stream.stderr)
 		process, err := m.starter(tsharkSpec)
 		if err != nil {
-			_ = read.Close()
-			_ = write.Close()
-			_ = inRead.Close()
-			_ = inWrite.Close()
-			_ = ekRead.Close()
-			_ = ekWrite.Close()
+			closeStream(stream)
 			return nil, err
 		}
 		stream.tshark = process
@@ -671,46 +684,47 @@ func abortStreamPipes(stream *captureStream) {
 	}
 }
 
-// closeStream stops owned processes and closes pipes. It is idempotent so a
-// concurrent disconnect and stop cannot double-close or leak a child.
+// closeStream stops owned processes and closes pipes. It is idempotent and
+// waits for every started child to be reaped before returning, so callers can
+// safely clean the work directory afterwards.
 func closeStream(stream *captureStream) {
 	if stream == nil {
 		return
 	}
-	if stream.dumpcap != nil && !stream.dumpcap.alreadyWaited() {
-		stream.dumpcap.signal(syscall.SIGKILL)
-	}
-	if stream.tshark != nil && !stream.tshark.alreadyWaited() {
-		stream.tshark.signal(syscall.SIGKILL)
-	}
-	// Do not build an []io.Closer here: a nil *io.PipeWriter stored in an
-	// interface is non-nil and would panic on Close.
-	if stream.tsharkIn != nil {
-		_ = stream.tsharkIn.Close()
-	}
-	if stream.tsharkInR != nil {
-		_ = stream.tsharkInR.Close()
-	}
-	if stream.tsharkOut != nil {
-		_ = stream.tsharkOut.Close()
-	}
-	if stream.tsharkOutW != nil {
-		_ = stream.tsharkOutW.Close()
-	}
-	if stream.dumpcapOut != nil {
-		_ = stream.dumpcapOut.Close()
-	}
-	if stream.dumpcapOutW != nil {
-		_ = stream.dumpcapOutW.Close()
-	}
-	go func() {
+	stream.closeOnce.Do(func() {
+		if stream.dumpcap != nil && !stream.dumpcap.reaped() {
+			stream.dumpcap.signal(syscall.SIGKILL)
+		}
+		if stream.tshark != nil && !stream.tshark.reaped() {
+			stream.tshark.signal(syscall.SIGKILL)
+		}
+		// Do not build an []io.Closer here: a nil *io.PipeWriter stored in an
+		// interface is non-nil and would panic on Close.
+		if stream.tsharkIn != nil {
+			_ = stream.tsharkIn.Close()
+		}
+		if stream.tsharkInR != nil {
+			_ = stream.tsharkInR.Close()
+		}
+		if stream.tsharkOut != nil {
+			_ = stream.tsharkOut.Close()
+		}
+		if stream.tsharkOutW != nil {
+			_ = stream.tsharkOutW.Close()
+		}
+		if stream.dumpcapOut != nil {
+			_ = stream.dumpcapOut.Close()
+		}
+		if stream.dumpcapOutW != nil {
+			_ = stream.dumpcapOutW.Close()
+		}
 		if stream.dumpcap != nil {
 			_ = stream.dumpcap.wait()
 		}
 		if stream.tshark != nil {
 			_ = stream.tshark.wait()
 		}
-	}()
+	})
 }
 
 func normalizeOptions(request OpenRequest) (Options, error) {

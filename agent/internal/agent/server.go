@@ -166,17 +166,64 @@ func (s *Server) Run(ctx context.Context) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = s.httpServer.Shutdown(shutdownCtx)
-		_ = s.stream.Shutdown(shutdownCtx)
-		_ = s.console.Shutdown(shutdownCtx)
-		s.capture.Shutdown()
-		s.manager.Shutdown()
+		shutdownResources(shutdownCtx, s.capture, s.stream, s.console, s.httpServer, s.manager)
 		return nil
 	case err := <-serveErr:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
 		return err
+	}
+}
+
+type captureLifecycle interface {
+	Shutdown()
+}
+
+type gatewayLifecycle interface {
+	StopAdmissions()
+	Shutdown(context.Context) error
+}
+
+type httpShutdowner interface {
+	Shutdown(context.Context) error
+}
+
+type engineLifecycle interface {
+	Shutdown()
+}
+
+// shutdownResources stops admissions and cancels capture sessions before
+// waiting on HTTP shutdown, so active capture handlers release their children
+// and work directories promptly instead of stalling until the context expires.
+func shutdownResources(
+	ctx context.Context,
+	captures captureLifecycle,
+	stream gatewayLifecycle,
+	consoleGateway gatewayLifecycle,
+	api httpShutdowner,
+	manager engineLifecycle,
+) {
+	if captures != nil {
+		captures.Shutdown()
+	}
+	if stream != nil {
+		stream.StopAdmissions()
+	}
+	if consoleGateway != nil {
+		consoleGateway.StopAdmissions()
+	}
+	if api != nil {
+		_ = api.Shutdown(ctx)
+	}
+	if stream != nil {
+		_ = stream.Shutdown(ctx)
+	}
+	if consoleGateway != nil {
+		_ = consoleGateway.Shutdown(ctx)
+	}
+	if manager != nil {
+		manager.Shutdown()
 	}
 }
 

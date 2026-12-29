@@ -954,6 +954,41 @@ func TestPrepareWorkDirExclusiveSameSessionConcurrent(t *testing.T) {
 	}
 }
 
+// Regression MED-29: dumpcap and TShark share one bounded stderr sink. The
+// sink must be safe for concurrent writers and never grow past its limit.
+func TestCappedBufferConcurrentWritesStayBounded(t *testing.T) {
+	buffer := &cappedBuffer{limit: 1024}
+	chunk := []byte("abcdefgh")
+	const writers = 8
+	const writes = 500
+	var wait sync.WaitGroup
+	errs := make(chan error, writers)
+	for range writers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for range writes {
+				n, err := buffer.Write(chunk)
+				if n != len(chunk) || err != nil {
+					errs <- fmt.Errorf("Write = %d, %v; want %d, nil", n, err, len(chunk))
+					return
+				}
+			}
+		}()
+	}
+	wait.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if buffer.buffer.Len() > buffer.limit {
+		t.Fatalf("capped buffer grew to %d bytes, limit %d", buffer.buffer.Len(), buffer.limit)
+	}
+	if buffer.buffer.Len() == 0 {
+		t.Fatal("capped buffer discarded every concurrent write")
+	}
+}
+
 func TestManagerStartStreamFailsClosedOnOwnershipError(t *testing.T) {
 	manager, _ := newTestManager(t)
 	starter := &recordingStarter{}

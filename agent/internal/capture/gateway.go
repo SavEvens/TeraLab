@@ -22,9 +22,11 @@ import (
 )
 
 const (
-	rawChunkSize   = 64 << 10
-	frameQueueSize = 64
-	pingInterval   = 30 * time.Second
+	rawChunkSize       = 64 << 10
+	frameQueueSize     = 64
+	pingInterval       = 30 * time.Second
+	captureWSReadLimit = 64 << 10 // inbound analyzer control frames only
+	captureWSPongWait  = 90 * time.Second
 )
 
 // Timeouts are variables so lifecycle and backpressure tests can use short
@@ -50,8 +52,15 @@ type Gateway struct {
 	fallback http.Handler
 	upgrader websocket.Upgrader
 
-	serverMu sync.Mutex
-	server   *http.Server
+	serverMu     sync.Mutex
+	server       *http.Server
+	shutdownOnce sync.Once
+	shutdownErr  error
+
+	readLimit    int64
+	pingInterval time.Duration
+	pongWait     time.Duration
+	connections  *wsTracker
 }
 
 func NewGateway(manager *Manager, allowedOrigins []string, fallback http.Handler, logger *slog.Logger) *Gateway {
@@ -59,10 +68,14 @@ func NewGateway(manager *Manager, allowedOrigins []string, fallback http.Handler
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	gateway := &Gateway{
-		manager:  manager,
-		origins:  append([]string(nil), allowedOrigins...),
-		logger:   logger,
-		fallback: fallback,
+		manager:      manager,
+		origins:      append([]string(nil), allowedOrigins...),
+		logger:       logger,
+		fallback:     fallback,
+		readLimit:    captureWSReadLimit,
+		pingInterval: pingInterval,
+		pongWait:     captureWSPongWait,
+		connections:  newWSTracker(defaultWSLimits()),
 	}
 	gateway.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
@@ -103,15 +116,27 @@ func (g *Gateway) Serve(listener net.Listener) error {
 	return server.Serve(listener)
 }
 
-// Shutdown is called with the agent's shutdown context.
+// StopAdmissions rejects new capture WebSocket handshakes immediately.
+func (g *Gateway) StopAdmissions() {
+	g.connections.stopAdmissions()
+}
+
+// Shutdown stops capture WebSocket admissions, waits for active handlers and
+// upgraded connections to finish draining within ctx, then closes any
+// remaining upgraded connections before returning.
 func (g *Gateway) Shutdown(ctx context.Context) error {
-	g.serverMu.Lock()
-	server := g.server
-	g.serverMu.Unlock()
-	if server == nil {
-		return nil
-	}
-	return server.Shutdown(ctx)
+	g.shutdownOnce.Do(func() {
+		g.connections.stopAdmissions()
+		g.serverMu.Lock()
+		server := g.server
+		g.serverMu.Unlock()
+		if server != nil {
+			g.shutdownErr = server.Shutdown(ctx)
+		}
+		g.connections.waitEmpty(ctx)
+		g.connections.closeAll()
+	})
+	return g.shutdownErr
 }
 
 // handleRaw streams exact pcapng bytes to an authenticated API client. A
@@ -157,10 +182,24 @@ func (g *Gateway) handleRaw(writer http.ResponseWriter, request *http.Request) {
 		g.writeStartupError(writer)
 		return
 	}
-	defer closeStream(stream)
 	defer cleanupWorkDir(session.WorkDir)
+	defer closeStream(stream)
 	stopWatchdog := g.watchdog(session, stream)
 	defer stopWatchdog()
+
+	// A raw stream that is idle between packets must still observe the client
+	// going away instead of holding the session and privileged child until a
+	// byte arrives or max_seconds expires.
+	disconnectDone := make(chan struct{})
+	defer close(disconnectDone)
+	go func() {
+		select {
+		case <-request.Context().Done():
+			session.stop(EndDisconnect)
+			abortStreamPipes(stream)
+		case <-disconnectDone:
+		}
+	}()
 
 	first := make([]byte, rawChunkSize)
 	count, readErr := stream.dumpcapOut.Read(first)
@@ -339,6 +378,13 @@ func (g *Gateway) handleWS(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "invalid or expired capture capability", http.StatusUnauthorized)
 		return
 	}
+	lease, ok := g.connections.acquire(session.Binding.UserID, session.Binding.NodeID)
+	if !ok {
+		g.manager.Finish(session, EndError)
+		http.Error(writer, "too many capture WebSocket connections", http.StatusTooManyRequests)
+		return
+	}
+	defer lease.release()
 	upgrader := g.upgrader
 	upgrader.Subprotocols = []string{protocol}
 	connection, err := upgrader.Upgrade(writer, request, nil)
@@ -346,9 +392,26 @@ func (g *Gateway) handleWS(writer http.ResponseWriter, request *http.Request) {
 		g.manager.Finish(session, EndError)
 		return
 	}
+	if !g.connections.track(lease, connection) {
+		g.manager.Finish(session, EndError)
+		return
+	}
 	defer connection.Close()
+	g.configureWebSocket(connection)
 	reason := g.runAnalyzer(session, connection)
 	g.manager.Finish(session, reason)
+}
+
+func (g *Gateway) configureWebSocket(connection *websocket.Conn) {
+	if g.readLimit > 0 {
+		connection.SetReadLimit(g.readLimit)
+	}
+	if g.pongWait > 0 {
+		_ = connection.SetReadDeadline(time.Now().Add(g.pongWait))
+		connection.SetPongHandler(func(string) error {
+			return connection.SetReadDeadline(time.Now().Add(g.pongWait))
+		})
+	}
 }
 
 func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) string {
@@ -358,8 +421,8 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 		g.sendEvents(connection, session, nil, EventEnd, EndData{Reason: EndError, Complete: false})
 		return EndError
 	}
-	defer closeStream(stream)
 	defer cleanupWorkDir(session.WorkDir)
+	defer closeStream(stream)
 	stopWatchdog := g.watchdog(session, stream)
 	defer stopWatchdog()
 
@@ -509,6 +572,7 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 	}()
 	// Control frames and client disconnects are observed on a separate reader.
 	disconnect := make(chan struct{})
+	pongWait := g.pongWait
 	go func() {
 		defer close(disconnect)
 		for {
@@ -516,21 +580,26 @@ func (g *Gateway) runAnalyzer(session *Session, connection *websocket.Conn) stri
 				session.stop(EndDisconnect)
 				return
 			}
-		}
-	}()
-	go func() {
-		ticker := time.NewTicker(pingInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-session.ctx.Done():
-				return
-			case <-ticker.C:
-				deadline := time.Now().Add(writeTimeout)
-				_ = connection.WriteControl(websocket.PingMessage, nil, deadline)
+			if pongWait > 0 {
+				_ = connection.SetReadDeadline(time.Now().Add(pongWait))
 			}
 		}
 	}()
+	if interval := g.pingInterval; interval > 0 {
+		go func() {
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-session.ctx.Done():
+					return
+				case <-ticker.C:
+					deadline := time.Now().Add(writeTimeout)
+					_ = connection.WriteControl(websocket.PingMessage, nil, deadline)
+				}
+			}
+		}()
+	}
 
 	// A startup failure must reach the browser as a safe error event before
 	// any pcapng bytes are sent.
