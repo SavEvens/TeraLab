@@ -1219,3 +1219,302 @@ describe('ProjectImportDialog unified single lab file formats', () => {
     wrapper.unmount()
   })
 })
+
+describe('D2 MED-13 project import generation guards', () => {
+  it('aborts a stalled upload without clearing a new upload started while cleanup is pending', async () => {
+    let resolveAbort
+    api.createProjectUpload
+      .mockResolvedValueOnce({ data: { id: 'upload-1', limits: null } })
+      .mockResolvedValueOnce({ data: { id: 'upload-2', limits: null } })
+    api.uploadProjectFile
+      .mockImplementationOnce((id, path, file, onProgress, signal) => new Promise((resolve, reject) => {
+        if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      }))
+      .mockImplementation(async (id, path, file) => ({ data: { path } }))
+    api.completeProjectUpload.mockResolvedValue({
+      data: { id: 'upload-2', completed: true, frozen: true, rootCandidates: ['second.yaml'], limits: null }
+    })
+    api.abortProjectUpload.mockReturnValue(new Promise((resolve) => { resolveAbort = resolve }))
+
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    await selectFolder(wrapper, [{ path: 'first.yaml', contents: 'a' }])
+    expect(api.createProjectUpload).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="project-abort"]').exists()).toBe(true)
+
+    const aborting = wrapper.find('[data-test="project-abort"]').trigger('click')
+    await flushPromises()
+    expect(api.abortProjectUpload).toHaveBeenCalledWith('upload-1')
+
+    // A new upload begins before the server abort for upload-1 has answered.
+    await selectFolder(wrapper, [{ path: 'second.yaml', contents: 'b' }])
+    await flushPromises()
+    expect(api.createProjectUpload).toHaveBeenCalledTimes(2)
+    expect(api.completeProjectUpload).toHaveBeenCalledWith('upload-2')
+    expect(wrapper.find('.project-completed').exists()).toBe(true)
+
+    resolveAbort({ status: 'success' })
+    await aborting
+    await flushPromises()
+
+    expect(wrapper.find('.project-completed').exists()).toBe(true)
+    expect(wrapper.find('.project-error').exists()).toBe(false)
+    expect(wrapper.find('[data-test="project-validate"]').element.disabled).toBe(false)
+    expect(api.abortProjectUpload).not.toHaveBeenCalledWith('upload-2')
+    wrapper.unmount()
+  })
+
+  it('ignores a stale upload completion that resolves after abort and a newer upload', async () => {
+    let resolveStaleComplete
+    api.createProjectUpload
+      .mockResolvedValueOnce({ data: { id: 'upload-1', limits: null } })
+      .mockResolvedValueOnce({ data: { id: 'upload-2', limits: null } })
+    api.uploadProjectFile.mockImplementation(async (id, path, file) => ({ data: { path } }))
+    api.completeProjectUpload
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStaleComplete = resolve }))
+      .mockResolvedValueOnce({
+        data: {
+          id: 'upload-2',
+          completed: true,
+          frozen: true,
+          rootCandidates: ['fresh.yaml', 'other.yaml'],
+          limits: null
+        }
+      })
+
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    await selectFolder(wrapper, [{ path: 'stale.yaml', contents: 'old' }])
+    expect(api.completeProjectUpload).toHaveBeenCalledWith('upload-1')
+
+    await wrapper.find('[data-test="project-abort"]').trigger('click')
+    await flushPromises()
+    await selectFolder(wrapper, [{ path: 'fresh.yaml', contents: 'new' }])
+    await flushPromises()
+
+    expect(wrapper.find('.project-completed').exists()).toBe(true)
+    const rootSelect = wrapper.find('[data-test="project-root-select"]')
+    expect(rootSelect.exists()).toBe(true)
+    await rootSelect.setValue('fresh.yaml')
+    expect(rootSelect.element.value).toBe('fresh.yaml')
+
+    resolveStaleComplete({
+      data: { id: 'upload-1', completed: true, frozen: true, rootCandidates: ['stale.yaml'], limits: null }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('[data-test="project-root-select"]').element.value).toBe('fresh.yaml')
+    expect(wrapper.find('[data-test="project-root-select"]').findAll('option').map((option) => option.element.value))
+      .toEqual(['', 'fresh.yaml', 'other.yaml'])
+    wrapper.unmount()
+  })
+
+  it('ignores a stale validation response after abort and a newer upload', async () => {
+    let resolveStaleValidation
+    api.createProjectUpload
+      .mockResolvedValueOnce({ data: { id: 'upload-1', limits: null } })
+      .mockResolvedValueOnce({ data: { id: 'upload-2', limits: null } })
+    api.uploadProjectFile.mockImplementation(async (id, path, file) => ({ data: { path } }))
+    api.completeProjectUpload
+      .mockResolvedValueOnce({
+        data: { id: 'upload-1', completed: true, frozen: true, rootCandidates: ['old.yaml'], limits: null }
+      })
+      .mockResolvedValueOnce({
+        data: { id: 'upload-2', completed: true, frozen: true, rootCandidates: ['fresh.yaml'], limits: null }
+      })
+    api.planProject.mockImplementationOnce(() => new Promise((resolve) => { resolveStaleValidation = resolve }))
+
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    await selectFolder(wrapper, [{ path: 'old.yaml', contents: 'old' }])
+    await wrapper.find('[data-test="project-validate"]').trigger('click')
+    await flushPromises()
+    expect(api.planProject).toHaveBeenCalledWith({ uploadId: 'upload-1', root: 'old.yaml' })
+
+    await wrapper.find('[data-test="project-abort"]').trigger('click')
+    await flushPromises()
+    await selectFolder(wrapper, [{ path: 'fresh.yaml', contents: 'new' }])
+    await flushPromises()
+    expect(wrapper.find('.project-completed').exists()).toBe(true)
+
+    resolveStaleValidation({
+      data: {
+        valid: true,
+        diagnostics: [],
+        counts: { nodes: 9, networks: 9, links: 9 },
+        composition: { kind: 'Lab', definition_id: 'stale' }
+      }
+    })
+    await flushPromises()
+
+    expect(wrapper.find('.project-validation').exists()).toBe(false)
+    expect(wrapper.find('[data-test="project-commit"]').element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps the dialog busy across the completion request until it settles', async () => {
+    let resolveComplete
+    api.completeProjectUpload.mockImplementationOnce(() => new Promise((resolve) => { resolveComplete = resolve }))
+    const wrapper = mount(ProjectImportDialog, { props: { open: true, mode: 'import' } })
+    await flushPromises()
+    await selectFolder(wrapper, [{ path: 'lab.yaml', contents: 'lab' }])
+    expect(api.completeProjectUpload).toHaveBeenCalledWith('upload-1')
+
+    expect(wrapper.find('[data-test="project-folder-input"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-test="project-single-input"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('.project-busy').text()).toContain('Uploading')
+    await wrapper.find('[data-test="project-validate"]').trigger('click')
+    expect(api.planProject).not.toHaveBeenCalled()
+
+    resolveComplete({
+      data: { id: 'upload-1', completed: true, frozen: true, rootCandidates: ['lab.yaml'], limits: null }
+    })
+    await flushPromises()
+    expect(wrapper.find('.project-busy').exists()).toBe(false)
+    expect(wrapper.find('.project-completed').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('D2 MED-14 project workspace dirty draft protection', () => {
+  it('keeps an unsaved draft when switching files, reloading or closing is cancelled', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const wrapper = mount(ProjectWorkspacePanel, {
+        props: { open: true, labId: 'lab1', revision: 1, nodeStates: {} }
+      })
+      await flushPromises()
+      await wrapper.find('[data-test="project-file-devices/r1.yaml"]').trigger('click')
+      await flushPromises()
+      const draft = 'unsaved draft content\n'
+      await wrapper.find('[data-test="project-file-content"]').setValue(draft)
+      expect(wrapper.find('[data-test="project-file-dirty"]').exists()).toBe(true)
+      const fileCalls = api.labProjectFile.mock.calls.length
+      const projectCalls = api.labProject.mock.calls.length
+
+      await wrapper.find('[data-test="project-file-lab.yaml"]').trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(1)
+      expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('devices/r1.yaml')
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe(draft)
+      expect(api.labProjectFile).toHaveBeenCalledTimes(fileCalls)
+
+      const reloadButton = wrapper.findAll('button').find((button) => button.text() === 'Reload project')
+      await reloadButton.trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(2)
+      expect(api.labProject).toHaveBeenCalledTimes(projectCalls)
+      expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('devices/r1.yaml')
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe(draft)
+
+      await wrapper.setProps({ refreshKey: 1 })
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(3)
+      expect(api.labProject).toHaveBeenCalledTimes(projectCalls)
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe(draft)
+
+      await wrapper.find('[data-test="project-workspace-close"]').trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(4)
+      expect(wrapper.emitted('close')).toBeUndefined()
+      expect(wrapper.find('[data-test="project-workspace"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe(draft)
+      wrapper.unmount()
+    } finally {
+      confirmSpy.mockRestore()
+    }
+  })
+
+  it('discards the draft after confirmation on switch, reload and close', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      const wrapper = mount(ProjectWorkspacePanel, {
+        props: { open: true, labId: 'lab1', revision: 1, nodeStates: {} }
+      })
+      await flushPromises()
+      await wrapper.find('[data-test="project-file-devices/r1.yaml"]').trigger('click')
+      await flushPromises()
+      await wrapper.find('[data-test="project-file-content"]').setValue('discard me\n')
+
+      let resolveSwitch
+      api.labProjectFile.mockImplementationOnce((id, filePath) => new Promise((resolve) => {
+        resolveSwitch = () => resolve({
+          data: {
+            path: filePath,
+            content: 'kind: Lab\nmetadata: {id: project}\n',
+            sha256: 'a'.repeat(64),
+            bytes: 10,
+            projectRevision: 1
+          }
+        })
+      }))
+      await wrapper.find('[data-test="project-file-lab.yaml"]').trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(1)
+      expect(resolveSwitch).toBeTypeOf('function')
+      resolveSwitch()
+      await flushPromises()
+      expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('lab.yaml')
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toContain('kind: Lab')
+      expect(wrapper.find('[data-test="project-file-dirty"]').exists()).toBe(false)
+
+      await wrapper.find('[data-test="project-file-content"]').setValue('reload discard\n')
+      const reloadButton = wrapper.findAll('button').find((button) => button.text() === 'Reload project')
+      await reloadButton.trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(2)
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toContain('kind: Lab')
+      expect(wrapper.find('[data-test="project-file-dirty"]').exists()).toBe(false)
+
+      await wrapper.find('[data-test="project-file-content"]').setValue('close discard\n')
+      await wrapper.find('[data-test="project-workspace-close"]').trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(3)
+      expect(wrapper.emitted('close')).toHaveLength(1)
+      wrapper.unmount()
+    } finally {
+      confirmSpy.mockRestore()
+    }
+  })
+
+  it('keeps an unsaved draft when adding, deleting or replacing is cancelled', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const wrapper = mount(ProjectWorkspacePanel, {
+        props: { open: true, labId: 'lab1', revision: 1, nodeStates: {} }
+      })
+      await flushPromises()
+      await wrapper.find('[data-test="project-file-devices/r1.yaml"]').trigger('click')
+      await flushPromises()
+      const draft = 'keep this draft\n'
+      await wrapper.find('[data-test="project-file-content"]').setValue(draft)
+
+      await wrapper.find('[data-test="project-add-file-toggle"]').trigger('click')
+      await wrapper.find('[data-test="project-new-file-path"]').setValue('configs/new.cfg')
+      await wrapper.find('[data-test="project-new-file-content"]').setValue('hostname R1\n')
+      await wrapper.find('.project-add-form').trigger('submit')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(1)
+      expect(api.saveLabProjectFile).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('devices/r1.yaml')
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe(draft)
+
+      await wrapper.find('[data-test="project-delete-file"]').trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(2)
+      expect(api.deleteLabProjectFile).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-test="project-selected-path"]').text()).toBe('devices/r1.yaml')
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe(draft)
+
+      await wrapper.find('[data-test="project-replace-folder"]').trigger('click')
+      await flushPromises()
+      expect(confirmSpy).toHaveBeenCalledTimes(3)
+      expect(wrapper.emitted('replace')).toBeUndefined()
+      expect(wrapper.find('[data-test="project-workspace"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="project-file-content"]').element.value).toBe(draft)
+      wrapper.unmount()
+    } finally {
+      confirmSpy.mockRestore()
+    }
+  })
+})
