@@ -385,7 +385,7 @@ final class Config
             }
         }
 
-        return '1.6.0';
+        return '1.7-dev';
     }
 
     /**

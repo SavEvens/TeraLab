@@ -187,7 +187,7 @@ beforeEach(() => {
   api.engines.mockResolvedValue({ data: [] })
   api.dockerImages.mockResolvedValue({ data: [] })
   api.host.mockResolvedValue({ data: { host_uplinks: [], interfaces: [] } })
-  api.health.mockResolvedValue({ version: '1.6.0' })
+  api.health.mockResolvedValue({ version: '1.7-dev' })
   api.logout.mockResolvedValue({ status: 'success' })
   api.saveLab.mockResolvedValue({ data: { revision: 4 } })
   api.aiSettings.mockResolvedValue(settingsState())

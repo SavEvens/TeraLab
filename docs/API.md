@@ -60,7 +60,7 @@ images](#networks-engines-images)).
 ```json
 {
   "status": "ok",
-  "version": "1.6.0",
+  "version": "1.7-dev",
   "time": 1795000000,
   "setup": { "required": false },
   "demo": { "enabled": true, "landing": "demo", "templates": ["vpcs"] },
