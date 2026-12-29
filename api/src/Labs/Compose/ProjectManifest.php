@@ -41,7 +41,7 @@ final class ProjectManifest
     {
         $entries = [];
         foreach ($this->files as $path => $sha256) {
-            $entries[] = ['path' => $path, 'sha256' => $sha256];
+            $entries[] = ['path' => (string) $path, 'sha256' => $sha256];
         }
 
         return $entries;

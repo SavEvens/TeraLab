@@ -21,6 +21,7 @@ final class CompositionBudget
     public const MAX_VARIABLE_OPERATIONS = ProjectSnapshot::MAX_FILES * 256;
     public const MAX_RENDERED_CONFIG_BYTES = ProjectSnapshot::MAX_TOTAL_BYTES >> 1;
     public const MAX_ALLOCATION_HOOKS = ProjectSnapshot::MAX_FILES * 8;
+    public const MAX_ADDRESS_OVERLAP_CHECKS = ProjectSnapshot::MAX_FILES * 4096;
 
     private int $objects = 0;
     private int $topologyInstances = 0;
@@ -29,10 +30,14 @@ final class CompositionBudget
     private int $renderedConfigBytes = 0;
     private int $allocationHooks = 0;
     private int $generatedInterfaces = 0;
+    private int $addressOverlapChecks = 0;
+    private readonly int $maxAddressOverlapChecks;
 
     public function __construct(
         private readonly int $maxGeneratedInterfaces = PHP_INT_MAX,
+        ?int $maxAddressOverlapChecks = null,
     ) {
+        $this->maxAddressOverlapChecks = $maxAddressOverlapChecks ?? self::MAX_ADDRESS_OVERLAP_CHECKS;
     }
 
     public static function default(): self
@@ -163,6 +168,24 @@ final class CompositionBudget
             throw ComposeException::error(
                 'interface_limit',
                 'Device "' . $deviceKey . '": too many interfaces to generate from ports/links.',
+                $sourceFile,
+                $fieldPath,
+                $resourceId,
+            );
+        }
+    }
+
+    public function addAddressOverlapCheck(
+        ?string $sourceFile = null,
+        ?string $fieldPath = null,
+        ?string $resourceId = null,
+    ): void {
+        $this->addressOverlapChecks++;
+        if ($this->addressOverlapChecks > $this->maxAddressOverlapChecks) {
+            throw ComposeException::error(
+                'budget_exceeded',
+                'Plan budget exceeded: maximum address overlap checks ('
+                    . $this->maxAddressOverlapChecks . ') reached.',
                 $sourceFile,
                 $fieldPath,
                 $resourceId,

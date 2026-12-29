@@ -639,6 +639,66 @@ final class ComposeVariablesPlanTest extends TestCase
         self::assertSame('invalid_rendered_value', $plan->diagnostics[0]->code);
     }
 
+    public function testRenderedMetadataNamesRejectXmlNonCharacters(): void
+    {
+        $nonCharacters = ["\xEF\xBF\xBE", "\xEF\xBF\xBF"];
+        foreach ($nonCharacters as $bad) {
+            $cases = [
+                'lab metadata name' => [
+                    'files' => [
+                        'lab.yaml' => "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: xml-lab, name: \"Lab {{ suffix }}\"}\n"
+                            . "variables:\n  suffix: \"$bad\"\ntopology: {source: ./root.yaml}\n",
+                        'root.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: xml-root}\n"
+                            . "devices:\n  - {id: R1, template: vpcs}\n",
+                    ],
+                    'root' => 'lab.yaml',
+                    'fieldPath' => 'metadata.name',
+                ],
+                'topology metadata name' => [
+                    'files' => [
+                        'root.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: xml-topo, name: \"Topo {{ suffix }}\"}\n"
+                            . "variables:\n  suffix: \"$bad\"\ndevices:\n  - {id: R1, template: vpcs}\n",
+                    ],
+                    'root' => 'root.yaml',
+                    'fieldPath' => 'metadata.name',
+                ],
+                'inline device name' => [
+                    'files' => [
+                        'root.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: xml-inline}\n"
+                            . "variables:\n  suffix: \"$bad\"\ndevices:\n"
+                            . "  - id: R1\n    name: \"DEV {{ suffix }}\"\n    template: vpcs\n",
+                    ],
+                    'root' => 'root.yaml',
+                    'fieldPath' => 'devices[0].name',
+                ],
+                'device definition name' => [
+                    'files' => [
+                        'root.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: xml-device}\n"
+                            . "devices:\n  - {id: R1, source: ./devices/r1.yaml}\n",
+                        'devices/r1.yaml' => "apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: r1, name: \"DEV {{ suffix }}\"}\n"
+                            . "variables:\n  suffix: \"$bad\"\ntemplate: vpcs\n",
+                    ],
+                    'root' => 'root.yaml',
+                    'fieldPath' => 'metadata.name',
+                ],
+            ];
+            foreach ($cases as $label => $case) {
+                $plan = $this->planner->plan(ProjectSnapshot::fromMap($case['files']), $case['root']);
+                self::assertFalse($plan->valid, $label);
+                self::assertSame('invalid_rendered_value', $plan->diagnostics[0]->code, $label);
+                self::assertSame($case['fieldPath'], $plan->diagnostics[0]->fieldPath, $label);
+            }
+        }
+
+        $rawInline = "\xEF\xBF\xBE";
+        $rawPlan = $this->planner->plan(ProjectSnapshot::fromMap([
+            'root.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: xml-raw}\n"
+                . "devices:\n  - id: R1\n    name: \"DEV $rawInline\"\n    template: vpcs\n",
+        ]), 'root.yaml');
+        self::assertFalse($rawPlan->valid);
+        self::assertSame('invalid_rendered_value', $rawPlan->diagnostics[0]->code);
+    }
+
     public function testRootTopologyMetadataAndLexicalReusableDefinition(): void
     {
         $files = [

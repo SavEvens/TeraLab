@@ -8,6 +8,7 @@ namespace TeraLab\Api\Tests;
 
 use PHPUnit\Framework\TestCase;
 use TeraLab\Api\Config;
+use TeraLab\Api\Labs\Compose\ComposeException;
 use TeraLab\Api\Labs\Compose\CompositionBudget;
 use TeraLab\Api\Labs\Compose\PlanService;
 use TeraLab\Api\Labs\Compose\ProjectSnapshot;
@@ -640,6 +641,94 @@ final class ComposeTopologyExpansionTest extends TestCase
         self::assertStringContainsString('t17.yaml', $invalid->diagnostics[0]->message);
         self::assertSame('t16.yaml', $invalid->diagnostics[0]->sourceFile);
         self::assertSame('topologies[0].source', $invalid->diagnostics[0]->fieldPath);
+    }
+
+    public function testSlottedAliasIsPreservedNormalizedAndWarned(): void
+    {
+        $yaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: alias-port}\n"
+            . "devices:\n  - {id: A, template: iol}\n  - {id: B, template: iol}\n"
+            . "links:\n  - endpoints:\n"
+            . "      - {device: A, interface: e0/4}\n"
+            . "      - {device: B, interface: e0/0}\n";
+        $plan = $this->planner->plan(ProjectSnapshot::fromMap(['root.yaml' => $yaml]), 'root.yaml');
+        self::assertTrue($plan->valid, $this->diagnostics($plan));
+        $interfaces = $plan->payload['nodes'][0]['interfaces'];
+        self::assertCount(5, $interfaces);
+        self::assertSame('e1/0', $interfaces[4]['name']);
+        self::assertSame('1', $interfaces[4]['network_id']);
+        $warnings = array_values(array_filter(
+            $plan->diagnostics,
+            static fn ($diagnostic): bool => $diagnostic->severity === 'warning',
+        ));
+        self::assertNotEmpty($warnings);
+        self::assertSame('interface_normalized', $warnings[0]->code);
+        self::assertStringContainsString('e0/4', $warnings[0]->message);
+        self::assertStringContainsString('e1/0', $warnings[0]->message);
+        self::assertSame('root.yaml', $warnings[0]->sourceFile);
+        self::assertSame('links[0].endpoints[0].interface', $warnings[0]->fieldPath);
+
+        foreach (['e64/0', 'e63/4', 'e255/255'] as $interface) {
+            $invalidYaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: bad-port}\n"
+                . "devices:\n  - {id: A, template: iol}\n  - {id: B, template: iol}\n"
+                . "links:\n  - endpoints:\n"
+                . "      - {device: A, interface: \"" . $interface . "\"}\n"
+                . "      - {device: B, interface: e0/0}\n";
+            $invalid = $this->planner->plan(ProjectSnapshot::fromMap(['root.yaml' => $invalidYaml]), 'root.yaml');
+            self::assertFalse($invalid->valid, $interface);
+            self::assertSame('invalid_interface', $invalid->diagnostics[0]->code, $interface);
+            self::assertStringContainsString('cannot be parsed', $invalid->diagnostics[0]->message, $interface);
+        }
+    }
+
+    public function testAliasAndCanonicalSpellingForSamePhysicalPortAreRejectedAsDuplicate(): void
+    {
+        $yaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: duplicate-port}\n"
+            . "devices:\n  - {id: A, template: iol}\n  - {id: B, template: iol}\n  - {id: C, template: iol}\n"
+            . "links:\n  - endpoints:\n"
+            . "      - {device: A, interface: e0/4}\n"
+            . "      - {device: B, interface: e0/0}\n"
+            . "  - endpoints:\n"
+            . "      - {device: A, interface: e1/0}\n"
+            . "      - {device: C, interface: e0/0}\n";
+        $plan = $this->planner->plan(ProjectSnapshot::fromMap(['root.yaml' => $yaml]), 'root.yaml');
+        self::assertFalse($plan->valid);
+        self::assertSame('duplicate_attachment', $plan->diagnostics[0]->code);
+        self::assertStringContainsString('linked more than once', $plan->diagnostics[0]->message);
+    }
+
+    public function testNumericOnlyProjectPathsRoundTripThroughSnapshotAndPlan(): void
+    {
+        $files = [
+            '123' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: numeric-path}\n"
+                . "devices:\n  - id: D\n    template: vpcs\n    config:\n      startup:\n"
+                . "        - source: ./456\n",
+            '456' => "hostname numeric\n",
+        ];
+        $snapshot = ProjectSnapshot::fromMap($files, '123');
+        self::assertSame(['123', '456'], $snapshot->paths());
+        self::assertSame('123', $snapshot->findRoot());
+        $manifest = $snapshot->manifest();
+        self::assertSame(['123', '456'], array_column($manifest, 'path'));
+        self::assertSame("hostname numeric\n", $snapshot->content('456'));
+
+        $plan = $this->planner->plan($snapshot, '123');
+        self::assertTrue($plan->valid, $this->diagnostics($plan));
+        self::assertStringContainsString('hostname numeric', (string) $plan->payload['nodes'][0]['config']);
+        self::assertContains('123', array_column($plan->manifest, 'path'));
+        self::assertContains('456', array_column($plan->manifest, 'path'));
+    }
+
+    public function testCompositionBudgetCountsAddressOverlapChecks(): void
+    {
+        $budget = new CompositionBudget(PHP_INT_MAX, 2);
+        $budget->addAddressOverlapCheck();
+        $budget->addAddressOverlapCheck();
+        try {
+            $budget->addAddressOverlapCheck();
+            self::fail('third overlap check must exceed a two-check budget');
+        } catch (ComposeException $exception) {
+            self::assertSame('budget_exceeded', $exception->diagnostic()->code);
+        }
     }
 
     public function testExpansionBudgetRejectsExponentialTreeBeforeMaterialization(): void

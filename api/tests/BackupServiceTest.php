@@ -12,6 +12,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Database\Migrator;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use TeraLab\Api\System\BackupService;
 use TeraLab\Api\System\RestoreManager;
 use TeraLab\Api\System\SettingsService;
@@ -523,6 +524,40 @@ final class BackupServiceTest extends TestCase
             self::assertStringContainsString('size limit', $exception->getMessage());
         }
         self::assertSame([], glob($this->root . '/labs/*.unl') ?: []);
+    }
+
+    public function testRestorePreservesSequentialNumericProjectPaths(): void
+    {
+        $contents = ['0' => "lab root\n", '1' => "first file\n"];
+        $entries = [];
+        foreach ([['0', "lab root\n"], ['1', "first file\n"]] as [$path, $text]) {
+            $entries[] = ['path' => $path, 'sha256' => hash('sha256', $text), 'bytes' => strlen($text)];
+        }
+        usort($entries, static fn (array $a, array $b): int => strcmp($a['path'], $b['path']));
+        $manifest = [
+            'version' => 1,
+            'labId' => 'lab-zero',
+            'projectRevision' => 1,
+            'root' => '0',
+            'files' => $entries,
+            'hash' => hash('sha256', json_encode(['root' => '0', 'files' => $entries], JSON_THROW_ON_ERROR)),
+            'updatedAt' => time(),
+        ];
+        $upload = $this->uploadArchiveBytes($this->zipBytes([
+            'projects/lab-zero/manifest.json' => json_encode($manifest, JSON_THROW_ON_ERROR),
+            'projects/lab-zero/files/0' => $contents['0'],
+            'projects/lab-zero/files/1' => $contents['1'],
+        ]));
+        $result = $this->backup->restore($upload);
+        self::assertSame(3, $result['projects']);
+        self::assertFileExists($this->config->projectStoreDir . '/lab-zero/files/0');
+        self::assertFileExists($this->config->projectStoreDir . '/lab-zero/files/1');
+
+        $loaded = (new ProjectWorkingCopyStore($this->config))->load('lab-zero');
+        self::assertSame(['0', '1'], $loaded['snapshot']->paths());
+        self::assertSame('0', $loaded['snapshot']->root());
+        self::assertSame("lab root\n", $loaded['snapshot']->content('0'));
+        self::assertSame("first file\n", $loaded['snapshot']->content('1'));
     }
 
     public function testRestoreRejectsUnsafeProjectManifestContentsBeforeExtracting(): void

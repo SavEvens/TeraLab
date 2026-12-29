@@ -59,6 +59,9 @@ final class LabYamlCompiler
     private readonly InterfaceGrammar $interfaces;
     private readonly AttachmentChecker $attachments;
 
+    /** @var list<array{type: string, node: string, value: string, message: string}> */
+    private array $warnings = [];
+
     public function __construct(
         TemplateRepository $templates,
         LabYamlLayout $layout = new LabYamlLayout(),
@@ -79,11 +82,13 @@ final class LabYamlCompiler
      * @return array{
      *   payload: array<string, mixed>,
      *   source: array{kind: string, name: string, sha256: string, text: string},
-     *   counts: array{nodes: int, networks: int, links: int}
+     *   counts: array{nodes: int, networks: int, links: int},
+     *   warnings: list<array{type: string, node: string, value: string, message: string}>
      * }
      */
     public function compile(string $yaml, string $filename = 'lab.yaml'): array
     {
+        $this->warnings = [];
         $document = $this->reader->parse($yaml);
         foreach (array_keys($document) as $key) {
             if (!in_array($key, self::TOP_LEVEL, true)) {
@@ -229,6 +234,7 @@ final class LabYamlCompiler
                 'networks' => count($networks),
                 'links' => $linkCount,
             ],
+            'warnings' => $this->warnings,
         ];
     }
 
@@ -470,6 +476,7 @@ final class LabYamlCompiler
                 $port = $this->interfaces->resolvePort($key, $portName);
                 $this->attachments->assertFreePort($attachments, $key, $port, $portName);
                 $attachments[$key][$port] = $networkIDs[$networkKey];
+                $this->warnIfNormalized($key, (string) ($spec['kind'] ?? 'qemu'), $portName, $port);
             }
         }
         foreach ($links as $index => $link) {
@@ -482,9 +489,30 @@ final class LabYamlCompiler
                     $endpoint['port_name'],
                 );
                 $attachments[$endpoint['node']][$endpoint['port']] = $networkID;
+                $this->warnIfNormalized(
+                    $endpoint['node'],
+                    (string) ($nodes[$endpoint['node']]['kind'] ?? 'qemu'),
+                    $endpoint['port_name'],
+                    $endpoint['port'],
+                );
             }
         }
 
         return $attachments;
+    }
+
+    private function warnIfNormalized(string $nodeKey, string $kind, string $portName, int $port): void
+    {
+        if ($this->interfaces->normalizedSlottedAliasIndex($portName) === null) {
+            return;
+        }
+        $canonical = $this->interfaces->interfaceName($kind, $port);
+        $this->warnings[] = [
+            'type' => 'interface_normalized',
+            'node' => $nodeKey,
+            'value' => $portName,
+            'message' => 'Node "' . $nodeKey . '": interface "' . $portName
+                . '" was normalized to "' . $canonical . '".',
+        ];
     }
 }

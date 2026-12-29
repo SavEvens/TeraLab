@@ -478,7 +478,13 @@ final class AddressAllocator
             for ($j = $i + 1; $j < $count; $j++) {
                 $left = $this->pools[$i];
                 $right = $this->pools[$j];
-                if ($left->cidr->overlaps($right->cidr)) {
+                if ($this->overlaps(
+                    $left->cidr,
+                    $right->cidr,
+                    $right->sourceFile,
+                    $right->fieldPath,
+                    $right->resourceId,
+                )) {
                     throw ComposeException::error(
                         'overlapping_pools',
                         'Address pools "' . $left->displayName() . '" (' . $left->cidr
@@ -707,7 +713,12 @@ final class AddressAllocator
         $count = count($list);
         for ($i = 0; $i < $count; $i++) {
             for ($j = $i + 1; $j < $count; $j++) {
-                if ($list[$i]['cidr']->overlaps($list[$j]['cidr'])) {
+                if ($this->overlaps(
+                    $list[$i]['cidr'],
+                    $list[$j]['cidr'],
+                    $sourceFile,
+                    (string) $list[$j]['fieldPath'],
+                )) {
                     throw ComposeException::error(
                         'invalid_ledger',
                         'Existing allocation ledger contains overlapping CIDRs.',
@@ -860,7 +871,12 @@ final class AddressAllocator
                 );
             }
             foreach ($list as $prior) {
-                if ($prior['cidr']->overlaps($normalized['cidr'])) {
+                if ($this->overlaps(
+                    $prior['cidr'],
+                    $normalized['cidr'],
+                    $lockPath,
+                    $fieldPath . '.cidr',
+                )) {
                     throw ComposeException::error(
                         'lock_conflict',
                         'Lock allocation "' . $normalized['name'] . '" overlaps another lock entry.',
@@ -981,7 +997,15 @@ final class AddressAllocator
             $request = $info['request'];
             $prev = $previous[$identity] ?? null;
             foreach ($previous as $otherIdentity => $otherPrev) {
-                if ($otherIdentity !== $identity && $otherPrev['cidr']->overlaps($pin)) {
+                if ($otherIdentity !== $identity
+                    && $this->overlaps(
+                        $otherPrev['cidr'],
+                        $pin,
+                        $info['pin_source_file'],
+                        $info['pin_field_path'],
+                        $info['pin_resource_id'],
+                    )
+                ) {
                     throw ComposeException::error(
                         'allocation_conflict',
                         'Explicit allocation "' . $request->displayName() . '" (' . $pin
@@ -1049,7 +1073,12 @@ final class AddressAllocator
             $lockRecord = $lock[$identity];
             $cidr = $lockRecord['cidr'];
             foreach ($previous as $otherIdentity => $otherPrev) {
-                if ($otherPrev['cidr']->overlaps($cidr)) {
+                if ($this->overlaps(
+                    $otherPrev['cidr'],
+                    $cidr,
+                    $lockPath,
+                    (string) $lockRecord['fieldPath'] . '.cidr',
+                )) {
                     throw ComposeException::error(
                         'lock_conflict',
                         'Lock allocation "' . $lockRecord['name'] . '" overlaps an existing ledger allocation.',
@@ -1102,6 +1131,9 @@ final class AddressAllocator
                 $identity,
                 $selected,
                 $blocked,
+                $request->sourceFile,
+                $request->fieldPath,
+                $request->resourceId,
             );
             $samePool = $prev['pool_key'] === $info['pool']->identityKey();
             $samePrefix = $prev['prefix'] === $info['prefix'];
@@ -1156,11 +1188,27 @@ final class AddressAllocator
                     $used[] = $blockedRange['cidr'];
                 }
             }
-            $cidr = $pool->cidr->findFreeSubnet($info['prefix'], $used);
+            $cidr = $pool->cidr->findFreeSubnet(
+                $info['prefix'],
+                $used,
+                function () use ($request): void {
+                    $this->budget->addAddressOverlapCheck(
+                        $request->sourceFile,
+                        $request->fieldPath,
+                        $request->resourceId,
+                    );
+                },
+            );
             if ($cidr === null) {
                 $existing = [];
                 foreach ($used as $usedCidr) {
-                    if ($pool->cidr->overlaps($usedCidr)) {
+                    if ($this->overlaps(
+                        $pool->cidr,
+                        $usedCidr,
+                        $request->sourceFile,
+                        $request->fieldPath,
+                        $request->resourceId,
+                    )) {
                         $existing[] = (string) $usedCidr;
                     }
                 }
@@ -1305,12 +1353,16 @@ final class AddressAllocator
         string $message,
     ): void {
         foreach ($selected as $selectedIdentity => $allocation) {
-            if ($selectedIdentity !== $identity && $allocation['cidr']->overlaps($cidr)) {
+            if ($selectedIdentity !== $identity
+                && $this->overlaps($allocation['cidr'], $cidr, $sourceFile, $fieldPath, $resourceId)
+            ) {
                 throw ComposeException::error($code, $message, $sourceFile, $fieldPath, $resourceId);
             }
         }
         foreach ($blocked as $range) {
-            if ($range['owner'] !== $identity && $range['cidr']->overlaps($cidr)) {
+            if ($range['owner'] !== $identity
+                && $this->overlaps($range['cidr'], $cidr, $sourceFile, $fieldPath, $resourceId)
+            ) {
                 throw ComposeException::error($code, $message, $sourceFile, $fieldPath, $resourceId);
             }
         }
@@ -1320,20 +1372,43 @@ final class AddressAllocator
      * @param array<string, array<string, mixed>> $selected
      * @param list<array{cidr: CidrValue, owner: string, label: string}> $blocked
      */
-    private function findConflict(CidrValue $cidr, string $identity, array $selected, array $blocked): ?string
-    {
+    private function findConflict(
+        CidrValue $cidr,
+        string $identity,
+        array $selected,
+        array $blocked,
+        ?string $sourceFile = null,
+        ?string $fieldPath = null,
+        ?string $resourceId = null,
+    ): ?string {
         foreach ($selected as $selectedIdentity => $allocation) {
-            if ($selectedIdentity !== $identity && $allocation['cidr']->overlaps($cidr)) {
+            if ($selectedIdentity !== $identity
+                && $this->overlaps($allocation['cidr'], $cidr, $sourceFile, $fieldPath, $resourceId)
+            ) {
                 return 'selected:' . $selectedIdentity;
             }
         }
         foreach ($blocked as $range) {
-            if ($range['owner'] !== $identity && $range['cidr']->overlaps($cidr)) {
+            if ($range['owner'] !== $identity
+                && $this->overlaps($range['cidr'], $cidr, $sourceFile, $fieldPath, $resourceId)
+            ) {
                 return 'blocked:' . $range['label'];
             }
         }
 
         return null;
+    }
+
+    private function overlaps(
+        CidrValue $left,
+        CidrValue $right,
+        ?string $sourceFile = null,
+        ?string $fieldPath = null,
+        ?string $resourceId = null,
+    ): bool {
+        $this->budget->addAddressOverlapCheck($sourceFile, $fieldPath, $resourceId);
+
+        return $left->overlaps($right);
     }
 
     /**

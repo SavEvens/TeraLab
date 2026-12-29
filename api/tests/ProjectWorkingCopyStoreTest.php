@@ -127,6 +127,38 @@ final class ProjectWorkingCopyStoreTest extends TestCase
         self::assertNotNull($this->store->manifest('lab-b'));
     }
 
+    public function testSequentialNumericPathsRoundTripThroughWorkingCopyStore(): void
+    {
+        $snapshot = ProjectSnapshot::fromMap([
+            '0' => "lab root\n",
+            '1' => "first file\n",
+        ], '0');
+        $manifest = $this->store->create('lab-zero', $snapshot);
+        self::assertSame('0', $manifest['root']);
+        self::assertSame(['0', '1'], array_column($manifest['files'], 'path'));
+        $loaded = $this->store->load('lab-zero');
+        self::assertSame(['0', '1'], $loaded['snapshot']->paths());
+        self::assertSame('0', $loaded['snapshot']->root());
+        self::assertSame("first file\n", $loaded['snapshot']->content('1'));
+
+        $saved = $this->store->saveFile('lab-zero', '2', "second file\n", 1);
+        self::assertSame(2, $saved['projectRevision']);
+        self::assertSame(['0', '1', '2'], array_column($saved['files'], 'path'));
+        $reloaded = $this->store->load('lab-zero', 2);
+        self::assertSame(['0', '1', '2'], $reloaded['snapshot']->paths());
+        self::assertSame("second file\n", $reloaded['snapshot']->content('2'));
+
+        $deleted = $this->store->deleteFile('lab-zero', '0', 2);
+        self::assertSame(3, $deleted['projectRevision']);
+        self::assertSame(['1', '2'], array_column($deleted['files'], 'path'));
+        self::assertNull($this->store->load('lab-zero', 3)['snapshot']->content('0'));
+
+        $this->store->copy('lab-zero', 'lab-zero-copy');
+        $copy = $this->store->load('lab-zero-copy');
+        self::assertSame(['1', '2'], $copy['snapshot']->paths());
+        self::assertSame("first file\n", $copy['snapshot']->content('1'));
+    }
+
     public function testOrphanCleanupAndPrivatePermissions(): void
     {
         $snapshot = ProjectSnapshot::fromMap(['lab.yaml' => "x\n"], 'lab.yaml');

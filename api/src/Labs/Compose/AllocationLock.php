@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace TeraLab\Api\Labs\Compose;
 
+use Symfony\Component\Yaml\Yaml;
+
 /**
  * Parser and deterministic emitter for the optional project-root
  * `teralab.lock.yaml` allocation lock document.
@@ -239,11 +241,11 @@ final class AllocationLock
             $lines[] = 'allocations:';
             foreach ($records as $record) {
                 $lines[] = '  - scope_segments: ' . self::flowList($record['scope_segments']);
-                $lines[] = '    name: ' . $record['name'];
+                $lines[] = '    name: ' . self::yamlScalar($record['name']);
                 $lines[] = '    pool_scope_segments: ' . self::flowList($record['pool_scope_segments']);
-                $lines[] = '    pool_name: ' . $record['pool_name'];
+                $lines[] = '    pool_name: ' . self::yamlScalar($record['pool_name']);
                 $lines[] = '    prefix: ' . $record['prefix'];
-                $lines[] = '    cidr: ' . $record['cidr'];
+                $lines[] = '    cidr: ' . self::yamlScalar($record['cidr']);
             }
         }
 
@@ -255,6 +257,19 @@ final class AllocationLock
      */
     private static function flowList(array $values): string
     {
-        return '[' . implode(', ', $values) . ']';
+        $scalars = [];
+        foreach ($values as $value) {
+            $scalars[] = self::yamlScalar((string) $value);
+        }
+
+        return '[' . implode(', ', $scalars) . ']';
+    }
+
+    /**
+     * Quote reserved/numeric scalar spellings so parse/emit stays reversible.
+     */
+    private static function yamlScalar(string $value): string
+    {
+        return rtrim(Yaml::dump($value), "\n");
     }
 }

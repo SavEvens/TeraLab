@@ -438,7 +438,13 @@ final class LabService
 
         // A YAML import restores the authored binding verbatim. A binding that
         // has since left the agent allowlist imports cleanly and fails at start.
-        return $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source], $isAdmin, false);
+        $created = $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source], $isAdmin, false);
+        if ($compiled['warnings'] !== []) {
+            $existing = is_array($created['warnings'] ?? null) ? $created['warnings'] : [];
+            $created['warnings'] = array_merge($existing, $compiled['warnings']);
+        }
+
+        return $created;
     }
 
     /**
@@ -1087,7 +1093,7 @@ final class LabService
         $synthetic = [
             'node_list' => $compiled['payload']['nodes'] ?? [],
             'network_list' => $compiled['payload']['networks'] ?? [],
-            'warnings' => [],
+            'warnings' => $compiled['warnings'],
         ];
 
         return [
@@ -1254,6 +1260,10 @@ final class LabService
                 'type' => 'compose_metadata_cleared',
                 'message' => 'Applying schema 1 YAML cleared the composed lab metadata; the stable node identity mapping was removed.',
             ];
+        }
+        if ($compiled['warnings'] !== []) {
+            $existingWarnings = is_array($lab['warnings'] ?? null) ? $lab['warnings'] : [];
+            $lab['warnings'] = array_merge($existingWarnings, $compiled['warnings']);
         }
 
         return $this->metadata($lab, $path);

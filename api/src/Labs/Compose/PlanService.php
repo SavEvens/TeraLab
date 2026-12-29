@@ -280,6 +280,38 @@ final class PlanService
             $globalLinkOrdinal,
         );
 
+        $deviceKinds = [];
+        foreach ($deviceRecords as $record) {
+            $deviceKinds[(string) $record['pathKey']] = (string) ($record['properties']['kind'] ?? 'qemu');
+        }
+        $interfaceWarnings = [];
+        foreach ($resolvedLinks as $resolvedLink) {
+            $ordinal = (int) ($resolvedLink['localOrdinal'] ?? 1);
+            $linkSource = (string) (($resolvedLink['declaringSourceFile'] ?? null) ?: $sourceFile);
+            $linkResource = (string) (($resolvedLink['declaringDefinitionId'] ?? null) ?: $resourceId);
+            foreach (($resolvedLink['endpoints'] ?? []) as $endpointIndex => $endpoint) {
+                if (!is_array($endpoint) || ($endpoint['kind'] ?? null) !== 'device') {
+                    continue;
+                }
+                $interface = (string) ($endpoint['interface'] ?? '');
+                if ($this->interfaces->normalizedSlottedAliasIndex($interface) === null) {
+                    continue;
+                }
+                $device = (string) ($endpoint['device'] ?? '');
+                $kind = $deviceKinds[$device] ?? 'qemu';
+                $port = (int) ($endpoint['port'] ?? 0);
+                $canonical = $this->interfaces->interfaceName($kind, $port);
+                $interfaceWarnings[] = Diagnostic::warning(
+                    'interface_normalized',
+                    'Device "' . $device . '": interface "' . $interface . '" was normalized to "' . $canonical . '".',
+                    $linkSource,
+                    'links[' . ($ordinal - 1) . '].endpoints[' . $endpointIndex . '].interface',
+                    $linkResource,
+                );
+            }
+        }
+        $planDiagnostics = array_merge($interfaceWarnings, $allocationPlan['diagnostics']);
+
         $logicalIds = [];
         foreach ($deviceRecords as $record) {
             $logicalIds[] = $record['pathKey'];
@@ -479,7 +511,7 @@ final class PlanService
             $composition,
             $manifest,
             allocations: $allocationPlan['allocations'],
-            diagnostics: $allocationPlan['diagnostics'],
+            diagnostics: $planDiagnostics,
             variables: $resolvedVariables,
             instanceTree: $instanceTree,
             lock: $lock,
@@ -1336,6 +1368,13 @@ final class PlanService
                     $nameOrigin['resourceId'],
                 );
             }
+            $this->assertRenderedText(
+                $name,
+                'metadata.name',
+                $nameOrigin['sourceFile'],
+                $nameOrigin['fieldPath'],
+                $nameOrigin['resourceId'],
+            );
         } else {
             $this->assertDisplayName(
                 $name,
@@ -1517,6 +1556,7 @@ final class PlanService
                 $resourceId,
             );
         }
+        $this->assertRenderedText($name, 'metadata.name', $sourceFile, $fieldPath, $resourceId);
     }
 
     /**

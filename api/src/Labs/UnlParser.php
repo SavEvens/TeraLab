@@ -153,17 +153,38 @@ final class UnlParser
             }
         }
 
+        $usedIds = [];
         $nextId = 1;
         foreach ($nodes as $node) {
-            if (is_numeric($node['id'])) {
-                $nextId = max($nextId, (int) $node['id'] + 1);
+            $id = (string) ($node['id'] ?? '');
+            if ($id !== '') {
+                $usedIds[$id] = true;
+            }
+            if (is_numeric($id)) {
+                $nextId = max($nextId, (int) $id + 1);
             }
         }
+        $allocateDisplayId = static function (mixed $preferred) use (&$usedIds, &$nextId): string {
+            if (is_string($preferred) || is_int($preferred)) {
+                $candidate = trim((string) $preferred);
+                if (preg_match(LabLimits::ID_PATTERN, $candidate) === 1 && !isset($usedIds[$candidate])) {
+                    $usedIds[$candidate] = true;
+
+                    return $candidate;
+                }
+            }
+            do {
+                $id = (string) $nextId++;
+            } while (isset($usedIds[$id]));
+            $usedIds[$id] = true;
+
+            return $id;
+        };
         foreach ($textObjects as $textObject) {
-            $nodes[] = $this->textNode($textObject, $nextId++);
+            $nodes[] = $this->textNode($textObject, $allocateDisplayId($textObject['id'] ?? null));
         }
         foreach ($this->pictures($extensions) as $picture) {
-            $nodes[] = $this->pictureNode($picture, $nextId++);
+            $nodes[] = $this->pictureNode($picture, $allocateDisplayId($picture['id'] ?? null));
         }
 
         $revision = (int) ($root->getAttribute('revision') !== '' ? $root->getAttribute('revision') : 1);
@@ -418,13 +439,23 @@ final class UnlParser
         $placed = [];
         $ordinal = 0;
         foreach ($raw as $interface) {
-            $index = $this->interfaceIndex($type, (string) $interface['name'], $ordinal);
+            $rawName = (string) $interface['name'];
+            $aliasIndex = $this->slottedAliasIndex($rawName);
+            $index = $this->interfaceIndex($type, $rawName, $ordinal);
             $index = max(0, $index);
             while (isset($placed[$index])) {
                 $index++;
             }
             $placed[$index] = $interface;
             $ordinal++;
+            if ($type === 'iol' && $aliasIndex !== null) {
+                $canonical = 'e' . intdiv($index, 4) . '/' . ($index % 4);
+                $warnings[] = [
+                    'type' => 'interface_normalized',
+                    'value' => $rawName,
+                    'message' => 'Interface "' . $rawName . '" was normalized to "' . $canonical . '".',
+                ];
+            }
         }
 
         $count = $placed === [] ? 0 : max(array_keys($placed)) + 1;
@@ -491,6 +522,21 @@ final class UnlParser
         return $ordinal;
     }
 
+    private function slottedAliasIndex(string $name): ?int
+    {
+        if (preg_match('/^(?:ethernet|e)(\d+)\/(\d+)$/i', trim($name), $match) !== 1) {
+            return null;
+        }
+        $slot = (int) $match[1];
+        $port = (int) $match[2];
+        if ($port <= 3) {
+            return null;
+        }
+        $index = $slot * 4 + $port;
+
+        return $index <= 255 ? $index : null;
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -517,7 +563,7 @@ final class UnlParser
      * @param array<string, string> $textObject
      * @return array<string, mixed>
      */
-    private function textNode(array $textObject, int $id): array
+    private function textNode(array $textObject, string $id): array
     {
         $html = $this->decodeText($textObject['data'] ?? '');
         $left = 200;
@@ -542,7 +588,7 @@ final class UnlParser
         $name = $plain !== '' ? $plain : ($textObject['name'] !== '' ? $textObject['name'] : 'Text');
 
         return [
-            'id' => (string) $id,
+            'id' => $id,
             'name' => $name,
             'type' => 'text',
             'template' => '',
@@ -576,10 +622,10 @@ final class UnlParser
      * @param array<string, mixed> $picture
      * @return array<string, mixed>
      */
-    private function pictureNode(array $picture, int $id): array
+    private function pictureNode(array $picture, string $id): array
     {
         return [
-            'id' => (string) $id,
+            'id' => $id,
             'name' => is_string($picture['name'] ?? null) ? $picture['name'] : 'Picture',
             'type' => 'picture',
             'template' => '',

@@ -41,7 +41,7 @@ final class ProjectSnapshot
      */
     public static function fromMap(array $files, ?string $root = null): self
     {
-        if ($files === [] || array_is_list($files)) {
+        if ($files === []) {
             throw ComposeException::error(
                 'invalid_files',
                 'files must be a mapping of relative project paths to file contents.',
@@ -56,9 +56,8 @@ final class ProjectSnapshot
         $normalized = [];
         $total = 0;
         foreach ($files as $path => $contents) {
-            if (!is_string($path)) {
-                throw ComposeException::error('invalid_path', 'Project file paths must be text.');
-            }
+            // PHP coerces numeric-looking map keys such as "123" to int.
+            $path = (string) $path;
             $logical = self::normalizePath($path);
             if (!is_string($contents)) {
                 throw ComposeException::error(
@@ -177,7 +176,12 @@ final class ProjectSnapshot
      */
     public function paths(): array
     {
-        return array_keys($this->files);
+        $paths = [];
+        foreach (array_keys($this->files) as $path) {
+            $paths[] = (string) $path;
+        }
+
+        return $paths;
     }
 
     public function content(string $path): ?string
@@ -205,7 +209,7 @@ final class ProjectSnapshot
         $manifest = [];
         foreach ($this->files as $path => $contents) {
             $manifest[] = [
-                'path' => $path,
+                'path' => (string) $path,
                 'sha256' => hash('sha256', $contents),
                 'bytes' => strlen($contents),
             ];
@@ -323,6 +327,7 @@ final class ProjectSnapshot
     {
         $candidates = [];
         foreach ($files as $path => $contents) {
+            $path = (string) $path;
             $lower = strtolower($path);
             if (!str_ends_with($lower, '.yaml') && !str_ends_with($lower, '.yml')) {
                 continue;

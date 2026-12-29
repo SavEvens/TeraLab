@@ -303,7 +303,7 @@ final class LabController
     {
         $user = $this->access->user($request);
         $this->access->requireRole($user, 'editor');
-        $body = Json::body($request, self::YAML_BODY_BYTES);
+        $body = $this->projectBody($request, self::YAML_BODY_BYTES);
         $allowed = [
             'yaml', 'filename', 'files', 'uploadId', 'labId', 'projectRevision',
             'root', 'includeResolved',
@@ -409,7 +409,7 @@ final class LabController
     {
         $user = $this->access->user($request);
         $lab = $this->access->assertLabAccessWithRole($user, $args['id'] ?? '', 'editor');
-        $body = Json::body($request, self::YAML_BODY_BYTES);
+        $body = $this->projectBody($request, self::YAML_BODY_BYTES);
         $revision = $body['revision'] ?? null;
         if ($revision !== null && !is_int($revision)) {
             throw new HttpException(422, 'revision must be an integer.');
@@ -534,6 +534,42 @@ final class LabController
             'data' => $lab,
             'meta' => ['warnings' => $lab['warnings'] ?? []],
         ], 201);
+    }
+
+    /**
+     * Parse a YAML/project request body while distinguishing a JSON object
+     * `files` map (including numeric keys such as "0") from a JSON array.
+     *
+     * @return array<string, mixed>
+     */
+    private function projectBody(ServerRequestInterface $request, int $maxBytes): array
+    {
+        $contentType = strtolower($request->getHeaderLine('Content-Type'));
+        if ($contentType !== '' && !str_contains($contentType, 'application/json')) {
+            throw new HttpException(415, 'Expected an application/json body.');
+        }
+        $raw = (string) $request->getBody();
+        if (strlen($raw) > $maxBytes) {
+            throw new HttpException(413, 'Request body is too large.');
+        }
+        if ($raw === '') {
+            return [];
+        }
+        try {
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            $shape = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            throw new HttpException(400, 'Malformed JSON body.');
+        }
+        if (!is_array($decoded)) {
+            throw new HttpException(400, 'JSON body must be an object.');
+        }
+        if (is_object($shape) && property_exists($shape, 'files') && !is_object($shape->files)) {
+            throw new HttpException(422, 'files must be a mapping of relative paths to file contents.');
+        }
+
+        /** @var array<string, mixed> $decoded */
+        return $decoded;
     }
 
     private function uploadContents(\Psr\Http\Message\UploadedFileInterface $file): string
