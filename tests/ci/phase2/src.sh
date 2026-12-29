@@ -38,11 +38,11 @@ run_src() {
 	p2_deploy_dry
 	p2_assert_refused P2-SRC-005 "untracked build file is refused" "untracked build-relevant files"
 
-	# P2-SRC-006: untracked files outside the build trees are allowed.
+	# P2-SRC-006: untracked files outside the build inputs are allowed.
 	p2_case_begin P2-SRC-006
 	p2_clean_repo
-	mkdir -p "$P2_REPO/docs"
-	printf 'notes\n' >"$P2_REPO/docs/notes.md"
+	mkdir -p "$P2_REPO/tests"
+	printf 'notes\n' >"$P2_REPO/tests/notes.md"
 	p2_deploy_dry
 	p2_assert_allowed P2-SRC-006 "untracked non-build file is allowed" "DRY RUN preflight OK"
 
@@ -142,9 +142,11 @@ run_src() {
 	p2_clean_repo
 	git -C "$P2_REPO" update-ref refs/heads/wt "$P2_HEAD"
 	git -C "$P2_REPO" worktree add -q "$P2_CASE/wt" wt
-	# Normalise the checked-out helper mode: a permissive umask must not make
+	# Normalise the checked-out helper modes: a permissive umask must not make
 	# the preflight source-helper check reject an otherwise clean worktree.
 	chmod 0755 "$P2_CASE/wt/scripts/deploy-local.sh"
+	chmod 0755 "$P2_CASE/wt/scripts" "$P2_CASE/wt/scripts/lib"
+	chmod 0644 "$P2_CASE/wt/scripts/lib/live_evidence.py"
 	p2_run_cli --dry-run --source "$P2_CASE/wt" --root "$P2_ROOT" --data "$P2_DATA" \
 		--backup-dir "$P2_BACKUP" --evidence-dir "$P2_EVIDENCE"
 	p2_assert_allowed P2-SRC-018 "worktree checkout is accepted" "wt, $P2_HEAD"

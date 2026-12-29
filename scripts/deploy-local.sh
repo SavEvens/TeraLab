@@ -37,6 +37,12 @@
 # functions without changing the caller's shell options.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EVIDENCE_PY="$SCRIPT_DIR/lib/live_evidence.py"
+EVIDENCE_PY_TRUSTED=0
+EVIDENCE_PY_SNAPSHOT=""
+EVIDENCE_PY_SHA256=""
+HELPER_TMP=""
+ROLLBACK_STAGE_DIR=""
+ROLLBACK_PREV_DIR=""
 
 DEFAULT_SOURCE="/home/savanna/teralab"
 DEFAULT_ROOT="/opt/teralab"
@@ -96,6 +102,12 @@ DEPLOY_TMP=""
 cleanup() {
 	if [ -n "$DEPLOY_TMP" ]; then
 		rm -rf -- "$DEPLOY_TMP"
+	fi
+	if [ -n "$HELPER_TMP" ]; then
+		rm -rf -- "$HELPER_TMP"
+	fi
+	if [ -n "$ROLLBACK_STAGE_DIR" ]; then
+		rm -rf -- "$ROLLBACK_STAGE_DIR"
 	fi
 }
 CODE_TAR=""
@@ -374,8 +386,144 @@ fi
 # ---------------------------------------------------------------------------
 # Rollback
 # ---------------------------------------------------------------------------
+rollback_validate_archive_links() {
+	local archive="$1" root="$2" root_rel="$3"
+	if ! command -v python3 >/dev/null 2>&1; then
+		printf 'deploy-local: python3 is required to validate a rollback archive\n' >&2
+		return 1
+	fi
+	python3 - "$archive" "$root" "$root_rel" <<'PY'
+import posixpath
+import sys
+import tarfile
+
+archive, root, root_rel = sys.argv[1:4]
+root = root.rstrip("/")
+root_rel = root_rel.strip("/")
+if not root_rel:
+    raise SystemExit("deploy-local: invalid rollback root")
+try:
+    with tarfile.open(archive, "r:*") as tar:
+        members = tar.getmembers()
+except (OSError, tarfile.TarError) as exc:
+    print(f"deploy-local: cannot inspect rollback archive: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+if not members:
+    print("deploy-local: rollback archive is empty", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def normalize(name):
+    if name.startswith("/"):
+        raise SystemExit(f"deploy-local: refusing absolute rollback entry: {name}")
+    parts = []
+    for part in name.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise SystemExit(f"deploy-local: refusing rollback entry with ..: {name}")
+        parts.append(part)
+    if not parts:
+        raise SystemExit(f"deploy-local: refusing empty rollback entry: {name!r}")
+    return "/".join(parts)
+
+
+def inside(path):
+    return path == root_rel or path.startswith(root_rel + "/")
+
+
+for member in members:
+    name = normalize(member.name)
+    if not inside(name):
+        raise SystemExit(f"deploy-local: refusing rollback entry outside {root}: {name}")
+    if not (member.isdir() or member.isreg() or member.issym() or member.islnk()):
+        raise SystemExit(f"deploy-local: refusing unsupported rollback entry type: {name}")
+    if member.issym():
+        target = member.linkname
+        if target.startswith("/"):
+            if not (target == root or target.startswith(root + "/")):
+                raise SystemExit(
+                    f"deploy-local: refusing rollback symlink outside {root}: {name} -> {target}"
+                )
+        else:
+            resolved = posixpath.normpath(
+                posixpath.join(posixpath.dirname(name), target)
+            )
+            if not inside(resolved):
+                raise SystemExit(
+                    f"deploy-local: refusing rollback symlink outside {root}: {name} -> {target}"
+                )
+    elif member.islnk():
+        target = normalize(member.linkname)
+        if not inside(target):
+            raise SystemExit(
+                f"deploy-local: refusing rollback hard link outside {root}: {name} -> {member.linkname}"
+            )
+PY
+}
+
+rollback_check_staged_tree() {
+	local staged_root="$1" link target rel_link resolved
+	if [ ! -d "$staged_root" ] || [ -L "$staged_root" ]; then
+		printf 'deploy-local: rollback archive does not contain the expected tree: %s\n' "$ROOT" >&2
+		return 1
+	fi
+	if [ -z "$(find "$staged_root" -mindepth 1 -print -quit 2>/dev/null)" ]; then
+		printf 'deploy-local: rollback archive tree is empty: %s\n' "$ROOT" >&2
+		return 1
+	fi
+	while IFS= read -r -d '' link; do
+		target="$(readlink -- "$link")" || return 1
+		rel_link="${link#"$staged_root"/}"
+		if [[ "$target" == /* ]]; then
+			case "$target" in
+				"$ROOT"|"$ROOT"/*) ;;
+				*)
+					printf 'deploy-local: refusing rollback symlink outside %s: %s -> %s\n' \
+						"$ROOT" "$rel_link" "$target" >&2
+					return 1
+					;;
+			esac
+		else
+			resolved="$(realpath -m -- "$ROOT/$(dirname -- "$rel_link")/$target" 2>/dev/null)" \
+				|| { printf 'deploy-local: cannot resolve rollback symlink: %s\n' "$rel_link" >&2; return 1; }
+			case "$resolved" in
+				"$ROOT"|"$ROOT"/*) ;;
+				*)
+					printf 'deploy-local: refusing rollback symlink outside %s: %s -> %s\n' \
+						"$ROOT" "$rel_link" "$target" >&2
+					return 1
+					;;
+			esac
+		fi
+	done < <(find "$staged_root" -type l -print0 2>/dev/null)
+	return 0
+}
+
+rollback_services() {
+	"$SYSTEMCTL" start php8.4-fpm || return 1
+	"$SYSTEMCTL" start apache2 || return 1
+	"$SYSTEMCTL" restart teralab-agent || return 1
+	return 0
+}
+
+rollback_health() {
+	local version_file="$ROOT/TERALAB_VERSION" rollback_version=""
+	post_services || return 1
+	if [ -f "$version_file" ] && [ ! -L "$version_file" ] && [ -r "$version_file" ]; then
+		rollback_version="$(tr -d '[:space:]' <"$version_file" 2>/dev/null || true)"
+		if [ -n "$rollback_version" ]; then
+			VERSION="$rollback_version"
+			post_health || return 1
+		fi
+	fi
+	return 0
+}
+
 do_rollback() {
 if [ -n "$ROLLBACK" ]; then
+	local rollback_real rollback_mode root_rel entries entry
+	local root_parent stage staged_root prev old_tree failed_parent link
 	if [ "$(id -u)" -ne 0 ]; then
 		printf 'deploy-local: rollback requires root\n' >&2
 		exit 1
@@ -417,11 +565,77 @@ if [ -n "$ROLLBACK" ]; then
 			*/../*) printf 'deploy-local: refusing rollback entry with ..: %s\n' "$entry" >&2; exit 1 ;;
 		esac
 	done <<<"$entries"
+	rollback_validate_archive_links "$ROLLBACK" "$ROOT" "$root_rel" \
+		|| { printf 'deploy-local: rollback archive failed validation: %s\n' "$ROLLBACK" >&2; exit 1; }
+	if [ ! -d "$ROOT" ] || [ -L "$ROOT" ]; then
+		printf 'deploy-local: installed tree is missing or a symlink: %s\n' "$ROOT" >&2
+		exit 1
+	fi
+	root_parent="$(dirname -- "$ROOT")"
+	if [ ! -d "$root_parent" ] || [ ! -w "$root_parent" ]; then
+		printf 'deploy-local: rollback staging parent is not a writable directory: %s\n' "$root_parent" >&2
+		exit 1
+	fi
+	ROLLBACK_STAGE_DIR="$(mktemp -d "$root_parent/.teralab-rollback.XXXXXX")" \
+		|| { printf 'deploy-local: cannot create a rollback staging directory\n' >&2; exit 1; }
+	stage="$ROLLBACK_STAGE_DIR"
+	chmod 0700 "$stage" \
+		|| { rm -rf -- "$stage"; ROLLBACK_STAGE_DIR=""; printf 'deploy-local: cannot protect the rollback staging directory\n' >&2; exit 1; }
 	printf 'deploy-local: restoring %s from %s\n' "$ROOT" "$ROLLBACK"
-	"$TAR" -xzf "$ROLLBACK" -C /
-	"$SYSTEMCTL" start php8.4-fpm
-	"$SYSTEMCTL" start apache2
-	"$SYSTEMCTL" restart teralab-agent
+	if ! "$TAR" -xzf "$ROLLBACK" -C "$stage"; then
+		rm -rf -- "$stage"
+		ROLLBACK_STAGE_DIR=""
+		printf 'deploy-local: cannot extract the rollback archive into the staging tree\n' >&2
+		exit 1
+	fi
+	staged_root="$stage/$root_rel"
+	if ! rollback_check_staged_tree "$staged_root"; then
+		rm -rf -- "$stage"
+		ROLLBACK_STAGE_DIR=""
+		exit 1
+	fi
+	ROLLBACK_PREV_DIR="$(mktemp -d "$root_parent/.teralab-rollback-old.XXXXXX")" \
+		|| { rm -rf -- "$stage"; ROLLBACK_STAGE_DIR=""; printf 'deploy-local: cannot create a rollback recovery directory\n' >&2; exit 1; }
+	prev="$ROLLBACK_PREV_DIR"
+	chmod 0700 "$prev" \
+		|| { rm -rf -- "$stage" "$prev"; ROLLBACK_STAGE_DIR=""; ROLLBACK_PREV_DIR=""; printf 'deploy-local: cannot protect the rollback recovery directory\n' >&2; exit 1; }
+	old_tree="$prev/tree"
+	if ! mv -- "$ROOT" "$old_tree"; then
+		rm -rf -- "$stage" "$prev"
+		ROLLBACK_STAGE_DIR=""
+		ROLLBACK_PREV_DIR=""
+		printf 'deploy-local: rollback swap failed; the installed tree was not replaced\n' >&2
+		exit 1
+	fi
+	if ! mv -- "$staged_root" "$ROOT"; then
+		if ! mv -- "$old_tree" "$ROOT"; then
+			printf 'deploy-local: rollback swap failed and the previous tree could not be restored: %s\n' "$old_tree" >&2
+			exit 1
+		fi
+		rm -rf -- "$stage" "$prev"
+		ROLLBACK_STAGE_DIR=""
+		ROLLBACK_PREV_DIR=""
+		printf 'deploy-local: rollback swap failed; the installed tree was not replaced\n' >&2
+		exit 1
+	fi
+	rm -rf -- "$stage"
+	ROLLBACK_STAGE_DIR=""
+	if ! rollback_services || ! rollback_health; then
+		failed_parent="$(mktemp -d "$root_parent/.teralab-rollback-failed.XXXXXX" 2>/dev/null || true)"
+		if [ -n "$failed_parent" ] && chmod 0700 "$failed_parent" 2>/dev/null &&
+			mv -- "$ROOT" "$failed_parent/tree" 2>/dev/null &&
+			mv -- "$old_tree" "$ROOT" 2>/dev/null; then
+			rm -rf -- "$failed_parent" "$prev"
+			ROLLBACK_PREV_DIR=""
+			rollback_services >/dev/null 2>&1 || true
+			printf 'deploy-local: rollback health check failed; restored the previous code tree\n' >&2
+		else
+			printf 'deploy-local: rollback health check failed; previous tree retained at %s\n' "$old_tree" >&2
+		fi
+		exit 1
+	fi
+	rm -rf -- "$prev"
+	ROLLBACK_PREV_DIR=""
 	printf 'deploy-local: rollback complete; the database and labs were not touched\n'
 	exit 0
 fi
@@ -477,20 +691,23 @@ record_failure() {
 	if ! test_mode_may_write_evidence; then
 		printf 'deploy-local: test mode: no failure record outside a relocated evidence directory\n' >&2
 	fi
-	if [ "$DRY_RUN" -ne 1 ] && command -v python3 >/dev/null 2>&1 && [ "$EVIDENCE_DIR" != "/" ] && [ -f "$EVIDENCE_PY" ] && test_mode_may_write_evidence; then
-		FAILED_JSON="$EVIDENCE_DIR/deploy-$COMMIT-failed.json"
-		FAILED_ROLLBACK=""
-		if [ -n "$CODE_TAR" ]; then
-			FAILED_ROLLBACK="sudo $SOURCE/scripts/deploy-local.sh --rollback $CODE_TAR"
-		fi
-		FAILURE_UID="$(id -u)"
-		FAILURE_GID="$(id -g)"
-		if [ "$SOURCE_OWNER" != "unknown" ]; then
-			FAILURE_UID="$(id -u "$SOURCE_OWNER" 2>/dev/null || printf '%s' "$FAILURE_UID")"
-			FAILURE_GID="$(id -g "$SOURCE_OWNER" 2>/dev/null || printf '%s' "$FAILURE_GID")"
-		fi
-		if [ -f "$EVIDENCE_PY" ]; then
-			python3 "$EVIDENCE_PY" write-failure \
+	if [ "$DRY_RUN" -ne 1 ] && test_mode_may_write_evidence; then
+		if [ "$EVIDENCE_PY_TRUSTED" -ne 1 ] || [ -z "$EVIDENCE_PY_SNAPSHOT" ] ||
+			[ ! -f "$EVIDENCE_PY_SNAPSHOT" ] || [ ! -r "$EVIDENCE_PY_SNAPSHOT" ]; then
+			printf 'deploy-local: untrusted evidence helper; no failure record was written\n' >&2
+		elif [ "$EVIDENCE_DIR" != "/" ] && command -v python3 >/dev/null 2>&1; then
+			FAILED_JSON="$EVIDENCE_DIR/deploy-$COMMIT-failed.json"
+			FAILED_ROLLBACK=""
+			if [ -n "$CODE_TAR" ]; then
+				FAILED_ROLLBACK="sudo $SOURCE/scripts/deploy-local.sh --rollback $CODE_TAR"
+			fi
+			FAILURE_UID="$(id -u)"
+			FAILURE_GID="$(id -g)"
+			if [ "$SOURCE_OWNER" != "unknown" ]; then
+				FAILURE_UID="$(id -u "$SOURCE_OWNER" 2>/dev/null || printf '%s' "$FAILURE_UID")"
+				FAILURE_GID="$(id -g "$SOURCE_OWNER" 2>/dev/null || printf '%s' "$FAILURE_GID")"
+			fi
+			python3 "$EVIDENCE_PY_SNAPSHOT" write-failure \
 				--path="$FAILED_JSON" \
 				--stage="$FAIL_STAGE" \
 				--error="$message" \
@@ -500,9 +717,9 @@ record_failure() {
 				--rollback="$FAILED_ROLLBACK" \
 				--owner-uid="$FAILURE_UID" \
 				--owner-gid="$FAILURE_GID" 2>/dev/null
-		fi
-		if [ -f "$FAILED_JSON" ]; then
-			printf 'deploy-local: failure record: %s\n' "$FAILED_JSON" >&2
+			if [ -f "$FAILED_JSON" ]; then
+				printf 'deploy-local: failure record: %s\n' "$FAILED_JSON" >&2
+			fi
 		fi
 	fi
 	if [ -n "$CODE_TAR" ]; then
@@ -558,16 +775,45 @@ safe_git() {
 	git -c "safe.directory=$SOURCE" -C "$SOURCE" "$@"
 }
 
-check_untracked_build_files() {
-	local listing
-	listing="$(safe_git status --porcelain --untracked-files=all -- packaging api ui agent)" \
-		|| die "cannot inspect untracked build-relevant files"
-	case "$listing" in
-		*'?? '*)
-			awk '$1 == "??" { print "  " substr($0, 4) }' <<<"$listing" >&2
-			die "untracked build-relevant files under packaging/, api/, ui/, or agent/; commit or remove them before deploying"
-			;;
+# Explicitly generated or local build artifacts that cannot add packaged code
+# on their own. packaging/teralab/build-deb.sh stages only git-tracked inputs,
+# so these ignored paths (dependency vendors, caches, UI/dev build outputs and
+# agent binaries) never enter the package; the payload filters also exclude
+# api dev caches and api/var.
+build_artifact_allowed() {
+	case "$1" in
+		node_modules/*|*/node_modules/*) return 0 ;;
+		dist/*|*/dist/*) return 0 ;;
+		agent/teralab-agent|agent/bin/*|agent/.gocache/*|agent/coverage.out) return 0 ;;
+		api/vendor/*|api/.phpstan-cache/*|api/.phpunit.cache/*|api/var/*) return 0 ;;
+		*) return 1 ;;
 	esac
+}
+
+check_untracked_build_files() {
+	local path listing offending=()
+	local -a build_inputs=(
+		packaging api ui agent html docs helper
+		LICENSES NOTICE LICENSE PROVENANCE.md
+	)
+	listing="$(safe_git ls-files --others --exclude-standard -- "${build_inputs[@]}")" \
+		|| die "cannot inspect untracked build-relevant files"
+	while IFS= read -r path; do
+		[ -n "$path" ] || continue
+		build_artifact_allowed "$path" || offending+=("$path")
+	done <<<"$listing"
+	listing="$(safe_git ls-files --others --ignored --exclude-standard -- "${build_inputs[@]}")" \
+		|| die "cannot inspect ignored build-relevant files"
+	while IFS= read -r path; do
+		[ -n "$path" ] || continue
+		build_artifact_allowed "$path" || offending+=("$path")
+	done <<<"$listing"
+	if [ "${#offending[@]}" -gt 0 ]; then
+		for path in "${offending[@]}"; do
+			printf '  %s\n' "$path" >&2
+		done
+		die "untracked build-relevant files under packaging/, api/, ui/, agent/, html/, docs/, or helper/; commit or remove them before deploying"
+	fi
 }
 
 sha256_of() {
@@ -648,10 +894,127 @@ scan_containers() {
 	[ -z "$hits" ] || die "TeraLab-labelled containers are running: $hits; ask the owner to stop them"
 }
 
+check_evidence_helper_path() {
+	local helper="$EVIDENCE_PY" dir owner mode canonical
+	if [ -z "$helper" ] || { [ ! -e "$helper" ] && [ ! -L "$helper" ]; }; then
+		printf 'deploy-local: shared evidence helper is missing: %s\n' "$helper" >&2
+		return 1
+	fi
+	[ ! -L "$helper" ] \
+		|| { printf 'deploy-local: shared evidence helper must not be a symlink: %s\n' "$helper" >&2; return 1; }
+	[ -f "$helper" ] \
+		|| { printf 'deploy-local: shared evidence helper is not a regular file: %s\n' "$helper" >&2; return 1; }
+	dir="$(dirname -- "$helper")"
+	[ ! -L "$dir" ] \
+		|| { printf 'deploy-local: shared evidence helper directory must not be a symlink: %s\n' "$dir" >&2; return 1; }
+	[ -d "$dir" ] \
+		|| { printf 'deploy-local: shared evidence helper directory is missing: %s\n' "$dir" >&2; return 1; }
+	canonical="$(realpath -e -- "$helper" 2>/dev/null)" \
+		|| { printf 'deploy-local: cannot resolve shared evidence helper: %s\n' "$helper" >&2; return 1; }
+	[ "$canonical" = "$helper" ] \
+		|| { printf 'deploy-local: shared evidence helper path is not canonical: %s\n' "$helper" >&2; return 1; }
+	canonical="$(realpath -e -- "$dir" 2>/dev/null)" \
+		|| { printf 'deploy-local: cannot resolve shared evidence helper directory: %s\n' "$dir" >&2; return 1; }
+	[ "$canonical" = "$dir" ] \
+		|| { printf 'deploy-local: shared evidence helper directory is not canonical: %s\n' "$dir" >&2; return 1; }
+	owner="$(stat -c '%U' -- "$helper" 2>/dev/null)" \
+		|| { printf 'deploy-local: cannot determine the owner of the shared evidence helper: %s\n' "$helper" >&2; return 1; }
+	[ "$owner" = "$SOURCE_OWNER" ] \
+		|| { printf 'deploy-local: shared evidence helper is not owned by %s: %s\n' "$SOURCE_OWNER" "$helper" >&2; return 1; }
+	owner="$(stat -c '%U' -- "$dir" 2>/dev/null)" \
+		|| { printf 'deploy-local: cannot determine the owner of the shared evidence helper directory: %s\n' "$dir" >&2; return 1; }
+	[ "$owner" = "$SOURCE_OWNER" ] \
+		|| { printf 'deploy-local: shared evidence helper directory is not owned by %s: %s\n' "$SOURCE_OWNER" "$dir" >&2; return 1; }
+	mode="$(stat -c '%a' -- "$helper" 2>/dev/null)" \
+		|| { printf 'deploy-local: cannot determine the mode of the shared evidence helper: %s\n' "$helper" >&2; return 1; }
+	if (( 8#$mode & 0022 )); then
+		printf 'deploy-local: shared evidence helper is group or world writable: %s\n' "$helper" >&2
+		return 1
+	fi
+	mode="$(stat -c '%a' -- "$dir" 2>/dev/null)" \
+		|| { printf 'deploy-local: cannot determine the mode of the shared evidence helper directory: %s\n' "$dir" >&2; return 1; }
+	if (( 8#$mode & 0022 )); then
+		printf 'deploy-local: shared evidence helper directory is group or world writable: %s\n' "$dir" >&2
+		return 1
+	fi
+	return 0
+}
+
+validate_evidence_helper() {
+	local helper="$EVIDENCE_PY" snapshot snapshot_hash source_hash rel head_hash
+	check_evidence_helper_path || die "shared evidence helper is not trusted: $helper"
+	HELPER_TMP="$(mktemp -d "${TMPDIR:-/tmp}/teralab-evidence.XXXXXX")" \
+		|| die "cannot create a private directory for the shared evidence helper"
+	chmod 0700 "$HELPER_TMP" \
+		|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "cannot protect the shared evidence helper directory"; }
+	snapshot="$HELPER_TMP/live_evidence.py"
+	cat -- "$helper" >"$snapshot" \
+		|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "cannot copy the shared evidence helper: $helper"; }
+	chmod 0600 "$snapshot" \
+		|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "cannot protect the shared evidence helper copy"; }
+	snapshot_hash="$(sha256_of "$snapshot")" \
+		|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "cannot hash the shared evidence helper: $helper"; }
+	source_hash="$(sha256_of "$helper" 2>/dev/null)" \
+		|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "cannot read the shared evidence helper: $helper"; }
+	[ "$snapshot_hash" = "$source_hash" ] \
+		|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "shared evidence helper changed while copying: $helper"; }
+	check_evidence_helper_path \
+		|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "shared evidence helper is not trusted: $helper"; }
+	case "$helper" in
+		"$SOURCE"/*)
+			if [ -n "$EXPECTED_COMMIT" ]; then
+				rel="${helper#"$SOURCE"/}"
+				safe_git ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 \
+					|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "shared evidence helper is not tracked by git: $rel"; }
+				head_hash="$(safe_git show "$EXPECTED_COMMIT:$rel" 2>/dev/null | sha256sum | awk '{print $1}')" \
+					|| { rm -rf -- "$HELPER_TMP"; HELPER_TMP=""; die "cannot read shared evidence helper from commit $EXPECTED_COMMIT: $rel"; }
+				if [ "$head_hash" != "$snapshot_hash" ]; then
+					rm -rf -- "$HELPER_TMP"
+					HELPER_TMP=""
+					die "shared evidence helper does not match commit $EXPECTED_COMMIT: $rel"
+				fi
+			fi
+			;;
+	esac
+	EVIDENCE_PY_SNAPSHOT="$snapshot"
+	EVIDENCE_PY_SHA256="$snapshot_hash"
+	EVIDENCE_PY_TRUSTED=1
+}
+
+verify_evidence_helper_unchanged() {
+	local helper="$EVIDENCE_PY" current_hash rel head_hash
+	if [ "$EVIDENCE_PY_TRUSTED" -ne 1 ] || [ -z "$EVIDENCE_PY_SNAPSHOT" ] ||
+		[ ! -f "$EVIDENCE_PY_SNAPSHOT" ]; then
+		die "shared evidence helper was not validated: $helper"
+	fi
+	check_evidence_helper_path || die "shared evidence helper is no longer trusted: $helper"
+	current_hash="$(sha256_of "$helper" 2>/dev/null)" \
+		|| die "cannot read the shared evidence helper: $helper"
+	[ "$current_hash" = "$EVIDENCE_PY_SHA256" ] \
+		|| die "shared evidence helper changed during the build: $helper"
+	case "$helper" in
+		"$SOURCE"/*)
+			if [ -n "$EXPECTED_COMMIT" ]; then
+				rel="${helper#"$SOURCE"/}"
+				head_hash="$(safe_git show "$EXPECTED_COMMIT:$rel" 2>/dev/null | sha256sum | awk '{print $1}')" \
+					|| die "cannot read shared evidence helper from commit $EXPECTED_COMMIT: $rel"
+				[ "$head_hash" = "$EVIDENCE_PY_SHA256" ] \
+					|| die "shared evidence helper changed during the build: $helper"
+			fi
+			;;
+	esac
+	return 0
+}
+
 # Refuse a source helper that would run as root when it is not a trusted,
-# regular, source-owned file. A missing helper is skipped: it cannot execute.
+# regular, source-owned file. A missing optional helper is skipped: it cannot
+# execute. The shared evidence helper is mandatory for a real deployment and
+# is snapshotted so later writes use only the validated content.
 check_source_helpers() {
 	local helper path owner file_mode
+	if [ "$DRY_RUN" -ne 1 ] || [ -e "$EVIDENCE_PY" ] || [ -L "$EVIDENCE_PY" ]; then
+		validate_evidence_helper
+	fi
 	for helper in deploy-local.sh live-check.sh live-diagnostics.sh check-install-perms.sh; do
 		path="$SOURCE/scripts/$helper"
 		[ -e "$path" ] || [ -L "$path" ] || continue
@@ -794,7 +1157,12 @@ write_stamp() {
 	fi
 
 	[ -f "$EVIDENCE_PY" ] || die "shared evidence module is missing: $EVIDENCE_PY"
-	python3 "$EVIDENCE_PY" write-stamp \
+	if [ "$EVIDENCE_PY_TRUSTED" -ne 1 ] || [ -z "$EVIDENCE_PY_SNAPSHOT" ] ||
+		[ ! -f "$EVIDENCE_PY_SNAPSHOT" ]; then
+		die "shared evidence module was not validated: $EVIDENCE_PY"
+	fi
+	verify_evidence_helper_unchanged
+	python3 "$EVIDENCE_PY_SNAPSHOT" write-stamp \
 		--stamp="$STAMP" \
 		--mirror="$EVIDENCE_DIR/deploy-$COMMIT.json" \
 		--commit="$COMMIT" \
@@ -862,6 +1230,7 @@ SOURCE_HOME="$("$GETENT" passwd "$SOURCE_OWNER" | cut -d: -f6)"
 [ -n "$SOURCE_HOME" ] || die "cannot resolve the home directory of $SOURCE_OWNER"
 OWNER_PATH="$SOURCE_HOME/.local/go/bin:$SOURCE_HOME/.local/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+EVIDENCE_PY="$SOURCE/scripts/lib/live_evidence.py"
 check_source_helpers
 
 check_dir_writable "$BACKUP_DIR" "backup directory"
@@ -957,6 +1326,8 @@ artifact_mtime="$(stat -c %Y "$ARTIFACT")"
 [ "$("$DPKG_DEB" -f "$ARTIFACT" Version)" = "$DEB_VERSION" ] \
 	|| die "artifact version does not match TERALAB_VERSION ($DEB_VERSION)"
 ARTIFACT_SHA="$(sha256_of "$ARTIFACT")"
+
+verify_evidence_helper_unchanged
 
 CURRENT_HEAD="$(safe_git rev-parse HEAD)"
 [ "$CURRENT_HEAD" = "$EXPECTED_COMMIT" ] \

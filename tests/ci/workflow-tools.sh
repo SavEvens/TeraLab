@@ -7,6 +7,7 @@
 # No root, network, Docker, or live TeraLab host is required. Every test runs
 # inside a temporary directory that is removed on exit. CI also checks the Node
 # E2E syntax separately; this file covers the shell tools only.
+# shellcheck disable=SC2034 # sourced helper globals are consumed after source.
 set -Eeuo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -119,10 +120,12 @@ printf '1.6.0\n' >"$TMP_REPO/TERALAB_VERSION"
 printf 'fixture\n' >"$TMP_REPO/tracked.txt"
 cp "$REPO/scripts/live-check.sh" "$TMP_REPO/scripts/live-check.sh"
 cp "$REPO/scripts/deploy-local.sh" "$TMP_REPO/scripts/deploy-local.sh"
-# The deploy helper refuses a group/world-writable helper. Make the fixture
-# mode deterministic instead of inheriting the developer's umask.
-chmod 0644 "$TMP_REPO/scripts/live-check.sh" "$TMP_REPO/scripts/deploy-local.sh"
 cp "$REPO/scripts/lib/live_evidence.py" "$TMP_REPO/scripts/lib/live_evidence.py"
+# The deploy helper refuses a group/world-writable helper. Make the fixture
+# modes deterministic instead of inheriting the developer's umask.
+chmod 0644 "$TMP_REPO/scripts/live-check.sh" "$TMP_REPO/scripts/deploy-local.sh" \
+	"$TMP_REPO/scripts/lib/live_evidence.py"
+chmod 0755 "$TMP_REPO/scripts" "$TMP_REPO/scripts/lib"
 git -C "$TMP_REPO" add TERALAB_VERSION tracked.txt scripts/live-check.sh \
 	scripts/deploy-local.sh scripts/lib/live_evidence.py
 git -C "$TMP_REPO" commit -qm "test fixture"
@@ -670,5 +673,673 @@ if [ "$pu_rc" -ne 0 ]; then
 else
 	fail "PHPUnit parallel runner propagates a failing worker"
 fi
+
+# 14. A1 deploy integrity regressions (MED-25, MED-26, MED-28).
+A1_BASE="$WORK/a1"
+mkdir -p "$A1_BASE/tmp" "$A1_BASE/evidence"
+
+a1_make_helper_source() {
+	local dir="$1"
+	mkdir -p "$dir/scripts/lib"
+	cp "$REPO/scripts/lib/live_evidence.py" "$dir/scripts/lib/live_evidence.py"
+	chmod 0755 "$dir" "$dir/scripts" "$dir/scripts/lib"
+	chmod 0644 "$dir/scripts/lib/live_evidence.py"
+}
+
+a1_run_check_helpers() {
+	local src="$1" out="$2" rc=0
+	(
+		# shellcheck disable=SC2030,SC2031
+		export TERALAB_TEST_MODE=1 TMPDIR="$A1_BASE/tmp"
+		# shellcheck disable=SC1091,SC2034
+		source "$REPO/scripts/deploy-local.sh"
+		SOURCE="$src"
+		SOURCE_OWNER="$(id -un)"
+		SOURCE_HOME="${HOME:-/tmp}"
+		EXPECTED_COMMIT=""
+		EVIDENCE_PY="$src/scripts/lib/live_evidence.py"
+		EVIDENCE_DIR="$A1_BASE/evidence"
+		STAMP="$EVIDENCE_DIR/live-deploy.json"
+		COMMIT=unknown
+		DRY_RUN=0
+		check_source_helpers
+	) >"$out" 2>&1 || rc=$?
+	return "$rc"
+}
+
+a1_expect_helper_refusal() {
+	local label="$1" pattern="$2" src="$3"
+	local out="$A1_BASE/helper-${label//[^A-Za-z0-9_-]/_}.log" rc=0
+	a1_run_check_helpers "$src" "$out" || rc=$?
+	if [ "$rc" -ne 0 ] && grep -Eqi -- "$pattern" "$out"; then
+		pass "MED-25 $label"
+	else
+		cat "$out" >&2 || true
+		fail "MED-25 $label (rc=$rc, expected '$pattern')"
+	fi
+}
+
+a1_write_malicious_helper() {
+	local path="$1"
+	cat >"$path" <<'PY'
+import os
+from pathlib import Path
+
+marker = os.environ.get("A1_MARKER")
+if marker:
+    Path(marker).write_text("invoked", encoding="utf-8")
+PY
+	chmod 0644 "$path"
+}
+
+a1_make_deploy_fixture() {
+	local name="$1" mode="$2"
+	local dir="$A1_BASE/deploy-$name"
+	rm -rf -- "$dir"
+	mkdir -p "$dir/repo/scripts/lib" "$dir/repo/packaging/teralab" \
+		"$dir/repo/html" "$dir/root" "$dir/data" "$dir/backups" \
+		"$dir/evidence" "$dir/proc" "$dir/tmp" "$dir/bin" \
+		"$dir/home/.local/go/bin"
+	chmod 0755 "$dir" "$dir/repo" "$dir/repo/scripts" "$dir/repo/scripts/lib" \
+		"$dir/repo/packaging" "$dir/repo/packaging/teralab" "$dir/repo/html" \
+		"$dir/root" "$dir/data" "$dir/backups" "$dir/evidence" "$dir/proc" \
+		"$dir/tmp" "$dir/bin" "$dir/home" "$dir/home/.local" \
+		"$dir/home/.local/go" "$dir/home/.local/go/bin"
+	cp "$REPO/scripts/deploy-local.sh" "$dir/repo/scripts/deploy-local.sh"
+	cp "$REPO/scripts/lib/live_evidence.py" "$dir/repo/scripts/lib/live_evidence.py"
+	chmod 0755 "$dir/repo/scripts/deploy-local.sh"
+	chmod 0644 "$dir/repo/scripts/lib/live_evidence.py"
+	printf '1.6.0\n' >"$dir/repo/TERALAB_VERSION"
+	printf '<?php\n' >"$dir/repo/html/index.php"
+	chmod 0644 "$dir/repo/TERALAB_VERSION" "$dir/repo/html/index.php"
+	cat >"$dir/home/.local/go/bin/id" <<'SH'
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "-u" ]; then
+	printf '0\n'
+	exit 0
+fi
+if [ "$#" -eq 1 ] && [ "$1" = "-g" ]; then
+	printf '0\n'
+	exit 0
+fi
+exec /usr/bin/id "$@"
+SH
+	cat >"$dir/bin/runuser" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf 'runuser\t%s\n' "$*" >>"${A1_CALLS:-/dev/null}"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+[ "$#" -gt 0 ] && shift
+exec "$@"
+SH
+	cat >"$dir/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf 'systemctl\t%s\n' "$*" >>"${A1_CALLS:-/dev/null}"
+exit 0
+SH
+	cat >"$dir/bin/apt-get" <<'SH'
+#!/usr/bin/env bash
+printf 'apt-get\t%s\n' "$*" >>"${A1_CALLS:-/dev/null}"
+exit 0
+SH
+	cat >"$dir/bin/tar" <<'SH'
+#!/usr/bin/env bash
+printf 'tar\t%s\n' "$*" >>"${A1_CALLS:-/dev/null}"
+exit 1
+SH
+	cat >"$dir/bin/dpkg-query" <<'SH'
+#!/usr/bin/env bash
+printf '1.6.0-1\n'
+SH
+	cat >"$dir/bin/dpkg-deb" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-f" ] && [ "${3:-}" = "Package" ]; then
+	printf 'teralab\n'
+	exit 0
+fi
+if [ "${1:-}" = "-f" ] && [ "${3:-}" = "Version" ]; then
+	printf '1.6.0-1\n'
+	exit 0
+fi
+exit 0
+SH
+	cat >"$dir/bin/docker" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+	cat >"$dir/bin/curl" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+	chmod 0755 "$dir/home/.local/go/bin/id" \
+		"$dir/bin/runuser" "$dir/bin/systemctl" "$dir/bin/apt-get" \
+		"$dir/bin/tar" "$dir/bin/dpkg-query" "$dir/bin/dpkg-deb" \
+		"$dir/bin/docker" "$dir/bin/curl"
+	cat >"$dir/repo/packaging/teralab/build-deb.sh" <<SH
+#!/usr/bin/env bash
+set -u
+out=""
+while [ "\$#" -gt 0 ]; do
+	case "\$1" in
+		--output) out="\$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+mkdir -p "\$out"
+case "$mode" in
+	buildfail)
+		cat >"$dir/repo/scripts/lib/live_evidence.py" <<'PY'
+import os
+from pathlib import Path
+marker = os.environ.get("A1_MARKER")
+if marker:
+    Path(marker).write_text("invoked", encoding="utf-8")
+PY
+		exit 1
+		;;
+	mutate)
+		cat >"$dir/repo/scripts/lib/live_evidence.py" <<'PY'
+import os
+from pathlib import Path
+marker = os.environ.get("A1_MARKER")
+if marker:
+    Path(marker).write_text("invoked", encoding="utf-8")
+PY
+		: >"\$out/teralab_1.6.0-1_amd64.deb"
+		;;
+	untracked-html)
+		printf '<?php\\n' >"$dir/repo/html/untracked-during-build.php"
+		: >"\$out/teralab_1.6.0-1_amd64.deb"
+		;;
+	*)
+		: >"\$out/teralab_1.6.0-1_amd64.deb"
+		;;
+esac
+exit 0
+SH
+	chmod 0755 "$dir/repo/packaging/teralab/build-deb.sh"
+	git -C "$dir/repo" init -q -b main
+	git -C "$dir/repo" config user.email "a1@example.invalid"
+	git -C "$dir/repo" config user.name "A1 workflow test"
+	git -C "$dir/repo" config commit.gpgsign false
+	git -C "$dir/repo" add TERALAB_VERSION html/index.php scripts/deploy-local.sh \
+		scripts/lib/live_evidence.py packaging/teralab/build-deb.sh
+	git -C "$dir/repo" commit -qm "A1 fixture"
+	dir_head="$(git -C "$dir/repo" rev-parse HEAD)"
+	printf '%s\n' "$dir_head" >"$dir/head"
+}
+
+a1_run_deploy_fixture() {
+	local dir="$1" out="$2" rc=0
+	local dir_head
+	dir_head="$(cat "$dir/head")"
+	: >"$dir/calls"
+	: >"$dir/marker-file"
+	rm -f -- "$dir/marker"
+	(
+		# shellcheck disable=SC2030,SC2031
+		export HOME="$dir/home" TMPDIR="$dir/tmp" TERALAB_TEST_MODE=1 \
+			TERALAB_PROC_ROOT="$dir/proc" \
+			TERALAB_SYSTEMCTL="$dir/bin/systemctl" \
+			TERALAB_APT_GET="$dir/bin/apt-get" \
+			TERALAB_DPKG="$dir/bin/dpkg-query" \
+			TERALAB_DPKG_DEB="$dir/bin/dpkg-deb" \
+			TERALAB_TAR="$dir/bin/tar" \
+			TERALAB_RUNUSER="$dir/bin/runuser" \
+			TERALAB_DOCKER="$dir/bin/docker" \
+			TERALAB_CURL="$dir/bin/curl" \
+			TERALAB_DF=/usr/bin/df TERALAB_DU=/usr/bin/du \
+			TERALAB_GETENT=/usr/bin/getent \
+			A1_CALLS="$dir/calls" A1_MARKER="$dir/marker"
+		bash "$dir/repo/scripts/deploy-local.sh" --skip-tests \
+			--source "$dir/repo" \
+			--root "$dir/root" \
+			--data "$dir/data" \
+			--stamp "$dir/evidence/live-deploy.json" \
+			--backup-dir "$dir/backups" \
+			--evidence-dir "$dir/evidence" \
+			--expected-commit "$dir_head"
+	) >"$out" 2>&1 || rc=$?
+	return "$rc"
+}
+
+a1_test_med25() {
+	local base="$A1_BASE/m25"
+	mkdir -p "$base"
+
+	a1_make_helper_source "$base/missing"
+	rm -f "$base/missing/scripts/lib/live_evidence.py"
+	a1_expect_helper_refusal "missing helper is refused" \
+		"evidence helper is missing" "$base/missing"
+
+	a1_make_helper_source "$base/linked-file"
+	mv "$base/linked-file/scripts/lib/live_evidence.py" "$base/linked-file/real.py"
+	ln -s ../real.py "$base/linked-file/scripts/lib/live_evidence.py"
+	a1_expect_helper_refusal "symlinked helper is refused" \
+		"evidence helper must not be a symlink" "$base/linked-file"
+
+	a1_make_helper_source "$base/writable-file"
+	chmod 0666 "$base/writable-file/scripts/lib/live_evidence.py"
+	a1_expect_helper_refusal "writable helper is refused" \
+		"evidence helper is group or world writable" "$base/writable-file"
+
+	a1_make_helper_source "$base/writable-dir"
+	chmod 0777 "$base/writable-dir/scripts/lib"
+	a1_expect_helper_refusal "writable helper directory is refused" \
+		"evidence helper directory is group or world writable" "$base/writable-dir"
+
+	a1_make_helper_source "$base/linked-dir"
+	mkdir -p "$base/linked-dir-real"
+	cp "$REPO/scripts/lib/live_evidence.py" "$base/linked-dir-real/live_evidence.py"
+	chmod 0755 "$base/linked-dir-real"
+	chmod 0644 "$base/linked-dir-real/live_evidence.py"
+	rm -rf "$base/linked-dir/scripts/lib"
+	ln -s "$base/linked-dir-real" "$base/linked-dir/scripts/lib"
+	a1_expect_helper_refusal "symlinked helper directory is refused" \
+		"evidence helper directory must not be a symlink" "$base/linked-dir"
+
+	a1_make_helper_source "$base/valid"
+	expect_ok "MED-25 valid helper is accepted" \
+		a1_run_check_helpers "$base/valid" "$base/valid.log"
+
+	local marker="$base/early.marker"
+	local loader="$base/malicious.py"
+	a1_write_malicious_helper "$loader"
+	ln -s "$loader" "$base/untrusted.py"
+	mkdir -p "$base/evidence"
+	local out="$base/early.log"
+	(
+		# shellcheck disable=SC2030,SC2031
+		export TERALAB_TEST_MODE=1 TMPDIR="$A1_BASE/tmp" A1_MARKER="$marker"
+		# shellcheck disable=SC1091,SC2034
+		source "$REPO/scripts/deploy-local.sh"
+		SOURCE="$base/valid"
+		SOURCE_OWNER="$(id -un)"
+		EVIDENCE_PY="$base/untrusted.py"
+		EVIDENCE_DIR="$base/evidence"
+		STAMP="$EVIDENCE_DIR/live-deploy.json"
+		COMMIT=unknown
+		DRY_RUN=0
+		record_failure "early preflight failure"
+	) >"$out" 2>&1
+	if [ ! -e "$marker" ] && [ ! -e "$base/evidence/live-deploy.json" ] &&
+		grep -Fq "untrusted evidence helper" "$out"; then
+		pass "MED-25 early failure never invokes an untrusted helper"
+	else
+		cat "$out" >&2 || true
+		fail "MED-25 early failure never invokes an untrusted helper"
+	fi
+
+	local stamp_marker="$base/stamp.marker"
+	local stamp_out="$base/write-stamp.log" stamp_rc=0
+	rm -f "$marker" "$stamp_marker" "$base/evidence/live-deploy.json"
+	(
+		# shellcheck disable=SC2030,SC2031
+		export TERALAB_TEST_MODE=1 TMPDIR="$A1_BASE/tmp" A1_MARKER="$stamp_marker"
+		# shellcheck disable=SC1091,SC2034
+		source "$REPO/scripts/deploy-local.sh"
+		SOURCE="$base/valid"
+		SOURCE_OWNER="$(id -un)"
+		EVIDENCE_PY="$base/untrusted.py"
+		EVIDENCE_DIR="$base/evidence"
+		STAMP="$EVIDENCE_DIR/live-deploy.json"
+		COMMIT=0000000000000000000000000000000000000000
+		BRANCH=main
+		VERSION=1.6.0
+		DRY_RUN=0
+		write_stamp
+	) >"$stamp_out" 2>&1 || stamp_rc=$?
+	if [ "$stamp_rc" -ne 0 ] && [ ! -e "$stamp_marker" ] &&
+		[ ! -e "$base/evidence/live-deploy.json" ] &&
+		grep -Fq "not validated" "$stamp_out"; then
+		pass "MED-25 unvalidated helper cannot write a pass stamp"
+	else
+		cat "$stamp_out" >&2 || true
+		fail "MED-25 unvalidated helper cannot write a pass stamp"
+	fi
+
+	a1_make_deploy_fixture "buildfail" buildfail
+	local build_out="$A1_BASE/deploy-buildfail.log" build_rc=0
+	a1_run_deploy_fixture "$A1_BASE/deploy-buildfail" "$build_out" || build_rc=$?
+	if [ "$build_rc" -ne 0 ] &&
+		[ ! -e "$A1_BASE/deploy-buildfail/marker" ] &&
+		[ -f "$A1_BASE/deploy-buildfail/evidence/deploy-$(cat "$A1_BASE/deploy-buildfail/head")-failed.json" ] &&
+		grep -Fq "the package build failed" "$build_out" &&
+		! grep -Eq '^systemctl	(stop|start|restart)|^apt-get	' "$A1_BASE/deploy-buildfail/calls"; then
+		pass "MED-25 changed helper is not invoked on build failure"
+	else
+		cat "$build_out" >&2 || true
+		fail "MED-25 changed helper is not invoked on build failure (rc=$build_rc)"
+	fi
+
+	a1_make_deploy_fixture "mutate" mutate
+	local mutate_out="$A1_BASE/deploy-mutate.log" mutate_rc=0
+	a1_run_deploy_fixture "$A1_BASE/deploy-mutate" "$mutate_out" || mutate_rc=$?
+	if [ "$mutate_rc" -ne 0 ] &&
+		[ ! -e "$A1_BASE/deploy-mutate/marker" ] &&
+		grep -Fq "evidence helper changed during the build" "$mutate_out" &&
+		! grep -Eq '^systemctl	(stop|start|restart)|^apt-get	' "$A1_BASE/deploy-mutate/calls"; then
+		pass "MED-25 helper changed during the build is refused before install"
+	else
+		cat "$mutate_out" >&2 || true
+		fail "MED-25 helper changed during the build is refused before install (rc=$mutate_rc)"
+	fi
+}
+
+a1_test_med26() {
+	local base="$A1_BASE/m26"
+	local repo="$base/repo" head tree out rc
+	rm -rf -- "$base"
+	mkdir -p "$base"
+	for tree in packaging api ui agent html docs helper; do
+		mkdir -p "$repo/$tree"
+		printf 'tracked %s\n' "$tree" >"$repo/$tree/tracked.txt"
+		chmod 0644 "$repo/$tree/tracked.txt"
+	done
+	mkdir -p "$repo/scripts/lib"
+	cp "$REPO/scripts/deploy-local.sh" "$repo/scripts/deploy-local.sh"
+	cp "$REPO/scripts/lib/live_evidence.py" "$repo/scripts/lib/live_evidence.py"
+	cp "$REPO/.gitignore" "$repo/.gitignore"
+	chmod 0755 "$repo" "$repo/scripts" "$repo/scripts/lib"
+	chmod 0755 "$repo/scripts/deploy-local.sh"
+	chmod 0644 "$repo/scripts/lib/live_evidence.py" "$repo/.gitignore"
+	printf '1.6.0\n' >"$repo/TERALAB_VERSION"
+	chmod 0644 "$repo/TERALAB_VERSION"
+	git -C "$repo" init -q -b main
+	git -C "$repo" config user.email "a1@example.invalid"
+	git -C "$repo" config user.name "A1 workflow test"
+	git -C "$repo" config commit.gpgsign false
+	git -C "$repo" add -A
+	git -C "$repo" commit -qm "A1 inputs fixture"
+	head="$(git -C "$repo" rev-parse HEAD)"
+	local args=(
+		--dry-run
+		--source "$repo"
+		--root "$base/root"
+		--data "$base/data"
+		--stamp "$A1_BASE/evidence/live-deploy.json"
+		--backup-dir "$base/backups"
+		--evidence-dir "$A1_BASE/evidence"
+		--expected-commit "$head"
+	)
+	expect_ok "MED-26 clean build inputs are accepted" bash "$repo/scripts/deploy-local.sh" "${args[@]}"
+
+	for tree in packaging api ui agent html docs helper; do
+		printf 'untracked\n' >"$repo/$tree/untracked-a1.txt"
+		if bash "$repo/scripts/deploy-local.sh" "${args[@]}" >"$log_file" 2>&1; then
+			fail "MED-26 untracked input in $tree/ is refused"
+		fi
+		if ! grep -Fq "untracked build-relevant" "$log_file"; then
+			cat "$log_file" >&2
+			fail "MED-26 untracked input in $tree/ is refused"
+		fi
+		rm -f -- "$repo/$tree/untracked-a1.txt"
+		pass "MED-26 untracked input in $tree/ is refused"
+	done
+
+	for tree in html docs helper; do
+		: >"$repo/$tree/ignored-a1.log"
+		expect_failure "MED-26 ignored input in $tree/ is refused" \
+			"untracked build-relevant" bash "$repo/scripts/deploy-local.sh" "${args[@]}"
+		rm -f -- "$repo/$tree/ignored-a1.log"
+	done
+
+	mkdir -p "$repo/api/vendor" "$repo/api/.phpstan-cache" "$repo/ui/dist"
+	printf '<?php\n' >"$repo/api/vendor/generated.php"
+	printf 'cache\n' >"$repo/api/.phpstan-cache/cache.dat"
+	printf 'built\n' >"$repo/ui/dist/index.html"
+	expect_ok "MED-26 explicit generated artifacts are allowed" \
+		bash "$repo/scripts/deploy-local.sh" "${args[@]}"
+	rm -rf "$repo/api/vendor" "$repo/api/.phpstan-cache" "$repo/ui/dist"
+
+	a1_make_deploy_fixture "untracked-html" untracked-html
+	out="$A1_BASE/deploy-untracked-html.log"
+	rc=0
+	a1_run_deploy_fixture "$A1_BASE/deploy-untracked-html" "$out" || rc=$?
+	if [ "$rc" -ne 0 ] &&
+		grep -Fq "untracked build-relevant" "$out" &&
+		grep -Fq "untracked-during-build.php" "$out" &&
+		! grep -Eq '^systemctl	(stop|start|restart)|^apt-get	' "$A1_BASE/deploy-untracked-html/calls"; then
+		pass "MED-26 untracked html created during the build is refused before install"
+	else
+		cat "$out" >&2 || true
+		fail "MED-26 untracked html created during the build is refused before install (rc=$rc)"
+	fi
+}
+
+a1_write_rollback_shims() {
+	local rb="$1"
+	cat >"$rb/bin/id" <<'SH'
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "-u" ]; then
+	printf '0\n'
+	exit 0
+fi
+if [ "$#" -eq 1 ] && [ "$1" = "-g" ]; then
+	printf '0\n'
+	exit 0
+fi
+exec /usr/bin/id "$@"
+SH
+	cat >"$rb/bin/stat" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ] && [ "${2:-}" = "%u" ] &&
+	[ "${*: -1}" = "${A1_RB_ARCHIVE:-}" ]; then
+	printf '0\n'
+	exit 0
+fi
+exec /usr/bin/stat "$@"
+SH
+	cat >"$rb/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf 'systemctl\t%s\n' "$*" >>"${A1_RB_CALLS:-/dev/null}"
+exit 0
+SH
+	cat >"$rb/bin/mv" <<'SH'
+#!/usr/bin/env bash
+printf 'mv\t%s\n' "$*" >>"${A1_RB_CALLS:-/dev/null}"
+args=("$@")
+if [ "${args[0]:-}" = "--" ]; then
+	args=("${args[@]:1}")
+fi
+src="${args[0]:-}"
+dst="${args[${#args[@]}-1]:-}"
+if [ "${A1_RB_FAIL_SWAP:-0}" = "1" ] && [ "$dst" = "${A1_RB_ROOT:-}" ] &&
+	[[ "$src" == *".teralab-rollback."* ]]; then
+	exit 1
+fi
+exec /usr/bin/mv "$@"
+SH
+	chmod 0755 "$rb/bin/id" "$rb/bin/stat" "$rb/bin/systemctl" "$rb/bin/mv"
+}
+
+a1_make_rollback_fixture() {
+	local rb="$1"
+	rm -rf -- "$rb"
+	mkdir -p "$rb/root/sub" "$rb/data/labs/lab-1" "$rb/backups" \
+		"$rb/evidence" "$rb/bin"
+	chmod 0755 "$rb" "$rb/root" "$rb/root/sub" "$rb/data" \
+		"$rb/data/labs" "$rb/data/labs/lab-1" "$rb/backups" \
+		"$rb/evidence" "$rb/bin"
+	printf 'old-marker\n' >"$rb/root/marker"
+	printf 'old-site-config\n' >"$rb/root/sub/site.conf"
+	printf 'old-exec\n' >"$rb/root/tool.sh"
+	printf 'old-only\n' >"$rb/root/old-only.txt"
+	printf 'precious-data\n' >"$rb/data/precious.txt"
+	printf 'lab-state\n' >"$rb/data/labs/lab-1/state.txt"
+	chmod 0644 "$rb/root/marker" "$rb/root/old-only.txt" \
+		"$rb/data/precious.txt" "$rb/data/labs/lab-1/state.txt"
+	chmod 0640 "$rb/root/sub/site.conf"
+	chmod 0755 "$rb/root/tool.sh"
+	a1_write_rollback_shims "$rb"
+	/usr/bin/tar -czf "$rb/backups/code.tgz" -C / "${rb#/}/root"
+	chmod 0600 "$rb/backups/code.tgz"
+}
+
+a1_run_rollback() {
+	local rb="$1" archive="$2" out="$3" fail_swap="${4:-0}" rc=0
+	: >"$rb/calls"
+	(
+		# shellcheck disable=SC2030,SC2031
+		export PATH="$rb/bin:$PATH" TERALAB_TEST_MODE=1 A1_RB_ARCHIVE="$archive"
+		# shellcheck disable=SC2030,SC2031
+		export A1_RB_CALLS="$rb/calls" A1_RB_ROOT="$rb/root"
+		export A1_RB_FAIL_SWAP="$fail_swap"
+		# shellcheck disable=SC1091,SC2034
+		source "$REPO/scripts/deploy-local.sh"
+		ROOT="$rb/root"
+		DATA="$rb/data"
+		BACKUP_DIR="$rb/backups"
+		EVIDENCE_DIR="$rb/evidence"
+		STAMP="$rb/evidence/live-deploy.json"
+		DEFAULT_ROOT="$rb/root"
+		DEFAULT_BACKUP_DIR="$rb/backups"
+		SYSTEMCTL="$rb/bin/systemctl"
+		TAR="/usr/bin/tar"
+		DRY_RUN=0
+		ROLLBACK="$archive"
+		do_rollback
+	) >"$out" 2>&1 || rc=$?
+	return "$rc"
+}
+
+a1_test_med28() {
+	local rb="$A1_BASE/rollback-success"
+	local out archive rc=0
+	a1_make_rollback_fixture "$rb"
+	archive="$rb/backups/code.tgz"
+	printf 'new-marker\n' >"$rb/root/marker"
+	printf 'new-site-config\n' >"$rb/root/sub/site.conf"
+	chmod 0777 "$rb/root/sub/site.conf"
+	printf 'newly-added\n' >"$rb/root/newly-added.txt"
+	mkdir -p "$rb/root/extra"
+	printf 'extra\n' >"$rb/root/extra/file.txt"
+	rm -f "$rb/root/old-only.txt"
+	out="$A1_BASE/rollback-success.log"
+	a1_run_rollback "$rb" "$archive" "$out" || rc=$?
+	local site_mode=""
+	[ -f "$rb/root/sub/site.conf" ] && site_mode="$(stat -c %a "$rb/root/sub/site.conf")"
+	if [ "$rc" -eq 0 ] &&
+		[ "$(cat "$rb/root/marker")" = "old-marker" ] &&
+		[ "$(cat "$rb/root/sub/site.conf")" = "old-site-config" ] &&
+		[ "$site_mode" = "640" ] &&
+		[ "$(stat -c %a "$rb/root/tool.sh")" = "755" ] &&
+		[ "$(cat "$rb/root/old-only.txt")" = "old-only" ] &&
+		[ ! -e "$rb/root/newly-added.txt" ] &&
+		[ ! -e "$rb/root/extra/file.txt" ] &&
+		[ "$(cat "$rb/data/precious.txt")" = "precious-data" ] &&
+		[ "$(cat "$rb/data/labs/lab-1/state.txt")" = "lab-state" ] &&
+		[ -z "$(find "$rb" -maxdepth 1 -name '.teralab-rollback*' -print -quit)" ] &&
+		[ ! -e "$rb/evidence/live-deploy.json" ] &&
+		! find "$rb/evidence" -mindepth 1 -print -quit | grep -q . &&
+		[ "$(awk -F'\t' '$1=="systemctl" {print $2}' "$rb/calls" | paste -sd '|' -)" = \
+			"start php8.4-fpm|start apache2|restart teralab-agent|is-active --quiet teralab-agent|is-active --quiet apache2|is-active --quiet php8.4-fpm" ]; then
+		pass "MED-28 rollback replaces the tree cleanly and preserves data"
+	else
+		cat "$out" >&2 || true
+		fail "MED-28 rollback replaces the tree cleanly and preserves data (rc=$rc, mode=$site_mode)"
+	fi
+
+	local fail_rb="$A1_BASE/rollback-swap"
+	local fail_out="$A1_BASE/rollback-swap.log"
+	local fail_rc=0 retry_rc=0
+	a1_make_rollback_fixture "$fail_rb"
+	printf 'new-marker\n' >"$fail_rb/root/marker"
+	printf 'newly-added\n' >"$fail_rb/root/newly-added.txt"
+	a1_run_rollback "$fail_rb" "$fail_rb/backups/code.tgz" "$fail_out" 1 || fail_rc=$?
+	if [ "$fail_rc" -ne 0 ] &&
+		[ "$(cat "$fail_rb/root/marker")" = "new-marker" ] &&
+		[ "$(cat "$fail_rb/root/newly-added.txt")" = "newly-added" ] &&
+		[ "$(cat "$fail_rb/data/precious.txt")" = "precious-data" ] &&
+		[ -z "$(find "$fail_rb" -maxdepth 1 -name '.teralab-rollback*' -print -quit)" ] &&
+		grep -Fq "swap failed" "$fail_out"; then
+		pass "MED-28 failed swap leaves the previous tree intact"
+	else
+		cat "$fail_out" >&2 || true
+		fail "MED-28 failed swap leaves the previous tree intact (rc=$fail_rc)"
+	fi
+	a1_run_rollback "$fail_rb" "$fail_rb/backups/code.tgz" \
+		"$A1_BASE/rollback-retry.log" || retry_rc=$?
+	if [ "$retry_rc" -eq 0 ] &&
+		[ "$(cat "$fail_rb/root/marker")" = "old-marker" ] &&
+		[ ! -e "$fail_rb/root/newly-added.txt" ] &&
+		[ "$(cat "$fail_rb/data/precious.txt")" = "precious-data" ]; then
+		pass "MED-28 rollback succeeds on retry after a failed swap"
+	else
+		cat "$A1_BASE/rollback-retry.log" >&2 || true
+		fail "MED-28 rollback succeeds on retry after a failed swap (rc=$retry_rc)"
+	fi
+
+	local link_rb="$A1_BASE/rollback-link"
+	local link_rc=0
+	a1_make_rollback_fixture "$link_rb"
+	ln -s "$link_rb/backups/code.tgz" "$link_rb/backups/link.tgz"
+	a1_run_rollback "$link_rb" "$link_rb/backups/link.tgz" \
+		"$A1_BASE/rollback-link.log" || link_rc=$?
+	if [ "$link_rc" -ne 0 ] &&
+		grep -Fq "rollback archive must not be a symlink" "$A1_BASE/rollback-link.log" &&
+		[ "$(cat "$link_rb/root/marker")" = "old-marker" ]; then
+		pass "MED-28 symlinked rollback archives remain refused"
+	else
+		cat "$A1_BASE/rollback-link.log" >&2 || true
+		fail "MED-28 symlinked rollback archives remain refused (rc=$link_rc)"
+	fi
+
+	local mode_rb="$A1_BASE/rollback-mode"
+	local mode_rc=0
+	a1_make_rollback_fixture "$mode_rb"
+	chmod 0666 "$mode_rb/backups/code.tgz"
+	a1_run_rollback "$mode_rb" "$mode_rb/backups/code.tgz" \
+		"$A1_BASE/rollback-mode.log" || mode_rc=$?
+	if [ "$mode_rc" -ne 0 ] &&
+		grep -Fq "rollback archive must not be group or world writable" "$A1_BASE/rollback-mode.log" &&
+		[ "$(cat "$mode_rb/root/marker")" = "old-marker" ]; then
+		pass "MED-28 writable rollback archives remain refused"
+	else
+		cat "$A1_BASE/rollback-mode.log" >&2 || true
+		fail "MED-28 writable rollback archives remain refused (rc=$mode_rc)"
+	fi
+
+	local link_escape_rb="$A1_BASE/rollback-link-escape"
+	local link_escape_rc=0
+	a1_make_rollback_fixture "$link_escape_rb"
+	python3 - "$link_escape_rb" <<'PY'
+import sys
+import tarfile
+
+rb = sys.argv[1]
+root_rel = rb.lstrip("/") + "/root"
+source = rb + "/backups/code.tgz"
+target = rb + "/backups/escaping-link.tgz"
+with tarfile.open(source, "r:gz") as src, tarfile.open(target, "w:gz") as dst:
+    for member in src.getmembers():
+        payload = src.extractfile(member) if member.isfile() else None
+        dst.addfile(member, payload)
+    link = tarfile.TarInfo(root_rel + "/escape-link")
+    link.type = tarfile.SYMTYPE
+    link.linkname = "/etc/passwd"
+    dst.addfile(link)
+PY
+	chmod 0600 "$link_escape_rb/backups/escaping-link.tgz"
+	a1_run_rollback "$link_escape_rb" "$link_escape_rb/backups/escaping-link.tgz" \
+		"$A1_BASE/rollback-link-escape.log" || link_escape_rc=$?
+	if [ "$link_escape_rc" -ne 0 ] &&
+		grep -Fq "refusing rollback symlink outside" "$A1_BASE/rollback-link-escape.log" &&
+		[ "$(cat "$link_escape_rb/root/marker")" = "old-marker" ] &&
+		[ -z "$(find "$link_escape_rb" -maxdepth 1 -name '.teralab-rollback*' -print -quit)" ]; then
+		pass "MED-28 escaping rollback links are refused before extraction"
+	else
+		cat "$A1_BASE/rollback-link-escape.log" >&2 || true
+		fail "MED-28 escaping rollback links are refused before extraction (rc=$link_escape_rc)"
+	fi
+}
+
+a1_test_med25
+a1_test_med26
+a1_test_med28
+
+# 15. A2 installer and build boundary suite.
+expect_ok "A2 installer and build boundary safety" \
+	bash "$REPO/tests/ci/swarm-install-safety.sh"
 
 printf 'workflow tool tests: PASS\n'

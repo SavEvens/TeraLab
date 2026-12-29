@@ -83,6 +83,7 @@ run_artifact() {
 	p2_repo_write "$P2_REPO" "scripts/deploy-local.sh" '#!/usr/bin/env bash
 exit 0
 ' 100755
+	p2_repo_write_live_evidence "$P2_REPO"
 	p2_repo_commit "$P2_REPO" init main >/dev/null
 	p2_deploy_real --skip-tests
 	p2_assert_refused P2-ART-009 "missing build helper is refused" \
@@ -102,6 +103,7 @@ exit 0
 	p2_repo_write "$P2_REPO" "packaging/teralab/build-deb.sh" '#!/usr/bin/env bash
 exit 0
 ' 100644
+	p2_repo_write_live_evidence "$P2_REPO"
 	p2_repo_commit "$P2_REPO" init main >/dev/null
 	p2_deploy_real --skip-tests
 	p2_assert_refused P2-ART-010 "non-executable build helper is refused" \
@@ -246,5 +248,97 @@ exit 0
 		printf '# %s\n' "$detail" >&2
 		sed 's/^/#   /' "$P2_OUT" >&2
 		fail "P2-ART-023 production runtime dependency survives package staging"
+	fi
+
+	# P2-ART-024: ignored and untracked local extras (dependency vendor trees,
+	# caches, env files and extra source files) never enter build staging or
+	# the package payload; tracked lockfiles remain the exact source inputs.
+	p2_case_begin P2-ART-024
+	p2_build_deb_repo "$P2_CASE/buildrepo"
+	p2_build_deb_payload_bin "$P2_CASE/buildbin"
+	mkdir -p "$P2_CASE/buildrepo/api/vendor" \
+		"$P2_CASE/buildrepo/api/.phpstan-cache" \
+		"$P2_CASE/buildrepo/ui/.cache" \
+		"$P2_CASE/buildrepo/helper" \
+		"$P2_CASE/buildrepo/agent"
+	printf '<?php\n' >"$P2_CASE/buildrepo/api/vendor/local-evil.php"
+	printf 'cache\n' >"$P2_CASE/buildrepo/api/.phpstan-cache/local-cache.php"
+	printf '<?php\n' >"$P2_CASE/buildrepo/api/untracked-extra.php"
+	printf 'local\n' >"$P2_CASE/buildrepo/html/local-evil.local.php"
+	printf 'local\n' >"$P2_CASE/buildrepo/docs/local-evil.local.md"
+	printf 'local\n' >"$P2_CASE/buildrepo/helper/local-evil.local.go"
+	printf 'local\n' >"$P2_CASE/buildrepo/agent/local-evil.local.go"
+	printf 'local\n' >"$P2_CASE/buildrepo/ui/.cache/local.js"
+	printf 'SECRET=1\n' >"$P2_CASE/buildrepo/ui/.env.production"
+	cat >"$P2_CASE/buildbin/npm" <<'NPM'
+#!/usr/bin/env bash
+set -u
+[ -f package-lock.json ] && : >"${P2_NPM_LOCK_MARKER:?}"
+if [ -e .env.production ] || [ -e .cache/local.js ]; then
+	: >"${P2_NPM_LEAK_MARKER:?}"
+fi
+if [ "${1:-}" = "run" ]; then
+	mkdir -p dist
+	: > dist/index.html
+fi
+exit 0
+NPM
+	chmod 0755 "$P2_CASE/buildbin/npm"
+	export P2_NPM_LOCK_MARKER="$P2_CASE/npm-lock-seen"
+	export P2_NPM_LEAK_MARKER="$P2_CASE/npm-leak-seen"
+	unset P2_FB_VER
+	export P2_NFPM_SEMVER=1
+	p2_run_build_deb "$P2_CASE/buildbin" "$P2_CASE/buildrepo" "$P2_CASE/out"
+	payload="$P2_CASE/buildrepo/dist/stage/opt/teralab"
+	staged="$P2_CASE/buildrepo/dist/stage-src"
+	artifact="$P2_CASE/out/teralab_1.6.0-1_amd64.deb"
+	detail=""
+	if [ "$P2_RC" -ne 0 ]; then
+		detail+="build failed (exit $P2_RC); "
+	fi
+	if [ ! -f "$artifact" ]; then
+		detail+="missing artifact; "
+	fi
+	for extra in \
+		"$staged/api/composer.lock" \
+		"$staged/agent/go.mod" \
+		"$staged/agent/go.sum" \
+		"$P2_NPM_LOCK_MARKER"; do
+		[ -f "$extra" ] || detail+="missing tracked lockfile input $extra; "
+	done
+	[ -f "$P2_NPM_LOCK_MARKER" ] || detail+="lockfile was not visible to npm ci; "
+	if [ -e "$P2_NPM_LEAK_MARKER" ]; then
+		detail+="ignored ui env/cache reached npm build; "
+	fi
+	for extra in \
+		"$staged/api/vendor/local-evil.php" \
+		"$staged/api/.phpstan-cache/local-cache.php" \
+		"$staged/api/untracked-extra.php" \
+		"$staged/html/local-evil.local.php" \
+		"$staged/docs/local-evil.local.md" \
+		"$staged/helper/local-evil.local.go" \
+		"$staged/agent/local-evil.local.go" \
+		"$payload/api/vendor/local-evil.php" \
+		"$payload/api/.phpstan-cache/local-cache.php" \
+		"$payload/api/untracked-extra.php" \
+		"$payload/api/phpstan.neon" \
+		"$payload/api/vendor/phpstan/phpstan" \
+		"$payload/html/local-evil.local.php" \
+		"$payload/docs/local-evil.local.md" \
+		"$payload/helper/local-evil.local.go" \
+		"$payload/agent/local-evil.local.go"; do
+		if [ -e "$extra" ]; then
+			detail+="local extra entered build: $extra; "
+		fi
+	done
+	if [ ! -f "$payload/api/vendor/phpstan/phpdoc-parser/src/Parser/TypeParser.php" ]; then
+		detail+="production runtime dependency is missing; "
+	fi
+	if [ -z "$detail" ]; then
+		ok "P2-ART-024 ignored local extras never enter package staging or payload"
+	else
+		printf '# %s\n' "$detail" >&2
+		sed 's/^/#   /' "$P2_OUT" >&2
+		fail "P2-ART-024 ignored local extras never enter package staging or payload"
 	fi
 }

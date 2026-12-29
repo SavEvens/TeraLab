@@ -133,6 +133,11 @@ EOF
 # Placeholder: the printed rollback command only needs a plausible path.
 exit 0
 EOF
+	mkdir -p "$P3_W/repo/scripts/lib"
+	cp -f -- "$CI_REPO/scripts/lib/live_evidence.py" \
+		"$P3_W/repo/scripts/lib/live_evidence.py"
+	chmod 0755 "$P3_W/repo/scripts" "$P3_W/repo/scripts/lib"
+	chmod 0644 "$P3_W/repo/scripts/lib/live_evidence.py"
 	chmod 0755 "$P3_W/repo/scripts/test-all.sh" \
 		"$P3_W/repo/packaging/teralab/build-deb.sh" \
 		"$P3_W/repo/scripts/deploy-local.sh"
