@@ -7,7 +7,7 @@
 
 set -eu
 
-REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)
+REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 MODULE_DIR="$REPO_ROOT/helper"
 OUTPUT="$MODULE_DIR/build/darwin-app"
 BUNDLE="$OUTPUT/TeraLab Capture Helper.app"
@@ -25,7 +25,7 @@ else
 fi
 
 if [ -n "${TERALAB_MACOS_NOTARY_PROFILE:-}" ]; then
-    /usr/bin/ditool -c -k --keepParent "$BUNDLE" "$OUTPUT/TeraLab Capture Helper.zip"
+    /usr/bin/ditto -c -k --keepParent "$BUNDLE" "$OUTPUT/TeraLab Capture Helper.zip"
     /usr/bin/xcrun notarytool submit "$OUTPUT/TeraLab Capture Helper.zip" \
         --keychain-profile "$TERALAB_MACOS_NOTARY_PROFILE" --wait
 else

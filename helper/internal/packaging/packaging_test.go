@@ -124,8 +124,160 @@ func TestNoPrivilegedServiceOrSigningKeys(t *testing.T) {
 	if !strings.Contains(app, "TERALAB_MACOS_SIGNING_IDENTITY") || !strings.Contains(app, "TERALAB_MACOS_NOTARY_PROFILE") {
 		t.Fatal("macOS signing/notarisation must come from the environment")
 	}
-	if !strings.Contains(app, "ditool -c -k") {
-		t.Fatal("notarisation must submit a zip of the signed bundle")
+	if !strings.Contains(app, `/usr/bin/ditto -c -k --keepParent "$BUNDLE" "$OUTPUT/TeraLab Capture Helper.zip"`) {
+		t.Fatal("notarisation must zip the signed bundle with /usr/bin/ditto")
+	}
+	if !strings.Contains(app, `/usr/bin/xcrun notarytool submit "$OUTPUT/TeraLab Capture Helper.zip"`) {
+		t.Fatal("notarisation must submit with /usr/bin/xcrun")
+	}
+	if !strings.Contains(app, `/usr/bin/codesign --force --deep --sign "$TERALAB_MACOS_SIGNING_IDENTITY" "$BUNDLE"`) {
+		t.Fatal("signing must use /usr/bin/codesign")
+	}
+	for _, override := range []string{"TERALAB_MACOS_DITTO", "TERALAB_MACOS_XCRUN", "TERALAB_MACOS_CODESIGN"} {
+		if strings.Contains(app, override) {
+			t.Fatalf("production script must not accept test tool-path override %s", override)
+		}
+	}
+	if strings.Contains(app, "ditool") {
+		t.Fatal("macOS does not provide /usr/bin/ditool")
+	}
+}
+
+func TestMacOSBuildAppUsesDittoWithExpectedArguments(t *testing.T) {
+	t.Parallel()
+	productionScript := readFile(t, "packaging", "helper", "macos", "build-app.sh")
+	for _, command := range []string{
+		`/usr/bin/codesign --force --deep --sign "$TERALAB_MACOS_SIGNING_IDENTITY" "$BUNDLE"`,
+		`/usr/bin/ditto -c -k --keepParent "$BUNDLE" "$OUTPUT/TeraLab Capture Helper.zip"`,
+		`/usr/bin/xcrun notarytool submit "$OUTPUT/TeraLab Capture Helper.zip"`,
+	} {
+		if !strings.Contains(productionScript, command) {
+			t.Fatalf("production build script is missing exact command %q", command)
+		}
+	}
+
+	repository := t.TempDir()
+	shimDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(shimDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "shim.log")
+	writeShim := func(name, body string) {
+		t.Helper()
+		path := filepath.Join(shimDir, name)
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tool := range []string{"codesign", "ditto", "xcrun"} {
+		if count := strings.Count(productionScript, "/usr/bin/"+tool); count != 1 {
+			t.Fatalf("production script references /usr/bin/%s %d times, want exactly once", tool, count)
+		}
+	}
+	writeShim("ditto", `{
+  printf 'ditto'
+  for arg in "$@"; do printf '\037%s' "$arg"; done
+  printf '\n'
+} >> "$SHIM_LOG"
+`)
+	writeShim("xcrun", `{
+  printf 'xcrun'
+  for arg in "$@"; do printf '\037%s' "$arg"; done
+  printf '\n'
+} >> "$SHIM_LOG"
+`)
+	writeShim("codesign", `{
+  printf 'codesign'
+  for arg in "$@"; do printf '\037%s' "$arg"; done
+  printf '\n'
+} >> "$SHIM_LOG"
+`)
+	writeShim("go", `out=""
+previous=""
+for arg in "$@"; do
+  if [ "$previous" = "-o" ]; then out="$arg"; fi
+  previous="$arg"
+done
+if [ -n "$out" ]; then
+  mkdir -p "$(dirname "$out")"
+  : > "$out"
+fi
+printf 'go\n' >> "$SHIM_LOG"
+`)
+
+	// Execute only an isolated fixture copy so the production script keeps its
+	// fixed /usr/bin tool paths. The fixture copy redirects those paths to the
+	// argument-recording shims for this non-macOS host.
+	fixtureScript := productionScript
+	for _, tool := range []string{"codesign", "ditto", "xcrun"} {
+		fixtureScript = strings.ReplaceAll(fixtureScript, "/usr/bin/"+tool, filepath.Join(shimDir, tool))
+	}
+	scriptPath := filepath.Join(repository, "packaging", "helper", "macos", "build-app.sh")
+	infoPath := filepath.Join(repository, "packaging", "helper", "macos", "Info.plist")
+	for path, content := range map[string]string{
+		scriptPath: fixtureScript,
+		infoPath:   readFile(t, "packaging", "helper", "macos", "Info.plist"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	command := exec.Command("sh", scriptPath)
+	environment := make([]string, 0, len(os.Environ())+8)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "TERALAB_MACOS_") || strings.HasPrefix(entry, "SHIM_LOG=") {
+			continue
+		}
+		environment = append(environment, entry)
+	}
+	environment = append(environment,
+		"PATH="+shimDir+":"+os.Getenv("PATH"),
+		"SHIM_LOG="+logPath,
+		"TERALAB_MACOS_SIGNING_IDENTITY=",
+		"TERALAB_MACOS_NOTARY_PROFILE=test-notary-profile",
+	)
+	command.Env = environment
+	combined, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("build-app.sh fixture failed: %v\n%s", err, combined)
+	}
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(repository, "helper", "build", "darwin-app", "TeraLab Capture Helper.app")
+	archive := filepath.Join(repository, "helper", "build", "darwin-app", "TeraLab Capture Helper.zip")
+	var calls [][]string
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		if line == "" {
+			continue
+		}
+		calls = append(calls, strings.Split(line, "\x1f"))
+	}
+	wantDitto := []string{"ditto", "-c", "-k", "--keepParent", bundle, archive}
+	wantXcrun := []string{"xcrun", "notarytool", "submit", archive, "--keychain-profile", "test-notary-profile", "--wait"}
+	var sawDitto, sawXcrun bool
+	for _, call := range calls {
+		switch call[0] {
+		case "ditto":
+			sawDitto = true
+			if strings.Join(call, "\x1f") != strings.Join(wantDitto, "\x1f") {
+				t.Fatalf("ditto arguments = %q, want %q", call, wantDitto)
+			}
+		case "xcrun":
+			sawXcrun = true
+			if strings.Join(call, "\x1f") != strings.Join(wantXcrun, "\x1f") {
+				t.Fatalf("xcrun arguments = %q, want %q", call, wantXcrun)
+			}
+		case "codesign":
+			t.Fatalf("unsigned build invoked codesign: %q", call)
+		}
+	}
+	if !sawDitto || !sawXcrun {
+		t.Fatalf("notarisation calls missing: sawDitto=%v sawXcrun=%v log=%q", sawDitto, sawXcrun, rawLog)
 	}
 }
 
