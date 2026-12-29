@@ -776,10 +776,11 @@ final class UsersApiTest extends TestCase
      */
     private function login(string $username, string $password): array
     {
+        // Independent client session: do not present the admin cookie.
         $response = $this->request('POST', '/api/v2/auth/login', [
             'username' => $username,
             'password' => $password,
-        ]);
+        ], [], '', '');
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return [$this->cookie($response), (string) $this->json($response)['csrf_token']];

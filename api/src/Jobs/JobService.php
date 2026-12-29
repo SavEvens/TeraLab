@@ -46,15 +46,18 @@ final class JobService
     }
 
     /**
+     * Mark a non-terminal job succeeded. Terminal states are never overwritten
+     * (for example a job already failed by reconcile or cancelled).
+     *
      * @param array<string, mixed> $result
      */
     public function succeed(string $id, array $result = []): void
     {
         $statement = $this->pdo->prepare(
-            'UPDATE jobs SET state = :state, progress = 100, result_json = :result, finished_at = :finished WHERE id = :id'
+            "UPDATE jobs SET state = 'succeeded', progress = 100, result_json = :result, finished_at = :finished "
+            . "WHERE id = :id AND state IN ('queued', 'running')"
         );
         $statement->execute([
-            ':state' => 'succeeded',
             ':result' => json_encode($result, JSON_THROW_ON_ERROR),
             ':finished' => time(),
             ':id' => $id,
@@ -64,9 +67,10 @@ final class JobService
     public function fail(string $id, string $error): void
     {
         $statement = $this->pdo->prepare(
-            'UPDATE jobs SET state = :state, error = :error, finished_at = :finished WHERE id = :id'
+            "UPDATE jobs SET state = 'failed', error = :error, finished_at = :finished "
+            . "WHERE id = :id AND state IN ('queued', 'running')"
         );
-        $statement->execute([':state' => 'failed', ':error' => $error, ':finished' => time(), ':id' => $id]);
+        $statement->execute([':error' => $error, ':finished' => time(), ':id' => $id]);
     }
 
     public function cancel(string $id): void
@@ -81,8 +85,21 @@ final class JobService
                 'Only queued jobs can be cancelled; running synchronous operations cannot be aborted.',
             );
         }
-        $statement = $this->pdo->prepare('UPDATE jobs SET state = :state, finished_at = :finished WHERE id = :id');
-        $statement->execute([':state' => 'cancelled', ':finished' => time(), ':id' => $id]);
+        // Conditional transition so a concurrent completion/reconcile cannot be
+        // overwritten after the pre-read observed a queued state.
+        $statement = $this->pdo->prepare(
+            "UPDATE jobs SET state = 'cancelled', finished_at = :finished WHERE id = :id AND state = 'queued'"
+        );
+        $statement->execute([':finished' => time(), ':id' => $id]);
+        if ($statement->rowCount() === 0) {
+            if ($this->find($id) === null) {
+                throw new HttpException(404, 'Job not found.');
+            }
+            throw new HttpException(
+                409,
+                'Only queued jobs can be cancelled; running synchronous operations cannot be aborted.',
+            );
+        }
     }
 
     /**

@@ -284,14 +284,13 @@ final class SystemController
             );
         }
         $address = $this->address($request);
-        $this->rateLimiter->assertCountBelow(
+        $this->rateLimiter->reserve(
             'token:' . $userId,
             $address,
             RateLimiter::TOKEN_MAX_PER_WINDOW,
             RateLimiter::TOKEN_WINDOW_SECONDS,
             RateLimiter::TOKEN_LIMIT_MESSAGE,
         );
-        $this->rateLimiter->consume('token:' . $userId, $address);
 
         $token = $this->tokens->create(
             $userId,

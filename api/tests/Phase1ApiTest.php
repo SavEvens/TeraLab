@@ -285,7 +285,8 @@ final class Phase1ApiTest extends TestCase
         self::assertSame(600, $this->json($updated)['data']['session_ttl']);
         $invalid = $this->request('PUT', '/api/v2/system/settings', ['session_ttl' => 10], [], $this->adminCookie, $this->adminCsrf);
         self::assertSame(422, $invalid->getStatusCode());
-        $login = $this->request('POST', '/api/v2/auth/login', ['username' => 'admin', 'password' => self::PASSWORD]);
+        // Independent login check: do not revoke the admin session in use.
+        $login = $this->request('POST', '/api/v2/auth/login', ['username' => 'admin', 'password' => self::PASSWORD], [], '', '');
         self::assertSame(600, $this->json($login)['expires_in']);
 
         if (!is_dir($this->root . '/data/logs')) {
@@ -403,7 +404,7 @@ final class Phase1ApiTest extends TestCase
         $newLogin = $this->request('POST', '/api/v2/auth/login', [
             'username' => 'editor',
             'password' => 'Teralab-Editor-New-2026!',
-        ]);
+        ], [], '', '');
         self::assertSame(200, $newLogin->getStatusCode());
     }
 
@@ -525,10 +526,11 @@ final class Phase1ApiTest extends TestCase
      */
     private function login(string $username, string $password): array
     {
+        // Independent client session: do not present the admin cookie.
         $response = $this->request('POST', '/api/v2/auth/login', [
             'username' => $username,
             'password' => $password,
-        ]);
+        ], [], '', '');
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return [$this->cookie($response), (string) $this->json($response)['csrf_token']];

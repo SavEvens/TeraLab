@@ -26,6 +26,14 @@ final class AuthService
     /** Writes to sessions.last_seen_at are cheap but not free; one per 30 s is enough. */
     public const LAST_SEEN_THROTTLE_SECONDS = 30;
 
+    /**
+     * Login names are bounded before any limiter persistence or expensive
+     * verification. Existing imported legacy names may be wider than the new
+     * registration pattern, so login accepts any reasonable UTF-8 name
+     * without control characters instead of enforcing the registration regex.
+     */
+    public const MAX_LOGIN_USERNAME_BYTES = 128;
+
     public function __construct(
         private readonly PDO $pdo,
         private readonly PasswordPolicy $passwordPolicy,
@@ -128,11 +136,21 @@ final class AuthService
     }
 
     /**
+     * @param list<string> $supersededSessionIds Sessions presented by this
+     *        client before the successful login; they are revoked on switch.
      * @return array{user: array<string, mixed>, session_id: string, csrf_token: string, expires_in: int}
      */
-    public function login(string $username, string $password, string $ip, string $userAgent): array
-    {
-        $this->rateLimiter->assertAllowed($username, $ip);
+    public function login(
+        string $username,
+        string $password,
+        string $ip,
+        string $userAgent,
+        array $supersededSessionIds = [],
+    ): array {
+        $this->assertValidLoginUsername($username);
+        // Reserve both failure budgets before any lookup or password hashing;
+        // this is also the 429 gate before expensive verification.
+        $reservation = $this->rateLimiter->reserveLoginFailure($username, $ip);
 
         $user = $this->findUserByUsername($username);
         $verified = $user !== null && password_verify($password, (string) $user['password_hash']);
@@ -142,7 +160,6 @@ final class AuthService
             if (time() >= $this->legacyCutoff()) {
                 // Only a caller who proves the retired password sees this
                 // message; everyone else keeps the generic credential failure.
-                $this->rateLimiter->record($username, $ip, false);
                 $this->audit->log((string) $user['id'], $ip, 'auth.login', null, 'failure', [
                     'reason' => 'legacy_hash_cutoff',
                 ]);
@@ -171,7 +188,6 @@ final class AuthService
             $user['legacy_password_hash'] = null;
         }
         if ($user === null || !$verified) {
-            $this->rateLimiter->record($username, $ip, false);
             $this->audit->log(null, $ip, 'auth.login', null, 'failure', ['username' => $username]);
             throw new HttpException(401, 'Invalid username or password.');
         }
@@ -200,7 +216,13 @@ final class AuthService
             ]);
         }
 
-        $this->rateLimiter->clear($username, $ip);
+        $this->rateLimiter->clearLoginSuccess(
+            $username,
+            $ip,
+            $reservation['username_id'],
+            $reservation['ip_id'],
+        );
+        $this->revokeSessions($supersededSessionIds);
         $session = $this->createSession((string) $user['id'], $ip, $userAgent);
         $this->audit->log((string) $user['id'], $ip, 'auth.login', null, 'success');
 
@@ -236,9 +258,10 @@ final class AuthService
      * The account has no personal data and its password hash is random and
      * never disclosed, so the only way in is the session returned here.
      *
+     * @param list<string> $supersededSessionIds Sessions presented before guest entry.
      * @return array{user: array<string, mixed>, session_id: string, csrf_token: string, expires_in: int}
      */
-    public function createGuest(string $ip, string $agent): array
+    public function createGuest(string $ip, string $agent, array $supersededSessionIds = []): array
     {
         $now = time();
         $ttlHours = $this->settings?->int('demo_guest_ttl_hours', 48) ?? 48;
@@ -267,6 +290,7 @@ final class AuthService
 
         // The demo account expires before a default session would; clamp the
         // session so it can never outlive the account that owns it.
+        $this->revokeSessions($supersededSessionIds);
         $session = $this->createSession($userId, $ip, $agent, $expiration);
         $this->audit->log($userId, $ip, 'demo.guest', $userId, 'success');
 
@@ -343,6 +367,14 @@ final class AuthService
 
     public function changePassword(string $userId, string $sessionId, string $current, string $new, string $ip): void
     {
+        $throttleKey = 'password:' . $userId;
+        $this->rateLimiter->reserveFailure(
+            $throttleKey,
+            $ip,
+            RateLimiter::PASSWORD_CHANGE_MAX_FAILURES,
+            RateLimiter::PASSWORD_CHANGE_WINDOW_SECONDS,
+            RateLimiter::PASSWORD_CHANGE_LIMIT_MESSAGE,
+        );
         $statement = $this->pdo->prepare('SELECT * FROM users WHERE id = :id');
         $statement->execute([':id' => $userId]);
         $user = $statement->fetch();
@@ -350,6 +382,9 @@ final class AuthService
             $this->audit->log($userId, $ip, 'auth.password', null, 'failure', ['reason' => 'current_password']);
             throw new HttpException(403, 'The current password is incorrect.');
         }
+        // A correct current password resets the verification budget before
+        // new-password policy validation.
+        $this->rateLimiter->clear($throttleKey, $ip);
         $errors = $this->passwordPolicy->validate($new);
         if ($errors !== []) {
             throw new HttpException(422, 'Password does not meet the policy.', ['password' => $errors]);
@@ -391,9 +426,56 @@ final class AuthService
 
     public function logout(string $sessionId, ?string $userId, string $ip): void
     {
-        $statement = $this->pdo->prepare('DELETE FROM sessions WHERE id_hash = :id_hash');
-        $statement->execute([':id_hash' => hash('sha256', $sessionId)]);
+        $this->logoutSessions([$sessionId], $userId, $ip);
+    }
+
+    /**
+     * Revoke every presented session (current and legacy cookies) and audit
+     * one logout event.
+     *
+     * @param list<string> $sessionIds
+     */
+    public function logoutSessions(array $sessionIds, ?string $userId, string $ip): void
+    {
+        $this->revokeSessions($sessionIds);
         $this->audit->log($userId, $ip, 'auth.logout', null, 'success');
+    }
+
+    /**
+     * @param list<string> $sessionIds
+     */
+    private function revokeSessions(array $sessionIds): void
+    {
+        if ($sessionIds === []) {
+            return;
+        }
+        $statement = $this->pdo->prepare('DELETE FROM sessions WHERE id_hash = :id_hash');
+        $seen = [];
+        foreach ($sessionIds as $sessionId) {
+            if ($sessionId === '') {
+                continue;
+            }
+            $hash = hash('sha256', $sessionId);
+            if (isset($seen[$hash])) {
+                continue;
+            }
+            $seen[$hash] = true;
+            BusyRetry::retry(static function () use ($statement, $hash): void {
+                $statement->execute([':id_hash' => $hash]);
+            });
+        }
+    }
+
+    private function assertValidLoginUsername(string $username): void
+    {
+        if (
+            $username === ''
+            || strlen($username) > self::MAX_LOGIN_USERNAME_BYTES
+            || preg_match('//u', $username) !== 1
+            || preg_match('/[\x00-\x1F\x7F]/', $username) === 1
+        ) {
+            throw new HttpException(422, 'Invalid username.');
+        }
     }
 
     public function rotateCsrf(string $sessionId): string

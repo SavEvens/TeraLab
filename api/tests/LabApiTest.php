@@ -154,10 +154,11 @@ final class LabApiTest extends TestCase
 
         // Legacy v1 is opt-in and read-only when enabled.
         $this->enableLegacyV1();
+        // Independent legacy client session: do not present the admin cookie.
         $login = $this->request('POST', '/api/auth/login', [
             'username' => 'admin',
             'password' => self::PASSWORD,
-        ]);
+        ], [], '', null, '');
         self::assertSame(200, $login->getStatusCode());
         $v1Cookie = $this->cookie($login);
 
@@ -1044,10 +1045,11 @@ final class LabApiTest extends TestCase
      */
     private function login(string $username, string $password): array
     {
+        // Independent client session: do not present the admin cookie.
         $response = $this->request('POST', '/api/v2/auth/login', [
             'username' => $username,
             'password' => $password,
-        ]);
+        ], [], '', null, '');
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return [$this->cookie($response), (string) $this->json($response)['csrf_token']];

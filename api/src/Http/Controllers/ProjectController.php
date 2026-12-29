@@ -10,8 +10,10 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TeraLab\Api\Auth\AccessService;
 use TeraLab\Api\Auth\AuditLogger;
+use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\Json;
+use TeraLab\Api\Http\RequestIp;
 use TeraLab\Api\Labs\LabService;
 
 /**
@@ -23,6 +25,7 @@ final class ProjectController
     private const BODY_BYTES = 12582912;
 
     public function __construct(
+        private readonly Config $config,
         private readonly AccessService $access,
         private readonly LabService $service,
         private readonly AuditLogger $audit,
@@ -265,8 +268,6 @@ final class ProjectController
 
     private function ip(ServerRequestInterface $request): string
     {
-        $server = $request->getServerParams();
-
-        return (string) ($server['REMOTE_ADDR'] ?? '');
+        return RequestIp::resolve($request->getServerParams(), $this->config->trustedProxies);
     }
 }

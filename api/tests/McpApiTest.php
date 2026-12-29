@@ -1134,7 +1134,15 @@ final class McpApiTest extends TestCase
      */
     private function createTokenForAdmin(string $name, array $scopes, string $username): string
     {
-        $login = $this->adminRequest('POST', '/api/v2/auth/login', ['username' => $username, 'password' => self::USER_PASSWORD]);
+        // Independent client session for the target user: do not present the
+        // admin cookie, which a successful switch would supersede and revoke.
+        $login = $this->requestWithSession(
+            'POST',
+            '/api/v2/auth/login',
+            ['username' => $username, 'password' => self::USER_PASSWORD],
+            '',
+            '',
+        );
         self::assertSame(200, $login->getStatusCode(), (string) $login->getBody());
         $cookie = $this->cookie($login);
         $csrf = (string) $this->json($login)['csrf_token'];
