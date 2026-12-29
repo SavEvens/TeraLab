@@ -59,7 +59,7 @@
           <button type="button" @click="passwordOpen = true">Change password</button>
         </div>
       </div>
-      <form v-if="canAdmin" @submit.prevent="saveSettings">
+      <form v-if="canAdmin" data-test="instance-settings-form" @submit.prevent="saveSettings">
         <div class="field-grid">
           <label>Timezone
             <select v-model="settingsForm.timezone">
@@ -185,6 +185,14 @@
           <span class="hint">Session and upload limits apply to new requests immediately.</span>
         </div>
       </form>
+
+      <section id="ai-mcp" class="account-block ai-mcp-block" aria-labelledby="ai-mcp-title">
+        <h2 id="ai-mcp-title" ref="aiHeading" tabindex="-1">AI &amp; MCP</h2>
+        <p class="hint">
+          Configure the read-only editor assistant's MCP server and administrator-approved model endpoint.
+        </p>
+        <AiSettingsPanel v-if="active === 'Settings'" embedded />
+      </section>
 
       <div v-if="canAdmin" class="account-block maintenance-block">
         <h2>Maintenance</h2>
@@ -658,11 +666,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { session } from '../stores/session'
 import { notify } from '../stores/toasts'
+import AiSettingsPanel from '../components/AiSettingsPanel.vue'
 import PasswordChangeDialog from '../components/PasswordChangeDialog.vue'
 import TurnstileTestKeyNotice from '../components/TurnstileTestKeyNotice.vue'
 import AboutView from './AboutView.vue'
@@ -781,17 +790,37 @@ function matchTab(value) {
 }
 
 const active = ref(matchTab(route.query.tab))
+const aiHeading = ref(null)
+let aiRevealGeneration = 0
+
+// Deep links to the embedded AI & MCP section scroll and focus its heading
+// inside .app-main. Ordinary Settings visits and edits never force focus.
+async function revealAiSection() {
+  if (route.hash !== '#ai-mcp' || active.value !== 'Settings') return
+  const generation = ++aiRevealGeneration
+  await nextTick()
+  if (generation !== aiRevealGeneration) return
+  const heading = aiHeading.value
+  if (!heading) return
+  heading.focus({ preventScroll: true })
+  if (typeof heading.scrollIntoView === 'function') heading.scrollIntoView({ block: 'start' })
+}
 
 function selectTab(tab) {
   active.value = tab
-  if (route.query.tab === tab) return
-  router.replace({ query: { ...route.query, tab } })
+  const nextHash = tab === 'Settings' && route.hash === '#ai-mcp' ? '#ai-mcp' : ''
+  if (route.query.tab === tab && route.hash === nextHash) return
+  router.replace({ query: { ...route.query, tab }, hash: nextHash })
 }
 
-watch(() => route.query.tab, (value) => {
-  const next = matchTab(value)
+watch(() => [route.query.tab, route.hash], async () => {
+  const next = matchTab(route.query.tab)
   if (next !== active.value) active.value = next
-})
+  if (route.hash === '#ai-mcp') {
+    if (active.value === 'Settings') await revealAiSection()
+    else router.replace({ query: { ...route.query, tab: active.value }, hash: '' })
+  }
+}, { flush: 'post' })
 const cpuUsage = computed(() => {
   const value = host.value?.cpu_usage_percent
   return value === null || value === undefined ? '—' : `${Number(value).toFixed(1)}%`
@@ -1338,5 +1367,9 @@ watch(active, (tab) => {
   }
 })
 
-onMounted(loadAll)
+onMounted(async () => {
+  if (route.hash === '#ai-mcp' && active.value === 'Settings') revealAiSection()
+  await loadAll()
+  if (route.hash === '#ai-mcp' && active.value === 'Settings') await revealAiSection()
+})
 </script>

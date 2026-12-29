@@ -22,7 +22,11 @@ const routes = [
     redirect: (to) => ({ name: 'appliances', query: { ...to.query, tab: 'images' } })
   },
   { path: '/system', name: 'system', component: () => import('./views/SystemView.vue') },
-  { path: '/ai-settings', name: 'ai-settings', component: () => import('./views/AiSettingsView.vue') },
+  {
+    path: '/ai-settings',
+    name: 'ai-settings',
+    redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'Settings' }, hash: '#ai-mcp' })
+  },
   {
     path: '/about',
     name: 'about',

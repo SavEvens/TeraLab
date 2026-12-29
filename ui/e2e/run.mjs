@@ -202,7 +202,12 @@ try {
   // rail footer, and the footer survives the narrow/collapsed rail.
   const railLinks = (await page.locator('.rail .rail-link').allTextContents()).map((text) => text.trim())
   const railFooter = (await page.locator('.rail-footer').innerText()).replace(/\s+/g, ' ').trim()
-  const topbarVersionBadges = await page.locator('.topbar .badge.version').count()
+  const shellHeaderCount = await page.locator('header, .topbar').count()
+  const railFooterStatusCount = await page.locator('.rail-footer-status, .rail-footer .dot').count()
+  const accountCardCount = await page.locator('.rail-footer .account-card').count()
+  const accountLogoutCount = await page.locator('.rail-footer .account-card button[aria-label="Log out"]').count()
+  const accountUsername = (await page.locator('.rail-footer .account-card .account-username').innerText()).trim()
+  const accountRole = (await page.locator('.rail-footer .account-card .account-role').innerText()).trim()
   const versionBadges = await page.locator('.badge.version').count()
   const workspaceNames = await page.locator('.workspace-name').count()
 
@@ -2052,7 +2057,9 @@ try {
     turnstile: await page.getByLabel('Turnstile secret key').count(),
     sweeper: await page.locator('[data-test="demo-status"]').count()
   }
-  const viewerSettingsFormCount = await page.locator('.settings-panel:not(.demo-panel) form').count()
+  const viewerSettingsFormCount = await page.locator('[data-test="instance-settings-form"]').count()
+  const viewerAiSettingsAvailable = await page.locator('#ai-mcp .ai-settings-form').count()
+  const viewerAiMcpHeadingCount = await page.getByRole('heading', { name: 'AI & MCP' }).count()
   const viewerRetentionHeadingCount = await page.getByRole('heading', { name: 'Retention and limits' }).count()
   const viewerSessionTtlFields = await page.getByLabel('Session TTL (seconds)').count()
   const viewerMaxUploadFields = await page.getByLabel('Max upload (bytes)').count()
@@ -2560,7 +2567,673 @@ try {
   }
   await hostContext.close()
 
+  // Browser acceptance for the shell, responsive navigation, account card,
+  // Settings AI & MCP integration, links and session behavior.
+  const acceptanceErrors = []
+  const watchAcceptancePage = (target, label) => {
+    target.on('pageerror', (error) => acceptanceErrors.push(`${label} pageerror: ${error.message}`))
+    target.on('console', (message) => {
+      if (message.type() === 'error' && !message.text().includes('Failed to load resource')) {
+        acceptanceErrors.push(`${label} console: ${message.text()}`)
+      }
+    })
+  }
+  const loginUi = async (target, username, password = `${username}-password`) => {
+    await target.goto(`http://127.0.0.1:${uiPort}/ui/login`)
+    await target.getByLabel('Username').waitFor({ timeout: 15000 })
+    await target.getByLabel('Username').fill(username)
+    await target.getByLabel('Password').fill(password)
+    await target.getByRole('button', { name: 'Sign in' }).click()
+    await target.waitForURL('**/ui/labs')
+  }
+  const readMockState = async () => (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json())
+  const waitForMockState = async (predicate, timeout = 8000) => {
+    const deadline = Date.now() + timeout
+    while (Date.now() < deadline) {
+      const state = await readMockState()
+      if (predicate(state)) return state
+      await sleep(100)
+    }
+    throw new Error('timed out waiting for mock state')
+  }
+  const shellRect = async (target, selector) => target.locator(selector).evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+  })
+
+  const shellAcceptance = {
+    desktop: {},
+    compact: {},
+    mobile: {},
+    adminSettings: {},
+    viewerSettings: {},
+    editor: {},
+    errors: acceptanceErrors
+  }
+
+  // Desktop layout and scrolling.
+  const shellContext = await browser.newContext()
+  let shellPage
+  try {
+    shellPage = await shellContext.newPage()
+    watchAcceptancePage(shellPage, 'shell')
+    await loginUi(shellPage, 'admin')
+    await shellPage.setViewportSize({ width: 1440, height: 1000 })
+    const routeGeometry = {}
+    for (const [name, path] of [
+      ['labs', '/ui/labs'],
+      ['appliances', '/ui/appliances'],
+      ['system', '/ui/system?tab=Settings']
+    ]) {
+      await shellPage.goto(`http://127.0.0.1:${uiPort}${path}`)
+      await shellPage.waitForSelector('.app-main', { timeout: 15000 })
+      if (name === 'system') await shellPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+      routeGeometry[name] = await shellPage.evaluate(() => {
+        const rect = (element) => {
+          const box = element.getBoundingClientRect()
+          return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+        }
+        const main = document.querySelector('.app-main')
+        const rail = document.querySelector('.rail')
+        const card = document.querySelector('.account-card')
+        const version = document.querySelector('.rail-footer-version')
+        const header = document.querySelector('header, .topbar')
+        const footer = document.querySelector('.rail-footer')
+        return {
+          header: !!header,
+          main: rect(main),
+          rail: rect(rail),
+          card: rect(card),
+          version: rect(version),
+          footer: rect(footer),
+          statusNodes: document.querySelectorAll('.rail-footer-status, .rail-footer .dot').length,
+          footerText: (footer?.innerText || '').replace(/\s+/g, ' ').trim(),
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth
+        }
+      })
+    }
+    await shellPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await shellPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const desktopBeforeScroll = await shellPage.evaluate(() => {
+      const main = document.querySelector('.app-main')
+      const footer = document.querySelector('.rail-footer')
+      const rect = (element) => {
+        const box = element.getBoundingClientRect()
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+      return {
+        mainScrollTop: main.scrollTop,
+        mainScrollHeight: main.scrollHeight,
+        mainClientHeight: main.clientHeight,
+        windowScrollY: window.scrollY,
+        footer: rect(footer)
+      }
+    })
+    const desktopAfterScroll = await shellPage.evaluate(() => {
+      const main = document.querySelector('.app-main')
+      main.scrollTop = 220
+      const footer = document.querySelector('.rail-footer')
+      const box = footer.getBoundingClientRect()
+      return {
+        mainScrollTop: main.scrollTop,
+        windowScrollY: window.scrollY,
+        footer: { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+    })
+    shellAcceptance.desktop.routeGeometry = routeGeometry
+    shellAcceptance.desktop.scroll = { before: desktopBeforeScroll, after: desktopAfterScroll }
+
+    await shellPage.setViewportSize({ width: 1181, height: 1000 })
+    await shellPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await shellPage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    shellAcceptance.desktop.wideEdge = await shellPage.evaluate(() => {
+      const rect = (element) => {
+        const box = element.getBoundingClientRect()
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+      const rail = document.querySelector('.rail')
+      const main = document.querySelector('.app-main')
+      const card = document.querySelector('.account-card')
+      const version = document.querySelector('.rail-footer-version')
+      const toggle = document.querySelector('.nav-toggle')
+      return {
+        rail: rect(rail),
+        main: rect(main),
+        card: rect(card),
+        version: rect(version),
+        toggleDisplay: toggle ? getComputedStyle(toggle).display : '',
+        brandWordDisplay: getComputedStyle(document.querySelector('.brand-word')).display,
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth
+      }
+    })
+  } finally {
+    await shellContext.close()
+  }
+
+  // Compact rail with a long mixed-case username.
+  const longUsername = 'LongMixedCaseUser'
+  await mockFetch('/__user-fixture', { action: 'remove', username: longUsername })
+  await mockFetch('/__user-fixture', { action: 'add', username: longUsername, role: 'user' })
+  const compactContext = await browser.newContext()
+  try {
+    const compactPage = await compactContext.newPage()
+    watchAcceptancePage(compactPage, 'compact')
+    await loginUi(compactPage, longUsername, 'Synthetic-Long-2026!')
+    const widths = {}
+    for (const width of [1180, 900, 821]) {
+      await compactPage.setViewportSize({ width, height: 900 })
+      await compactPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+      await compactPage.waitForSelector('.rail', { timeout: 15000 })
+      const beforeFocus = await compactPage.evaluate(() => {
+        const rect = (element) => {
+          const box = element.getBoundingClientRect()
+          return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+        }
+        const rail = document.querySelector('.rail')
+        const card = document.querySelector('.account-card')
+        const logout = card?.querySelector('button[aria-label="Log out"]')
+        const version = document.querySelector('.rail-footer-version')
+        const identity = document.querySelector('.account-identity')
+        const toggle = document.querySelector('.nav-toggle')
+        return {
+          rail: rect(rail),
+          card: rect(card),
+          logout: rect(logout),
+          version: rect(version),
+          brandWordDisplay: getComputedStyle(document.querySelector('.brand-word')).display,
+          accountTextDisplay: getComputedStyle(document.querySelector('.account-text')).display,
+          avatarDisplay: getComputedStyle(document.querySelector('.account-avatar')).display,
+          identityTabIndex: identity?.tabIndex,
+          identityLabel: identity?.getAttribute('aria-label') || '',
+          identityTitle: identity?.getAttribute('title') || '',
+          linkLabels: [...document.querySelectorAll('.rail-link')].map((link) => link.getAttribute('aria-label') || ''),
+          toggleDisplay: toggle ? getComputedStyle(toggle).display : '',
+          railScrollWidth: rail?.scrollWidth || 0,
+          railClientWidth: rail?.clientWidth || 0,
+          pageScrollWidth: document.documentElement.scrollWidth,
+          pageClientWidth: document.documentElement.clientWidth
+        }
+      })
+      await compactPage.locator('.rail-link').last().focus()
+      await compactPage.keyboard.press('Tab')
+      const focusEvidence = await compactPage.evaluate(() => {
+        const active = document.activeElement
+        const tooltip = active?.querySelector?.('.account-tooltip')
+        const box = tooltip?.getBoundingClientRect()
+        return {
+          activeClass: active?.className || '',
+          activeLabel: active?.getAttribute('aria-label') || '',
+          tooltipText: (tooltip?.textContent || '').trim(),
+          tooltipDisplay: tooltip ? getComputedStyle(tooltip).display : '',
+          tooltipBox: box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height } : null,
+          viewport: { width: innerWidth, height: innerHeight }
+        }
+      })
+      widths[width] = { beforeFocus, focusEvidence }
+    }
+    shellAcceptance.compact.widths = widths
+    // Logout works from the compact account card via keyboard.
+    await compactPage.locator('.rail-link').last().focus()
+    await compactPage.keyboard.press('Tab')
+    await compactPage.keyboard.press('Tab')
+    const compactLogoutFocus = await compactPage.evaluate(
+      () => document.activeElement?.getAttribute('aria-label') || document.activeElement?.className || ''
+    )
+    await compactPage.keyboard.press('Enter')
+    await compactPage.waitForURL('**/ui/login')
+    shellAcceptance.compact.logout = {
+      focused: compactLogoutFocus,
+      landedOnLogin: new URL(compactPage.url()).pathname === '/ui/login'
+    }
+  } finally {
+    await compactContext.close()
+    await mockFetch('/__user-fixture', { action: 'remove', username: longUsername })
+  }
+
+  // Mobile drawer behavior, resize across the breakpoint and mobile logout.
+  const mobileContext = await browser.newContext()
+  const mobileWidths = {}
+  try {
+    const mobilePage = await mobileContext.newPage()
+    watchAcceptancePage(mobilePage, 'mobile')
+    await loginUi(mobilePage, 'admin')
+    for (const [width, height] of [[820, 900], [768, 900], [390, 844]]) {
+      await mobilePage.setViewportSize({ width, height })
+      await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+      await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+      const closed = await mobilePage.evaluate(() => {
+        const toggle = document.querySelector('.nav-toggle')
+        const rail = document.querySelector('.rail')
+        const box = toggle.getBoundingClientRect()
+        return {
+          toggleVisible: box.width > 0 && box.height > 0 && getComputedStyle(toggle).display !== 'none',
+          toggleLabel: toggle.getAttribute('aria-label'),
+          toggleControls: toggle.getAttribute('aria-controls'),
+          expanded: toggle.getAttribute('aria-expanded'),
+          railVisibility: getComputedStyle(rail).visibility,
+          scrim: document.querySelectorAll('.nav-scrim').length,
+          toggleBox: { left: box.left, top: box.top, right: box.right, bottom: box.bottom }
+        }
+      })
+      await mobilePage.evaluate(() => document.activeElement?.blur?.())
+      const tabTargets = []
+      for (let index = 0; index < 6; index += 1) {
+        await mobilePage.keyboard.press('Tab')
+        tabTargets.push(await mobilePage.evaluate(() => !!document.activeElement?.closest?.('#primary-nav')))
+      }
+      await mobilePage.locator('.nav-toggle').click()
+      await mobilePage.waitForSelector('#primary-nav.rail-open')
+      await mobilePage.waitForFunction(
+        () => Math.abs(document.querySelector('#primary-nav').getBoundingClientRect().left) <= 1,
+        null,
+        { timeout: 3000 }
+      )
+      const opened = await mobilePage.evaluate(() => {
+        const rect = (element) => {
+          const box = element.getBoundingClientRect()
+          return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+        }
+        const rail = document.querySelector('#primary-nav')
+        const scrim = document.querySelector('.nav-scrim')
+        const toggle = document.querySelector('.nav-toggle')
+        const card = document.querySelector('.account-card')
+        const username = document.querySelector('.account-username')
+        const toggleBox = toggle.getBoundingClientRect()
+        return {
+          rail: rect(rail),
+          scrim: rect(scrim),
+          toggleVisible: toggleBox.width > 0 && toggleBox.height > 0 && getComputedStyle(toggle).display !== 'none',
+          card: rect(card),
+          usernameDisplay: getComputedStyle(username).display,
+          username: username.textContent.trim(),
+          activeRole: document.activeElement?.className || '',
+          activeText: (document.activeElement?.textContent || '').trim(),
+          logoutVisible: !!card.querySelector('button[aria-label="Log out"]')?.getClientRects().length
+        }
+      })
+      const firstLinkFocused = await mobilePage.evaluate(
+        () => document.activeElement?.matches?.('#primary-nav .rail-link') === true
+          && (document.activeElement?.textContent || '').trim() === 'Labs'
+      )
+      const waitDrawerClosed = async () => mobilePage.waitForFunction(
+        () => !document.querySelector('#primary-nav.rail-open')
+          && !document.querySelector('.nav-scrim')
+          && document.activeElement?.classList?.contains('nav-toggle') === true,
+        null,
+        { timeout: 5000 }
+      )
+      await mobilePage.keyboard.press('Escape')
+      await waitDrawerClosed()
+      const escapeFocus = await mobilePage.evaluate(
+        () => document.activeElement?.classList?.contains('nav-toggle') === true
+          && document.querySelectorAll('.nav-scrim').length === 0
+      )
+      await mobilePage.locator('.nav-toggle').click()
+      await mobilePage.waitForSelector('#primary-nav.rail-open')
+      await mobilePage.mouse.click(width - 6, height - 6)
+      await waitDrawerClosed()
+      const scrimFocus = await mobilePage.evaluate(
+        () => document.activeElement?.classList?.contains('nav-toggle') === true
+          && document.querySelectorAll('.nav-scrim').length === 0
+      )
+      await mobilePage.locator('.nav-toggle').click()
+      await mobilePage.waitForSelector('#primary-nav.rail-open')
+      await mobilePage.locator('#primary-nav').getByRole('link', { name: 'Appliances', exact: true }).click()
+      await mobilePage.waitForURL('**/ui/appliances')
+      await waitDrawerClosed()
+      const routeFocus = await mobilePage.evaluate(
+        () => document.querySelectorAll('#primary-nav.rail-open, .nav-scrim').length === 0
+          && document.activeElement?.classList?.contains('nav-toggle') === true
+      )
+      mobileWidths[width] = { closed, tabTargets, opened, firstLinkFocused, escapeFocus, scrimFocus, routeFocus }
+    }
+    // Resizing across the mobile breakpoint closes the open drawer and scrim.
+    await mobilePage.setViewportSize({ width: 390, height: 844 })
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await mobilePage.locator('.nav-toggle').click()
+    await mobilePage.waitForSelector('#primary-nav.rail-open')
+    await mobilePage.setViewportSize({ width: 900, height: 900 })
+    await mobilePage.waitForFunction(
+      () => !document.querySelector('#primary-nav.rail-open') && !document.querySelector('.nav-scrim'),
+      null,
+      { timeout: 5000 }
+    )
+    const resizeAcross = await mobilePage.evaluate(() => ({
+      drawerOpen: !!document.querySelector('#primary-nav.rail-open'),
+      scrim: document.querySelectorAll('.nav-scrim').length,
+      toggleDisplay: getComputedStyle(document.querySelector('.nav-toggle')).display,
+      focusedToggle: document.activeElement?.classList?.contains('nav-toggle') === true
+    }))
+    // Short landscape viewport keeps the drawer usable and the footer reachable.
+    await mobilePage.setViewportSize({ width: 768, height: 390 })
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await mobilePage.locator('.nav-toggle').click()
+    await mobilePage.waitForSelector('#primary-nav.rail-open')
+    await mobilePage.waitForFunction(
+      () => Math.abs(document.querySelector('#primary-nav').getBoundingClientRect().left) <= 1,
+      null,
+      { timeout: 3000 }
+    )
+    const landscape = await mobilePage.evaluate(() => {
+      const rail = document.querySelector('#primary-nav')
+      rail.scrollTop = rail.scrollHeight
+      const card = document.querySelector('.account-card')
+      const version = document.querySelector('.rail-footer-version')
+      const logout = card.querySelector('button[aria-label="Log out"]')
+      const rect = (element) => {
+        const box = element.getBoundingClientRect()
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+      return {
+        railScrollHeight: rail.scrollHeight,
+        railClientHeight: rail.clientHeight,
+        card: rect(card),
+        version: rect(version),
+        logout: rect(logout),
+        viewport: { width: innerWidth, height: innerHeight },
+        pageScrollWidth: document.documentElement.scrollWidth,
+        pageClientWidth: document.documentElement.clientWidth
+      }
+    })
+    await mobilePage.keyboard.press('Escape')
+    // Mobile logout, protected redirect, and bare login/setup shell.
+    await mobilePage.setViewportSize({ width: 390, height: 844 })
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await mobilePage.locator('.nav-toggle').click()
+    await mobilePage.waitForSelector('#primary-nav.rail-open')
+    await mobilePage.locator('.account-card button[aria-label="Log out"]').click()
+    await mobilePage.waitForURL('**/ui/login')
+    const loginShell = await mobilePage.evaluate(() => ({
+      rail: document.querySelectorAll('.rail').length,
+      toggle: document.querySelectorAll('.nav-toggle').length,
+      card: document.querySelectorAll('.account-card').length
+    }))
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await mobilePage.waitForURL((url) => url.pathname === '/ui/login', { timeout: 10000 })
+    const protectedNext = new URL(mobilePage.url()).searchParams.get('next') || ''
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/setup`)
+    await mobilePage.waitForSelector('.auth-shell', { timeout: 10000 })
+    const setupShell = await mobilePage.evaluate(() => ({
+      rail: document.querySelectorAll('.rail').length,
+      toggle: document.querySelectorAll('.nav-toggle').length,
+      card: document.querySelectorAll('.account-card').length
+    }))
+    shellAcceptance.mobile = {
+      widths: mobileWidths,
+      resizeAcross,
+      landscape,
+      logout: { loginShell, protectedNext, setupShell }
+    }
+  } finally {
+    await mobileContext.close()
+  }
+
+  // Admin Settings integration, AI save/clear/loading/error/disabled states,
+  // bookmark and named-route handling, generation shortcut and editor dialog.
+  await mockFetch('/__ai', {
+    fail_load: false,
+    ai_enabled: true,
+    mcp_enabled: true,
+    reset_users: true
+  })
+  const adminContext = await browser.newContext()
+  try {
+    const adminPage = await adminContext.newPage()
+    watchAcceptancePage(adminPage, 'admin-ai')
+    await loginUi(adminPage, 'admin')
+    await adminPage.setViewportSize({ width: 1440, height: 1000 })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const sectionOrder = await adminPage.evaluate(() => {
+      const panel = document.querySelector('.settings-panel')
+      return [...panel.querySelectorAll('.account-block, [data-test="instance-settings-form"]')].map((element) => {
+        if (element.id === 'ai-mcp') return 'ai'
+        if (element.matches('[data-test="instance-settings-form"]')) return 'instance'
+        if (element.classList.contains('maintenance-block')) return 'maintenance'
+        return 'account'
+      })
+    })
+    const fieldsetWidths = await adminPage.evaluate(() => {
+      const panel = document.querySelector('.settings-panel').getBoundingClientRect()
+      return [...document.querySelectorAll('#ai-mcp fieldset')].map((fieldset) => {
+        const box = fieldset.getBoundingClientRect()
+        return { left: box.left, right: box.right, width: box.width, panelRight: panel.right, panelLeft: panel.left }
+      })
+    })
+    const stateBeforeAiSave = await readMockState()
+    const syntheticAiSecret = 'tl_e2e_synthetic_token_123'
+    await adminPage.locator('#ai-mcp input[aria-label="Model"]').fill('e2e-model')
+    await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').fill(syntheticAiSecret)
+    await adminPage.getByRole('button', { name: 'Save AI settings' }).click()
+    await adminPage.waitForFunction(
+      () => /AI settings saved/i.test(document.querySelector('#ai-mcp .ai-settings-panel')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const stateAfterAiSave = await waitForMockState(
+      (state) => state.aiSettingsPuts > stateBeforeAiSave.aiSettingsPuts
+    )
+    const saveEvidence = {
+      tokenCleared: (await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').inputValue()) === '',
+      secretInDom: (await adminPage.content()).includes(syntheticAiSecret),
+      aiSettingsPuts: stateAfterAiSave.aiSettingsPuts - stateBeforeAiSave.aiSettingsPuts,
+      systemSettingsPuts: stateAfterAiSave.systemSettingsPuts - stateBeforeAiSave.systemSettingsPuts
+    }
+    await adminPage.locator('[data-test="test-mcp"]').click()
+    await adminPage.locator('[data-test="test-model"]').click()
+    await adminPage.waitForFunction(
+      () => {
+        const text = document.querySelector('#ai-mcp .ai-test-results')?.textContent || ''
+        return text.includes('MCP: MCP connection succeeded.') && text.includes('Model: Model connection succeeded.')
+      },
+      null,
+      { timeout: 10000 }
+    )
+    const stateAfterTests = await readMockState()
+    saveEvidence.aiTestRequests = stateAfterTests.aiTestRequests
+    saveEvidence.systemSettingsPutsAfterTests = stateAfterTests.systemSettingsPuts - stateBeforeAiSave.systemSettingsPuts
+
+    // Unsaved credentials disappear when leaving and re-entering Settings.
+    const unsavedSecret = 'tl_e2e_unsaved_secret_456'
+    await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').fill(unsavedSecret)
+    await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
+    await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
+    await adminPage.getByRole('tab', { name: 'Settings', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+    const unsavedSecretCleared = {
+      tokenEmpty: (await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').inputValue()) === '',
+      secretInDom: (await adminPage.content()).includes(unsavedSecret),
+      hashCleared: new URL(adminPage.url()).hash === ''
+    }
+
+    // Direct bookmark redirect, refresh, visible focused heading and tab change.
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/ai-settings?from=bookmark&tab=Host`)
+    await adminPage.waitForURL((url) => url.pathname === '/ui/system'
+      && url.searchParams.get('tab') === 'Settings'
+      && url.searchParams.get('from') === 'bookmark'
+      && url.hash === '#ai-mcp', { timeout: 10000 })
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const headingFocused = async () => adminPage.waitForFunction(
+      () => {
+        const heading = document.querySelector('#ai-mcp h2')
+        if (!heading || document.activeElement !== heading) return false
+        const box = heading.getBoundingClientRect()
+        return box.width > 0 && box.height > 0 && box.top >= 0 && box.left >= 0
+          && box.top < window.innerHeight && box.bottom <= window.innerHeight + 1
+      },
+      null,
+      { timeout: 8000 }
+    )
+    await headingFocused()
+    const redirectUrl = adminPage.url()
+    await sleep(400)
+    const redirectStable = adminPage.url() === redirectUrl
+    await adminPage.reload()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await headingFocused()
+    const refreshedHeading = await adminPage.evaluate(() => ({
+      hash: location.hash,
+      tab: new URL(location.href).searchParams.get('tab'),
+      focusedId: document.activeElement?.id || ''
+    }))
+    await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
+    await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
+    await adminPage.getByRole('tab', { name: 'Settings', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+    const ordinarySettings = await adminPage.evaluate(() => ({
+      hash: location.hash,
+      tab: new URL(location.href).searchParams.get('tab'),
+      focusedHeading: document.activeElement?.id === 'ai-mcp-title'
+    }))
+
+    // Failed AI load leaves the rest of Settings usable and retry recovers.
+    await mockFetch('/__ai', { fail_load: true })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await adminPage.waitForFunction(
+      () => /AI settings are temporarily unavailable/.test(document.querySelector('#ai-mcp [role="alert"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const failedLoad = await adminPage.evaluate(() => ({
+      alert: document.querySelector('#ai-mcp [role="alert"]')?.textContent || '',
+      account: !!document.querySelector('.account-block h2')?.textContent.includes('Account'),
+      instanceForm: !!document.querySelector('[data-test="instance-settings-form"]'),
+      passwordButton: !!document.querySelector('.account-block button'),
+      retryButton: [...document.querySelectorAll('#ai-mcp button')].some((button) => button.textContent.trim() === 'Retry')
+    }))
+    await mockFetch('/__ai', { fail_load: false })
+    await adminPage.locator('#ai-mcp').getByRole('button', { name: 'Retry' }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+
+    // Disabled feature messages remain clear and local.
+    await mockFetch('/__ai', { ai_enabled: false, mcp_enabled: false })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await adminPage.waitForFunction(
+      () => {
+        const text = document.querySelector('#ai-mcp')?.textContent || ''
+        return text.includes('The AI assistant is disabled by an administrator')
+          && text.includes('MCP is disabled on this server')
+      },
+      null,
+      { timeout: 10000 }
+    )
+    const disabledMessages = (await adminPage.locator('#ai-mcp').innerText()).replace(/\s+/g, ' ').trim()
+
+    // Generation setup failure links to the same Settings section; tabs still work.
+    await mockFetch('/__ai', { ai_enabled: true, mcp_enabled: true, reset_users: true })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await adminPage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await adminPage.locator('[data-test="open-generate-lab"]').click()
+    await adminPage.waitForSelector('[data-test="generate-lab-dialog"]', { timeout: 10000 })
+    await adminPage.waitForSelector('[data-test="generate-open-settings"]', { timeout: 10000 })
+    await adminPage.locator('[data-test="generate-open-settings"]').click()
+    await adminPage.waitForURL((url) => url.pathname === '/ui/system'
+      && url.searchParams.get('tab') === 'Settings'
+      && url.hash === '#ai-mcp', { timeout: 10000 })
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await headingFocused()
+    const shortcut = {
+      dialogClosed: (await adminPage.locator('[data-test="generate-lab-dialog"]').count()) === 0,
+      url: adminPage.url()
+    }
+    await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
+    await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
+    await adminPage.getByRole('tab', { name: 'Settings', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+    shortcut.tabsAfter = await adminPage.evaluate(() => ({
+      tab: new URL(location.href).searchParams.get('tab'),
+      hash: location.hash
+    }))
+
+    // Editor remains bare and its in-place AI settings dialog still works.
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await adminPage.waitForSelector('.ed-topbar', { timeout: 15000 })
+    await adminPage.waitForSelector('[data-test="open-assistant"]', { timeout: 15000 })
+    const editorBare = await adminPage.evaluate(() => ({
+      rail: document.querySelectorAll('.rail').length,
+      toggle: document.querySelectorAll('.nav-toggle').length,
+      card: document.querySelectorAll('.account-card').length,
+      topbar: document.querySelectorAll('.ed-topbar').length
+    }))
+    await adminPage.locator('[data-test="open-assistant"]').click()
+    await adminPage.waitForSelector('#ai-assistant-drawer', { timeout: 10000 })
+    await adminPage.locator('[data-test="assistant-open-settings"]').click()
+    await adminPage.waitForSelector('.ai-settings-dialog', { timeout: 10000 })
+    await adminPage.waitForSelector('.ai-settings-dialog .ai-settings-form', { timeout: 10000 })
+    const editorDialog = await adminPage.evaluate(() => ({
+      path: location.pathname,
+      dialogOpen: !!document.querySelector('.ai-settings-dialog'),
+      form: !!document.querySelector('.ai-settings-dialog .ai-settings-form')
+    }))
+    await adminPage.keyboard.press('Escape')
+    await adminPage.waitForFunction(() => !document.querySelector('.ai-settings-dialog'), null, { timeout: 5000 })
+    editorDialog.dialogClosed = (await adminPage.locator('.ai-settings-dialog').count()) === 0
+    editorDialog.drawerKept = (await adminPage.locator('#ai-assistant-drawer').count()) === 1
+
+    shellAcceptance.adminSettings = {
+      sectionOrder,
+      fieldsetWidths,
+      save: saveEvidence,
+      unsavedSecretCleared,
+      redirectUrl,
+      redirectStable,
+      refreshedHeading,
+      ordinarySettings,
+      failedLoad,
+      disabledMessages: disabledMessages.slice(0, 240),
+      shortcut
+    }
+    shellAcceptance.editor = { bare: editorBare, dialog: editorDialog }
+  } finally {
+    await adminContext.close()
+  }
+
+  // Per-user AI settings for a regular signed-in user.
+  await mockFetch('/__ai', { fail_load: false, ai_enabled: true, mcp_enabled: true, reset_users: true })
+  const viewerContext = await browser.newContext()
+  try {
+    const viewerPage = await viewerContext.newPage()
+    watchAcceptancePage(viewerPage, 'viewer-ai')
+    await loginUi(viewerPage, 'viewer')
+    await viewerPage.goto(`http://127.0.0.1:${uiPort}/ui/ai-settings`)
+    await viewerPage.waitForURL((url) => url.pathname === '/ui/system'
+      && url.searchParams.get('tab') === 'Settings'
+      && url.hash === '#ai-mcp', { timeout: 10000 })
+    await viewerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const beforeViewerSave = await readMockState()
+    const viewerAccess = await viewerPage.evaluate(() => ({
+      instanceForm: !!document.querySelector('[data-test="instance-settings-form"]'),
+      maintenance: !!document.querySelector('.maintenance-block'),
+      passwordButton: [...document.querySelectorAll('.account-block button')].some((button) => button.textContent.includes('Change password')),
+      tabs: [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent.trim()),
+      aiForm: !!document.querySelector('#ai-mcp .ai-settings-form')
+    }))
+    await viewerPage.locator('#ai-mcp input[aria-label="Model"]').fill('viewer-model')
+    await viewerPage.getByRole('button', { name: 'Save AI settings' }).click()
+    await viewerPage.waitForFunction(
+      () => /AI settings saved/i.test(document.querySelector('#ai-mcp .ai-settings-panel')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const afterViewerSave = await waitForMockState(
+      (state) => state.aiSettingsPuts > beforeViewerSave.aiSettingsPuts
+    )
+    shellAcceptance.viewerSettings = {
+      access: viewerAccess,
+      aiSettingsPuts: afterViewerSave.aiSettingsPuts - beforeViewerSave.aiSettingsPuts,
+      systemSettingsPuts: afterViewerSave.systemSettingsPuts - beforeViewerSave.systemSettingsPuts
+    }
+  } finally {
+    await viewerContext.close()
+  }
+
   const result = {
+    shellAcceptance,
     hostNetwork: hostEvidence,
     loginMs,
     configuredSetupLinkCount,
@@ -2631,7 +3304,12 @@ try {
     stopButtonsAfter,
     railLinks,
     railFooter,
-    topbarVersionBadges,
+    shellHeaderCount,
+    railFooterStatusCount,
+    accountCardCount,
+    accountLogoutCount,
+    accountUsername,
+    accountRole,
     versionBadges,
     workspaceNames,
     narrowRailVisible,
@@ -2854,6 +3532,8 @@ try {
     viewerAdminPanelCounts,
     viewerTabNames,
     viewerSettingsFormCount,
+    viewerAiSettingsAvailable,
+    viewerAiMcpHeadingCount,
     viewerRetentionHeadingCount,
     viewerSessionTtlFields,
     viewerMaxUploadFields,
@@ -2909,7 +3589,15 @@ try {
   if (normalizedRailLinks.length !== 3 || normalizedRailLinks.join(',') !== 'LABS,APPLIANCES,SYSTEM') {
     throw new Error(`rail should list exactly Labs/Appliances/System: ${JSON.stringify(railLinks)}`)
   }
-  if (topbarVersionBadges !== 0 || versionBadges !== 0) throw new Error(`version badge still rendered outside the rail footer: ${topbarVersionBadges}/${versionBadges}`)
+  if (shellHeaderCount !== 0) throw new Error(`application shell still renders a top header: ${shellHeaderCount}`)
+  if (railFooterStatusCount !== 0) throw new Error(`rail footer still renders the System online status/dot: ${railFooterStatusCount}`)
+  if (accountCardCount !== 1 || accountLogoutCount !== 1) {
+    throw new Error(`rail account card/logout missing: ${accountCardCount}/${accountLogoutCount}`)
+  }
+  if (accountUsername !== 'admin' || accountRole !== 'admin') {
+    throw new Error(`rail account identity is wrong: ${accountUsername}/${accountRole}`)
+  }
+  if (versionBadges !== 0) throw new Error(`version badge still rendered outside the rail footer: ${versionBadges}`)
   if (workspaceNames !== 0) throw new Error('workspace name chrome is still rendered')
   if (!expectedVersionPattern.test(railFooter)) throw new Error(`rail footer is missing the version: ${railFooter}`)
   if (!narrowRailVisible || !narrowFooterVisible) throw new Error('collapsed rail hides its footer')
@@ -3460,6 +4148,9 @@ try {
     throw new Error(`non-admin System tabs are wrong: ${JSON.stringify(viewerTabNames)}`)
   }
   if (viewerSettingsFormCount !== 0) throw new Error('non-admin still sees the instance settings form')
+  if (viewerAiSettingsAvailable !== 1 || viewerAiMcpHeadingCount !== 1) {
+    throw new Error(`non-admin cannot access AI & MCP settings in Settings: ${viewerAiSettingsAvailable}/${viewerAiMcpHeadingCount}`)
+  }
   if (viewerRetentionHeadingCount !== 0) throw new Error('non-admin still sees the Retention and limits section')
   if (viewerSessionTtlFields !== 0) throw new Error('non-admin still sees the Session TTL field')
   if (viewerMaxUploadFields !== 0) throw new Error('non-admin still sees the Max upload field')
@@ -3574,6 +4265,175 @@ try {
     if (denied.status !== 403) throw new Error(`editor ${label} was accepted by the API: ${JSON.stringify(denied)}`)
   }
   if (host.pageErrors.length) throw new Error(`host network page errors: ${host.pageErrors.join('; ')}`)
+
+  const shell = shellAcceptance
+  for (const [name, geometry] of Object.entries(shell.desktop.routeGeometry)) {
+    if (geometry.header || geometry.statusNodes !== 0 || /system online/i.test(geometry.footerText)) {
+      throw new Error(`${name} shell still renders a header or online status: ${JSON.stringify(geometry)}`)
+    }
+    if (Math.abs(geometry.rail.top) > 1 || Math.abs(geometry.main.top) > 1) {
+      throw new Error(`${name} main pane does not begin at the viewport top: ${JSON.stringify(geometry)}`)
+    }
+    if (!(geometry.card.bottom <= geometry.version.top + 1) || !(geometry.version.bottom <= 1000 + 1)) {
+      throw new Error(`${name} account card is not above the visible version: ${JSON.stringify(geometry)}`)
+    }
+    if (!(geometry.card.left >= geometry.rail.left - 1) || !(geometry.card.right <= geometry.rail.right + 1)
+      || !(geometry.version.right <= geometry.rail.right + 1)
+      || geometry.scrollWidth > geometry.clientWidth + 1) {
+      throw new Error(`${name} shell layout overflows or clips the account/version: ${JSON.stringify(geometry)}`)
+    }
+  }
+  const desktopScroll = shell.desktop.scroll
+  if (!(desktopScroll.before.mainScrollHeight > desktopScroll.before.mainClientHeight)
+    || !(desktopScroll.after.mainScrollTop > desktopScroll.before.mainScrollTop)
+    || desktopScroll.before.windowScrollY !== 0 || desktopScroll.after.windowScrollY !== 0
+    || Math.abs(desktopScroll.after.footer.top - desktopScroll.before.footer.top) > 1) {
+    throw new Error(`only the main pane should scroll on long pages: ${JSON.stringify(desktopScroll)}`)
+  }
+  const wideEdge = shell.desktop.wideEdge
+  if (!(wideEdge.rail.width > 150) || Math.abs(wideEdge.main.top) > 1
+    || !(wideEdge.card.bottom <= wideEdge.version.top + 1)
+    || wideEdge.toggleDisplay !== 'none' || wideEdge.brandWordDisplay === 'none'
+    || wideEdge.scrollWidth > wideEdge.clientWidth + 1) {
+    throw new Error(`1181px full sidebar layout is wrong: ${JSON.stringify(wideEdge)}`)
+  }
+
+  for (const [width, evidence] of Object.entries(shell.compact.widths)) {
+    const layout = evidence.beforeFocus
+    if (!(layout.rail.width <= 61) || layout.brandWordDisplay !== 'none'
+      || layout.accountTextDisplay !== 'none' || layout.avatarDisplay === 'none'
+      || !(layout.identityTabIndex >= 0)
+      || !layout.identityLabel.includes('LongMixedCaseUser') || !layout.identityLabel.includes('user')
+      || !layout.identityTitle.includes('LongMixedCaseUser') || !layout.identityTitle.includes('user')
+      || JSON.stringify(layout.linkLabels) !== JSON.stringify(['Labs', 'Appliances', 'System'])
+      || layout.toggleDisplay !== 'none'
+      || layout.railScrollWidth > layout.railClientWidth + 1
+      || layout.pageScrollWidth > layout.pageClientWidth + 1
+      || !(layout.logout.left >= layout.rail.left - 1)
+      || !(layout.logout.right <= layout.rail.right + 1)
+      || !(layout.version.left >= layout.rail.left - 1)
+      || !(layout.version.right <= layout.rail.right + 1)) {
+      throw new Error(`compact rail layout failed at ${width}px: ${JSON.stringify(layout)}`)
+    }
+    const focus = evidence.focusEvidence
+    if (!String(focus.activeClass).includes('account-identity')
+      || !focus.activeLabel.includes('LongMixedCaseUser') || !focus.activeLabel.includes('user')
+      || !focus.tooltipText.includes('LongMixedCaseUser') || !focus.tooltipText.includes('user')
+      || focus.tooltipDisplay === 'none' || !focus.tooltipBox
+      || !(focus.tooltipBox.width > 0) || focus.tooltipBox.left < 0
+      || focus.tooltipBox.top < 0
+      || focus.tooltipBox.right > focus.viewport.width + 1
+      || focus.tooltipBox.bottom > focus.viewport.height + 1) {
+      throw new Error(`compact identity is not keyboard discoverable at ${width}px: ${JSON.stringify(focus)}`)
+    }
+  }
+  if (shell.compact.logout.focused !== 'Log out' || !shell.compact.logout.landedOnLogin) {
+    throw new Error(`compact logout failed: ${JSON.stringify(shell.compact.logout)}`)
+  }
+
+  for (const [width, evidence] of Object.entries(shell.mobile.widths)) {
+    if (!evidence.closed.toggleVisible || evidence.closed.toggleLabel !== 'Open navigation'
+      || evidence.closed.toggleControls !== 'primary-nav' || evidence.closed.expanded !== 'false'
+      || evidence.closed.railVisibility !== 'hidden' || evidence.closed.scrim !== 0
+      || evidence.tabTargets.some((inside) => inside)) {
+      throw new Error(`mobile navigation closed state failed at ${width}px: ${JSON.stringify(evidence)}`)
+    }
+    if (!evidence.firstLinkFocused || !evidence.escapeFocus || !evidence.scrimFocus || !evidence.routeFocus) {
+      throw new Error(`mobile drawer interactions failed at ${width}px: ${JSON.stringify(evidence)}`)
+    }
+    const opened = evidence.opened
+    const widthNumber = Number(width)
+    if (Math.abs(opened.rail.top) > 1 || Math.abs(opened.scrim.top) > 1
+      || opened.scrim.left > 1 || opened.scrim.right < widthNumber - 1
+      || opened.scrim.bottom < (widthNumber === 390 ? 844 : 900) - 1
+      || !opened.toggleVisible || !(opened.card.width > 0)
+      || opened.usernameDisplay === 'none' || opened.username !== 'admin'
+      || !opened.logoutVisible) {
+      throw new Error(`mobile drawer layout failed at ${width}px: ${JSON.stringify(opened)}`)
+    }
+  }
+  if (shell.mobile.resizeAcross.drawerOpen || shell.mobile.resizeAcross.scrim !== 0
+    || shell.mobile.resizeAcross.toggleDisplay !== 'none' || shell.mobile.resizeAcross.focusedToggle) {
+    throw new Error(`resizing across the mobile breakpoint left a stale drawer/scrim/focus: ${JSON.stringify(shell.mobile.resizeAcross)}`)
+  }
+  const landscape = shell.mobile.landscape
+  if (!(landscape.logout.width > 0) || landscape.logout.top < 0
+    || landscape.logout.bottom > landscape.viewport.height + 1
+    || landscape.version.bottom > landscape.viewport.height + 1
+    || landscape.pageScrollWidth > landscape.pageClientWidth + 1) {
+    throw new Error(`short landscape drawer footer is unreachable: ${JSON.stringify(landscape)}`)
+  }
+  const mobileLogout = shell.mobile.logout
+  if (Object.values(mobileLogout.loginShell).some((count) => count !== 0)
+    || Object.values(mobileLogout.setupShell).some((count) => count !== 0)
+    || mobileLogout.protectedNext !== '/system?tab=Settings') {
+    throw new Error(`mobile logout or bare shell check failed: ${JSON.stringify(mobileLogout)}`)
+  }
+
+  const adminSettings = shell.adminSettings
+  if (JSON.stringify(adminSettings.sectionOrder) !== JSON.stringify(['account', 'instance', 'ai', 'maintenance'])) {
+    throw new Error(`admin Settings section order is wrong: ${JSON.stringify(adminSettings.sectionOrder)}`)
+  }
+  if (!adminSettings.fieldsetWidths.length || adminSettings.fieldsetWidths.some((fieldset) => (
+    !(fieldset.width > 0) || fieldset.left < fieldset.panelLeft - 1 || fieldset.right > fieldset.panelRight + 1
+  ))) {
+    throw new Error(`AI settings fieldsets overflow the Settings container: ${JSON.stringify(adminSettings.fieldsetWidths)}`)
+  }
+  const aiSave = adminSettings.save
+  if (!aiSave.tokenCleared || aiSave.secretInDom || aiSave.aiSettingsPuts !== 1
+    || aiSave.systemSettingsPuts !== 0 || !aiSave.aiTestRequests.includes('mcp')
+    || !aiSave.aiTestRequests.includes('model') || aiSave.systemSettingsPutsAfterTests !== 0) {
+    throw new Error(`AI save/test mutated or leaked across forms: ${JSON.stringify(aiSave)}`)
+  }
+  if (!adminSettings.unsavedSecretCleared.tokenEmpty || adminSettings.unsavedSecretCleared.secretInDom
+    || !adminSettings.unsavedSecretCleared.hashCleared) {
+    throw new Error(`unsaved AI credentials or fragment survived a tab change: ${JSON.stringify(adminSettings.unsavedSecretCleared)}`)
+  }
+  if (!/\/ui\/system\?.+tab=Settings/.test(adminSettings.redirectUrl)
+    || !adminSettings.redirectUrl.includes('#ai-mcp') || !adminSettings.redirectStable
+    || adminSettings.refreshedHeading.hash !== '#ai-mcp'
+    || adminSettings.refreshedHeading.tab !== 'Settings'
+    || adminSettings.refreshedHeading.focusedId !== 'ai-mcp-title'
+    || adminSettings.ordinarySettings.hash !== ''
+    || adminSettings.ordinarySettings.tab !== 'Settings'
+    || adminSettings.ordinarySettings.focusedHeading) {
+    throw new Error(`AI & MCP redirect/focus/tab behavior failed: ${JSON.stringify(adminSettings)}`)
+  }
+  if (!/temporarily unavailable/i.test(adminSettings.failedLoad.alert)
+    || !adminSettings.failedLoad.account || !adminSettings.failedLoad.instanceForm
+    || !adminSettings.failedLoad.passwordButton || !adminSettings.failedLoad.retryButton) {
+    throw new Error(`failed AI load broke Settings usability: ${JSON.stringify(adminSettings.failedLoad)}`)
+  }
+  if (!/AI assistant is disabled/i.test(adminSettings.disabledMessages)
+    || !/MCP is disabled/i.test(adminSettings.disabledMessages)) {
+    throw new Error(`disabled AI/MCP messages missing: ${adminSettings.disabledMessages}`)
+  }
+  if (!adminSettings.shortcut.dialogClosed || !adminSettings.shortcut.url.includes('/ui/system')
+    || !adminSettings.shortcut.url.includes('tab=Settings') || !adminSettings.shortcut.url.includes('#ai-mcp')
+    || adminSettings.shortcut.tabsAfter.tab !== 'Settings' || adminSettings.shortcut.tabsAfter.hash !== '') {
+    throw new Error(`generation shortcut to Settings failed: ${JSON.stringify(adminSettings.shortcut)}`)
+  }
+  const editorEvidence = shell.editor
+  if (Object.values(editorEvidence.bare).some((value, index) => (
+    index === 3 ? value !== 1 : value !== 0
+  ))) {
+    throw new Error(`editor is not bare: ${JSON.stringify(editorEvidence.bare)}`)
+  }
+  if (editorEvidence.dialog.path !== '/ui/labs/lab1' || !editorEvidence.dialog.dialogOpen
+    || !editorEvidence.dialog.form || !editorEvidence.dialog.dialogClosed
+    || !editorEvidence.dialog.drawerKept) {
+    throw new Error(`editor AI settings dialog regressed: ${JSON.stringify(editorEvidence.dialog)}`)
+  }
+  const viewerSettings = shell.viewerSettings
+  if (viewerSettings.access.instanceForm || viewerSettings.access.maintenance
+    || !viewerSettings.access.passwordButton || !viewerSettings.access.aiForm
+    || JSON.stringify(viewerSettings.access.tabs) !== JSON.stringify(['Settings', 'Tokens', 'About'])
+    || viewerSettings.aiSettingsPuts !== 1 || viewerSettings.systemSettingsPuts !== 0) {
+    throw new Error(`viewer AI settings access/save is wrong: ${JSON.stringify(viewerSettings)}`)
+  }
+  if (acceptanceErrors.length) {
+    throw new Error(`shell/AI acceptance page errors: ${acceptanceErrors.join('; ')}`)
+  }
   console.log('UI_E2E_OK')
 } finally {
   clearTimeout(watchdog)

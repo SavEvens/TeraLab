@@ -1,45 +1,59 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
   <div :class="['app-shell', { bare }]">
-    <header v-if="!bare" class="topbar">
-      <button
-        ref="navToggle"
-        class="nav-toggle"
-        type="button"
-        :aria-expanded="navOpen"
-        aria-controls="primary-nav"
-        :aria-label="navOpen ? 'Close navigation' : 'Open navigation'"
-        @click="toggleNav"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-      </button>
-      <router-link to="/labs" class="brand">TeraLab</router-link>
-      <div class="spacer"></div>
-      <router-link v-if="session.user" to="/ai-settings" class="topbar-link" aria-label="AI and MCP settings">
-        AI &amp; MCP
-      </router-link>
-      <span v-if="session.user" class="user">{{ session.user.username }} · {{ session.user.role }}</span>
-      <button v-if="session.user" class="ghost icon" title="Log out" aria-label="Log out" @click="doLogout">⏻</button>
-    </header>
+    <button
+      v-if="!bare"
+      ref="navToggle"
+      class="nav-toggle"
+      type="button"
+      :aria-expanded="navOpen"
+      aria-controls="primary-nav"
+      :aria-label="navOpen ? 'Close navigation' : 'Open navigation'"
+      @click="toggleNav"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+    </button>
 
     <div v-if="!bare" class="shell-body">
       <nav id="primary-nav" ref="primaryNav" class="rail" :class="{ 'rail-open': navOpen }" aria-label="Primary">
-        <router-link to="/labs" class="rail-link">
+        <router-link to="/labs" class="brand" aria-label="TeraLab home">
+          <span class="brand-word">TeraLab</span>
+        </router-link>
+        <router-link to="/labs" class="rail-link" aria-label="Labs">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h10M4 17h7"/><circle cx="18" cy="12" r="2"/><circle cx="14" cy="17" r="2"/></svg>
           <span>Labs</span>
         </router-link>
-        <router-link to="/appliances" class="rail-link">
+        <router-link to="/appliances" class="rail-link" aria-label="Appliances">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></svg>
           <span>Appliances</span>
         </router-link>
-        <router-link to="/system" class="rail-link">
+        <router-link to="/system" class="rail-link" aria-label="System">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg>
           <span>System</span>
         </router-link>
         <div class="rail-footer">
-          <span class="rail-footer-status">
-            <span class="dot" aria-hidden="true"></span><span class="rail-footer-label">System online</span>
-          </span>
+          <div v-if="session.user" class="account-card" data-test="account-card">
+            <div
+              class="account-identity"
+              tabindex="0"
+              :aria-label="`${session.user.username} · ${session.user.role}`"
+              :title="`${session.user.username} · ${session.user.role}`"
+            >
+              <span class="account-avatar" aria-hidden="true">{{ accountInitial }}</span>
+              <span class="account-text">
+                <strong class="account-username" :title="session.user.username">{{ session.user.username }}</strong>
+                <span class="account-role">{{ session.user.role }}</span>
+              </span>
+              <span class="account-tooltip" role="tooltip">{{ session.user.username }} · {{ session.user.role }}</span>
+            </div>
+            <button
+              type="button"
+              class="ghost icon account-logout"
+              title="Log out"
+              aria-label="Log out"
+              @click="doLogout"
+            >⏻</button>
+          </div>
           <span class="rail-footer-version"><span class="rail-footer-product">TeraLab </span>v{{ version }}</span>
         </div>
       </nav>
@@ -78,6 +92,7 @@ const bare = computed(() => ['login', 'setup', 'editor'].includes(String(route.n
 const navOpen = ref(false)
 const navToggle = ref(null)
 const primaryNav = ref(null)
+const accountInitial = computed(() => String(session.user?.username || '?').trim().slice(0, 1).toUpperCase() || '?')
 
 function openNav() {
   if (navOpen.value) return
@@ -99,6 +114,14 @@ function toggleNav() {
 // A route change closes the drawer; move focus back to the toggle so it never
 // stays on a link that has just become invisible.
 watch(() => route.fullPath, () => closeNav({ restoreFocus: true }))
+
+let mobileMedia = null
+function onMobileMediaChange(event) {
+  // Crossing above the mobile breakpoint turns the drawer back into the
+  // static rail. Close the transient overlay without focusing the now hidden
+  // toggle, so no scrim or stale control remains.
+  if (!event.matches && navOpen.value) closeNav({ restoreFocus: false })
+}
 
 function onGlobalKeydown(event) {
   if (event.key === 'Escape' && navOpen.value) {
@@ -141,6 +164,10 @@ onMounted(async () => {
   setCsrfRefreshHandler(refreshCsrfToken)
   setUnauthorizedHandler(handleUnauthorized)
   window.addEventListener('keydown', onGlobalKeydown)
+  if (typeof window.matchMedia === 'function') {
+    mobileMedia = window.matchMedia('(max-width: 820px)')
+    mobileMedia?.addEventListener?.('change', onMobileMediaChange)
+  }
   try {
     version.value = (await api.health()).version || version.value
   } catch {}
@@ -148,6 +175,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
+  mobileMedia?.removeEventListener?.('change', onMobileMediaChange)
+  mobileMedia = null
   setCsrfRefreshHandler(null)
   setUnauthorizedHandler(null)
 })

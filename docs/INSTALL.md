@@ -820,7 +820,7 @@ settings.
 Deleting a user keeps that user's labs by default; they become ownerless and
 admin-only. Choose “also delete labs” to move them to the 30-day lab trash
 instead; with that option, deletion is refused while any owned lab has running
-nodes. Every user can change their own password from the top bar.
+nodes. Every signed-in user can change their own password from **System → Settings → Account**.
 
 There are no default accounts, no telemetry, and no `setcap` usage.
 

@@ -446,6 +446,55 @@ export function startMockServer(port = 8099) {
     turnstile_hostname: '',
     turnstile_secret_key: '1x0000000000000000000000000000000AA'
   }
+  // Synthetic per-user AI/MCP settings fixture. Credentials are tracked only
+  // as configured booleans: secret values are never stored, logged or echoed.
+  let aiSettingsPuts = 0
+  let systemSettingsPuts = 0
+  let aiTestRequests = []
+  let aiFailLoad = false
+  const aiFeature = { enabled: true, mcpEnabled: true }
+  const aiSettingsByUser = new Map()
+  const aiStateForUser = (username) => {
+    if (!aiSettingsByUser.has(username)) {
+      aiSettingsByUser.set(username, {
+        configured: { mcp_token: false, provider_api_key: false },
+        settings: {
+          mcp_server: 'builtin',
+          mcp_server_url: '/mcp',
+          mcp_server_approved: true,
+          provider: 'local',
+          model: 'test-model',
+          endpoint: 'https://model.example.test/v1',
+          provider_endpoint_approved: true,
+          updated_at: 1
+        }
+      })
+    }
+    const stored = aiSettingsByUser.get(username)
+    return {
+      ai_enabled: aiFeature.enabled,
+      mcp_enabled: aiFeature.mcpEnabled,
+      configured: { ...stored.configured },
+      settings: { ...stored.settings },
+      providers: [
+        {
+          id: 'local',
+          label: 'Local approved model',
+          url: 'https://model.example.test/v1',
+          models: ['test-model', 'e2e-model']
+        }
+      ],
+      mcp_servers: [
+        { id: 'builtin', label: 'This TeraLab server', url: '/mcp', builtin: true }
+      ],
+      starter_actions: [
+        { id: 'explain_topology', label: 'Explain the lab topology' },
+        { id: 'suggest_improvements', label: 'Suggest improvements to the network' },
+        { id: 'troubleshoot_topology', label: 'Troubleshoot the topology' }
+      ],
+      context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.'
+    }
+  }
   let lab = {
     id: 'lab1',
     name: 'Editor Lab',
@@ -562,6 +611,9 @@ export function startMockServer(port = 8099) {
         lastValidate,
         lastYamlApply,
         lastDemoSweep,
+        aiSettingsPuts,
+        systemSettingsPuts,
+        aiTestRequests: [...aiTestRequests],
         labPutCount: lab1PutCount,
         lab2: {
           name: lab2.name,
@@ -713,6 +765,48 @@ export function startMockServer(port = 8099) {
         demo: { enabled: !!settings.demo_enabled, landing: settings.demo_landing, max_guests: settings.demo_max_guests },
         turnstile: { enabled: !!settings.turnstile_enabled }
       })
+    }
+    if (request.method === 'POST' && path === '/__ai') {
+      const input = await body(request)
+      if (input.fail_load !== undefined) aiFailLoad = input.fail_load === true
+      if (input.ai_enabled !== undefined) aiFeature.enabled = input.ai_enabled === true
+      if (input.mcp_enabled !== undefined) aiFeature.mcpEnabled = input.mcp_enabled === true
+      if (input.reset_users === true) {
+        aiSettingsByUser.clear()
+        aiSettingsPuts = 0
+        aiTestRequests = []
+      }
+      return send(response, 200, {
+        ok: true,
+        fail_load: aiFailLoad,
+        ai_enabled: aiFeature.enabled,
+        mcp_enabled: aiFeature.mcpEnabled
+      })
+    }
+    if (request.method === 'POST' && path === '/__user-fixture') {
+      const input = await body(request)
+      const username = typeof input.username === 'string' ? input.username.trim() : ''
+      if (input.action === 'remove') {
+        users = users.filter((user) => user.username !== username)
+        return send(response, 200, { ok: true, users: users.length })
+      }
+      if (!username || users.some((user) => user.username === username)) {
+        return send(response, 422, { message: 'A synthetic fixture username is required.' })
+      }
+      users = [...users, {
+        id: `fixture-${users.length + 1}`,
+        username,
+        email: '',
+        name: '',
+        role: input.role === 'admin' ? 'admin' : (input.role === 'editor' ? 'editor' : 'user'),
+        expiration: -1,
+        created_at: usersNow,
+        updated_at: usersNow,
+        session_count: 0,
+        last_seen_at: null,
+        lab_count: 0
+      }]
+      return send(response, 201, { ok: true, user: { username, role: input.role || 'user' } })
     }
     // Enable real-API CSRF rotation for the session-recovery scenario. Tokens
     // are issued by login/guest and rotated by GET /auth/me while this is on.
@@ -2120,6 +2214,56 @@ export function startMockServer(port = 8099) {
         }
       })
     }
+    if (path === '/api/v2/ai/settings' && request.method === 'GET') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      if (aiFailLoad) return send(response, 500, { message: 'AI settings are temporarily unavailable.' })
+      return send(response, 200, { data: aiStateForUser(actor.username) })
+    }
+    if (path === '/api/v2/ai/settings' && request.method === 'PUT') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      if (aiFailLoad) return send(response, 500, { message: 'AI settings are temporarily unavailable.' })
+      const input = await body(request)
+      aiStateForUser(actor.username)
+      const stored = aiSettingsByUser.get(actor.username)
+      if (typeof input.mcp_server === 'string') {
+        stored.settings.mcp_server = input.mcp_server
+        stored.settings.mcp_server_url = input.mcp_server === 'builtin' ? '/mcp' : stored.settings.mcp_server_url
+        stored.settings.mcp_server_approved = input.mcp_server !== ''
+      }
+      if (typeof input.provider === 'string') {
+        stored.settings.provider = input.provider
+        stored.settings.endpoint = input.provider ? (typeof input.endpoint === 'string' ? input.endpoint : '') : ''
+        stored.settings.provider_endpoint_approved = input.provider !== '' && stored.settings.endpoint !== ''
+      }
+      if (typeof input.model === 'string') stored.settings.model = input.model
+      if (typeof input.mcp_token === 'string' && input.mcp_token !== '') stored.configured.mcp_token = true
+      if (input.clear_mcp_token === true) stored.configured.mcp_token = false
+      if (typeof input.provider_api_key === 'string' && input.provider_api_key !== '') stored.configured.provider_api_key = true
+      if (input.clear_provider_api_key === true) stored.configured.provider_api_key = false
+      stored.settings.updated_at = Math.floor(Date.now() / 1000)
+      aiSettingsPuts += 1
+      return send(response, 200, { status: 'success', data: aiStateForUser(actor.username) })
+    }
+    if (path === '/api/v2/ai/test' && request.method === 'POST') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      const input = await body(request)
+      const target = input.target === 'model' ? 'model' : 'mcp'
+      if (!aiFeature.enabled) {
+        return send(response, 409, { message: 'The AI assistant is disabled by an administrator.' })
+      }
+      aiTestRequests.push(target)
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          ok: true,
+          target,
+          message: target === 'model' ? 'Model connection succeeded.' : 'MCP connection succeeded.'
+        }
+      })
+    }
     if (path === '/api/v2/system/host') {
       if (sessionUser(request)?.role !== 'admin') hostNonAdminRequests += 1
       const actor = requireAdmin(request, response)
@@ -2154,6 +2298,7 @@ export function startMockServer(port = 8099) {
       const actor = requireAdmin(request, response)
       if (!actor) return
       settings = { ...settings, ...(await body(request)) }
+      systemSettingsPuts += 1
       return send(response, 200, { status: 'success', data: settings })
     }
     if (path === '/api/v2/system/demo/status' && request.method === 'GET') {
