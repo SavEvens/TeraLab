@@ -7,11 +7,19 @@ declare(strict_types=1);
 namespace TeraLab\Api\Database;
 
 use PDO;
+use PDOException;
 use RuntimeException;
+use Throwable;
 use TeraLab\Api\Config;
 
 final class Database
 {
+    private const WAL_SETUP_TIMEOUT_SECONDS = 15.0;
+
+    private const WAL_RETRY_BASE_USEC = 10000;
+
+    private const WAL_RETRY_MAX_USEC = 50000;
+
     private ?PDO $pdo = null;
 
     public function __construct(private readonly Config $config)
@@ -50,9 +58,10 @@ final class Database
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                 PDO::ATTR_EMULATE_PREPARES => false,
             ]);
-            $pdo->exec('PRAGMA journal_mode = WAL');
-            $pdo->exec('PRAGMA foreign_keys = ON');
             $pdo->exec('PRAGMA busy_timeout = 15000');
+            $this->restrictDatabaseFiles();
+            $this->enableWal($pdo);
+            $pdo->exec('PRAGMA foreign_keys = ON');
             $this->restrictDatabaseFiles();
         } finally {
             umask($previousUmask);
@@ -61,6 +70,63 @@ final class Database
         $this->pdo = $pdo;
 
         return $pdo;
+    }
+
+    /**
+     * Enable WAL mode with a bounded busy retry and recheck.
+     *
+     * SQLite can report SQLITE_BUSY immediately while concurrent first-boot
+     * workers switch the journal mode, even when the connection has a busy
+     * timeout. Retry a bounded number of times, recheck the actual mode after
+     * each busy result, and fail clearly if WAL cannot be established.
+     */
+    private function enableWal(PDO $pdo): void
+    {
+        $deadline = microtime(true) + self::WAL_SETUP_TIMEOUT_SECONDS;
+        $attempt = 0;
+        $lastError = 'SQLite did not report WAL mode.';
+        while (true) {
+            $attempt++;
+            try {
+                $statement = $pdo->query('PRAGMA journal_mode = WAL');
+                $mode = $statement === false ? false : $statement->fetchColumn();
+                if ($statement instanceof \PDOStatement) {
+                    $statement->closeCursor();
+                }
+                if (is_string($mode) && strcasecmp($mode, 'wal') === 0) {
+                    return;
+                }
+                $lastError = 'SQLite reported journal mode ' . (is_string($mode) ? $mode : 'unknown') . '.';
+            } catch (PDOException $exception) {
+                if (!BusyRetry::isBusy($exception)) {
+                    throw $exception;
+                }
+                $lastError = $exception->getMessage();
+            }
+            if ($this->currentJournalMode($pdo) === 'wal') {
+                return;
+            }
+            if (microtime(true) >= $deadline) {
+                throw new RuntimeException('Timed out enabling SQLite WAL mode: ' . $lastError);
+            }
+            $delay = min(self::WAL_RETRY_MAX_USEC, self::WAL_RETRY_BASE_USEC * min($attempt, 5));
+            usleep($delay);
+        }
+    }
+
+    private function currentJournalMode(PDO $pdo): ?string
+    {
+        try {
+            $statement = $pdo->query('PRAGMA journal_mode');
+            $mode = $statement === false ? false : $statement->fetchColumn();
+            if ($statement instanceof \PDOStatement) {
+                $statement->closeCursor();
+            }
+
+            return is_string($mode) ? strtolower(trim($mode)) : null;
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**
