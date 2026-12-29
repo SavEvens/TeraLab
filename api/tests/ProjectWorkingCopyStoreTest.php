@@ -137,11 +137,24 @@ final class ProjectWorkingCopyStoreTest extends TestCase
         self::assertSame(0600, fileperms($this->config->projectStoreDir . '/lab-p/files/lab.yaml') & 0777);
         self::assertSame(0600, fileperms($this->config->projectStoreDir . '/lab-p/manifest.json') & 0777);
 
-        mkdir($this->config->projectStoreDir . '/.staging-orphan/files', 0700, true);
-        mkdir($this->config->projectStoreDir . '/.old-orphan/files', 0700, true);
+        $dated = time() - 7200;
+        $staging = $this->config->projectStoreDir . '/.staging-lab-p-aaaaaaaaaaaa';
+        $old = $this->config->projectStoreDir . '/.old-lab-p-bbbbbbbbbbbb';
+        $preserved = [
+            $this->config->projectStoreDir . '/.staging-orphan',
+            $this->config->projectStoreDir . '/.old-orphan',
+            $this->config->projectStoreDir . '/.staging-not-a-lab-orphan',
+        ];
+        foreach (array_merge([$staging, $old], $preserved) as $directory) {
+            mkdir($directory . '/files', 0700, true);
+            touch($directory, $dated);
+        }
         self::assertSame(2, $this->store->cleanupOrphans());
-        self::assertDirectoryDoesNotExist($this->config->projectStoreDir . '/.staging-orphan');
-        self::assertDirectoryDoesNotExist($this->config->projectStoreDir . '/.old-orphan');
+        self::assertDirectoryDoesNotExist($staging);
+        self::assertDirectoryDoesNotExist($old);
+        foreach ($preserved as $directory) {
+            self::assertDirectoryExists($directory);
+        }
         self::assertNotNull($this->store->manifest('lab-p'));
 
         try {

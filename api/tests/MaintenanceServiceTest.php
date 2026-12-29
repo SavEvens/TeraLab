@@ -13,7 +13,9 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Database\Migrator;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Labs\Compose\ProjectSnapshot;
 use TeraLab\Api\Labs\Compose\ProjectUploadStore;
+use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use TeraLab\Api\Labs\LabLocks;
 use TeraLab\Api\Labs\LabService;
 use TeraLab\Api\Labs\UnlParser;
@@ -129,16 +131,31 @@ final class MaintenanceServiceTest extends TestCase
         self::assertDirectoryExists($this->config->projectStagingDir . '/' . $expired);
 
         $storeRoot = $this->config->projectStoreDir;
-        mkdir($storeRoot . '/.staging-orphan/files', 0700, true);
-        mkdir($storeRoot . '/.old-orphan/files', 0700, true);
+        (new ProjectWorkingCopyStore($this->config))->create(
+            'lab-maintenance',
+            ProjectSnapshot::fromMap(['lab.yaml' => "maintenance\n"], 'lab.yaml'),
+        );
+        $dated = time() - 7200;
+        $staging = $storeRoot . '/.staging-lab-maintenance-aaaaaaaaaaaa';
+        $old = $storeRoot . '/.old-lab-maintenance-bbbbbbbbbbbb';
+        $suffixlessStaging = $storeRoot . '/.staging-orphan';
+        $suffixlessOld = $storeRoot . '/.old-orphan';
+        $unknown = $storeRoot . '/.staging-not-a-lab-orphan';
+        foreach ([$staging, $old, $suffixlessStaging, $suffixlessOld, $unknown] as $directory) {
+            mkdir($directory . '/files', 0700, true);
+            touch($directory, $dated);
+        }
 
         $summary = $this->maintenance->runNow();
         self::assertSame(1, $summary['project_uploads_deleted']);
         self::assertSame(2, $summary['project_orphans_deleted']);
         self::assertDirectoryDoesNotExist($this->config->projectStagingDir . '/' . $expired);
         self::assertDirectoryExists($this->config->projectStagingDir . '/' . $active);
-        self::assertDirectoryDoesNotExist($storeRoot . '/.staging-orphan');
-        self::assertDirectoryDoesNotExist($storeRoot . '/.old-orphan');
+        self::assertDirectoryDoesNotExist($staging);
+        self::assertDirectoryDoesNotExist($old);
+        self::assertDirectoryExists($suffixlessStaging);
+        self::assertDirectoryExists($suffixlessOld);
+        self::assertDirectoryExists($unknown);
     }
 
     public function testMaintenancePurgesExpiredAndOldImportedAiProposals(): void
