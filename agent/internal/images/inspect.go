@@ -59,11 +59,26 @@ func DetectFormat(path string) (string, error) {
 }
 
 const (
-	// qemuImgTimeout bounds every qemu-img invocation.
+	// qemuImgTimeout bounds every qemu-img invocation, including fallback
+	// staging for an image the inspecting identity cannot read.
 	qemuImgTimeout = 60 * time.Second
 	// maxQEMUImgOutput caps what a failed qemu-img can return.
 	maxQEMUImgOutput = 64 << 10
+	// defaultMaxStageBytes caps a fallback inspection copy. Group-readable
+	// production images are inspected in place, so staging is reserved for
+	// private uploads and must not exhaust a shared temporary filesystem.
+	defaultMaxStageBytes int64 = 4 << 30
+	// stageReadBufferSize bounds each read from the source image.
+	stageReadBufferSize = 1 << 20
 )
+
+// maxStageBytes is a variable so tests can exercise the limit with small
+// synthetic fixtures.
+var maxStageBytes = defaultMaxStageBytes
+
+// chownStaged applies the inspecting identity to a fallback copy. Tests
+// replace it to simulate a privileged agent on an unprivileged runner.
+var chownStaged = os.Chown
 
 // Command describes how qemu-img runs. The zero value runs as the agent user
 // with the inherited environment; the agent always supplies a credential for
@@ -85,7 +100,8 @@ func Inspect(ctx context.Context, qemuImg, path string) (Info, error) {
 // is read by the agent for the magic/checksum; qemu-img runs with the supplied
 // credential so an untrusted qcow2 parser never executes as root. When the
 // image is not readable by that user (for example a 0600 temporary upload), a
-// root-owned 0644 staging copy is inspected instead and removed afterwards.
+// bounded private staging copy owned only by the inspecting identity is
+// inspected instead and removed on every exit.
 func InspectAs(ctx context.Context, qemuImg, path string, command Command) (Info, error) {
 	stat, err := os.Stat(path)
 	if err != nil {
@@ -124,6 +140,9 @@ func fillQEMUInfo(ctx context.Context, qemuImg string, info *Info, command Comma
 	if _, err := os.Stat(qemuImg); err != nil {
 		return fmt.Errorf("qemu-img is not available: %w", err)
 	}
+	ctx, cancel := context.WithTimeout(ctx, qemuImgTimeout)
+	defer cancel()
+
 	inspectPath := info.Path
 	if command.Credential != nil {
 		stat, err := os.Stat(info.Path)
@@ -131,7 +150,7 @@ func fillQEMUInfo(ctx context.Context, qemuImg string, info *Info, command Comma
 			return fmt.Errorf("stat image for inspection: %w", err)
 		}
 		if !readableByCredential(stat, command.Credential) {
-			staged, cleanup, stageErr := stageReadable(info.Path)
+			staged, cleanup, stageErr := stageReadable(ctx, info.Path, command.Credential)
 			if stageErr != nil {
 				return fmt.Errorf("stage image for the VM user: %w", stageErr)
 			}
@@ -140,8 +159,6 @@ func fillQEMUInfo(ctx context.Context, qemuImg string, info *Info, command Comma
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, qemuImgTimeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, qemuImg, "info", "--output=json", inspectPath)
 	if len(command.Env) > 0 {
 		cmd.Env = command.Env
@@ -304,40 +321,114 @@ func readableByCredential(info os.FileInfo, credential *syscall.Credential) bool
 	return mode&0o004 != 0
 }
 
-// stageReadable copies a source that the VM user cannot read into a temporary
-// 0644 file. Only the inspection copy is exposed; the live image store keeps
-// its ownership and mode, and the caller removes the copy immediately.
-func stageReadable(source string) (string, func(), error) {
+// stageReadable copies a source that the inspecting identity cannot read into
+// a private temporary directory. Only that identity can traverse the 0700
+// directory or read the 0600 copy. The copy is bounded by maxStageBytes and
+// the caller's context, and cleanup removes the directory on every exit.
+func stageReadable(ctx context.Context, source string, credential *syscall.Credential) (string, func(), error) {
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	if credential == nil {
+		return "", nil, errors.New("staging requires an inspection credential")
+	}
 	src, err := os.Open(source)
 	if err != nil {
 		return "", nil, err
 	}
 	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return "", nil, errors.New("image is not a regular file")
+	}
+	limit := maxStageBytes
+	if info.Size() > limit {
+		return "", nil, fmt.Errorf("image is too large to stage for inspection (limit %d bytes)", limit)
+	}
 
-	staged, err := os.CreateTemp("", "teralab-inspect-*")
+	dir, err := os.MkdirTemp("", "teralab-inspect-*")
 	if err != nil {
 		return "", nil, err
 	}
 	cleanup := func() {
-		_ = os.Remove(staged.Name())
+		_ = os.RemoveAll(dir)
 	}
-	if _, err := io.Copy(staged, src); err != nil {
-		_ = staged.Close()
+	if err := os.Chmod(dir, 0o700); err != nil {
 		cleanup()
 
 		return "", nil, err
 	}
-	if err := staged.Chmod(0o644); err != nil {
-		_ = staged.Close()
+	stagedPath := filepath.Join(dir, "image")
+	staged, err := os.OpenFile(stagedPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
 		cleanup()
 
 		return "", nil, err
 	}
-	if err := staged.Close(); err != nil {
+	_, copyErr := copyBounded(ctx, staged, src, limit)
+	closeErr := staged.Close()
+	if copyErr != nil {
+		cleanup()
+
+		return "", nil, copyErr
+	}
+	if closeErr != nil {
+		cleanup()
+
+		return "", nil, closeErr
+	}
+	if err := os.Chmod(stagedPath, 0o600); err != nil {
 		cleanup()
 
 		return "", nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		cleanup()
 
-	return staged.Name(), cleanup, nil
+		return "", nil, err
+	}
+	uid, gid := int(credential.Uid), int(credential.Gid)
+	if err := chownStaged(stagedPath, uid, gid); err != nil {
+		cleanup()
+
+		return "", nil, fmt.Errorf("own staging copy: %w", err)
+	}
+	if err := chownStaged(dir, uid, gid); err != nil {
+		cleanup()
+
+		return "", nil, fmt.Errorf("own staging directory: %w", err)
+	}
+
+	return stagedPath, cleanup, nil
+}
+
+// copyBounded copies at most limit bytes and stops promptly when the request
+// context is canceled.
+func copyBounded(ctx context.Context, dst io.Writer, src io.Reader, limit int64) (int64, error) {
+	buffer := make([]byte, stageReadBufferSize)
+	var total int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+		read, readErr := src.Read(buffer)
+		if read > 0 {
+			if total+int64(read) > limit {
+				return total, fmt.Errorf("image is too large to stage for inspection (limit %d bytes)", limit)
+			}
+			if _, err := dst.Write(buffer[:read]); err != nil {
+				return total, err
+			}
+			total += int64(read)
+		}
+		if errors.Is(readErr, io.EOF) {
+			return total, nil
+		}
+		if readErr != nil {
+			return total, readErr
+		}
+	}
 }

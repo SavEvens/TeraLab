@@ -532,13 +532,32 @@ func validConsoleUserID(userID string) bool {
 
 // vmCredential is the unprivileged engine identity for qemu-img. A zero UID
 // means the VM user could not be resolved; the agent then refuses at start
-// time rather than silently running image parsers as root.
+// time rather than silently running image parsers as root. Supplementary
+// groups match engine credentials: they include the shared image-store group
+// when configured, omit unset ids and never repeat the primary gid.
 func vmCredential(cfg config.Config) *syscall.Credential {
 	if cfg.VMUID == 0 {
 		return nil
 	}
 
-	return &syscall.Credential{Uid: cfg.VMUID, Gid: cfg.VMGID, Groups: cfg.VMGroups}
+	groups := make([]uint32, 0, len(cfg.VMGroups)+1)
+	seen := make(map[uint32]bool, len(cfg.VMGroups)+1)
+	addGroup := func(gid uint32) {
+		if gid == 0 || gid == cfg.VMGID || seen[gid] {
+			return
+		}
+		seen[gid] = true
+		groups = append(groups, gid)
+	}
+	for _, gid := range cfg.VMGroups {
+		addGroup(gid)
+	}
+	addGroup(cfg.ImageGID)
+	if len(groups) == 0 {
+		groups = nil
+	}
+
+	return &syscall.Credential{Uid: cfg.VMUID, Gid: cfg.VMGID, Groups: groups}
 }
 
 func readJSON(request *http.Request, destination any) error {
