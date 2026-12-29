@@ -64,6 +64,15 @@ vi.mock('../src/api', () => ({
     host: vi.fn(),
     health: vi.fn(),
     logout: vi.fn(),
+    settings: vi.fn(),
+    saveSettings: vi.fn(),
+    maintenance: vi.fn(),
+    logs: vi.fn(),
+    tokens: vi.fn(),
+    users: vi.fn(),
+    version: vi.fn(),
+    demoStatus: vi.fn(),
+    demoSweep: vi.fn(),
     aiSettings: vi.fn(),
     saveAiSettings: vi.fn(),
     aiTest: vi.fn(),
@@ -86,8 +95,7 @@ import { api, ApiError } from '../src/api'
 import EditorView from '../src/views/EditorView.vue'
 import AiAssistantDrawer from '../src/components/AiAssistantDrawer.vue'
 import AiSettingsPanel from '../src/components/AiSettingsPanel.vue'
-import AiSettingsView from '../src/views/AiSettingsView.vue'
-import App from '../src/App.vue'
+import SystemView from '../src/views/SystemView.vue'
 import { session } from '../src/stores/session'
 
 const LAB = {
@@ -217,6 +225,22 @@ beforeEach(() => {
     }
   })
   api.aiTest.mockResolvedValue({ data: { ok: true, target: 'mcp', message: 'MCP connection succeeded.' } })
+  api.settings.mockResolvedValue({
+    data: {
+      timezone: 'UTC',
+      console_default: 'telnet',
+      session_ttl: 3600,
+      max_upload_bytes: 33554432
+    }
+  })
+  api.saveSettings.mockImplementation(async (payload) => ({ data: payload }))
+  api.logs.mockResolvedValue({ data: { lines: [] } })
+  api.tokens.mockResolvedValue({ data: [] })
+  api.users.mockResolvedValue({ data: [] })
+  api.version.mockResolvedValue({ product: 'TeraLab', version: '1.7-dev', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+  api.demoStatus.mockResolvedValue({ data: {} })
+  api.demoSweep.mockResolvedValue({ data: {} })
+  api.maintenance.mockResolvedValue({ data: {} })
 })
 
 afterEach(() => {
@@ -547,53 +571,92 @@ describe('AI & MCP settings panel', () => {
   })
 })
 
-describe('AI & MCP settings reachability', () => {
-  it('renders the dedicated settings view', async () => {
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/labs', name: 'labs', component: { template: '<div>Labs</div>' } },
-        { path: '/ai-settings', name: 'ai-settings', component: AiSettingsView }
-      ]
-    })
-    await router.push('/ai-settings')
+describe('AI & MCP settings in System Settings', () => {
+  const systemRoutes = () => [
+    { path: '/labs', name: 'labs', component: { template: '<div>Labs</div>' } },
+    { path: '/system', name: 'system', component: SystemView },
+    {
+      path: '/ai-settings',
+      name: 'ai-settings',
+      redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'Settings' }, hash: '#ai-mcp' })
+    }
+  ]
+
+  const mountSettings = async (path = '/system?tab=Settings') => {
+    const router = createRouter({ history: createMemoryHistory(), routes: systemRoutes() })
+    await router.push(path)
     await router.isReady()
     const wrapper = mount({ template: '<router-view />' }, {
+      attachTo: document.body,
       global: {
         plugins: [router],
         stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } }
       }
     })
     await flushPromises()
-    expect(wrapper.get('.page-head h1').text()).toBe('AI & MCP')
-    expect(wrapper.find('.ai-settings-panel form').exists()).toBe(true)
+    return { wrapper, router }
+  }
+
+  const clickTab = async (wrapper, name) => {
+    const tab = wrapper.findAll('[role="tab"]').find((candidate) => candidate.text() === name)
+    expect(tab, `tab "${name}"`).toBeTruthy()
+    await tab.trigger('click')
+    await flushPromises()
+  }
+
+  it('renders the embedded panel in Settings, saves through its own handler, and drops secrets when leaving the tab', async () => {
+    const { wrapper } = await mountSettings('/system?tab=About')
+    expect(api.aiSettings).not.toHaveBeenCalled()
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+
+    await clickTab(wrapper, 'Settings')
+    expect(api.aiSettings).toHaveBeenCalledTimes(1)
+    const section = wrapper.get('#ai-mcp')
+    expect(section.get('h2').text()).toBe('AI & MCP')
+    expect(section.text()).toContain('Configure the read-only editor assistant')
+    expect(section.find('.ai-settings-form').exists()).toBe(true)
+    expect(section.find('.ai-settings-panel').classes()).toContain('embedded')
+
+    const syntheticSecret = 'tl_synthetic_ui_test_token'
+    await section.get('input[aria-label="MCP API token"]').setValue(syntheticSecret)
+    await section.get('input[aria-label="Model"]').setValue('settings-model')
+    await section.get('form.ai-settings-form').trigger('submit')
+    await flushPromises()
+    expect(api.saveAiSettings).toHaveBeenCalledTimes(1)
+    expect(api.saveAiSettings.mock.calls[0][0]).toMatchObject({ model: 'settings-model', mcp_token: syntheticSecret })
+    expect(api.saveSettings).not.toHaveBeenCalled()
+    expect(api.maintenance).not.toHaveBeenCalled()
+    expect(section.get('input[aria-label="MCP API token"]').element.value).toBe('')
+    expect(wrapper.html()).not.toContain(syntheticSecret)
+
+    await section.get('input[aria-label="MCP API token"]').setValue('tl_unsaved_ui_secret')
+    await clickTab(wrapper, 'About')
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await clickTab(wrapper, 'Settings')
+    expect(api.aiSettings).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('input[aria-label="MCP API token"]').element.value).toBe('')
+    expect(wrapper.html()).not.toContain('tl_unsaved_ui_secret')
     wrapper.unmount()
   })
 
-  it('links to AI & MCP settings from the account top bar', async () => {
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: '/labs', name: 'labs', component: { template: '<div>Labs</div>' } },
-        { path: '/ai-settings', name: 'ai-settings', component: { template: '<div>AI settings</div>' } }
-      ]
-    })
+  it('reaches Settings AI & MCP from the legacy and named routes', async () => {
+    const { wrapper, router } = await mountSettings('/ai-settings?from=bookmark&tab=Host')
+    expect(router.currentRoute.value.name).toBe('system')
+    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.from).toBe('bookmark')
+    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+    expect(wrapper.get('#ai-mcp h2').text()).toBe('AI & MCP')
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+
     await router.push('/labs')
-    await router.isReady()
-    const wrapper = mount(App, {
-      global: {
-        plugins: [router],
-        stubs: {
-          ConsoleDock: true,
-          ToastHost: true,
-          RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' }
-        }
-      }
-    })
     await flushPromises()
-    const link = wrapper.get('a[aria-label="AI and MCP settings"]')
-    expect(link.attributes('href')).toBe('/ai-settings')
-    expect(link.text()).toBe('AI & MCP')
+    await router.push({ name: 'ai-settings', query: { from: 'nav', tab: 'Tokens' } })
+    await flushPromises()
+    expect(router.currentRoute.value.name).toBe('system')
+    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.from).toBe('nav')
+    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
     wrapper.unmount()
   })
 })

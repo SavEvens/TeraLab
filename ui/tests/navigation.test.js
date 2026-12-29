@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 TeraLab contributors
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 
@@ -23,6 +23,13 @@ vi.mock('../src/api', () => ({
     job: vi.fn(),
     host: vi.fn(),
     settings: vi.fn(),
+    saveSettings: vi.fn(),
+    aiSettings: vi.fn(),
+    saveAiSettings: vi.fn(),
+    aiTest: vi.fn(),
+    maintenance: vi.fn(),
+    demoStatus: vi.fn(),
+    demoSweep: vi.fn(),
     logs: vi.fn(),
     tokens: vi.fn(),
     createToken: vi.fn(),
@@ -73,6 +80,10 @@ beforeEach(() => {
     data: { load1: 0.1, load5: 0.1, load15: 0.1, cpu_usage_percent: 5, disk_free_bytes: 1, disk_total_bytes: 2, nodes: [], engines: [], interfaces: [] }
   })
   api.settings.mockResolvedValue({ data: { timezone: 'UTC', console_default: 'telnet', session_ttl: 3600, max_upload_bytes: 33554432 } })
+  api.saveSettings.mockImplementation(async (payload) => ({ data: payload }))
+  api.aiSettings.mockResolvedValue({ data: aiSettingsFixture() })
+  api.saveAiSettings.mockResolvedValue({ data: aiSettingsFixture() })
+  api.aiTest.mockResolvedValue({ data: { ok: true, target: 'mcp', message: 'MCP connection succeeded.' } })
   api.logs.mockResolvedValue({ data: { lines: [] } })
   api.tokens.mockResolvedValue({ data: [] })
   api.users.mockResolvedValue({ data: [] })
@@ -85,6 +96,34 @@ beforeEach(() => {
   })
   api.health.mockResolvedValue({ version: '1.7-dev' })
 })
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+function aiSettingsFixture() {
+  return {
+    ai_enabled: true,
+    mcp_enabled: true,
+    configured: { mcp_token: false, provider_api_key: false },
+    settings: {
+      mcp_server: 'builtin',
+      mcp_server_url: '/mcp',
+      mcp_server_approved: true,
+      provider: 'local',
+      model: 'test-model',
+      endpoint: 'https://model.example.test/v1',
+      provider_endpoint_approved: true,
+      updated_at: 1
+    },
+    providers: [
+      { id: 'local', label: 'Local test model', url: 'https://model.example.test/v1', models: ['test-model'] }
+    ],
+    mcp_servers: [{ id: 'builtin', label: 'This TeraLab server', url: '/mcp', builtin: true }],
+    starter_actions: [],
+    context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.'
+  }
+}
 
 function testRouter() {
   return createRouter({
@@ -169,9 +208,31 @@ describe('App mobile navigation drawer', () => {
     wrapper.unmount()
   })
 
+  const mobileCssBlock = () => {
+    for (const match of shellStyles.matchAll(/@media \(max-width: 820px\)\s*\{/g)) {
+      let depth = 0
+      let end = match.index
+      for (let index = match.index + match[0].length - 1; index < shellStyles.length; index += 1) {
+        if (shellStyles[index] === '{') depth += 1
+        else if (shellStyles[index] === '}') {
+          depth -= 1
+          if (depth === 0) { end = index + 1; break }
+        }
+      }
+      const block = shellStyles.slice(match.index, end)
+      if (block.includes('.rail {') && block.includes('.nav-scrim')) return block
+    }
+    return ''
+  }
+
+  const compactCssBlock = () => {
+    const start = shellStyles.indexOf('@media (max-width: 1180px)')
+    if (start === -1) return ''
+    return shellStyles.slice(start, shellStyles.indexOf('@media (max-width: 820px)', start))
+  }
+
   it('takes the closed mobile drawer out of the tab order via visibility', () => {
-    const start = shellStyles.indexOf('/* The rail is a fixed drawer below this width.')
-    const mobileCss = shellStyles.slice(start, shellStyles.indexOf('@media (max-width: 640px)', start))
+    const mobileCss = mobileCssBlock()
     expect(mobileCss).not.toBe('')
     const closedRail = /\.rail\s*\{([^}]*)\}/.exec(mobileCss)?.[1] || ''
     const openRail = /\.rail\.rail-open\s*\{([^}]*)\}/.exec(mobileCss)?.[1] || ''
@@ -181,19 +242,103 @@ describe('App mobile navigation drawer', () => {
     expect(openRail).toContain('visibility: visible')
   })
 
-  it('locks the non-bare shell to the viewport so only main scrolls and the rail footer stays pinned', () => {
+  it('starts the mobile drawer and scrim at the viewport top and keeps the toggle standalone', () => {
+    const mobileCss = mobileCssBlock()
+    const closedRail = /\.rail\s*\{([^}]*)\}/.exec(mobileCss)?.[1] || ''
+    const scrim = /\.nav-scrim\s*\{([^}]*)\}/.exec(mobileCss)?.[1] || ''
+    const toggle = /\.nav-toggle\s*\{([^}]*)\}/.exec(mobileCss)?.[1] || ''
+
+    expect(closedRail).toContain('top: 0')
+    expect(closedRail).not.toMatch(/top:\s*48px/)
+    expect(scrim).toContain('inset: 0')
+    expect(scrim).not.toMatch(/48px/)
+    expect(toggle).toContain('display: inline-flex')
+    expect(mobileCss).toContain('.app-main')
+  })
+
+  it('keeps a compact brand mark and discoverable account identity on the compact rail', () => {
+    const compactCss = compactCssBlock()
+    expect(compactCss).not.toBe('')
+    expect(compactCss).toMatch(/\.brand-word\s*\{[^}]*display:\s*none/)
+    expect(compactCss).toMatch(/\.account-text\s*\{[^}]*display:\s*none/)
+    expect(compactCss).toMatch(/\.account-avatar\s*\{[^}]*display:\s*(?:inline-)?flex/)
+  })
+
+  it('locks the non-bare shell to the viewport without a top bar and keeps the rail footer pinned', () => {
     const lockedShell = /\.app-shell:not\(\.bare\)\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
-    const topbar = /\.topbar\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
     const rail = /\.rail\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
     const footer = /\.rail-footer\s*\{([^}]*)\}/.exec(shellStyles)?.[1] || ''
 
     expect(lockedShell).toContain('height: 100dvh')
-    expect(topbar).toContain('flex: 0 0 auto')
+    expect(shellStyles).not.toMatch(/^\.topbar\s*\{/m)
+    expect(shellStyles).not.toMatch(/^\.topbar-link\s*\{/m)
+    expect(shellStyles).not.toContain('.ai-settings-view')
     expect(rail).toContain('min-height: 0')
     expect(rail).toContain('overflow-y: auto')
     // margin-top:auto only pins the footer when the rail's height is bounded
     // by the locked shell instead of growing with page content.
     expect(footer).toContain('margin-top: auto')
+    expect(footer).not.toContain('text-transform: uppercase')
+  })
+
+  it('removes the top bar, moves the brand into the rail, and renders the account card above the version', async () => {
+    session.user = { id: 'user9', username: 'AdaMixedCase', role: 'editor' }
+    const { wrapper } = await mountShell()
+
+    expect(wrapper.find('header').exists()).toBe(false)
+    expect(wrapper.find('.topbar').exists()).toBe(false)
+    expect(wrapper.find('.rail-footer-status').exists()).toBe(false)
+    expect(wrapper.find('.rail-footer .dot').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('System online')
+    expect(wrapper.find('a[aria-label="AI and MCP settings"]').exists()).toBe(false)
+
+    const nav = wrapper.get('#primary-nav')
+    const brand = nav.get('a.brand')
+    expect(brand.attributes('href')).toBe('/labs')
+    expect(brand.text()).toContain('TeraLab')
+    expect(brand.element.compareDocumentPosition(nav.get('.rail-link').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    const links = nav.findAll('.rail-link')
+    expect(links.map((link) => link.text().trim())).toEqual(['Labs', 'Appliances', 'System'])
+    expect(links.map((link) => link.attributes('href'))).toEqual(['/labs', '/appliances', '/system'])
+
+    const card = wrapper.get('.rail-footer .account-card')
+    expect(card.get('.account-username').text()).toBe('AdaMixedCase')
+    expect(card.get('.account-username').attributes('title')).toBe('AdaMixedCase')
+    expect(card.get('.account-role').text()).toBe('editor')
+    expect(card.get('.account-identity').attributes('tabindex')).toBe('0')
+    expect(card.get('.account-identity').attributes('aria-label')).toContain('AdaMixedCase')
+    const logout = card.get('button[aria-label="Log out"]')
+    expect(logout.attributes('type')).toBe('button')
+    expect(logout.attributes('title')).toBe('Log out')
+
+    const version = wrapper.get('.rail-footer .rail-footer-version')
+    expect(version.text()).toContain('TeraLab')
+    expect(version.text()).toContain('v1.7-dev')
+    expect(card.element.compareDocumentPosition(version.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('closes an open drawer and clears the scrim when resized above the mobile breakpoint', async () => {
+    let mediaListener = null
+    const media = {
+      matches: true,
+      addEventListener: (event, listener) => { if (event === 'change') mediaListener = listener },
+      removeEventListener: vi.fn()
+    }
+    vi.stubGlobal('matchMedia', vi.fn(() => media))
+    const { wrapper } = await mountShell()
+    await openDrawer(wrapper)
+    expect(mediaListener).toBeTypeOf('function')
+
+    media.matches = false
+    mediaListener({ matches: false })
+    await flushPromises()
+
+    expect(wrapper.find('nav#primary-nav.rail-open').exists()).toBe(false)
+    expect(wrapper.find('.nav-scrim').exists()).toBe(false)
+    expect(document.activeElement).not.toBe(wrapper.find('.nav-toggle').element)
+    wrapper.unmount()
   })
 
   it('anchors the page background to the viewport without tiling', () => {
@@ -264,6 +409,127 @@ describe('router redirects', () => {
     await router.push({ name: 'about', query: { from: 'nav' } })
     expect(router.currentRoute.value.query.tab).toBe('About')
     expect(router.currentRoute.value.query.from).toBe('nav')
+  })
+
+  it('redirects /ai-settings to System Settings AI & MCP while preserving query parameters', async () => {
+    await router.push('/ai-settings?from=bookmark&tab=Host')
+    expect(router.currentRoute.value.name).toBe('system')
+    expect(router.currentRoute.value.path).toBe('/system')
+    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.from).toBe('bookmark')
+    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+
+    await router.push({ name: 'ai-settings', query: { from: 'nav', tab: 'Tokens' } })
+    expect(router.currentRoute.value.name).toBe('system')
+    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.from).toBe('nav')
+    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+  })
+})
+
+describe('SystemView AI & MCP deep link', () => {
+  const mountSystemSettings = async (path) => {
+    const localRouter = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/system', name: 'system', component: { template: '<div />' } }]
+    })
+    await localRouter.push(path)
+    await localRouter.isReady()
+    const wrapper = mount(SystemView, {
+      attachTo: document.body,
+      global: { plugins: [localRouter] }
+    })
+    await flushPromises()
+    return { wrapper, router: localRouter }
+  }
+
+  const stubScroll = () => {
+    const original = HTMLElement.prototype.scrollIntoView
+    const scrollIntoView = vi.fn()
+    HTMLElement.prototype.scrollIntoView = scrollIntoView
+    return {
+      scrollIntoView,
+      restore: () => { HTMLElement.prototype.scrollIntoView = original }
+    }
+  }
+
+  it('focuses and scrolls the AI & MCP heading for the deep link and clears the fragment on tab change', async () => {
+    const scroll = stubScroll()
+    try {
+      const { wrapper, router: localRouter } = await mountSystemSettings('/system?tab=Settings#ai-mcp')
+      const heading = wrapper.get('#ai-mcp h2')
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
+      expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+      expect(heading.attributes('tabindex')).toBe('-1')
+      expect(document.activeElement).toBe(heading.element)
+      expect(scroll.scrollIntoView).toHaveBeenCalled()
+
+      const callsBeforeTabChange = scroll.scrollIntoView.mock.calls.length
+      await clickButton(wrapper, 'Host')
+      await flushPromises()
+      expect(localRouter.currentRoute.value.query.tab).toBe('Host')
+      expect(localRouter.currentRoute.value.hash).toBe('')
+      document.activeElement?.blur?.()
+
+      await clickButton(wrapper, 'Settings')
+      await flushPromises()
+      expect(localRouter.currentRoute.value.query.tab).toBe('Settings')
+      expect(localRouter.currentRoute.value.hash).toBe('')
+      expect(scroll.scrollIntoView.mock.calls.length).toBe(callsBeforeTabChange)
+      expect(document.activeElement).not.toBe(wrapper.get('#ai-mcp h2').element)
+      wrapper.unmount()
+    } finally {
+      scroll.restore()
+    }
+  })
+
+  it('does not force scroll or focus on an ordinary Settings visit', async () => {
+    const scroll = stubScroll()
+    try {
+      const { wrapper } = await mountSystemSettings('/system?tab=Settings')
+      const heading = wrapper.get('#ai-mcp h2')
+      expect(scroll.scrollIntoView).not.toHaveBeenCalled()
+      expect(document.activeElement).not.toBe(heading.element)
+      wrapper.unmount()
+    } finally {
+      scroll.restore()
+    }
+  })
+
+  it('reveals the heading when the deep link arrives while already on System', async () => {
+    const scroll = stubScroll()
+    try {
+      const { wrapper, router: localRouter } = await mountSystemSettings('/system?tab=Host')
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Host')
+      await localRouter.push('/system?tab=Settings#ai-mcp')
+      await flushPromises()
+      expect(localRouter.currentRoute.value.query.tab).toBe('Settings')
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
+      expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+      expect(document.activeElement).toBe(wrapper.get('#ai-mcp h2').element)
+      expect(scroll.scrollIntoView).toHaveBeenCalled()
+      wrapper.unmount()
+    } finally {
+      scroll.restore()
+    }
+  })
+
+  it('rechecks the heading position after asynchronous settings load', async () => {
+    const scroll = stubScroll()
+    let resolveSettings
+    api.settings.mockReturnValueOnce(new Promise((resolve) => { resolveSettings = resolve }))
+    try {
+      const { wrapper } = await mountSystemSettings('/system?tab=Settings#ai-mcp')
+      const callsBeforeLoad = scroll.scrollIntoView.mock.calls.length
+      resolveSettings({ data: { timezone: 'UTC', console_default: 'telnet', session_ttl: 3600, max_upload_bytes: 33554432 } })
+      await flushPromises()
+      await flushPromises()
+      expect(scroll.scrollIntoView.mock.calls.length).toBeGreaterThan(callsBeforeLoad)
+      expect(document.activeElement).toBe(wrapper.get('#ai-mcp h2').element)
+      wrapper.unmount()
+    } finally {
+      scroll.restore()
+    }
   })
 })
 

@@ -11,6 +11,9 @@ vi.mock('../src/api', () => ({
     health: vi.fn(),
     settings: vi.fn(),
     saveSettings: vi.fn(),
+    aiSettings: vi.fn(),
+    saveAiSettings: vi.fn(),
+    aiTest: vi.fn(),
     logs: vi.fn(),
     tokens: vi.fn(),
     users: vi.fn(),
@@ -56,6 +59,30 @@ beforeEach(() => {
     data: { load1: 0.1, load5: 0.1, load15: 0.1, cpu_usage_percent: 5, disk_free_bytes: 1, disk_total_bytes: 2, nodes: [], engines: [], interfaces: [] }
   })
   api.health.mockResolvedValue({ turnstile: { test_keys: false } })
+  const aiSettings = {
+    ai_enabled: true,
+    mcp_enabled: true,
+    configured: { mcp_token: false, provider_api_key: false },
+    settings: {
+      mcp_server: 'builtin',
+      mcp_server_url: '/mcp',
+      mcp_server_approved: true,
+      provider: 'local',
+      model: 'test-model',
+      endpoint: 'https://model.example.test/v1',
+      provider_endpoint_approved: true,
+      updated_at: 1
+    },
+    providers: [
+      { id: 'local', label: 'Local test model', url: 'https://model.example.test/v1', models: ['test-model'] }
+    ],
+    mcp_servers: [{ id: 'builtin', label: 'This TeraLab server', url: '/mcp', builtin: true }],
+    starter_actions: [],
+    context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.'
+  }
+  api.aiSettings.mockResolvedValue({ data: aiSettings })
+  api.saveAiSettings.mockResolvedValue({ data: aiSettings })
+  api.aiTest.mockResolvedValue({ data: { ok: true, target: 'mcp', message: 'MCP connection succeeded.' } })
   api.logs.mockResolvedValue({ data: { lines: [] } })
   api.tokens.mockResolvedValue({ data: [] })
   api.users.mockResolvedValue({ data: [] })
@@ -68,7 +95,7 @@ afterEach(() => {
 })
 
 function settingsForm(wrapper) {
-  return wrapper.findAll('.settings-panel form').find((form) => form.text().includes('Timezone'))
+  return wrapper.find('[data-test="instance-settings-form"]')
 }
 
 async function mountSettings(path = '/system?tab=Settings') {
@@ -124,12 +151,15 @@ describe('SystemView timezone options', () => {
     wrapper.unmount()
   })
 
-  it('keeps the Account-only settings surface for non-admins', async () => {
+  it('keeps Account and AI & MCP available to non-admins without the privileged instance form', async () => {
     session.user = { id: 'user3', username: 'viewer', role: 'user' }
     const wrapper = await mountSettings('/system')
 
     expect(wrapper.find('.account-block').exists()).toBe(true)
-    expect(settingsForm(wrapper)).toBeUndefined()
+    expect(wrapper.find('[data-test="instance-settings-form"]').exists()).toBe(false)
+    expect(settingsForm(wrapper).exists()).toBe(false)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+    expect(api.aiSettings).toHaveBeenCalledTimes(1)
     expect(wrapper.find('.settings-panel').text()).not.toContain('Timezone')
     expect(api.host).not.toHaveBeenCalled()
     wrapper.unmount()

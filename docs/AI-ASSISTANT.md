@@ -62,8 +62,10 @@ MCP transport call; the failure audit row records `http_409`.
 
 ## Per-user settings and credentials
 
-Open **AI & MCP** from the top bar or the assistant drawer. The UI is also at
-`/ai-settings`.
+Open **System → Settings** and use the **AI & MCP** section, or open it from
+the editor assistant drawer's settings shortcut. Existing `/ai-settings`
+bookmarks and links remain compatible: they redirect to
+`/ui/system?tab=Settings#ai-mcp`.
 
 - Nonsecret choices persist per user: selected MCP server/connection info,
   approved provider endpoint and model name.
