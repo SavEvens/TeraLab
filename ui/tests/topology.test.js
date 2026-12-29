@@ -589,3 +589,47 @@ describe('RAM serialization', () => {
     expect(imported.data.ram).toBe(0)
   })
 })
+
+describe('D2 MED-17/18 zero coordinates and zero network semantics', () => {
+  it('MED-17 preserves numeric zero coordinates on either axis and defaults only absent values', () => {
+    expect(nodeFromLab({ id: '1', left: 0, top: 120 }, 0).position).toEqual({ x: 0, y: 120 })
+    expect(nodeFromLab({ id: '2', left: 120, top: 0 }, 1).position).toEqual({ x: 120, y: 0 })
+    expect(nodeFromLab({ id: '3', left: 0, top: 0 }, 2).position).toEqual({ x: 0, y: 0 })
+    expect(nodeFromLab({ id: '4' }, 0).position).toEqual({ x: 80, y: 80 })
+    expect(nodeFromLab({ id: '5', top: 40 }, 2).position).toEqual({ x: 520, y: 40 })
+    expect(nodeFromLab({ id: '6', left: 40 }, 0).position).toEqual({ x: 40, y: 80 })
+  })
+
+  it('MED-17/18 keeps zero coordinates and declared zero network links through sanitize and payload serialization', () => {
+    const zeroNode = nodeFromLab({
+      id: '1',
+      name: 'Zero Node',
+      left: 0,
+      top: 0,
+      interfaces: [{ id: 0, name: 'eth0', network_id: 0 }]
+    }, 0)
+    expect(zeroNode.position).toEqual({ x: 0, y: 0 })
+    expect(zeroNode.data.interfaces[0].network_id).toBe('0')
+
+    const zeroNetwork = networkNodeFromLab({ id: '0', name: 'Zero-LAN', left: 10, top: 20 }, 0, [zeroNode])
+    const declared = sanitizeLinks([zeroNode, zeroNetwork])
+    expect(declared.nodes[0].data.interfaces[0].network_id).toBe('0')
+    const declaredPayload = toPayload('Zero Lab', 1, declared.nodes)
+    expect(declaredPayload.nodes[0]).toMatchObject({ left: 0, top: 0 })
+    expect(declaredPayload.nodes[0].interfaces[0].network_id).toBe('0')
+    expect(declaredPayload.networks[0]).toMatchObject({ id: '0', left: 10, top: 20 })
+
+    const sentinelNode = nodeFromLab({
+      id: '2',
+      left: 5,
+      top: 0,
+      interfaces: [{ id: 0, name: 'eth0', network_id: '0' }]
+    }, 0)
+    const sentinel = sanitizeLinks([sentinelNode])
+    expect(sentinel.nodes[0].data.interfaces[0].network_id).toBe('0')
+    const sentinelPayload = toPayload('Sentinel Lab', 1, sentinel.nodes)
+    expect(sentinelPayload.nodes[0]).toMatchObject({ left: 5, top: 0 })
+    expect(sentinelPayload.networks).toEqual([])
+    expect(sentinelPayload.nodes[0].interfaces[0].network_id).toBe('0')
+  })
+})

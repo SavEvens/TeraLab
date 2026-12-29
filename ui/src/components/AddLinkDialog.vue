@@ -56,7 +56,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { portLabel } from '../topology'
+import { attachmentIndex, isAttachedNetworkId, portLabel } from '../topology'
 
 const props = defineProps({
   nodes: { type: Array, default: () => [] },
@@ -66,11 +66,10 @@ const props = defineProps({
 })
 const emit = defineEmits(['create', 'close'])
 
-function freeIndex(node) {
-  const interfaces = node?.data.interfaces || []
-  const index = interfaces.findIndex((port) => !port.network_id)
+const hasZeroNetwork = computed(() => props.networks.some((network) => String(network.id) === '0'))
 
-  return index >= 0 ? index : 0
+function freeIndex(node) {
+  return attachmentIndex(node, hasZeroNetwork.value)
 }
 
 function nodeById(id) {
@@ -110,11 +109,17 @@ function networkName(networkId) {
 }
 
 function peers(networkId) {
-  if (!networkId) return []
+  if (!isAttachedNetworkId(networkId, hasZeroNetwork.value)) return []
   const found = []
   for (const node of props.nodes) {
-    node.data.interfaces.forEach((port, index) => {
-      if (String(port.network_id) === String(networkId)) found.push({ node, index })
+    const interfaces = Array.isArray(node.data?.interfaces) ? node.data.interfaces : []
+    interfaces.forEach((port, index) => {
+      if (
+        isAttachedNetworkId(port.network_id, hasZeroNetwork.value)
+        && String(port.network_id) === String(networkId)
+      ) {
+        found.push({ node, index })
+      }
     })
   }
 
@@ -125,7 +130,7 @@ function optionLabel(node, index) {
   if (!node) return ''
   const port = node.data.interfaces[index]
   const label = portLabel(node, index)
-  if (!port?.network_id) return `${label} · free`
+  if (!isAttachedNetworkId(port?.network_id, hasZeroNetwork.value)) return `${label} · free`
   const others = peers(port.network_id).filter((peer) => !(peer.node.id === node.id && peer.index === index))
 
   return `${label} · ${networkName(port.network_id)} (${others.length})`
@@ -137,11 +142,13 @@ const problem = computed(() => {
   if (sourceNode.value.id === targetNode.value.id) return 'Pick two different nodes.'
   if (!sourcePort.value) return `${sourceNode.value.data.name} has no interfaces.`
   if (!targetPort.value) return `${targetNode.value.data.name} has no interfaces.`
-  if (
-    sourcePort.value.network_id
-    && targetPort.value.network_id
-    && String(sourcePort.value.network_id) === String(targetPort.value.network_id)
-  ) {
+  const sourceNetwork = isAttachedNetworkId(sourcePort.value.network_id, hasZeroNetwork.value)
+    ? String(sourcePort.value.network_id)
+    : ''
+  const targetNetwork = isAttachedNetworkId(targetPort.value.network_id, hasZeroNetwork.value)
+    ? String(targetPort.value.network_id)
+    : ''
+  if (sourceNetwork && targetNetwork && sourceNetwork === targetNetwork) {
     return 'Those interfaces are already on the same link.'
   }
 
@@ -150,8 +157,12 @@ const problem = computed(() => {
 
 const summary = computed(() => {
   if (problem.value || !sourcePort.value || !targetPort.value) return ''
-  const sourceNetwork = sourcePort.value.network_id
-  const targetNetwork = targetPort.value.network_id
+  const sourceNetwork = isAttachedNetworkId(sourcePort.value.network_id, hasZeroNetwork.value)
+    ? String(sourcePort.value.network_id)
+    : ''
+  const targetNetwork = isAttachedNetworkId(targetPort.value.network_id, hasZeroNetwork.value)
+    ? String(targetPort.value.network_id)
+    : ''
   const ends = `${portLabel(sourceNode.value, sourceIndex.value)} ↔ ${portLabel(targetNode.value, targetIndex.value)}`
   if (sourceNetwork && targetNetwork) {
     return `${ends}: merges ${networkName(targetNetwork)} into ${networkName(sourceNetwork)}.`
