@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -11,8 +12,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -66,6 +69,13 @@ func newDockerClient(binary string) *dockerClient {
 // the wrapped error so callers can distinguish "no such object" from a daemon
 // failure without parsing stdout.
 func (c *dockerClient) execute(ctx context.Context, args ...string) ([]byte, error) {
+	return c.executeWithInput(ctx, nil, args...)
+}
+
+// executeWithInput runs one docker command, optionally streaming stdin to it.
+// Copy input comes from memory so no lab-writable host path is ever handed to
+// the privileged docker CLI.
+func (c *dockerClient) executeWithInput(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
 	if c == nil {
 		return nil, errors.New("docker client is not configured")
 	}
@@ -73,6 +83,9 @@ func (c *dockerClient) execute(ctx context.Context, args ...string) ([]byte, err
 		return c.run(ctx, args...)
 	}
 	command := exec.CommandContext(ctx, c.binary, args...)
+	if input != nil {
+		command.Stdin = input
+	}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
@@ -301,6 +314,22 @@ func (m *Manager) injectDockerFiles(
 	containerID string,
 	runDir string,
 ) (bool, error) {
+	handle, err := openRunDirHandle(m.runRoot(), runDir)
+	if err != nil {
+		return false, err
+	}
+	defer handle.close()
+
+	return m.injectDockerFilesIn(ctx, spec, containerID, handle, nil)
+}
+
+func (m *Manager) injectDockerFilesIn(
+	ctx context.Context,
+	spec Spec,
+	containerID string,
+	handle *runDirHandle,
+	attempt *startAttempt,
+) (bool, error) {
 	if !needsDockerInjection(spec) {
 		return false, nil
 	}
@@ -314,22 +343,34 @@ func (m *Manager) injectDockerFiles(
 	}
 
 	if len(spec.Docker.Daemons) > 0 {
-		path := filepath.Join(runDir, dockerDaemonsRunFile)
-		if err := writeDockerRunFile(path, []byte(renderDockerDaemons(spec.Docker.Daemons))); err != nil {
+		rendered := []byte(renderDockerDaemons(spec.Docker.Daemons))
+		if err := handle.writeFile(
+			dockerDaemonsRunFile,
+			rendered,
+			0o644,
+			labIdentity{},
+			attempt,
+		); err != nil {
 			return false, fmt.Errorf("write docker daemons file: %w", err)
 		}
-		if err := m.dockerCopy(ctx, path, containerID, dockerDaemonsPath); err != nil {
+		if err := m.dockerCopyContent(ctx, containerID, dockerDaemonsPath, rendered); err != nil {
 			return false, err
 		}
 	}
 
 	copied := false
 	if spec.Docker.ConfigPath != "" && spec.Config != "" {
-		path := filepath.Join(runDir, dockerConfigRunFile)
-		if err := writeDockerRunFile(path, []byte(spec.Config)); err != nil {
+		config := []byte(spec.Config)
+		if err := handle.writeFile(
+			dockerConfigRunFile,
+			config,
+			0o644,
+			labIdentity{},
+			attempt,
+		); err != nil {
 			return false, fmt.Errorf("write docker startup configuration: %w", err)
 		}
-		if err := m.dockerCopy(ctx, path, containerID, spec.Docker.ConfigPath); err != nil {
+		if err := m.dockerCopyContent(ctx, containerID, spec.Docker.ConfigPath, config); err != nil {
 			return false, err
 		}
 		copied = true
@@ -338,21 +379,73 @@ func (m *Manager) injectDockerFiles(
 	return copied, nil
 }
 
-// writeDockerRunFile writes an injected file with a fixed mode. The explicit
-// chmod keeps the mode independent of the agent's umask.
+// writeDockerRunFile writes an injected file with a fixed mode through a
+// pinned parent descriptor. The explicit mode keeps it independent of umask;
+// symlinks, non-regular entries and hard links are refused before truncation.
 func writeDockerRunFile(path string, data []byte) error {
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	clean := filepath.Clean(path)
+	parent, err := openPinnedDirPath(filepath.Dir(clean))
+	if err != nil {
 		return err
 	}
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(clean)}
+	defer handle.close()
 
-	return os.Chmod(path, 0o644)
+	return handle.writeFile(filepath.Base(clean), data, 0o644, labIdentity{}, nil)
 }
 
-// dockerCopy copies one host file into the container. The destination is the
-// container id from inspect plus the validated absolute path, passed as a
-// single argv element.
-func (m *Manager) dockerCopy(ctx context.Context, source, containerID, destination string) error {
-	output, err := m.docker.execute(ctx, "cp", source, containerID+":"+destination)
+// buildDockerCopyArchive renders a single-file tar archive for `docker cp -`.
+// The entry name comes from the validated container destination basename and
+// the archive is extracted into its validated parent directory.
+func buildDockerCopyArchive(destination string, data []byte) ([]byte, string, error) {
+	clean := path.Clean(destination)
+	if !dockerConfigPathAllowlist[clean] {
+		return nil, "", fmt.Errorf("refusing docker copy destination %q", destination)
+	}
+	name := path.Base(clean)
+	directory := path.Dir(clean)
+	if name == "" || name == "." || name == ".." || name == "/" || directory == "." {
+		return nil, "", fmt.Errorf("refusing docker copy destination %q", destination)
+	}
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+	header := &tar.Header{
+		Name:     name,
+		Mode:     0o644,
+		Size:     int64(len(data)),
+		Typeflag: tar.TypeReg,
+		Format:   tar.FormatUSTAR,
+		ModTime:  time.Unix(0, 0).UTC(),
+	}
+	if err := writer.WriteHeader(header); err != nil {
+		return nil, "", fmt.Errorf("build docker copy archive: %w", err)
+	}
+	if _, err := writer.Write(data); err != nil {
+		return nil, "", fmt.Errorf("build docker copy archive: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", fmt.Errorf("build docker copy archive: %w", err)
+	}
+
+	return buffer.Bytes(), directory, nil
+}
+
+// dockerCopyContent streams trusted in-memory content to the container through
+// `docker cp - CONTAINER:DEST_DIR`. The privileged CLI never receives a
+// lab-writable host path, so substituting run-directory entries cannot alter
+// what is injected or make the CLI read an unrelated host file.
+func (m *Manager) dockerCopyContent(ctx context.Context, containerID, destination string, data []byte) error {
+	archive, directory, err := buildDockerCopyArchive(destination, data)
+	if err != nil {
+		return err
+	}
+	output, err := m.docker.executeWithInput(
+		ctx,
+		bytes.NewReader(archive),
+		"cp",
+		"-",
+		containerID+":"+directory,
+	)
 	if err != nil {
 		return fmt.Errorf(
 			"copy %s into docker container %s: %s: %w",
@@ -635,9 +728,19 @@ func (m *Manager) dockerExitError(containerID string, inspect *dockerInspect) er
 // veth end per interface into its network namespace, and attaches the console
 // exec client. The container keeps its filesystem between stop and start.
 func (m *Manager) startDocker(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startDockerAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startDockerAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
 	if m.docker == nil || m.docker.binary == "" {
 		return NodeInfo{}, fmt.Errorf("%w: docker binary is not configured", ErrEngineUnavailable)
 	}
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
 	// Docker containers are daemon-owned, so SysProcAttr does not apply and the
 	// CLI/console stay root (documented exception). The lab identity is still
 	// recorded and the node run directory is lab-owned.
@@ -718,7 +821,7 @@ func (m *Manager) startDocker(spec Spec, runDir string) (NodeInfo, error) {
 	// and the lab, not by the container filesystem: inject them before every
 	// start so a stop/start cycle applies the current declaration. A failure
 	// must not leave a half-configured node behind.
-	configCopied, err := m.injectDockerFiles(ctx, spec, containerID, runDir)
+	configCopied, err := m.injectDockerFilesIn(ctx, spec, containerID, handle, attempt)
 	if err != nil {
 		if createdFresh {
 			_ = m.removeDockerContainer(containerID)

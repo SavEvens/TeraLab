@@ -321,7 +321,7 @@ JSON
   ;;
 create) echo fakeid ;;
 start) exit 0 ;;
-cp) exit 0 ;;
+cp) cat >/dev/null; exit 0 ;;
 exec) exit 0 ;;
 *) exit 0 ;;
 esac`
@@ -457,7 +457,7 @@ inspect)
   ;;
 create) echo fakeid ;;
 start) exit 0 ;;
-cp) exit 0 ;;
+cp) cat >/dev/null; exit 0 ;;
 exec) exit 0 ;;
 *) exit 0 ;;
 esac`

@@ -27,6 +27,7 @@ import (
 	"github.com/SavEvens/TeraLab/agent/internal/config"
 	"github.com/SavEvens/TeraLab/agent/internal/network"
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
 
 // ErrEngineUnavailable marks a start failure caused by a missing engine binary
@@ -224,41 +225,32 @@ func (m *Manager) Start(spec Spec) (NodeInfo, error) {
 	startLock.Lock()
 	defer startLock.Unlock()
 
-	runDir, err := m.prepareRunDir(spec)
+	attempt := newStartAttempt(m, spec)
+	runDir, err := m.prepareRunDirAttempt(spec, attempt)
 	if err != nil {
+		m.rollbackFailedStartAttempt(spec, runDir, attempt, err)
 		return NodeInfo{}, err
 	}
 
 	var info NodeInfo
 	switch spec.Engine {
 	case "qemu", "":
-		info, err = m.startQEMU(spec, runDir)
+		info, err = m.startQEMUAttempt(spec, runDir, attempt)
 	case "vpcs":
-		info, err = m.startVPCS(spec, runDir)
+		info, err = m.startVPCSAttempt(spec, runDir, attempt)
 	case "dynamips":
-		info, err = m.startDynamips(spec, runDir)
+		info, err = m.startDynamipsAttempt(spec, runDir, attempt)
 	case "iol":
-		info, err = m.startIOL(spec, runDir)
+		info, err = m.startIOLAttempt(spec, runDir, attempt)
 	case "docker":
-		info, err = m.startDocker(spec, runDir)
+		info, err = m.startDockerAttempt(spec, runDir, attempt)
 	default:
 		err = fmt.Errorf("unsupported engine %q", spec.Engine)
 	}
 	if err != nil {
-		// A docker stop/start cycle reuses the preserved container. Removing
-		// its run directory here would also delete the state file that keeps
-		// the container associated with the node; leave a pre-existing state
-		// file for the next reconcile instead.
-		if spec.Engine != "docker" {
-			_ = os.RemoveAll(runDir)
-			m.removeStatePath(m.statePathFor(spec.ID, spec.LabID))
-		} else if _, statErr := os.Stat(m.statePathFor(spec.ID, spec.LabID)); statErr != nil {
-			_ = os.RemoveAll(runDir)
-		}
-		// The engine-specific cleanup above intentionally preserves a Docker
-		// state association. Reclaim the run root only when no run state is
-		// left, never as a substitute for that cleanup.
-		m.rollbackFailedStart(spec, runDir, nil)
+		// Remove only what this attempt created; retain pre-existing generated
+		// disks, other run state and state records with their uid reservation.
+		m.rollbackFailedStartAttempt(spec, runDir, attempt, err)
 
 		return NodeInfo{}, err
 	}
@@ -267,18 +259,25 @@ func (m *Manager) Start(spec Spec) (NodeInfo, error) {
 }
 
 func (m *Manager) prepareRunDir(spec Spec) (string, error) {
+	attempt := newStartAttempt(m, spec)
+	runDir, err := m.prepareRunDirAttempt(spec, attempt)
+	if err != nil {
+		// Every failure here happens after allocation. Reclaim the node's own
+		// run directory and slot only when the run state is verifiably safe.
+		m.rollbackFailedStartAttempt(spec, runDir, attempt, err)
+	}
+
+	return runDir, err
+}
+
+func (m *Manager) prepareRunDirAttempt(spec Spec, attempt *startAttempt) (string, error) {
+	_ = attempt
 	identity, err := m.labIdentityFor(spec)
 	if err != nil {
 		return "", err
 	}
-	runDir, err := m.prepareRunDirAs(spec, identity)
-	if err != nil {
-		// Every failure here happens after allocation. Reclaim the node's own
-		// run directory and slot only when the run state is verifiably safe.
-		m.rollbackFailedStart(spec, runDir, err)
-	}
 
-	return runDir, err
+	return m.prepareRunDirAs(spec, identity)
 }
 
 // prepareRunDirAs builds the run tree with an already allocated identity. It
@@ -357,6 +356,16 @@ func (m *Manager) ensureRealRunDir(root, path string) error {
 }
 
 func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startQEMUAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startQEMUAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
 	identity, err := m.labIdentityFor(spec)
 	if err != nil {
 		return NodeInfo{}, err
@@ -364,14 +373,14 @@ func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
 	overlay := ""
 	if spec.Image != "" {
 		overlay = filepath.Join(runDir, "overlay.qcow2")
-		if err := m.createOverlay(identity, spec.Image, overlay); err != nil {
+		if err := m.createOverlayIn(handle, "overlay.qcow2", spec.Image, identity, attempt); err != nil {
 			return NodeInfo{}, err
 		}
 	}
 	// Prepare every extra disk before touching the network so a failed overlay
-	// or create aborts the start and the caller's run-dir cleanup removes the
-	// partial files.
-	disks, err := m.prepareExtraDisks(spec, runDir)
+	// or create aborts the start and the caller's rollback removes only the
+	// files this attempt created, retaining pre-existing generated disks.
+	disks, err := m.prepareExtraDisksIn(spec, handle, attempt)
 	if err != nil {
 		return NodeInfo{}, err
 	}
@@ -416,7 +425,7 @@ func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
 			return NodeInfo{}, fmt.Errorf("open pty: %w", err)
 		}
 	}
-	logFile, err := os.OpenFile(filepath.Join(runDir, "qemu.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	logFile, err := handle.openLog("qemu.log", 0o640, identity, attempt)
 	if err != nil {
 		_ = ptmx.Close()
 		_ = tty.Close()
@@ -481,7 +490,7 @@ func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
 	_ = logFile.Close()
 
 	if vnc != nil {
-		m.ownLabSocket(identity, vnc.MonitorPath)
+		m.ownRunSocket(handle, "monitor.sock", identity)
 		if err := m.setVNCPassword(vnc.MonitorPath, vncPassword); err != nil {
 			_ = command.Process.Kill()
 			_ = command.Wait()
@@ -976,14 +985,33 @@ const qemuImgTimeout = 2 * time.Minute
 const maxQEMUImgOutput = 64 << 10
 
 // ownLabSocket applies the socket mode/ownership for a socket the engine
-// creates during startup. A missing path is not an error.
+// creates during startup through a pinned child descriptor. A missing or
+// non-socket entry is not an error and is never followed.
 func (m *Manager) ownLabSocket(identity labIdentity, path string) {
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
+	parent, err := openPinnedDirPath(filepath.Dir(filepath.Clean(path)))
+	if err != nil {
 		return
 	}
-	_ = chmodFile(path, 0o660)
-	m.chownAs(identity, path)
+	defer func() { _ = parent.Close() }()
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(filepath.Clean(path))}
+	m.ownRunSocket(handle, filepath.Base(path), identity)
+}
+
+func (m *Manager) ownRunSocket(handle *runDirHandle, name string, identity labIdentity) {
+	if err := validRunChildName(name); err != nil {
+		return
+	}
+	fd, err := unix.Openat(handle.fd(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return
+	}
+	_ = setPinnedMode(fd, filepath.Join(handle.path, name), 0o660)
+	_ = ownPinnedDescriptor(fd, filepath.Join(handle.path, name), identity)
 }
 
 // qemu-img runners and engine launchers are replaceable in tests. qemuImgRunner
@@ -1046,11 +1074,41 @@ func (m *Manager) qemuImg(identity labIdentity, home string, args ...string) ([]
 }
 
 func (m *Manager) createOverlay(identity labIdentity, image, overlay string) error {
-	output, err := m.qemuImg(identity, filepath.Dir(overlay), "create", "-f", "qcow2", "-F", "qcow2", "-b", image, overlay)
+	parent, err := openPinnedDirPath(filepath.Dir(filepath.Clean(overlay)))
 	if err != nil {
+		return err
+	}
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(filepath.Clean(overlay))}
+	defer handle.close()
+
+	return m.createOverlayIn(handle, filepath.Base(filepath.Clean(overlay)), image, identity, nil)
+}
+
+func (m *Manager) createOverlayIn(
+	handle *runDirHandle,
+	name string,
+	image string,
+	identity labIdentity,
+	attempt *startAttempt,
+) error {
+	existed, err := handle.validateTarget(name)
+	if err != nil {
+		return err
+	}
+	if !existed {
+		attempt.trackCreated(name)
+	}
+	overlay := filepath.Join(handle.path, name)
+	output, err := m.qemuImg(identity, handle.path, "create", "-f", "qcow2", "-F", "qcow2", "-b", image, overlay)
+	if err != nil {
+		if !existed {
+			_ = unix.Unlinkat(handle.fd(), name, 0)
+		}
 		return fmt.Errorf("create overlay: %s: %w", strings.TrimSpace(string(output)), err)
 	}
-	m.chownAs(identity, overlay)
+	if err := handle.ownExistingRunFile(name, identity); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -1061,6 +1119,16 @@ func (m *Manager) createOverlay(identity labIdentity, image, overlay string) err
 // and reused across stop and start. Both live in the run dir, so Wipe removes
 // them with the rest of the node state.
 func (m *Manager) prepareExtraDisks(spec Spec, runDir string) ([]string, error) {
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.close()
+
+	return m.prepareExtraDisksIn(spec, handle, nil)
+}
+
+func (m *Manager) prepareExtraDisksIn(spec Spec, handle *runDirHandle, attempt *startAttempt) ([]string, error) {
 	if len(spec.Disks) == 0 {
 		return nil, nil
 	}
@@ -1076,12 +1144,13 @@ func (m *Manager) prepareExtraDisks(spec Spec, runDir string) ([]string, error) 
 	disks := orderedDisks(spec.Disks)
 	paths := make([]string, 0, len(disks))
 	for _, disk := range disks {
-		path := filepath.Join(runDir, "disk-"+disk.Slot+".qcow2")
+		name := "disk-" + disk.Slot + ".qcow2"
+		path := filepath.Join(handle.path, name)
 		if disk.Image != "" {
-			if err := m.createOverlay(identity, disk.Image, path); err != nil {
+			if err := m.createOverlayIn(handle, name, disk.Image, identity, attempt); err != nil {
 				return nil, err
 			}
-		} else if err := m.createGeneratedDisk(identity, path, disk.SizeGB); err != nil {
+		} else if err := m.createGeneratedDiskIn(handle, name, disk.SizeGB, identity, attempt); err != nil {
 			return nil, err
 		}
 		paths = append(paths, path)
@@ -1094,16 +1163,40 @@ func (m *Manager) prepareExtraDisks(spec Spec, runDir string) ([]string, error) 
 // stop/start cycle keeps the guest's data. Validation bounds the size before
 // this runs; qemu-img still owns the actual sparse allocation.
 func (m *Manager) createGeneratedDisk(identity labIdentity, path string, sizeGB int) error {
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat generated disk: %w", err)
-	}
-	output, err := m.qemuImg(identity, filepath.Dir(path), "create", "-f", "qcow2", path, strconv.Itoa(sizeGB)+"G")
+	parent, err := openPinnedDirPath(filepath.Dir(filepath.Clean(path)))
 	if err != nil {
-		return fmt.Errorf("create disk %s: %s: %w", filepath.Base(path), strings.TrimSpace(string(output)), err)
+		return err
 	}
-	m.chownAs(identity, path)
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(filepath.Clean(path))}
+	defer handle.close()
+
+	return m.createGeneratedDiskIn(handle, filepath.Base(filepath.Clean(path)), sizeGB, identity, nil)
+}
+
+func (m *Manager) createGeneratedDiskIn(
+	handle *runDirHandle,
+	name string,
+	sizeGB int,
+	identity labIdentity,
+	attempt *startAttempt,
+) error {
+	existed, err := handle.validateTarget(name)
+	if err != nil {
+		return err
+	}
+	if existed {
+		return nil
+	}
+	attempt.trackCreated(name)
+	path := filepath.Join(handle.path, name)
+	output, err := m.qemuImg(identity, handle.path, "create", "-f", "qcow2", path, strconv.Itoa(sizeGB)+"G")
+	if err != nil {
+		_ = unix.Unlinkat(handle.fd(), name, 0)
+		return fmt.Errorf("create disk %s: %s: %w", name, strings.TrimSpace(string(output)), err)
+	}
+	if err := handle.ownExistingRunFile(name, identity); err != nil {
+		return err
+	}
 
 	return nil
 }

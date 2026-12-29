@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -337,13 +338,15 @@ func (m *Manager) readStateRecords(stateRoot string) ([]stateFileRecord, []strin
 		if filepath.Clean(path) == filepath.Join(stateRoot, uidMapFileName) {
 			return nil
 		}
-		if trustErr := stateFileTrusted(path); trustErr != nil {
+		file, openErr := openTrustedStateFile(path)
+		if openErr != nil {
 			rejected = append(rejected, path)
-			m.quarantineStateFile(path, trustErr)
+			m.quarantineStateFile(path, openErr)
 
 			return nil
 		}
-		data, readErr := os.ReadFile(path)
+		data, readErr := io.ReadAll(file)
+		_ = file.Close()
 		if readErr != nil {
 			rejected = append(rejected, path)
 			m.quarantineStateFile(path, readErr)

@@ -121,14 +121,20 @@ to reclaim them.
 
 ### Residual risks
 
-- Ownership and mode changes on lab-writable paths are path-based, except for
-  the IOL `/tmp/netio<uid>` and `/tmp/netl1<uid>` directories and the socket
-  files inside them, which are changed through an open descriptor. They are
-  therefore not atomic against a racing engine uid: the lab can still rename an
-  entry or swap it for a symlink between the check and the change. The run-tree
-  walk skips symlinks and uses `Lchown`, so the final component is never
-  followed, and the descriptor-pinned socket handling bounds the `/tmp`
-  boundary; this residual is accepted.
+- Engine run-file writers (logs, IOL licence/netmap/startup configuration and
+  Docker daemons/configuration) and the recursive run-tree mode/ownership walk
+  use directory-relative descriptors opened with `O_NOFOLLOW`, verify regular
+  single-link inodes before truncation, and apply mode/ownership through the
+  open inode rather than reopening paths. The IOL `/tmp/netio<uid>` and
+  `/tmp/netl1<uid>` directories and socket files use the same pinned-descriptor
+  approach, and the configured IOL `iourc` source is read through one opened
+  descriptor. Docker injects daemons/configuration through `docker cp -` from
+  an in-memory tar stream, so the privileged CLI never receives a lab-writable
+  host path. `qemu-img` still receives validated image and run-directory paths
+  and runs with the engine credential, not the agent's root identity. The
+  remaining exposure is an engine uid racing an entry that an external tool
+  resolves inside its own lab-owned path, which cannot redirect a privileged
+  host-side ownership, mode, truncation or Docker copy operation.
 - A slot whose uid is still used by a live process is deliberately leaked
   rather than reused by another lab. Recovery: stop every engine of that lab,
   confirm no process holds the uid (`Uid:` in `/proc/<pid>/status`), delete that

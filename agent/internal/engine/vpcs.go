@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 
 	"github.com/creack/pty"
@@ -142,6 +141,10 @@ func vpcsMACOffset(spec Spec) int {
 }
 
 func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startVPCSAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startVPCSAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
 	if _, err := os.Stat(m.cfg.VPCSBinary); err != nil {
 		return NodeInfo{}, fmt.Errorf("%w: vpcs binary not found at %s", ErrEngineUnavailable, m.cfg.VPCSBinary)
 	}
@@ -149,6 +152,12 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 	if err != nil {
 		return NodeInfo{}, err
 	}
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
 
 	tap := spec.TapName(0)
 	bridge := spec.Networks[0]
@@ -173,7 +182,7 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 		m.cleanupTaps([]string{tap})
 		return NodeInfo{}, fmt.Errorf("open vpcs pty: %w", err)
 	}
-	logFile, err := os.OpenFile(filepath.Join(runDir, "engine.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	logFile, err := handle.openLog("engine.log", 0o640, identity, attempt)
 	if err != nil {
 		_ = ptmx.Close()
 		_ = tty.Close()

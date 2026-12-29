@@ -9,7 +9,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -45,6 +44,10 @@ func BuildDynamipsArgs(spec Spec, taps []string, consolePort int) ([]string, err
 }
 
 func (m *Manager) startDynamips(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startDynamipsAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startDynamipsAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
 	if _, err := os.Stat(m.cfg.DynamipsBinary); err != nil {
 		return NodeInfo{}, fmt.Errorf(
 			"%w: dynamips is not installed; install the separate teralab-dynamips package",
@@ -56,6 +59,12 @@ func (m *Manager) startDynamips(spec Spec, runDir string) (NodeInfo, error) {
 	if err != nil {
 		return NodeInfo{}, err
 	}
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
 
 	taps := make([]string, 0, spec.Ethernet)
 	for index := 0; index < spec.Ethernet; index++ {
@@ -78,7 +87,7 @@ func (m *Manager) startDynamips(spec Spec, runDir string) (NodeInfo, error) {
 		return NodeInfo{}, err
 	}
 
-	logFile, err := os.OpenFile(filepath.Join(runDir, "engine.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	logFile, err := handle.openLog("engine.log", 0o640, identity, attempt)
 	if err != nil {
 		m.cleanupTaps(taps)
 		return NodeInfo{}, fmt.Errorf("open dynamips log: %w", err)
