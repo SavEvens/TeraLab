@@ -20,10 +20,14 @@ final class OpenAiCompatibleChatClient
 {
     public const MAX_ANSWER_BYTES = 65536;
 
+    private readonly AiProviderRegistry $registry;
+
     public function __construct(
         private readonly Config $config,
         private readonly AiHttpClient $http,
+        ?AiProviderRegistry $registry = null,
     ) {
+        $this->registry = $registry ?? new AiProviderRegistry($config);
     }
 
     /**
@@ -80,16 +84,15 @@ final class OpenAiCompatibleChatClient
         array $messages,
         int $maxTokens,
     ): string {
-        $endpoint = $this->approvedEndpoint($endpoint);
+        $provider = $this->approvedProvider($endpoint);
+        $endpoint = $provider['url'];
         $model = trim($model);
         if ($model === '' || strlen($model) > 128 || preg_match('//u', $model) !== 1
             || preg_match('/[\x00-\x1F\x7F]/', $model) === 1
         ) {
             throw new HttpException(422, 'A valid model name is required.');
         }
-        $url = str_ends_with($endpoint, '/chat/completions')
-            ? $endpoint
-            : $endpoint . '/chat/completions';
+        $url = AiProviderPolicy::chatCompletionsUrl($endpoint);
         $headers = ['Accept' => 'application/json'];
         if (is_string($apiKey) && trim($apiKey) !== '') {
             $headers['Authorization'] = 'Bearer ' . $apiKey;
@@ -108,6 +111,7 @@ final class OpenAiCompatibleChatClient
                 $payload,
                 max(1, min(120, $this->config->aiRequestTimeout)),
                 1048576,
+                $provider['source'] === AiProviderRegistry::SOURCE_DATABASE,
             );
         } catch (\Throwable $exception) {
             $reason = $exception->getMessage();
@@ -116,6 +120,15 @@ final class OpenAiCompatibleChatClient
             }
             if ($reason === 'response_too_large') {
                 throw new HttpException(502, 'The model provider response was too large.');
+            }
+            if ($reason === 'egress_blocked') {
+                throw new HttpException(502, 'The model provider destination is blocked by the outbound security policy.');
+            }
+            if ($reason === 'egress_dns_failed') {
+                throw new HttpException(502, 'The model provider host could not be resolved securely.');
+            }
+            if ($reason === 'egress_unsupported') {
+                throw new HttpException(502, 'The model provider connection policy cannot be enforced by this server.');
             }
             throw new HttpException(502, 'The model provider connection failed.');
         }
@@ -144,15 +157,16 @@ final class OpenAiCompatibleChatClient
         return $content;
     }
 
-    private function approvedEndpoint(string $endpoint): string
+    /**
+     * @return array{id: string, label: string, url: string, models: list<string>, source: string, read_only: bool}
+     */
+    private function approvedProvider(string $endpoint): array
     {
-        $endpoint = rtrim(trim($endpoint), '/');
-        foreach ($this->config->aiProviders as $provider) {
-            if ($provider['url'] === $endpoint) {
-                return $endpoint;
-            }
+        $provider = $this->registry->findByEndpoint($endpoint);
+        if ($provider === null) {
+            throw new HttpException(422, 'The selected model endpoint is not approved by an administrator.');
         }
 
-        throw new HttpException(422, 'The selected model endpoint is not approved by an administrator.');
+        return $provider;
     }
 }

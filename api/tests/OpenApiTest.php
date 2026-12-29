@@ -377,6 +377,9 @@ final class OpenApiTest extends TestCase
         foreach ([
             '/api/v2/ai/settings',
             '/api/v2/ai/test',
+            '/api/v2/ai/providers',
+            '/api/v2/ai/providers/{id}',
+            '/api/v2/ai/models',
             '/api/v2/labs/{id}/ai/assistant',
             '/api/v2/labs/{id}/ai/context',
         ] as $path) {
@@ -386,7 +389,26 @@ final class OpenApiTest extends TestCase
         self::assertArrayHasKey('get', $settings);
         self::assertArrayHasKey('put', $settings);
         self::assertStringContainsString('CSRF', (string) $settings['put']['description']);
+        $providerCreate = $paths['/api/v2/ai/providers']['post'];
+        self::assertStringContainsString('Administrator', (string) $providerCreate['description']);
+        self::assertStringContainsString('CSRF', (string) $providerCreate['description']);
+        self::assertStringContainsString('No outbound', (string) $providerCreate['description']);
+        $providerDelete = $paths['/api/v2/ai/providers/{id}']['delete'];
+        self::assertStringContainsString('CSRF', (string) $providerDelete['description']);
+        self::assertStringContainsString('read-only', (string) $providerDelete['description']);
+        $models = $paths['/api/v2/ai/models']['post'];
+        self::assertStringContainsString('CSRF', (string) $models['description']);
+        self::assertStringContainsString('zero outbound', strtolower((string) $models['description']));
+        self::assertStringContainsString('public', strtolower((string) $models['description']));
         $schemas = $this->spec['components']['schemas'];
+        self::assertTrue($schemas['AiModelDiscoveryRequest']['properties']['api_key']['writeOnly']);
+        self::assertSame(
+            'AiProviderCreate',
+            $schemas['AiProviderCreate']['additionalProperties'] === false ? 'AiProviderCreate' : ''
+        );
+        self::assertContains('source', $schemas['AiProvider']['required']);
+        self::assertContains('read_only', $schemas['AiProvider']['required']);
+        self::assertSame(200, $schemas['AiModelDiscoveryResult']['properties']['models']['maxItems']);
         $update = $schemas['AiSettingsUpdate'];
         self::assertTrue($update['properties']['mcp_token']['writeOnly']);
         self::assertTrue($update['properties']['provider_api_key']['writeOnly']);

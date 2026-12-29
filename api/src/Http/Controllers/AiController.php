@@ -8,6 +8,8 @@ namespace TeraLab\Api\Http\Controllers;
 
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
+use TeraLab\Api\Ai\AiModelDiscoveryService;
+use TeraLab\Api\Ai\AiProviderRegistry;
 use TeraLab\Api\Ai\AiSettingsService;
 use TeraLab\Api\Ai\AssistantService;
 use TeraLab\Api\Auth\AccessService;
@@ -25,8 +27,117 @@ final class AiController
         private readonly AccessService $access,
         private readonly AiSettingsService $settings,
         private readonly AssistantService $assistant,
+        private readonly AiProviderRegistry $providers,
+        private readonly AiModelDiscoveryService $discovery,
         private readonly AuditLogger $audit,
     ) {
+    }
+
+    public function createProvider(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        $user = $this->access->user($request);
+        $this->access->requireRole($user, 'admin');
+        [$userId] = $this->session($request);
+        $body = Json::body($request);
+        foreach (array_keys($body) as $key) {
+            if (!in_array($key, ['url', 'label'], true)) {
+                throw new HttpException(422, 'Unsupported model provider field: ' . (string) $key . '.');
+            }
+        }
+        $provider = $this->providers->createProvider(
+            $body['url'] ?? null,
+            $body['label'] ?? null,
+            $userId,
+        );
+        $this->audit->log(
+            $userId,
+            $this->clientIp($request),
+            'ai.provider.create',
+            $provider['id'],
+            'success',
+            [
+                'provider' => $provider['id'],
+                'label' => $provider['label'],
+                'url' => $provider['url'],
+                'source' => $provider['source'],
+            ],
+        );
+
+        return Json::response($response, ['status' => 'success', 'data' => ['provider' => $provider]], 201);
+    }
+
+    /**
+     * @param array<string, string> $args
+     */
+    public function removeProvider(
+        ServerRequestInterface $request,
+        ResponseInterface $response,
+        array $args,
+    ): ResponseInterface {
+        $user = $this->access->user($request);
+        $this->access->requireRole($user, 'admin');
+        [$userId] = $this->session($request);
+        $id = rawurldecode($args['id'] ?? '');
+        $provider = $this->providers->removeProvider($id);
+        $this->audit->log(
+            $userId,
+            $this->clientIp($request),
+            'ai.provider.remove',
+            $provider['id'],
+            'success',
+            [
+                'provider' => $provider['id'],
+                'label' => $provider['label'],
+                'url' => $provider['url'],
+                'source' => $provider['source'],
+            ],
+        );
+
+        return Json::response($response, ['status' => 'success', 'data' => ['removed' => $provider['id']]]);
+    }
+
+    public function discoverModels(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        [$userId, $sessionId] = $this->session($request);
+        $result = $this->discovery->discover(
+            $userId,
+            $sessionId,
+            Json::body($request),
+            $this->clientIp($request),
+        );
+
+        return Json::response($response, ['status' => 'success', 'data' => $result]);
+    }
+
+    /**
+     * Path-ID spelling of on-demand model discovery. The body form also works
+     * for URL-shaped config/env provider IDs that cannot be embedded safely in
+     * a path segment.
+     *
+     * @param array<string, string> $args
+     */
+    public function discoverProviderModels(
+        ServerRequestInterface $request,
+        ResponseInterface $response,
+        array $args,
+    ): ResponseInterface {
+        [$userId, $sessionId] = $this->session($request);
+        $body = Json::body($request);
+        $id = rawurldecode($args['id'] ?? '');
+        if (array_key_exists('provider', $body)
+            && (!is_string($body['provider']) || trim($body['provider']) !== $id)
+        ) {
+            throw new HttpException(422, 'provider must match the path provider ID.');
+        }
+        $body['provider'] = $id;
+        $result = $this->discovery->discover(
+            $userId,
+            $sessionId,
+            $body,
+            $this->clientIp($request),
+        );
+
+        return Json::response($response, ['status' => 'success', 'data' => $result]);
     }
 
     public function settings(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface

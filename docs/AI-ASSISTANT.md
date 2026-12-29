@@ -14,9 +14,21 @@ loads node configurations or console output automatically.
 
 ## Administrator configuration
 
-Enable the feature and approve endpoints in `/etc/teralab/config.php` (or the
-matching environment variables). Approved model endpoints are the only model
-URLs the server will call.
+Enable the feature in `/etc/teralab/config.php` (or the matching environment
+variables). There is one shared model-provider registry used by per-user
+settings, model discovery, connection tests and every AI inference workflow.
+Providers come from two read-only/owned sources:
+
+- **Config/environment entries** stay read-only, keep their existing IDs,
+  URLs, labels, selections and compatibility. Use this path for trusted local
+  or self-hosted endpoints, including keyless loopback HTTP.
+- **Administrator-created records** are added from the UI (**System →
+  Settings → AI & MCP → Shared model providers**) or the admin-only
+  `POST /api/v2/ai/providers` API. Only nonsecret fields (stable non-reused ID,
+  label, canonical URL, creator/timestamp) are stored in SQLite. Adding a
+  provider performs no outbound HTTP or DNS request. Config/environment
+  entries cannot be removed here. URL and case-insensitive label collisions
+  are rejected deterministically.
 
 ```php
 return [
@@ -28,7 +40,7 @@ return [
             'url' => 'https://model.example.test/v1',
             'models' => ['example-model'],
         ],
-        // A keyless/self-hosted loopback endpoint is also possible:
+        // Trusted keyless/self-hosted loopback endpoint (config/env only):
         // 'local' => 'http://127.0.0.1:11434/v1',
     ],
     // Optional administrator-approved remote TeraLab MCP servers. The
@@ -49,11 +61,39 @@ return [
 | `TERALAB_AI_MAX_MESSAGE_BYTES` | `ai_max_message_bytes` | `4096` | Maximum free-form follow-up length |
 | `TERALAB_AI_MAX_OUTPUT_TOKENS` | `ai_max_output_tokens` | `1024` | Maximum model completion tokens |
 
-Provider/MCP URLs must be HTTPS, except loopback HTTP (`localhost`,
-`127.0.0.1`, `::1`) for local self-hosted development. URLs with embedded
-credentials, queries or fragments are ignored. The existing MCP enablement
-settings (`TERALAB_MCP_ENABLED`, allowed hosts/origins, disabled tools) continue
-to apply.
+Provider/MCP URLs in config/env must be HTTPS, except loopback HTTP
+(`localhost`, `127.0.0.1`, `::1`) for local self-hosted development. URLs with
+embedded credentials, queries or fragments are ignored. The existing MCP
+enablement settings (`TERALAB_MCP_ENABLED`, allowed hosts/origins, disabled
+tools) continue to apply.
+
+### Browser-created provider URL and egress policy
+
+Browser-created providers accept **public HTTPS only**:
+
+- Host-only URLs canonicalize to the common OpenAI-compatible `/v1` base
+  (`https://api.example.test` → `https://api.example.test/v1`); explicit path
+  prefixes such as `/openai/v1` are preserved; a pasted legacy
+  `/chat/completions` suffix is normalized to its base path. Config/env URLs
+  are never rewritten, so legacy `/chat/completions` configurations continue
+  to use their exact original chat path and saved credentials are not silently
+  retargeted. Discovery derives `<base>/models` from the canonical base (or
+  strips a legacy `/chat/completions` suffix for config/env records).
+- Embedded credentials, queries, fragments, ambiguous numeric hosts,
+  loopback/private/link-local/metadata/reserved addresses and local-only
+  names such as `localhost`/`.local`/`.internal` are rejected.
+- Destination policy is enforced at the actual outbound transport on **every**
+  discovery and completion call: DNS answers must all be public, are pinned at
+  cURL (preventing DNS rebinding), environment proxies are bypassed, remote
+  redirects and TLS verification rules remain enforced, and the request fails
+  closed when only the streams fallback is available (it cannot pin DNS or
+  enforce proxy bypass).
+- Self-hosted loopback/keyless endpoints must remain trusted config/env
+  entries; the GUI deliberately does not broaden browser-created egress.
+- Removing an administrator-created provider immediately revokes new calls.
+  Existing per-user selections become unapproved rather than switching to
+  another endpoint, and stored session keys are bound to the immutable
+  non-reused provider ID so they cannot cross to a recreated endpoint.
 
 When `ai_enabled` is `false`, every AI route fails closed. In particular
 `POST /api/v2/ai/test` answers `409 The AI assistant is disabled by an
@@ -67,8 +107,40 @@ the editor assistant drawer's settings shortcut. Existing `/ai-settings`
 bookmarks and links remain compatible: they redirect to
 `/ui/system?tab=Settings#ai-mcp`.
 
+### Two-minute setup
+
+1. Ensure `TERALAB_AI_ENABLED` (and, for the built-in lab tools,
+   `TERALAB_MCP_ENABLED`) are enabled and the service is reloaded. When
+   disabled, every model/discovery flow fails closed with 409 and zero
+   outbound calls.
+2. As an administrator, open **System → Settings → AI & MCP**. Under **Shared
+   model providers**, enter a public HTTPS base URL (host-only
+   `https://api.example.test` or a `/v1`/custom-prefix URL) and optional label
+   (`Add provider`). It is selected immediately; config/env entries are shown
+   read-only.
+3. Optionally enter the provider API key in the write-only field (it may stay
+   blank for a keyless/self-hosted config endpoint).
+4. Choose **Load models** before saving if you want suggestions. This is an
+   explicit on-demand `GET <canonical base>/models` using the transient key
+   field when filled, otherwise an exactly target-bound stored session key,
+   or keyless. It never saves settings/model or the key, sends no lab context,
+   and never persists discovered models. The editable model dropdown combines
+   static config suggestions with discovered IDs; manual typing always works,
+   including when discovery returns an empty list or fails.
+5. Save settings, then use **Test model connection** and **Test MCP
+   connection** independently. For the built-in MCP server (the default), use
+   the **Create or manage an API token** shortcut to the existing user-owned
+   token flow in **System → API tokens**, then paste the read-scoped token
+   (or read+write token for Generate a Lab / Inject a Fault) into the write-only
+   field and save.
+
 - Nonsecret choices persist per user: selected MCP server/connection info,
   approved provider endpoint and model name.
+- The built-in MCP server remains the default. The token shortcut opens the
+  existing user-owned token flow; tokens are still created and revoked there.
+- Switching the selected provider clears any unsaved key typed in the panel
+  and ignores stale discovery responses; a stored session key stays bound to
+  its original target and is never shown or sent to a different provider.
 - Provider API keys and MCP bearer tokens are **write-only and session-scoped**.
   They are stored encrypted server-side keyed to the current login session,
   never returned by the API, never placed in browser storage, chat, MCP/tool
@@ -237,8 +309,11 @@ tokens and keys are never logged.
 
 ## API summary
 
-- `GET /api/v2/ai/settings` — nonsecret settings, allowlists, setup flags, no secrets.
+- `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), setup flags, no secrets.
 - `PUT /api/v2/ai/settings` — save preferences and/or write-only session credentials (CSRF).
+- `POST /api/v2/ai/providers` — administrator session+CSRF create a shared public-HTTPS provider record (nonsecret; no outbound on add).
+- `DELETE /api/v2/ai/providers/{id}` — administrator session+CSRF remove a created provider (config/env entries are read-only `409`); revokes new calls and never retargets keys or selections.
+- `POST /api/v2/ai/models` — session+CSRF explicit on-demand discovery by approved provider ID with optional transient write-only key; no persistence, no lab context, strict egress for created providers, `409` with zero outbound when AI is disabled.
 - `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF); `409` when AI is disabled with no outbound call.
 - `POST /api/v2/labs/{id}/ai/assistant` — pinned-revision read-only answer (CSRF).
 - `POST /api/v2/labs/{id}/ai/context` — bounded context preview without model call (CSRF).

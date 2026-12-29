@@ -76,6 +76,9 @@ vi.mock('../src/api', () => ({
     aiSettings: vi.fn(),
     saveAiSettings: vi.fn(),
     aiTest: vi.fn(),
+    createAiProvider: vi.fn(),
+    deleteAiProvider: vi.fn(),
+    discoverAiModels: vi.fn(),
     aiAssistant: vi.fn(),
     aiContext: vi.fn()
   },

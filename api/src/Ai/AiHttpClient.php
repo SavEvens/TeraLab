@@ -13,21 +13,37 @@ use RuntimeException;
  * Bounded outbound HTTP transport for administrator-approved model and MCP
  * endpoints. Redirects are disabled and response bodies are capped.
  *
- * Tests inject a closure with the same signature; production uses cURL when
- * available and falls back to PHP streams. Request headers/body are never
- * included in thrown errors or logs.
+ * Trusted configuration/env endpoints keep the existing bounded HTTP/stream
+ * transport. Browser-created model providers additionally require the strict
+ * public-HTTPS destination policy: DNS resolution is validated and pinned at
+ * the actual cURL transport, proxies are bypassed, and the request fails
+ * closed when a policy-enforcing transport is unavailable.
+ *
+ * Tests inject a closure with the same signature; request headers/body are
+ * never included in thrown errors or logs.
  */
 final class AiHttpClient
 {
-    /** @var Closure(string, string, array<string, string>, string, int, int): mixed */
-    private Closure $transport;
+    /** @var Closure|null */
+    private ?Closure $transport;
+
+    /** @var Closure(string): array<int, string> */
+    private Closure $resolver;
+
+    private bool $curlAvailable;
 
     /**
      * @param Closure(string, string, array<string, string>, string, int, int): mixed|null $transport
+     * @param Closure(string): array<int, string>|null $resolver
      */
-    public function __construct(?Closure $transport = null)
-    {
-        $this->transport = $transport ?? self::defaultTransport(...);
+    public function __construct(
+        ?Closure $transport = null,
+        ?Closure $resolver = null,
+        ?bool $curlAvailable = null,
+    ) {
+        $this->transport = $transport;
+        $this->resolver = $resolver ?? AiProviderPolicy::resolveHost(...);
+        $this->curlAvailable = $curlAvailable ?? function_exists('curl_init');
     }
 
     /**
@@ -41,12 +57,13 @@ final class AiHttpClient
         array $payload,
         int $timeoutSeconds,
         int $maxResponseBytes = 1048576,
+        bool $strictPublicHttps = false,
     ): array {
         $headers['Content-Type'] = 'application/json';
         $headers['Accept'] = $headers['Accept'] ?? 'application/json';
         $body = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 
-        return $this->request('POST', $url, $headers, $body, $timeoutSeconds, $maxResponseBytes);
+        return $this->request('POST', $url, $headers, $body, $timeoutSeconds, $maxResponseBytes, $strictPublicHttps);
     }
 
     /**
@@ -60,10 +77,43 @@ final class AiHttpClient
         string $body,
         int $timeoutSeconds,
         int $maxResponseBytes = 1048576,
+        bool $strictPublicHttps = false,
     ): array {
         $timeout = max(1, min(120, $timeoutSeconds));
         $limit = max(512, $maxResponseBytes);
-        $result = ($this->transport)($method, $url, $headers, $body, $timeout, $limit);
+        if ($strictPublicHttps) {
+            $target = AiProviderPolicy::validateStrictRequestUrl($url);
+            try {
+                $addresses = $target['is_ip'] ? [$target['host']] : ($this->resolver)($target['host']);
+            } catch (\Throwable) {
+                throw new RuntimeException('egress_dns_failed');
+            }
+            $addresses = AiProviderPolicy::assertPublicAddresses($addresses);
+            if ($this->transport !== null) {
+                $result = ($this->transport)($method, $url, $headers, $body, $timeout, $limit);
+            } elseif ($this->curlAvailable) {
+                $result = self::curlRequest(
+                    $method,
+                    $url,
+                    $headers,
+                    $body,
+                    $timeout,
+                    $limit,
+                    $target,
+                    $addresses,
+                );
+            } else {
+                // The streams fallback cannot pin a validated DNS result or
+                // guarantee proxy bypass; fail closed for untrusted endpoints.
+                throw new RuntimeException('egress_unsupported');
+            }
+        } elseif ($this->transport !== null) {
+            $result = ($this->transport)($method, $url, $headers, $body, $timeout, $limit);
+        } elseif ($this->curlAvailable) {
+            $result = self::curlRequest($method, $url, $headers, $body, $timeout, $limit);
+        } else {
+            $result = self::streamRequest($method, $url, $headers, $body, $timeout, $limit);
+        }
         if (!is_array($result) || !array_key_exists('status', $result) || !array_key_exists('body', $result)
             || !is_int($result['status']) || !is_string($result['body'])
         ) {
@@ -78,25 +128,8 @@ final class AiHttpClient
 
     /**
      * @param array<string, string> $headers
-     * @return array{status: int, body: string}
-     */
-    private static function defaultTransport(
-        string $method,
-        string $url,
-        array $headers,
-        string $body,
-        int $timeoutSeconds,
-        int $maxResponseBytes,
-    ): array {
-        if (function_exists('curl_init')) {
-            return self::curlRequest($method, $url, $headers, $body, $timeoutSeconds, $maxResponseBytes);
-        }
-
-        return self::streamRequest($method, $url, $headers, $body, $timeoutSeconds, $maxResponseBytes);
-    }
-
-    /**
-     * @param array<string, string> $headers
+     * @param array{host: string, port: int, is_ip: bool}|null $strictTarget
+     * @param list<string> $resolvedAddresses
      * @return array{status: int, body: string}
      */
     private static function curlRequest(
@@ -106,6 +139,8 @@ final class AiHttpClient
         string $body,
         int $timeoutSeconds,
         int $maxResponseBytes,
+        ?array $strictTarget = null,
+        array $resolvedAddresses = [],
     ): array {
         $handle = curl_init($url);
         if ($handle === false) {
@@ -149,6 +184,25 @@ final class AiHttpClient
         }
         if (defined('CURLOPT_REDIR_PROTOCOLS')) {
             $options[CURLOPT_REDIR_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+        }
+        if ($strictTarget !== null) {
+            // Never let an environment/configured proxy bypass the pinned
+            // destination decision.
+            if (defined('CURLOPT_PROXY')) {
+                $options[CURLOPT_PROXY] = '';
+            }
+            if (defined('CURLOPT_NOPROXY')) {
+                $options[CURLOPT_NOPROXY] = '*';
+            }
+            if (!$strictTarget['is_ip'] && $resolvedAddresses !== []) {
+                $formatted = array_map(
+                    static fn (string $address): string => str_contains($address, ':') ? '[' . $address . ']' : $address,
+                    $resolvedAddresses,
+                );
+                $options[CURLOPT_RESOLVE] = [
+                    $strictTarget['host'] . ':' . $strictTarget['port'] . ':' . implode(',', $formatted),
+                ];
+            }
         }
         if ($method !== 'GET' && $body !== '') {
             $options[CURLOPT_POSTFIELDS] = $body;
@@ -198,6 +252,10 @@ final class AiHttpClient
                 'ignore_errors' => true,
                 'follow_location' => 0,
                 'max_redirects' => 0,
+            ],
+            'ssl' => [
+                'verify_peer' => true,
+                'verify_peer_name' => true,
             ],
         ]);
         $handle = @fopen($url, 'rb', false, $context);

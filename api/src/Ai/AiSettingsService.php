@@ -21,22 +21,30 @@ use TeraLab\Api\Http\HttpException;
 final class AiSettingsService
 {
     private readonly AiSecretBox $secrets;
+    private readonly AiProviderRegistry $registry;
 
     public function __construct(
         private readonly PDO $pdo,
         private readonly Config $config,
         private readonly TokenService $tokens,
         ?AiSecretBox $secrets = null,
+        ?AiProviderRegistry $registry = null,
     ) {
         $this->secrets = $secrets ?? new AiSecretBox($config->dataDir . '/ai-secret.key');
+        $this->registry = $registry ?? new AiProviderRegistry($config, $pdo);
     }
 
     /**
-     * @return list<array{id: string, label: string, url: string, models: list<string>}>
+     * @return list<array{id: string, label: string, url: string, models: list<string>, source: string, read_only: bool}>
      */
     public function providers(): array
     {
-        return $this->config->aiProviders;
+        return $this->registry->all();
+    }
+
+    public function registry(): AiProviderRegistry
+    {
+        return $this->registry;
     }
 
     /**
@@ -106,13 +114,12 @@ final class AiSettingsService
         $providers = $this->providers();
         $mcpServers = $this->mcpServers();
         $mcpResolved = $this->findMcpServer($settings['mcp_server']);
-        $providerResolved = $this->findProviderByEndpoint($settings['endpoint']);
-        $providerApproved = $providerResolved !== null
-            && ($settings['provider'] === '' || $settings['provider'] === $providerResolved['id']);
+        $providerResolved = $this->registry->matchSettings($settings);
+        $providerApproved = $providerResolved !== null;
         $secrets = $this->secretFlags(
             $sessionId,
             $this->mcpBinding($settings['mcp_server'], $settings['mcp_server_url']),
-            $this->providerBinding($settings['provider'], $settings['endpoint']),
+            $settings,
         );
 
         return [
@@ -197,7 +204,7 @@ final class AiSettingsService
             $providerInput = $providerTouched ? trim((string) $providerRaw) : null;
             if ($endpointTouched && $endpointInput === '') {
                 if ($providerInput !== null && $providerInput !== '') {
-                    $entry = $this->findProviderByIdentity($providerInput);
+                    $entry = $this->registry->findByIdentity($providerInput);
                     if ($entry === null) {
                         throw new HttpException(422, 'The selected model provider is not approved by an administrator.');
                     }
@@ -212,7 +219,7 @@ final class AiSettingsService
                     $next['provider'] = '';
                     $next['endpoint'] = '';
                 } else {
-                    $entry = $this->findProviderByIdentity((string) $providerInput);
+                    $entry = $this->registry->findByIdentity((string) $providerInput);
                     if ($entry === null) {
                         throw new HttpException(422, 'The selected model provider is not approved by an administrator.');
                     }
@@ -221,7 +228,7 @@ final class AiSettingsService
                 }
             } else {
                 $endpoint = rtrim((string) $endpointInput, '/');
-                $entry = $this->findProviderByEndpoint($endpoint);
+                $entry = $this->registry->findByEndpoint($endpoint);
                 if ($entry === null) {
                     throw new HttpException(422, 'The selected model endpoint is not approved by an administrator.');
                 }
@@ -248,15 +255,15 @@ final class AiSettingsService
             }
             $next['model'] = $model;
         }
-        if ($next['endpoint'] !== '' && $this->findProviderByEndpoint($next['endpoint']) === null) {
+        if ($next['endpoint'] !== '' && $this->registry->matchSettings($next) === null) {
             throw new HttpException(422, 'The selected model endpoint is not approved by an administrator.');
         }
 
         $secrets = $this->loadSecretRow($sessionId);
         $currentMcpBinding = $this->mcpBinding($current['mcp_server'], $current['mcp_server_url']);
         $nextMcpBinding = $this->mcpBinding($next['mcp_server'], $next['mcp_server_url']);
-        $currentProviderBinding = $this->providerBinding($current['provider'], $current['endpoint']);
-        $nextProviderBinding = $this->providerBinding($next['provider'], $next['endpoint']);
+        $currentProviderBinding = $this->registry->bindingForSettings($current);
+        $nextProviderBinding = $this->registry->bindingForSettings($next);
         $mcpTargetChanged = !hash_equals($currentMcpBinding, $nextMcpBinding);
         $providerTargetChanged = !hash_equals($currentProviderBinding, $nextProviderBinding);
 
@@ -276,7 +283,7 @@ final class AiSettingsService
             $mcpTokenChanged = true;
         }
         if ($providerKey !== null
-            && (!is_string($providerKeyBinding) || !hash_equals($providerKeyBinding, $currentProviderBinding))
+            && (!is_string($providerKeyBinding) || !$this->settingsProviderBindingMatches($providerKeyBinding, $current))
         ) {
             $providerKey = null;
             $providerKeyBinding = null;
@@ -380,7 +387,7 @@ final class AiSettingsService
         if ($endpoint === '') {
             throw new HttpException(422, 'Configure an administrator-approved model provider endpoint first.');
         }
-        $entry = $this->findProviderByEndpoint($endpoint);
+        $entry = $this->registry->findByEndpoint($endpoint);
         if ($entry === null) {
             throw new HttpException(409, 'The selected model endpoint is not approved by an administrator.');
         }
@@ -443,13 +450,42 @@ final class AiSettingsService
         if ($row === null || $row['provider_api_key_enc'] === null) {
             return null;
         }
-        $expected = $this->providerBinding(
-            (string) ($settings['provider'] ?? ''),
-            (string) ($settings['endpoint'] ?? ''),
-        );
         if (!is_string($row['provider_key_binding'] ?? null)
-            || !hash_equals($row['provider_key_binding'], $expected)
+            || !$this->settingsProviderBindingMatches($row['provider_key_binding'], $settings)
         ) {
+            return null;
+        }
+        try {
+            return $this->secrets->decrypt((string) $row['provider_api_key_enc']);
+        } catch (\Throwable) {
+            throw new HttpException(409, 'Stored provider credentials could not be read. Re-enter the API key.');
+        }
+    }
+
+    /**
+     * Decrypt a session provider key only when it is bound to exactly this
+     * approved provider record. Used by on-demand model discovery before any
+     * settings/model selection is saved.
+     *
+     * @param array{id: string, label: string, url: string, source?: string} $provider
+     */
+    public function providerApiKeyForProvider(string $sessionId, array $provider): ?string
+    {
+        $row = $this->loadSecretRow($sessionId);
+        if ($row === null || $row['provider_api_key_enc'] === null) {
+            return null;
+        }
+        $binding = $row['provider_key_binding'] ?? null;
+        $matched = is_string($binding) && hash_equals($this->registry->bindingKey($provider), $binding);
+        if (!$matched && is_string($binding)
+            && ($provider['source'] ?? '') === AiProviderRegistry::SOURCE_CONFIG
+        ) {
+            $matched = hash_equals(
+                $this->legacyProviderBinding((string) $provider['id'], (string) $provider['url']),
+                $binding,
+            );
+        }
+        if (!$matched) {
             return null;
         }
         try {
@@ -549,67 +585,26 @@ final class AiSettingsService
     }
 
     /**
-     * @return array{id: string, label: string, url: string, models: list<string>}|null
-     */
-    private function findProviderByEndpoint(string $endpoint): ?array
-    {
-        $endpoint = rtrim(trim($endpoint), '/');
-        if ($endpoint === '') {
-            return null;
-        }
-        foreach ($this->providers() as $provider) {
-            if ($provider['url'] === $endpoint) {
-                return $provider;
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * @return array{id: string, label: string, url: string, models: list<string>}|null
-     */
-    private function findProviderByIdentity(string $identity): ?array
-    {
-        $identity = trim($identity);
-        if ($identity === '') {
-            return null;
-        }
-        foreach ($this->providers() as $provider) {
-            if ($provider['id'] === $identity || $provider['url'] === rtrim($identity, '/')
-                || $provider['label'] === $identity
-            ) {
-                return $provider;
-            }
-        }
-
-        return null;
-    }
-
-    /**
+     * @param array<string, mixed> $providerSettings
      * @return array{mcp_token: bool, provider_api_key: bool}
      */
-    private function secretFlags(string $sessionId, string $mcpBinding, string $providerBinding): array
+    private function secretFlags(string $sessionId, string $mcpBinding, array $providerSettings): array
     {
         if ($sessionId === '') {
             return ['mcp_token' => false, 'provider_api_key' => false];
         }
-        $statement = $this->pdo->prepare(
-            'SELECT '
-            . 'CASE WHEN mcp_token_enc IS NOT NULL AND mcp_token_binding = :mcp_binding THEN 1 ELSE 0 END AS has_mcp, '
-            . 'CASE WHEN provider_api_key_enc IS NOT NULL AND provider_key_binding = :provider_binding THEN 1 ELSE 0 END AS has_provider '
-            . 'FROM ai_session_secrets WHERE session_id_hash = :hash'
-        );
-        $statement->execute([
-            ':hash' => $this->sessionHash($sessionId),
-            ':mcp_binding' => $mcpBinding,
-            ':provider_binding' => $providerBinding,
-        ]);
-        $row = $statement->fetch();
+        $row = $this->loadSecretRow($sessionId);
+        if ($row === null) {
+            return ['mcp_token' => false, 'provider_api_key' => false];
+        }
 
         return [
-            'mcp_token' => is_array($row) && (int) ($row['has_mcp'] ?? 0) === 1,
-            'provider_api_key' => is_array($row) && (int) ($row['has_provider'] ?? 0) === 1,
+            'mcp_token' => $row['mcp_token_enc'] !== null
+                && is_string($row['mcp_token_binding'])
+                && hash_equals($row['mcp_token_binding'], $mcpBinding),
+            'provider_api_key' => $row['provider_api_key_enc'] !== null
+                && is_string($row['provider_key_binding'])
+                && $this->settingsProviderBindingMatches($row['provider_key_binding'], $providerSettings),
         ];
     }
 
@@ -676,21 +671,50 @@ final class AiSettingsService
         ]);
     }
 
+    /**
+     * @param array<string, mixed> $settings
+     */
+    private function settingsProviderBindingMatches(string $stored, array $settings): bool
+    {
+        if (hash_equals($this->registry->bindingForSettings($settings), $stored)) {
+            return true;
+        }
+        $provider = $this->registry->matchSettings($settings);
+        if ($provider === null || $provider['source'] !== AiProviderRegistry::SOURCE_CONFIG) {
+            return false;
+        }
+        $legacySettings = $this->legacyProviderBinding(
+            (string) ($settings['provider'] ?? ''),
+            (string) ($settings['endpoint'] ?? ''),
+        );
+        if (hash_equals($legacySettings, $stored)) {
+            return true;
+        }
+        $legacyEntry = $this->legacyProviderBinding($provider['id'], $provider['url']);
+
+        return hash_equals($legacyEntry, $stored);
+    }
+
+    /**
+     * Legacy session binding for immutable config/env providers. Database
+     * providers never accept this form, so recreated endpoints cannot inherit
+     * old keys.
+     */
+    private function legacyProviderBinding(string $provider, string $endpoint): string
+    {
+        return hash('sha256', json_encode([
+            'kind' => 'provider',
+            'provider' => trim($provider),
+            'endpoint' => rtrim(trim($endpoint), '/'),
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+    }
+
     private function mcpBinding(string $serverId, string $serverUrl): string
     {
         return hash('sha256', json_encode([
             'kind' => 'mcp',
             'id' => trim($serverId),
             'url' => rtrim(trim($serverUrl), '/'),
-        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
-    }
-
-    private function providerBinding(string $provider, string $endpoint): string
-    {
-        return hash('sha256', json_encode([
-            'kind' => 'provider',
-            'provider' => trim($provider),
-            'endpoint' => rtrim(trim($endpoint), '/'),
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
     }
 

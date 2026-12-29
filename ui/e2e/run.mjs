@@ -3193,6 +3193,158 @@ try {
     await adminContext.close()
   }
 
+  // Administrator shared-provider setup: add -> load -> select -> save -> test,
+  // manual fallback on failure, switching/stale suppression and safe removal.
+  await mockFetch('/__ai', {
+    fail_load: false,
+    ai_enabled: true,
+    mcp_enabled: true,
+    reset_users: true,
+    discover_fail: false,
+    discover_empty: false,
+    discover_delay_ms: 0
+  })
+  const providerContext = await browser.newContext()
+  try {
+    const providerPage = await providerContext.newPage()
+    watchAcceptancePage(providerPage, 'provider-ai')
+    await loginUi(providerPage, 'admin')
+    await providerPage.setViewportSize({ width: 1440, height: 1000 })
+    await providerPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await providerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const managerVisible = await providerPage.locator('[data-test="ai-provider-manager"]').isVisible()
+    const configProviderText = await providerPage.locator('.ai-provider-item')
+      .filter({ hasText: 'Local approved model' }).innerText()
+    const tokenShortcutHref = await providerPage.locator('[data-test="mcp-token-shortcut"]').getAttribute('href')
+
+    await providerPage.locator('input[aria-label="New provider URL"]').fill('https://provider.example/v1')
+    await providerPage.locator('input[aria-label="New provider label"]').fill('E2E provider')
+    await providerPage.locator('[data-test="add-provider-form"] button[type="submit"]').click()
+    await providerPage.waitForFunction(
+      () => /Added/i.test(document.querySelector('[data-test="provider-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const selectedAfterAdd = await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').inputValue()
+    const transientSecret = 'sk_e2e_transient_provider_secret'
+    await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill(transientSecret)
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.waitForFunction(
+      () => /Loaded/i.test(document.querySelector('[data-test="discovery-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await providerPage.waitForSelector('#ai-model-listbox [role="option"]', { timeout: 5000 })
+    const loadedOptions = await providerPage.locator('#ai-model-listbox [role="option"]').allTextContents()
+    await providerPage.locator('#ai-model-listbox [role="option"]')
+      .filter({ hasText: 'custom-1-model' }).click()
+    const selectedModel = await providerPage.locator('#ai-mcp input[aria-label="Model"]').inputValue()
+    await providerPage.getByRole('button', { name: 'Save AI settings' }).click()
+    await providerPage.waitForFunction(
+      () => /AI settings saved/i.test(document.querySelector('#ai-mcp .ai-settings-panel')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const afterWorkflowSave = await waitForMockState(
+      (state) => state.aiLastSave?.model === 'custom-1-model'
+    )
+    await providerPage.locator('[data-test="test-model"]').click()
+    await providerPage.waitForFunction(
+      () => /Model: Model connection succeeded/.test(document.querySelector('#ai-mcp .ai-test-results')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const afterWorkflowTest = await readMockState()
+    const workflow = {
+      managerVisible,
+      configReadOnly: /config\/env · read-only/i.test(configProviderText),
+      tokenShortcutHref,
+      selectedAfterAdd,
+      loadedOptions,
+      selectedModel,
+      providerCreates: afterWorkflowSave.aiProviderCreates,
+      lastSave: afterWorkflowSave.aiLastSave,
+      keyClearedAfterSave: (await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').inputValue()) === '',
+      secretInDom: (await providerPage.content()).includes(transientSecret),
+      modelTestRecorded: afterWorkflowTest.aiTestRequests.includes('model')
+    }
+
+    // Manual entry remains available when discovery fails.
+    await mockFetch('/__ai', { discover_fail: true })
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.waitForSelector('[data-test="discovery-error"]', { timeout: 10000 })
+    const discoveryError = await providerPage.locator('[data-test="discovery-error"]').innerText()
+    const manualEnabled = await providerPage.locator('#ai-mcp input[aria-label="Model"]').isEnabled()
+    await providerPage.locator('#ai-mcp input[aria-label="Model"]').fill('manual-e2e-model')
+    await providerPage.getByRole('button', { name: 'Save AI settings' }).click()
+    const afterManualSave = await waitForMockState(
+      (state) => state.aiLastSave?.model === 'manual-e2e-model'
+    )
+    const manual = {
+      discoveryError: discoveryError.slice(0, 160),
+      manualEnabled,
+      savedModel: afterManualSave.aiLastSave.model
+    }
+
+    // Switching provider clears the unsaved key and suppresses the stale response.
+    await mockFetch('/__ai', { discover_fail: false, discover_delay_ms: 0 })
+    await providerPage.locator('input[aria-label="New provider URL"]').fill('https://second.example/v1')
+    await providerPage.locator('input[aria-label="New provider label"]').fill('E2E second')
+    await providerPage.locator('[data-test="add-provider-form"] button[type="submit"]').click()
+    await providerPage.waitForFunction(
+      () => document.querySelector('#ai-mcp select[aria-label="Model provider"]')?.value === 'custom-2',
+      null,
+      { timeout: 10000 }
+    )
+    await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill('sk_e2e_switch_key')
+    await mockFetch('/__ai', { discover_delay_ms: 1000 })
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').selectOption('custom-1')
+    const keyClearedOnSwitch = (await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').inputValue()) === ''
+    await mockFetch('/__ai', { discover_delay_ms: 0 })
+    const discoveryCountBefore = (await readMockState()).aiModelDiscoveries.length
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.waitForFunction(
+      () => /Loaded/i.test(document.querySelector('[data-test="discovery-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await sleep(1200)
+    const staleOptions = await providerPage.locator('#ai-model-listbox [role="option"]').allTextContents()
+    const afterSwitchState = await readMockState()
+    const staleDiscoveries = afterSwitchState.aiModelDiscoveries.slice(discoveryCountBefore)
+    const stale = {
+      keyClearedOnSwitch,
+      staleOptions,
+      staleResponseNotShown: !(await providerPage.content()).includes('custom-2-model'),
+      currentRequestKeyless: staleDiscoveries[0]?.provider === 'custom-1' && staleDiscoveries[0]?.has_api_key === false,
+      message: (await providerPage.locator('[data-test="discovery-message"]').innerText()).slice(0, 120)
+    }
+
+    // Removing the saved selected provider is confirmed inline and clears the selection.
+    const savedItem = providerPage.locator('.ai-provider-item').filter({ hasText: 'E2E provider' })
+    await savedItem.locator('[data-test="remove-provider"]').click()
+    const removeNeedsConfirm = (await readMockState()).aiProviderDeletes === 0
+    await savedItem.locator('[data-test="confirm-remove-provider"]').click()
+    await providerPage.waitForFunction(
+      () => /Removed "E2E provider"/.test(document.querySelector('[data-test="provider-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const removal = {
+      removeNeedsConfirm,
+      selectionCleared: (await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').inputValue()) === '',
+      keyCleared: (await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').inputValue()) === '',
+      warningShown: /selected model endpoint is no longer approved/.test(
+        await providerPage.locator('#ai-mcp').innerText()
+      ),
+      providerDeletes: (await readMockState()).aiProviderDeletes
+    }
+    shellAcceptance.aiProviderSetup = { workflow, manual, stale, removal }
+  } finally {
+    await providerContext.close()
+  }
+
   // Per-user AI settings for a regular signed-in user.
   await mockFetch('/__ai', { fail_load: false, ai_enabled: true, mcp_enabled: true, reset_users: true })
   const viewerContext = await browser.newContext()
@@ -3211,7 +3363,11 @@ try {
       maintenance: !!document.querySelector('.maintenance-block'),
       passwordButton: [...document.querySelectorAll('.account-block button')].some((button) => button.textContent.includes('Change password')),
       tabs: [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent.trim()),
-      aiForm: !!document.querySelector('#ai-mcp .ai-settings-form')
+      aiForm: !!document.querySelector('#ai-mcp .ai-settings-form'),
+      providerManager: !!document.querySelector('[data-test="ai-provider-manager"]'),
+      addProviderForm: !!document.querySelector('[data-test="add-provider-form"]'),
+      removeProviderButtons: document.querySelectorAll('[data-test="remove-provider"]').length,
+      tokenShortcutHref: document.querySelector('[data-test="mcp-token-shortcut"]')?.getAttribute('href') || ''
     }))
     await viewerPage.locator('#ai-mcp input[aria-label="Model"]').fill('viewer-model')
     await viewerPage.getByRole('button', { name: 'Save AI settings' }).click()
@@ -4427,9 +4583,41 @@ try {
   const viewerSettings = shell.viewerSettings
   if (viewerSettings.access.instanceForm || viewerSettings.access.maintenance
     || !viewerSettings.access.passwordButton || !viewerSettings.access.aiForm
+    || viewerSettings.access.providerManager || viewerSettings.access.addProviderForm
+    || viewerSettings.access.removeProviderButtons !== 0
+    || viewerSettings.access.tokenShortcutHref !== '/ui/system?tab=Tokens'
     || JSON.stringify(viewerSettings.access.tabs) !== JSON.stringify(['Settings', 'Tokens', 'About'])
     || viewerSettings.aiSettingsPuts !== 1 || viewerSettings.systemSettingsPuts !== 0) {
     throw new Error(`viewer AI settings access/save is wrong: ${JSON.stringify(viewerSettings)}`)
+  }
+  const providerSetup = shellAcceptance.aiProviderSetup
+  if (!providerSetup || !providerSetup.workflow.managerVisible
+    || !providerSetup.workflow.configReadOnly
+    || providerSetup.workflow.tokenShortcutHref !== '/ui/system?tab=Tokens'
+    || providerSetup.workflow.selectedAfterAdd !== 'custom-1'
+    || !providerSetup.workflow.loadedOptions.includes('custom-1-model')
+    || providerSetup.workflow.selectedModel !== 'custom-1-model'
+    || providerSetup.workflow.providerCreates !== 1
+    || providerSetup.workflow.lastSave?.provider !== 'custom-1'
+    || providerSetup.workflow.lastSave?.model !== 'custom-1-model'
+    || providerSetup.workflow.lastSave?.has_provider_api_key !== true
+    || !providerSetup.workflow.keyClearedAfterSave
+    || providerSetup.workflow.secretInDom
+    || !providerSetup.workflow.modelTestRecorded
+    || !providerSetup.manual.manualEnabled
+    || !/failed/i.test(providerSetup.manual.discoveryError)
+    || providerSetup.manual.savedModel !== 'manual-e2e-model'
+    || !providerSetup.stale.keyClearedOnSwitch
+    || !providerSetup.stale.staleResponseNotShown
+    || providerSetup.stale.staleOptions.some((option) => option.includes('custom-2-model'))
+    || !providerSetup.stale.currentRequestKeyless
+    || !/Loaded/i.test(providerSetup.stale.message)
+    || !providerSetup.removal.removeNeedsConfirm
+    || !providerSetup.removal.selectionCleared
+    || !providerSetup.removal.keyCleared
+    || !providerSetup.removal.warningShown
+    || providerSetup.removal.providerDeletes !== 1) {
+    throw new Error(`AI provider setup workflow failed: ${JSON.stringify(providerSetup)}`)
   }
   if (acceptanceErrors.length) {
     throw new Error(`shell/AI acceptance page errors: ${acceptanceErrors.join('; ')}`)

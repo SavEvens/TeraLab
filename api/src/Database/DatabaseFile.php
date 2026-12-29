@@ -47,6 +47,8 @@ final class DatabaseFile
         'user_ai_settings',
         'ai_session_secrets',
         'ai_generation_proposals',
+        'ai_providers',
+        'ai_provider_sequence',
     ];
 
     /**

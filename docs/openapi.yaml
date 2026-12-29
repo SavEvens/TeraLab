@@ -1152,9 +1152,16 @@ components:
             labs_trashed: { type: integer, minimum: 0 }
     AiProvider:
       type: object
-      required: [id, label, url, models]
+      required: [id, label, url, models, source, read_only]
       additionalProperties: false
-      description: Administrator-approved OpenAI-compatible base endpoint from config/env.
+      description: |
+        Approved OpenAI-compatible base endpoint from the single shared
+        registry. `source: config` entries come from config/environment and are
+        read-only with their legacy IDs/URLs preserved. `source: database`
+        entries were created by an administrator through the API/UI; they use
+        stable non-reused IDs and public-HTTPS egress validation. Discovery
+        never persists a provider's model suggestions; `models` contains only
+        static configuration suggestions (empty for database records).
       properties:
         id: { type: string }
         label: { type: string }
@@ -1162,7 +1169,76 @@ components:
         models:
           type: array
           items: { type: string }
-          description: Optional suggested model names; model entry remains a bounded free-form choice.
+          description: Optional static suggested model names; model entry remains a bounded free-form choice.
+        source: { type: string, enum: [config, database] }
+        read_only:
+          type: boolean
+          description: "True only for config/environment entries; these cannot be removed through the API."
+    AiProviderCreate:
+      type: object
+      required: [url]
+      additionalProperties: false
+      description: |
+        Administrator-created shared provider record. The URL must be public
+        HTTPS; loopback/private/link-local/metadata/reserved or ambiguous
+        hosts and embedded credentials/query/fragments are rejected with 422
+        without any outbound DNS/HTTP call. Host-only URLs canonicalize to
+        `/v1`; explicit prefixes are preserved; a legacy `/chat/completions`
+        suffix is normalized to the same base path. Labels default to the
+        hostname and must not collide (case-insensitively) with another
+        provider label; URLs must not collide with any registry URL.
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 512
+          description: Public HTTPS OpenAI-compatible base URL.
+        label:
+          type: string
+          maxLength: 120
+          description: Optional unique display label; defaults to the hostname.
+    AiProviderCreateResponse:
+      type: object
+      required: [provider]
+      properties:
+        provider: { $ref: '#/components/schemas/AiProvider' }
+    AiModelDiscoveryRequest:
+      type: object
+      required: [provider]
+      additionalProperties: false
+      description: |
+        Explicit on-demand model discovery by approved provider ID. Works
+        before any model/settings save and sends no lab context. A non-empty
+        transient `api_key` overrides an exactly target-bound stored session
+        key for this request only; otherwise a key bound to that exact
+        provider record is used, or the GET is keyless. Nothing (models,
+        settings, key) is persisted by discovery.
+      properties:
+        provider:
+          type: string
+          description: Approved provider ID from the shared registry (`AiProvider.id`), including config/env URL-shaped IDs.
+        api_key:
+          type: string
+          writeOnly: true
+          maxLength: 2048
+          description: Optional transient write-only key; never persisted, echoed, logged or audited.
+    AiModelDiscoveryResult:
+      type: object
+      required: [provider, label, url, source, models, truncated]
+      additionalProperties: false
+      properties:
+        provider: { type: string }
+        label: { type: string }
+        url: { type: string, format: uri }
+        source: { type: string, enum: [config, database] }
+        models:
+          type: array
+          maxItems: 200
+          items: { type: string, maxLength: 128 }
+          description: Validated, trimmed, deduplicated model IDs from `data[].id`, capped at 200.
+        truncated:
+          type: boolean
+          description: True when valid unique entries exceeded the 200-model cap.
     AiMcpServer:
       type: object
       required: [id, label, url, builtin]
@@ -2112,14 +2188,163 @@ paths:
                   revoked: { type: integer, minimum: 0 }
         '401': { description: Authentication required }
         '403': { description: Invalid CSRF token }
+  /api/v2/ai/providers:
+    post:
+      tags: [ai]
+      summary: Create a shared administrator-managed model provider
+      description: |
+        Administrator browser session and CSRF required. Creates a shared
+        OpenAI-compatible provider record with a stable non-reused ID and
+        nonsecret SQLite fields only. No outbound HTTP or DNS request is made
+        on add. Public HTTPS is required; private/link-local/metadata/reserved
+        or ambiguous hosts and URL credentials/query/fragments are rejected.
+        Config/environment providers stay read-only; URL and label collisions
+        are rejected deterministically. Creation is audited with safe metadata
+        (no credentials).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiProviderCreate' }
+      responses:
+        '201':
+          description: Provider created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiProviderCreateResponse' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token or administrator role required }
+        '422': { description: "Invalid/unsafe URL, label collision, or URL/read-only collision" }
+  /api/v2/ai/providers/{id}:
+    delete:
+      tags: [ai]
+      summary: Remove an administrator-created shared model provider
+      description: |
+        Administrator browser session and CSRF required. Removes only
+        database-created provider records; config/environment entries answer
+        409 and are read-only. Removal immediately revokes future discovery,
+        test and inference calls for that record. Existing per-user selections
+        are left unapproved rather than silently retargeted, and stored session
+        keys bound to the removed record's immutable identity cannot bind to a
+        recreated endpoint. Removal is audited with safe metadata.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Provider removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    required: [removed]
+                    properties:
+                      removed: { type: string }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token or administrator role required }
+        '404': { description: Model provider not found }
+        '409': { description: Configuration-defined model provider is read-only }
+  /api/v2/ai/models:
+    post:
+      tags: [ai]
+      summary: Discover model suggestions for one approved provider on demand
+      description: |
+        Browser session and CSRF required (available to signed-in non-admin
+        users too). Performs a bounded GET `<canonical OpenAI base>/models`
+        using the shared registry; host-only URLs canonicalize to `/v1`,
+        explicit prefixes are preserved, and legacy `/chat/completions`
+        configuration URLs derive their models path without retargeting chat
+        or saved credentials. Works before a first save and is independent of
+        any saved model. A transient `api_key` overrides an exactly
+        target-bound stored session key; otherwise the stored key is used only
+        when bound to that exact provider identity, or the request is keyless.
+        No lab context, settings, model list or credential is persisted; audit
+        rows and errors never include secrets, headers or response bodies.
+        Browser-created providers enforce strict public-HTTPS egress at the
+        transport on every request: private/link-local/metadata/reserved and
+        ambiguous destinations, mixed/rebinding DNS answers and unsafe
+        transport fallbacks/proxies fail closed. Trusted config/env self-hosted
+        endpoints (including loopback HTTP/keyless) keep the existing bounded
+        rules. Returns 409 with zero outbound transport when AI is disabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiModelDiscoveryRequest' }
+      responses:
+        '200':
+          description: Discovered model suggestions (not persisted)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiModelDiscoveryResult' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token }
+        '409': { description: AI feature disabled (no outbound call) }
+        '422': { description: Missing/unapproved provider or invalid request field/key shape }
+        '502': { description: "Provider rejected/failed discovery, invalid response, policy-blocked destination, or transport policy unavailable" }
+        '504': { description: Model provider timed out }
+  /api/v2/ai/providers/{id}/models:
+    post:
+      tags: [ai]
+      summary: Discover model suggestions for one approved provider ID (path form)
+      description: |
+        Path-ID spelling of `POST /api/v2/ai/models` with the same session+CSRF,
+        bounded GET, transient/target-bound key, no-persistence, no-lab-context,
+        sanitized-error and strict-egress rules. Use the body form for
+        URL-shaped config/env provider IDs that contain slashes.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiModelDiscoveryRequest' }
+      responses:
+        '200':
+          description: Discovered model suggestions (not persisted)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiModelDiscoveryResult' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token }
+        '409': { description: AI feature disabled (no outbound call) }
+        '422': { description: "Missing/unapproved provider, mismatched provider, or invalid request field/key shape" }
+        '502': { description: "Provider rejected/failed discovery, invalid response, policy-blocked destination, or transport policy unavailable" }
+        '504': { description: Model provider timed out }
   /api/v2/ai/settings:
     get:
       tags: [ai]
       summary: Read per-user AI preferences and session setup status
       description: |
         Requires a browser session cookie. Returns the caller's persisted
-        nonsecret AI/MCP preferences, administrator-approved provider and MCP
-        server lists, session credential presence flags, feature flags, starter
+        nonsecret AI/MCP preferences, the shared approved provider and MCP
+        server lists (config/env entries read-only plus administrator-created
+        records), session credential presence flags, feature flags, starter
         actions and the context notice. Write-only MCP tokens and provider API
         keys are never returned. Preferences persist per user; credentials are
         session-scoped and are removed when the session logs out or is revoked.
