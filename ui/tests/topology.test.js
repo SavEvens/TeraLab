@@ -2,6 +2,7 @@
 // Copyright (C) 2026 TeraLab contributors
 
 import { describe, expect, it } from 'vitest'
+import { apacheNode } from '../e2e/lib/apache-fixture.mjs'
 import {
   attachmentIndex,
   buildEdges,
@@ -587,6 +588,54 @@ describe('RAM serialization', () => {
 
     const imported = nodeFromLab({ id: '7', name: 'R1', type: 'qemu', ram: 0 }, 0)
     expect(imported.data.ram).toBe(0)
+  })
+})
+
+describe('Apache E2E fixture node placement', () => {
+  // Mirrors LabService::normalizeNodes(): missing coordinates become explicit 0.
+  const apiNormalizedNode = (raw) => ({
+    ...raw,
+    left: Math.max(0, Math.min(1000000, Math.trunc(Number(raw.left ?? 0)))),
+    top: Math.max(0, Math.min(1000000, Math.trunc(Number(raw.top ?? 0))))
+  })
+
+  it('keeps two console nodes distinct and clickable after API zero normalization and topology mapping', () => {
+    const stored = [
+      apacheNode(1, 'PC1', 'vpcs'),
+      apacheNode(2, 'PC2', 'vpcs')
+    ].map(apiNormalizedNode)
+    const graph = stored.map((node, index) => nodeFromLab(node, index))
+    const [first, second] = graph.map((node) => node.position)
+
+    expect(first).not.toEqual(second)
+    // Lab nodes are 96x86 CSS pixels. Require at least one full node width or
+    // height of separation so neither target can intercept the other's click.
+    const horizontalClearance = Math.abs(first.x - second.x) >= 96
+    const verticalClearance = Math.abs(first.y - second.y) >= 86
+    expect(horizontalClearance || verticalClearance).toBe(true)
+    expect(graph.map((node) => node.data.name)).toEqual(['PC1', 'PC2'])
+  })
+
+  it('preserves explicit position overrides and other fixture extras', () => {
+    const raw = apacheNode(1, 'VNC1', 'qemu', {
+      left: 415,
+      top: 265,
+      template: 'linux',
+      console: 'vnc',
+      iso: 'fixture.iso'
+    })
+    expect(raw.left).toBe(415)
+    expect(raw.top).toBe(265)
+    expect(raw.template).toBe('linux')
+    expect(raw.console).toBe('vnc')
+    expect(raw.iso).toBe('fixture.iso')
+    expect(raw.cpu).toBe(1)
+    expect(raw.ram).toBe(512)
+    expect(raw.interfaces).toEqual([{ id: 0, network_id: '0' }])
+
+    const mapped = nodeFromLab(apiNormalizedNode(raw), 0)
+    expect(mapped.position).toEqual({ x: 415, y: 265 })
+    expect(mapped.data.kind).toBe('qemu')
   })
 })
 

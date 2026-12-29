@@ -15,6 +15,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
 import WebSocket from 'ws'
 import { adminPassword, expectedVersion, sessionCookie } from './live-utils.mjs'
+import { apacheNode as node } from './lib/apache-fixture.mjs'
 
 const base = (process.env.TERALAB_APACHE_URL || 'http://127.0.0.1:18080').replace(/\/$/, '')
 const adminUser = process.env.TERALAB_ADMIN_USER || 'admin'
@@ -97,10 +98,6 @@ function isPcapng(file) {
   if (!file) return false
   const magic = readFileSync(file).subarray(0, 4).toString('hex')
   return magic === '0a0d0d0a' || magic === '0d0a0a0d'
-}
-
-function node(id, name, type, extra = {}) {
-  return { id: String(id), name, type, cpu: 1, ram: 512, interfaces: [{ id: 0, network_id: '0' }], ...extra }
 }
 
 async function createLab(name, nodes, networks = [{ id: '0', name: 'Net-1' }]) {
