@@ -115,7 +115,7 @@ func (m *Manager) startDynamipsAttempt(spec Spec, runDir string, attempt *startA
 	}
 	_ = logFile.Close()
 
-	if err := waitForTCP(consolePort, 10*time.Second); err != nil {
+	if err := waitForTCPOwned(consolePort, command.Process.Pid, 10*time.Second); err != nil {
 		_ = command.Process.Kill()
 		_ = command.Wait()
 		m.cleanupTaps(taps)
@@ -156,20 +156,4 @@ func freeTCPPort() (int, error) {
 	_ = listener.Close()
 
 	return port, nil
-}
-
-func waitForTCP(port int, timeout time.Duration) error {
-	address := "127.0.0.1:" + strconv.Itoa(port)
-	deadline := time.Now().Add(timeout)
-	for {
-		connection, err := net.DialTimeout("tcp", address, 250*time.Millisecond)
-		if err == nil {
-			_ = connection.Close()
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
 }

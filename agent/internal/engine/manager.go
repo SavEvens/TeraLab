@@ -150,12 +150,21 @@ type Manager struct {
 	// production (the agent scans /proc) and replaceable in tests.
 	uidProbe func(uint32) bool
 
-	// startLocks serialise run-directory preparation and engine creation for
-	// one lab. The uid registry flock only guards the registry file; it does
-	// not cover the run-directory lifecycle, so a failing start must not race
-	// a sibling's allocation and process creation.
+	// startLocks serialise run-directory preparation, engine creation and
+	// cleanup for one lab (or one lab-less node). The uid registry flock only
+	// guards the registry file; it does not cover the run-directory lifecycle.
 	startLocksMu sync.Mutex
 	startLocks   map[string]*sync.Mutex
+
+	// gate coordinates global reconciliation against all in-flight lifecycle
+	// operations. starting reserves node IDs before allocation/spawn.
+	gate     lifecycleGate
+	starting map[string]*startReservation
+
+	// activeNetworks holds the network definitions successfully ensured for
+	// each lab, so cleanup/reconcile keeps their bridges and host-uplink veth
+	// pairs until the owning network is cleaned or no longer running.
+	activeNetworks map[string]map[string]network.Network
 
 	// captureHook is the composition-root cleanup hook. The engine stays
 	// unaware of the concrete capture package; see capture.go.
@@ -211,19 +220,23 @@ func (m *Manager) Start(spec Spec) (NodeInfo, error) {
 		return NodeInfo{}, errors.New("teralab-vm user is missing; refusing to run engines as root")
 	}
 
-	m.mu.Lock()
-	if existing, ok := m.nodes[spec.ID]; ok && existing.State == "running" {
-		m.mu.Unlock()
-		return NodeInfo{}, errors.New("node is already running")
-	}
-	m.mu.Unlock()
-
-	// Hold the lab's preparation lock through process creation and cleanup: a
-	// failed start must not release the shared identity while a sibling start
-	// has allocated it but has not created its engine yet.
+	// Hold the reconciliation barrier and the lab/node ownership lock through
+	// preparation, process creation, registration and failed-start cleanup.
+	// Revalidate the running state and reserve the node ID after acquiring
+	// ownership so two Starts cannot both pass the check and spawn engines.
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
 	startLock := m.labStartLock(spec)
 	startLock.Lock()
-	defer startLock.Unlock()
+	reservation, err := m.reserveStart(spec)
+	if err != nil {
+		startLock.Unlock()
+		return NodeInfo{}, err
+	}
+	defer func() {
+		m.releaseStartReservation(spec.ID, reservation)
+		startLock.Unlock()
+	}()
 
 	attempt := newStartAttempt(m, spec)
 	runDir, err := m.prepareRunDirAttempt(spec, attempt)
@@ -498,6 +511,13 @@ func (m *Manager) startQEMUAttempt(spec Spec, runDir string, attempt *startAttem
 			m.cleanupTaps(taps)
 			return NodeInfo{}, err
 		}
+		if err := waitForTCPOwned(vncPort, command.Process.Pid, 5*time.Second); err != nil {
+			_ = command.Process.Kill()
+			_ = command.Wait()
+			_ = ptmx.Close()
+			m.cleanupTaps(taps)
+			return NodeInfo{}, fmt.Errorf("qemu vnc console did not become ready: %w", err)
+		}
 	}
 
 	cgroupPath, err := m.applyCgroup(command.Process.Pid, spec)
@@ -535,12 +555,43 @@ func (m *Manager) startQEMUAttempt(spec Spec, runDir string, attempt *startAttem
 }
 
 func (m *Manager) Stop(id string) error {
-	m.mu.Lock()
-	node, ok := m.nodes[id]
-	if !ok {
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	for {
+		m.mu.Lock()
+		node, ok := m.nodes[id]
+		var spec Spec
+		if ok {
+			spec = node.Spec
+		}
 		m.mu.Unlock()
-		return errors.New("node not found")
+		if !ok {
+			return errors.New("node not found")
+		}
+		lock := m.labStartLock(spec)
+		lock.Lock()
+		m.mu.Lock()
+		current, currentOK := m.nodes[id]
+		m.mu.Unlock()
+		if !currentOK {
+			lock.Unlock()
+			return errors.New("node not found")
+		}
+		if current != node {
+			lock.Unlock()
+			continue
+		}
+		err := m.stopNodeLocked(id, current)
+		lock.Unlock()
+		return err
 	}
+}
+
+// stopNodeLocked signals and reaps one node while the caller owns the
+// reconciliation barrier and the lab/node lock. It never holds the manager map
+// lock across the process wait.
+func (m *Manager) stopNodeLocked(id string, node *Node) error {
+	m.mu.Lock()
 	if node.State != "running" {
 		m.mu.Unlock()
 		return nil
@@ -576,31 +627,70 @@ func (m *Manager) Stop(id string) error {
 	// still be attributed to this node.
 	m.notifyCaptureInvalidated(id)
 	m.mu.Lock()
-	m.cleanupTaps(node.Taps)
-	node.Taps = nil
-	node.State = "stopped"
-	node.Ready.Store(false)
+	current, ok := m.nodes[id]
+	var taps []string
+	if ok && current == node {
+		taps = append([]string(nil), node.Taps...)
+		node.Taps = nil
+		node.State = "stopped"
+		node.Ready.Store(false)
+	}
 	m.mu.Unlock()
+	m.cleanupTaps(taps)
 	m.logger.Info("node stopped", "id", id)
 
 	return nil
 }
 
 func (m *Manager) Wipe(id string) error {
-	m.mu.Lock()
-	node, tracked := m.nodes[id]
-	m.mu.Unlock()
-	if tracked && node.Spec.Engine == "docker" {
-		return m.wipeDocker(id, node)
-	}
-
-	if err := m.Stop(id); err != nil && !strings.Contains(err.Error(), "not found") {
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	for {
+		m.mu.Lock()
+		snapshot, ok := m.nodes[id]
+		var spec Spec
+		if ok {
+			spec = snapshot.Spec
+		}
+		m.mu.Unlock()
+		if !ok {
+			return nil
+		}
+		lock := m.labStartLock(spec)
+		lock.Lock()
+		m.mu.Lock()
+		current, currentOK := m.nodes[id]
+		m.mu.Unlock()
+		if !currentOK {
+			lock.Unlock()
+			return nil
+		}
+		if current != snapshot {
+			// A new Start replaced the node while this Wipe waited for
+			// ownership. Do not remove the newly started run state.
+			lock.Unlock()
+			return nil
+		}
+		var err error
+		if current.Spec.Engine == "docker" {
+			err = m.wipeDocker(id, current)
+			lock.Unlock()
+			return err
+		}
+		if stopErr := m.stopNodeLocked(id, current); stopErr != nil && !strings.Contains(stopErr.Error(), "not found") {
+			lock.Unlock()
+			return stopErr
+		}
+		err = m.wipeNodeLocked(id, current)
+		lock.Unlock()
 		return err
 	}
+}
 
+func (m *Manager) wipeNodeLocked(id string, node *Node) error {
 	m.mu.Lock()
-	node, ok := m.nodes[id]
-	if !ok {
+	current, ok := m.nodes[id]
+	if !ok || current != node {
 		m.mu.Unlock()
 		return nil
 	}
@@ -705,17 +795,36 @@ func (m *Manager) TCPConsole(id string) (int, bool) {
 }
 
 // EnsureLab creates the bridges for a lab's networks and attaches host
-// network uplink veth pairs when configured.
+// network uplink veth pairs when configured. Successful ensures record the
+// active network definitions under the lab ownership lock so cleanup and
+// reconcile retain their bridges and host-uplink pairs.
 func (m *Manager) EnsureLab(labID string, networks []network.Network) (map[string]string, error) {
-	return m.net.EnsureLab(labID, networks)
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	lock := m.labStartLock(Spec{LabID: labID})
+	lock.Lock()
+	defer lock.Unlock()
+	bridges, err := m.net.EnsureLab(labID, networks)
+	if err != nil {
+		return bridges, err
+	}
+	m.recordEnsuredNetworks(labID, networks)
+
+	return bridges, nil
 }
 
 // liveLinks returns every tap and bridge that running nodes currently use,
+// plus the bridges and both host-uplink veth ends of active networks,
 // restricted to one lab when labID is not empty.
 func (m *Manager) liveLinks(labID string) map[string]bool {
-	keep := map[string]bool{}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	return m.liveLinksLocked(labID)
+}
+
+func (m *Manager) liveLinksLocked(labID string) map[string]bool {
+	keep := map[string]bool{}
 	for _, node := range m.nodes {
 		if node.State != "running" {
 			continue
@@ -734,13 +843,24 @@ func (m *Manager) liveLinks(labID string) map[string]bool {
 			}
 		}
 	}
+	m.activeNetworkLinksLocked(labID, keep)
 
 	return keep
 }
 
 // CleanupLab removes the bridges and taps owned by one lab, sparing links
-// that running nodes still use, and reports what was removed.
+// that running nodes still use, and reports what was removed. Active networks
+// not referenced by a running node are released so a stopped lab still tears
+// down its bridges and uplink pairs.
 func (m *Manager) CleanupLab(labID string) ([]string, error) {
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	lock := m.labStartLock(Spec{LabID: labID})
+	lock.Lock()
+	defer lock.Unlock()
+	m.mu.Lock()
+	m.pruneActiveNetworksForCleanupLocked(labID)
+	m.mu.Unlock()
 	removed, err := m.net.CleanupLab(labID, m.liveLinks(labID))
 	if len(removed) > 0 {
 		m.logger.Warn("removed lab links", "lab", labID, "links", removed)
@@ -790,31 +910,59 @@ func binaryVersion(ctx context.Context, binary string) string {
 func (m *Manager) wait(node *Node) {
 	_ = node.Cmd.Wait()
 
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	m.mu.Lock()
+	current, ok := m.nodes[node.Spec.ID]
+	if !ok || current != node {
+		m.mu.Unlock()
+		return
+	}
+	pty := node.PTY
+	relays := node.Relays
+	node.Relays = nil
+	taps := append([]string(nil), node.Taps...)
+	node.Taps = nil
+	cgroup := node.CgroupPath
+	node.CgroupPath = ""
+	statePath := node.StatePath
+	node.StatePath = ""
+	m.mu.Unlock()
+
+	if pty != nil {
+		_ = pty.Close()
+		// Let the console pump observe the close before clearing the field it
+		// reads without the manager lock.
+		select {
+		case <-node.consoleDone:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	for _, relay := range relays {
+		_ = relay.Close()
+	}
+	m.cleanupTaps(taps)
+	m.removeCgroup(cgroup)
+	m.removeStatePath(statePath)
+
+	cleaned := false
 	m.mu.Lock()
 	if current, ok := m.nodes[node.Spec.ID]; ok && current == node {
-		node.State = "stopped"
-		node.Ready.Store(false)
-		if node.PTY != nil {
-			_ = node.PTY.Close()
+		if pty != nil {
 			node.PTY = nil
 		}
-		for _, relay := range node.Relays {
-			_ = relay.Close()
-		}
-		node.Relays = nil
-		m.cleanupTaps(node.Taps)
-		node.Taps = nil
-		m.removeCgroup(node.CgroupPath)
-		node.CgroupPath = ""
-		m.removeStatePath(node.StatePath)
-		node.StatePath = ""
+		node.State = "stopped"
+		node.Ready.Store(false)
 		close(node.Done)
+		cleaned = true
 	}
 	m.mu.Unlock()
-	// An engine exit invalidates the node even when no explicit Stop ran.
-	// Notify outside the lock: the capture manager calls back into the engine
-	// to touch activity while it tears sessions down.
-	m.notifyCaptureInvalidated(node.Spec.ID)
+	if cleaned {
+		// An engine exit invalidates the node even when no explicit Stop ran.
+		// Notify outside the lock: the capture manager calls back into the
+		// engine to touch activity while it tears sessions down.
+		m.notifyCaptureInvalidated(node.Spec.ID)
+	}
 }
 
 func (m *Manager) info(node *Node) NodeInfo {

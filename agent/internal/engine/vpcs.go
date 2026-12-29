@@ -229,6 +229,15 @@ func (m *Manager) startVPCSAttempt(spec Spec, runDir string, attempt *startAttem
 	_ = tty.Close()
 	_ = logFile.Close()
 
+	if err := waitForUDPOwned(listenPort, command.Process.Pid, 5*time.Second); err != nil {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+		_ = ptmx.Close()
+		_ = relay.Close()
+		m.cleanupTaps([]string{tap})
+		return NodeInfo{}, fmt.Errorf("vpcs udp console did not start: %w", err)
+	}
+
 	cgroupPath, err := m.applyCgroup(command.Process.Pid, spec)
 	if err != nil {
 		_ = command.Process.Kill()

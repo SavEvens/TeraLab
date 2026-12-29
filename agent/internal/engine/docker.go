@@ -1178,21 +1178,32 @@ func (m *Manager) stopDocker(id string, node *Node) error {
 	m.cleanupTaps(taps)
 
 	m.mu.Lock()
-	node.Taps = nil
-	node.State = "stopped"
-	node.Ready.Store(false)
-	node.ContainerPID = 0
+	current, tracked := m.nodes[id]
+	if tracked && current == node {
+		node.Taps = nil
+		node.State = "stopped"
+		node.Ready.Store(false)
+		node.ContainerPID = 0
+	}
 	m.mu.Unlock()
-	m.saveNodeState(node)
+	if tracked && current == node {
+		m.saveNodeState(node)
+	}
 	m.logger.Info("node stopped", "id", id, "engine", "docker", "container", container)
 
 	return nil
 }
 
 // wipeDocker removes the preserved container, every veth, the state file and
-// the run directory.
+// the run directory. Callers hold the reconciliation barrier and ownership
+// lock; it uses the internal stop path instead of recursively calling Stop.
 func (m *Manager) wipeDocker(id string, node *Node) error {
-	_ = m.Stop(id)
+	m.mu.Lock()
+	running := node.State == "running"
+	m.mu.Unlock()
+	if running {
+		_ = m.stopDocker(id, node)
+	}
 	m.stopDockerConsole(node)
 
 	m.mu.Lock()
@@ -1219,7 +1230,9 @@ func (m *Manager) wipeDocker(id string, node *Node) error {
 	m.cleanupTaps(taps)
 
 	m.mu.Lock()
-	delete(m.nodes, id)
+	if current, ok := m.nodes[id]; ok && current == node {
+		delete(m.nodes, id)
+	}
 	m.mu.Unlock()
 
 	m.removeStatePath(statePath)

@@ -86,10 +86,18 @@ pool fails closed with `engine_unavailable` and never falls back to the shared
 Stopping a lab intentionally keeps its runtime state and its slot. A start
 that fails after allocation is different: it must not leak a slot.
 
-- `node.start` holds a per-lab preparation lock from allocation through engine
-  creation and cleanup. A sibling start in the same lab cannot slip between
-  another node's allocation and its process creation; other labs are not
-  blocked by that lock.
+- `node.start` holds the reconciliation barrier and a per-lab ownership lock
+  from allocation through engine creation, registration and cleanup, and
+  reserves the node ID before allocating or spawning. A concurrent start with
+  the same ID is rejected as already running (even across labs), a sibling
+  start in the same lab is serialized, and other labs are not blocked while a
+  start waits. Stop, wipe, lab cleanup and lab ensure use the same lock order
+  (reconciliation barrier, lab/node lock, brief state lock) and revalidate the
+  node after acquiring ownership; a stale wipe cannot remove newly started
+  state. Global reconciliation waits for active lifecycle operations before
+  pruning, while ensured lab networks keep their bridges and both ends of each
+  host-uplink veth pair in the cleanup keep-set until their owning lab is
+  cleaned or no longer running.
 - A failure in `prepareRunDir` removes only the failing node's own real run
   directory and then releases the identity. A failure after engine launch runs
   the engine-appropriate cleanup first (a preserved Docker container/state file

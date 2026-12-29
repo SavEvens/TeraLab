@@ -81,6 +81,8 @@ type ReconcileResult struct {
 // runs. Startup reconciliation passes nil because the agent does not know which
 // labs exist until the API tells it.
 func (m *Manager) Reconcile(keepLabIDs []string) (ReconcileResult, error) {
+	m.gate.beginReconcile()
+	defer m.gate.endReconcile()
 	result := ReconcileResult{}
 	var firstErr error
 	note := func(err error) {
@@ -240,7 +242,10 @@ func (m *Manager) Reconcile(keepLabIDs []string) (ReconcileResult, error) {
 	}
 
 	// Recompute the keep-set after re-registration so the host end of a
-	// container veth is never swept as a stale link.
+	// container veth and both ends of active host uplinks are never swept as
+	// stale links. A non-nil lab keep-set also releases active networks of
+	// labs that no longer exist and have no running node.
+	m.pruneStaleActiveNetworks(keepLabIDs)
 	keep := m.liveLinks("")
 	stale, cleanupErr := m.net.CleanupStale(keep)
 	if cleanupErr != nil {
