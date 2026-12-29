@@ -4,6 +4,9 @@
 package engine
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -193,4 +196,61 @@ func TestIsIOLSwitchImage(t *testing.T) {
 			t.Fatalf("isIOLSwitchImage(%q) = %v, want %v", test.image, got, test.want)
 		}
 	}
+}
+
+func TestReadIOLIourcSupportsConfiguredPaths(t *testing.T) {
+	directory := t.TempDir()
+	licencePath := filepath.Join(directory, "iourc")
+	content := []byte("licence-line\n")
+	if err := os.WriteFile(licencePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("absolute custom path", func(t *testing.T) {
+		got, err := readIOLIourc(licencePath)
+		if err != nil || string(got) != string(content) {
+			t.Fatalf("read absolute iourc = %q, %v", got, err)
+		}
+	})
+
+	t.Run("relative custom path", func(t *testing.T) {
+		cwd, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		relative, err := filepath.Rel(cwd, licencePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := readIOLIourc(relative)
+		if err != nil || string(got) != string(content) {
+			t.Fatalf("read relative iourc = %q, %v", got, err)
+		}
+	})
+
+	t.Run("symlinked licence path", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "iourc-link")
+		if err := os.Symlink(licencePath, link); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readIOLIourc(link)
+		if err != nil || string(got) != string(content) {
+			t.Fatalf("read symlinked iourc = %q, %v", got, err)
+		}
+	})
+
+	t.Run("empty or missing path", func(t *testing.T) {
+		if _, err := readIOLIourc(""); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("empty iourc error = %v, want not-exist", err)
+		}
+		if _, err := readIOLIourc(filepath.Join(directory, "missing")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("missing iourc error = %v, want not-exist", err)
+		}
+	})
+
+	t.Run("directory rejected", func(t *testing.T) {
+		if _, err := readIOLIourc(directory); err == nil || !strings.Contains(err.Error(), "regular file") {
+			t.Fatalf("directory iourc error = %v, want not-regular", err)
+		}
+	})
 }

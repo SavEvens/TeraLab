@@ -608,3 +608,218 @@ esac`
 		}
 	}
 }
+
+func TestRunDirectoryContainmentBoundaries(t *testing.T) {
+	t.Run("failed node removal rejects prefix sibling", func(t *testing.T) {
+		manager := newPerLabTestManager(t, 4)
+		spec := Spec{ID: "node-a", LabID: "lab-a", Name: "A"}
+		if err := os.MkdirAll(manager.labRunRoot(spec), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		sibling := manager.runRoot() + "-sibling"
+		if err := os.MkdirAll(sibling, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(sibling, "sentinel")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.removeFailedNodeDir(spec, sibling); !errors.Is(err, errRunStateUnsafe) {
+			t.Fatalf("prefix sibling removal error = %v, want unsafe-run-state", err)
+		}
+		if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+			t.Fatalf("prefix sibling sentinel changed: %q %v", data, err)
+		}
+	})
+
+	t.Run("failed node removal removes only empty in-root dir", func(t *testing.T) {
+		manager := newPerLabTestManager(t, 4)
+		spec := Spec{ID: "node-a", LabID: "lab-a", Name: "A"}
+		runDir := manager.runDirFor(spec.ID, spec.LabID)
+		if err := os.MkdirAll(runDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := manager.removeFailedNodeDir(spec, ""); err != nil {
+			t.Fatalf("remove empty in-root run dir: %v", err)
+		}
+		if _, err := os.Lstat(runDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("empty run dir survived: %v", err)
+		}
+	})
+
+	t.Run("empty lab drop rejects escaped lab component", func(t *testing.T) {
+		manager := newPerLabTestManager(t, 4)
+		runRoot := manager.runRoot()
+		outside := filepath.Join(filepath.Dir(runRoot), "escaped-lab")
+		if err := os.MkdirAll(filepath.Join(outside, "tmp"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(outside, "tmp", "sentinel")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manager.dropEmptyLabRunDir("../escaped-lab")
+		if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+			t.Fatalf("escaped lab subtree was modified: %q %v", data, err)
+		}
+	})
+
+	t.Run("empty lab drop never removes run root", func(t *testing.T) {
+		manager := newPerLabTestManager(t, 4)
+		runRoot := manager.runRoot()
+		sentinel := filepath.Join(runRoot, "sentinel")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		manager.dropEmptyLabRunDir(".")
+		if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+			t.Fatalf("run root was removed through dot lab component: %q %v", data, err)
+		}
+	})
+
+	t.Run("empty lab drop removes only lab dir and releases slot", func(t *testing.T) {
+		manager := newPerLabTestManager(t, 1)
+		manager.uidProbe = func(uint32) bool { return false }
+		spec := Spec{ID: "node-a", LabID: "lab-empty", Name: "A"}
+		allocateForTest(t, manager, spec.LabID, spec.ID)
+		labRoot := manager.labRunRoot(spec)
+		if err := os.MkdirAll(filepath.Join(labRoot, "tmp"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		manager.dropEmptyLabRunDir(spec.LabID)
+		if _, err := os.Lstat(labRoot); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("empty lab root survived: %v", err)
+		}
+		if identity := allocateForTest(t, manager, "lab-replacement", "node-b"); identity.UID != 200000 {
+			t.Fatalf("released lab slot reused UID %d, want 200000", identity.UID)
+		}
+	})
+}
+
+func TestStartAttemptConfinesStatePath(t *testing.T) {
+	manager := newDiskTestManager(t, "/bin/true")
+	stateRoot := manager.stateRoot()
+
+	t.Run("valid state path tracks existence", func(t *testing.T) {
+		spec := Spec{ID: "node-valid", LabID: "lab-valid", Name: "N"}
+		if attempt := newStartAttempt(manager, spec); attempt.stateExisted {
+			t.Fatal("absent in-root state path reported as existing")
+		}
+		statePath := manager.statePathFor(spec.ID, spec.LabID)
+		if err := os.MkdirAll(filepath.Dir(statePath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if attempt := newStartAttempt(manager, spec); !attempt.stateExisted {
+			t.Fatal("existing in-root state path not reported as existing")
+		}
+	})
+
+	t.Run("escaped state path is conservatively existing", func(t *testing.T) {
+		escapedID := "../state-escape-regression"
+		escapedPath := manager.statePathFor(escapedID, "")
+		if pathWithinRoot(stateRoot, escapedPath) {
+			t.Fatalf("fixture state path %q did not escape %q", escapedPath, stateRoot)
+		}
+		if _, err := os.Lstat(escapedPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("escaped fixture path unexpectedly exists: %v", err)
+		}
+		if attempt := newStartAttempt(manager, Spec{ID: escapedID}); !attempt.stateExisted {
+			t.Fatal("escaped state path was probed and reported absent")
+		}
+	})
+}
+
+func TestPinnedRunDirectoryBoundarySafety(t *testing.T) {
+	t.Run("relative descriptor rejects traversal and symlink", func(t *testing.T) {
+		root := t.TempDir()
+		victim := t.TempDir()
+		sentinel := filepath.Join(victim, "sentinel")
+		if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if dir, err := openDirRelative(root, filepath.Join(root, "..", filepath.Base(victim))); !errors.Is(err, errRunStateUnsafe) {
+			if dir != nil {
+				_ = dir.Close()
+			}
+			t.Fatalf("traversal open error = %v, want unsafe-run-state", err)
+		}
+		if dir, err := openDirRelative(root, root); !errors.Is(err, errRunStateUnsafe) {
+			if dir != nil {
+				_ = dir.Close()
+			}
+			t.Fatalf("root equality open error = %v, want unsafe-run-state", err)
+		}
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(victim, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openDirRelative(root, link); !errors.Is(err, errRunStateUnsafe) {
+			t.Fatalf("symlink relative open error = %v, want unsafe-run-state", err)
+		}
+		if _, err := openPinnedDirPath(link); !errors.Is(err, errRunStateUnsafe) {
+			t.Fatalf("symlink pinned open error = %v, want unsafe-run-state", err)
+		}
+		if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+			t.Fatalf("symlink target was modified: %q %v", data, err)
+		}
+		nested := filepath.Join(root, "real", "child")
+		if err := os.MkdirAll(nested, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		dir, err := openDirRelative(root, nested)
+		if err != nil {
+			t.Fatalf("valid nested directory refused: %v", err)
+		}
+		_ = dir.Close()
+		pinned, err := openPinnedDirPath(root)
+		if err != nil {
+			t.Fatalf("valid pinned directory refused: %v", err)
+		}
+		_ = pinned.Close()
+	})
+
+	t.Run("regular run file rejects links and invalid names", func(t *testing.T) {
+		root := t.TempDir()
+		dir, err := openPinnedDirPath(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = dir.Close() }()
+		handle := &runDirHandle{dir: dir, path: root}
+		for _, name := range []string{"", ".", "..", "nested/file", "bad\x00name"} {
+			if _, _, err := handle.openRegular(name, 0o600); !errors.Is(err, errRunStateUnsafe) {
+				t.Fatalf("openRegular(%q) error = %v, want unsafe-run-state", name, err)
+			}
+		}
+		file, created, err := handle.openRegular("run.log", 0o600)
+		if err != nil || !created {
+			t.Fatalf("create run file = created:%v err:%v", created, err)
+		}
+		if _, err := file.WriteString("data"); err != nil {
+			t.Fatal(err)
+		}
+		_ = file.Close()
+
+		victim := filepath.Join(t.TempDir(), "victim")
+		if err := os.WriteFile(victim, []byte("victim"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(root, "link.log")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := handle.openRegular("link.log", 0o600); !errors.Is(err, errRunStateUnsafe) {
+			t.Fatalf("symlink run file error = %v, want unsafe-run-state", err)
+		}
+		if err := os.Link(victim, filepath.Join(root, "hard.log")); err != nil {
+			if !errors.Is(err, os.ErrExist) {
+				t.Fatalf("hard link fixture: %v", err)
+			}
+		}
+		if _, _, err := handle.openRegular("hard.log", 0o600); !errors.Is(err, errRunStateUnsafe) {
+			t.Fatalf("hard-linked run file error = %v, want unsafe-run-state", err)
+		}
+	})
+}

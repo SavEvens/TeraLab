@@ -266,7 +266,17 @@ func (m *Manager) startIOLAttempt(spec Spec, runDir string, attempt *startAttemp
 // is regular, and reads that same descriptor. The startup path never reopens
 // the configured path after checking it.
 func readIOLIourc(iourc string) ([]byte, error) {
-	file, err := os.OpenFile(iourc, os.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if iourc == "" {
+		return nil, &os.PathError{Op: "open", Path: iourc, Err: syscall.ENOENT}
+	}
+	absolute, err := filepath.Abs(iourc)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(absolute, string(os.PathSeparator)) {
+		return nil, errors.New("iourc path is not absolute")
+	}
+	file, err := os.OpenFile(absolute, os.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

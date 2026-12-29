@@ -71,6 +71,10 @@ func (m *Manager) openRunDirHandle(spec Spec, runDir string) (*runDirHandle, err
 // openPinnedDirPath opens one directory as a pinned descriptor, refusing a
 // final symlink or non-directory.
 func openPinnedDirPath(path string) (*os.File, error) {
+	path = filepath.Clean(path)
+	if !strings.HasPrefix(path, string(os.PathSeparator)) {
+		return nil, fmt.Errorf("%w: run directory %q is not absolute", errRunStateUnsafe, path)
+	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
@@ -86,6 +90,18 @@ func openPinnedDirPath(path string) (*os.File, error) {
 // openDirRelative opens target below root one component at a time with
 // O_NOFOLLOW. The returned descriptor is pinned to the final directory inode.
 func openDirRelative(root, target string) (*os.File, error) {
+	root = filepath.Clean(root)
+	target = filepath.Clean(target)
+	rootPrefix := root + string(os.PathSeparator)
+	if root == string(os.PathSeparator) {
+		rootPrefix = root
+	}
+	if target == root {
+		return nil, fmt.Errorf("%w: run directory %q is not below %q", errRunStateUnsafe, target, root)
+	}
+	if !strings.HasPrefix(target, rootPrefix) {
+		return nil, fmt.Errorf("%w: run directory %q is outside %q", errRunStateUnsafe, target, root)
+	}
 	fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open run root %q: %w", root, err)
@@ -141,7 +157,15 @@ func (h *runDirHandle) openRegular(name string, mode os.FileMode) (*os.File, boo
 	if err := validRunChildName(name); err != nil {
 		return nil, false, err
 	}
-	logical := filepath.Join(h.path, name)
+	logical := filepath.Clean(filepath.Join(h.path, name))
+	root := filepath.Clean(h.path)
+	rootPrefix := root + string(os.PathSeparator)
+	if root == string(os.PathSeparator) {
+		rootPrefix = root
+	}
+	if !strings.HasPrefix(logical, rootPrefix) {
+		return nil, false, fmt.Errorf("%w: run file %q is outside %q", errRunStateUnsafe, logical, root)
+	}
 
 	fd, err := unix.Openat(
 		h.fd(),
@@ -431,7 +455,21 @@ func newStartAttempt(m *Manager, spec Spec) *startAttempt {
 	if m == nil {
 		return attempt
 	}
-	_, err := os.Lstat(m.statePathFor(spec.ID, spec.LabID))
+	stateRoot := filepath.Clean(m.stateRoot())
+	stateRootPrefix := stateRoot + string(os.PathSeparator)
+	if stateRoot == string(os.PathSeparator) {
+		stateRootPrefix = stateRoot
+	}
+	statePath := filepath.Clean(m.statePathFor(spec.ID, spec.LabID))
+	if statePath == stateRoot {
+		attempt.stateExisted = true
+		return attempt
+	}
+	if !strings.HasPrefix(statePath, stateRootPrefix) {
+		attempt.stateExisted = true
+		return attempt
+	}
+	_, err := os.Lstat(statePath)
 	if err == nil || !errors.Is(err, os.ErrNotExist) {
 		attempt.stateExisted = true
 	}

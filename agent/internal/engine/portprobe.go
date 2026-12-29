@@ -203,7 +203,7 @@ func processEngineCredential(pid int) (uid uint32, gid uint32, ok bool) {
 	return uid, gid, uidOK && gidOK
 }
 
-func currentFSIDs() (uid int, gid int, ok bool) {
+func currentFSIDs() (uid uint32, gid uint32, ok bool) {
 	data, err := os.ReadFile(filepath.Join(procRootPath, "self", "status"))
 	if err != nil {
 		return 0, 0, false
@@ -213,18 +213,18 @@ func currentFSIDs() (uid int, gid int, ok bool) {
 		case strings.HasPrefix(line, "Uid:"):
 			fields := strings.Fields(line)
 			if len(fields) >= 5 {
-				value, parseErr := strconv.Atoi(fields[4])
+				value, parseErr := strconv.ParseUint(fields[4], 10, 32)
 				if parseErr == nil {
-					uid = value
+					uid = uint32(value)
 					ok = true
 				}
 			}
 		case strings.HasPrefix(line, "Gid:"):
 			fields := strings.Fields(line)
 			if len(fields) >= 5 {
-				value, parseErr := strconv.Atoi(fields[4])
+				value, parseErr := strconv.ParseUint(fields[4], 10, 32)
 				if parseErr == nil && ok {
-					gid = value
+					gid = uint32(value)
 					return uid, gid, true
 				}
 			}
@@ -234,22 +234,21 @@ func currentFSIDs() (uid int, gid int, ok bool) {
 	return 0, 0, false
 }
 
-func setFSIDRaw(number uintptr, value int) (int, error) {
-	previous, _, errno := syscall.RawSyscall(number, uintptr(value), 0, 0)
-	if errno != 0 {
-		return 0, errno
+func setFSIDRaw(number uintptr, value uint32) error {
+	if _, _, errno := syscall.RawSyscall(number, uintptr(value), 0, 0); errno != 0 {
+		return errno
 	}
 	// Verify the change took effect: setfsuid/setfsgid silently retain the
 	// old value when the caller lacks the matching capability.
 	check, _, errno := syscall.RawSyscall(number, uintptr(value), 0, 0)
 	if errno != 0 {
-		return int(previous), errno
+		return errno
 	}
-	if int(check) != value {
-		return int(previous), os.ErrPermission
+	if uint64(check) != uint64(value) {
+		return os.ErrPermission
 	}
 
-	return int(previous), nil
+	return nil
 }
 
 // withEngineFSIDs temporarily assumes the child's filesystem uid/gid on a
@@ -263,17 +262,17 @@ func withEngineFSIDs(uid, gid uint32, fn func() (map[string]bool, error)) (map[s
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	changedUID := oldUID != int(uid)
-	changedGID := oldGID != int(gid)
+	changedUID := oldUID != uid
+	changedGID := oldGID != gid
 	if changedUID {
-		if _, err := setFSIDRaw(syscall.SYS_SETFSUID, int(uid)); err != nil {
+		if err := setFSIDRaw(syscall.SYS_SETFSUID, uid); err != nil {
 			return nil, fmt.Errorf("temporarily assume engine filesystem uid %d: %w", uid, err)
 		}
 	}
 	if changedGID {
-		if _, err := setFSIDRaw(syscall.SYS_SETFSGID, int(gid)); err != nil {
+		if err := setFSIDRaw(syscall.SYS_SETFSGID, gid); err != nil {
 			if changedUID {
-				_, _ = setFSIDRaw(syscall.SYS_SETFSUID, oldUID)
+				_ = setFSIDRaw(syscall.SYS_SETFSUID, oldUID)
 			}
 			return nil, fmt.Errorf("temporarily assume engine filesystem gid %d: %w", gid, err)
 		}
@@ -281,12 +280,12 @@ func withEngineFSIDs(uid, gid uint32, fn func() (map[string]bool, error)) (map[s
 	inodes, resultErr := fn()
 	restoreErr := error(nil)
 	if changedGID {
-		if _, err := setFSIDRaw(syscall.SYS_SETFSGID, oldGID); err != nil {
+		if err := setFSIDRaw(syscall.SYS_SETFSGID, oldGID); err != nil {
 			restoreErr = fmt.Errorf("restore filesystem gid: %w", err)
 		}
 	}
 	if changedUID {
-		if _, err := setFSIDRaw(syscall.SYS_SETFSUID, oldUID); err != nil && restoreErr == nil {
+		if err := setFSIDRaw(syscall.SYS_SETFSUID, oldUID); err != nil && restoreErr == nil {
 			restoreErr = fmt.Errorf("restore filesystem uid: %w", err)
 		}
 	}

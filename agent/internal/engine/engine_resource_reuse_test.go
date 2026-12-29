@@ -1100,3 +1100,55 @@ func TestDockerReuseEquivalentDefaults(t *testing.T) {
 		t.Fatalf("unexpected reuse calls: %v", calls)
 	}
 }
+
+func TestEngineCredentialParsingUsesUint32Range(t *testing.T) {
+	originalRoot := procRootPath
+	t.Cleanup(func() { procRootPath = originalRoot })
+	root := t.TempDir()
+	procRootPath = root
+
+	writeStatus := func(path, uidLine, gidLine string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		body := "Name:\tengine\n" + uidLine + gidLine
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeStatus(
+		filepath.Join(root, "self", "status"),
+		"Uid:\t4294967295\t4294967295\t4294967295\t4294967295\n",
+		"Gid:\t2147483648\t2147483648\t2147483648\t2147483648\n",
+	)
+	uid, gid, ok := currentFSIDs()
+	if !ok || uid != uint32(0xffffffff) || gid != uint32(0x80000000) {
+		t.Fatalf("currentFSIDs = %d/%d ok=%v, want full uint32 range", uid, gid, ok)
+	}
+	if _, err := withEngineFSIDs(uid, gid, func() (map[string]bool, error) {
+		return map[string]bool{"inode": true}, nil
+	}); err != nil {
+		t.Fatalf("unchanged high uint32 credentials failed: %v", err)
+	}
+
+	writeStatus(
+		filepath.Join(root, "4242", "status"),
+		"Uid:\t4294967295\t4294967295\t4294967295\n",
+		"Gid:\t2147483648\t2147483648\t2147483648\n",
+	)
+	uid, gid, ok = processEngineCredential(4242)
+	if !ok || uid != uint32(0xffffffff) || gid != uint32(0x80000000) {
+		t.Fatalf("processEngineCredential = %d/%d ok=%v, want full uint32 range", uid, gid, ok)
+	}
+
+	writeStatus(
+		filepath.Join(root, "4243", "status"),
+		"Uid:\t1000\t1001\t1000\n",
+		"Gid:\t1000\t1000\t1000\n",
+	)
+	if _, _, ok := processEngineCredential(4243); ok {
+		t.Fatal("non-uniform uid status must be rejected")
+	}
+}

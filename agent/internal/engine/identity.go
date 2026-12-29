@@ -331,6 +331,10 @@ func (m *Manager) warnRollback(spec Spec, message string, cause error) {
 // lab. A non-empty directory is retained and keeps the uid reservation.
 func (m *Manager) removeFailedNodeDir(spec Spec, runDir string) error {
 	root := filepath.Clean(m.runRoot())
+	rootPrefix := root + string(os.PathSeparator)
+	if root == string(os.PathSeparator) {
+		rootPrefix = root
+	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return fmt.Errorf("%w: resolve run root %q: %v", errRunStateUnsafe, root, err)
@@ -362,6 +366,9 @@ func (m *Manager) removeFailedNodeDir(spec Spec, runDir string) error {
 		node = m.runDirFor(spec.ID, spec.LabID)
 	}
 	node = filepath.Clean(node)
+	if !strings.HasPrefix(node, rootPrefix) {
+		return fmt.Errorf("%w: node run directory %q is outside %q", errRunStateUnsafe, node, root)
+	}
 	if !pathWithinRoot(labRoot, node) {
 		return fmt.Errorf("%w: node run directory %q is outside %q", errRunStateUnsafe, node, labRoot)
 	}
@@ -693,6 +700,11 @@ func ownRunTreeChild(parentFD int, name, logical, tmpDir string, identity labIde
 
 		return fmt.Errorf("open run directory %q: %w", logical, err)
 	}
+	logical = filepath.Clean(logical)
+	if !strings.HasPrefix(logical, string(os.PathSeparator)) {
+		_ = unix.Close(childFD)
+		return fmt.Errorf("%w: run tree entry %q is not absolute", errRunStateUnsafe, logical)
+	}
 	child := os.NewFile(uintptr(childFD), logical)
 	defer func() { _ = child.Close() }()
 
@@ -770,9 +782,16 @@ func (m *Manager) dropEmptyLabRunDir(labID string) {
 	if labID == "" {
 		return
 	}
-	runRoot := m.runRoot()
+	runRoot := filepath.Clean(m.runRoot())
+	runRootPrefix := runRoot + string(os.PathSeparator)
+	if runRoot == string(os.PathSeparator) {
+		runRootPrefix = runRoot
+	}
 	labDir := filepath.Join(runRoot, shortPathComponent(labID))
-	if !pathWithinRoot(runRoot, labDir) || labDir == runRoot {
+	if labDir == runRoot || !pathWithinRoot(runRoot, labDir) {
+		return
+	}
+	if !strings.HasPrefix(labDir, runRootPrefix) {
 		return
 	}
 	if _, err := os.Lstat(labDir); errors.Is(err, os.ErrNotExist) {
