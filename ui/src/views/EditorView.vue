@@ -12,7 +12,7 @@
       </div>
     </div>
 
-    <div v-if="loadState === 'ready'" class="canvas">
+    <div v-if="editorReady" class="canvas">
       <VueFlow
         v-show="!showTable"
         v-model:nodes="nodes"
@@ -443,7 +443,7 @@
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import { ControlButton, Controls } from '@vue-flow/controls'
@@ -540,9 +540,11 @@ const networkPickerOpen = ref(false)
 const networkPickerPosition = ref(null)
 const attachDialog = ref(null)
 const linkDialog = ref(null)
-// A lab is only editable after its complete load path has succeeded. The
-// initial revision/default graph is never proof that a lab exists.
+// A lab is only editable after its complete load path has succeeded for the
+// currently displayed route id. The initial revision/default graph is never
+// proof that a lab exists.
 const loadState = ref('loading') // 'loading' -> 'ready' | 'failed'
+const loadedLabId = ref('')
 const history = ref([])
 const future = ref([])
 const edgeMetadata = new Map()
@@ -569,7 +571,7 @@ const interactive = computed(() => nodesDraggable.value || nodesConnectable.valu
 function toggleInteractive() { setInteractive(!interactive.value) }
 // Capture tabs share the console dock and its canvas offset.
 const consoleOpen = computed(() => consoleState.tabs.length > 0 || captureState.tabs.length > 0)
-const editorReady = computed(() => loadState.value === 'ready')
+const editorReady = computed(() => loadState.value === 'ready' && loadedLabId.value === props.id)
 const isGuest = computed(() => session.user?.guest === true)
 const canAdmin = computed(() => session.user?.role === 'admin')
 // GET /docker/images is administrator-only. Non-admins neither request the
@@ -636,6 +638,8 @@ const composeNoticeTitle = computed(() => {
 })
 let autosaveTimer = null
 let suppressWatch = true
+let loadGeneration = 0
+const jobPollTimers = new Set()
 // Canonical persisted state at the last successful load/save. Vue Flow adds
 // render-only fields to nodes; only the server payload may decide dirtiness.
 let cleanBaseline = ''
@@ -654,13 +658,21 @@ function record() {
   future.value = []
 }
 
+function clearJobPollTimers() {
+  for (const poll of jobPollTimers) window.clearInterval(poll)
+  jobPollTimers.clear()
+}
+
 // Discard a rejected RAM draft together with its save block. The Inspector
 // resets its visible value from the node whenever the selection or node data
 // changes, so clearing the error here cannot leave a stale field behind.
 function scheduleAutosave() {
   if (!editorReady.value || suppressWatch || conflict.value || conflictOpen.value || autosavePaused.value || saving.value) return
   window.clearTimeout(autosaveTimer)
+  const generation = loadGeneration
+  const labId = loadedLabId.value
   autosaveTimer = window.setTimeout(() => {
+    if (generation !== loadGeneration || props.id !== labId || loadedLabId.value !== labId) return
     if (dirty.value && !conflict.value && !conflictOpen.value && !autosavePaused.value) save({ silent: true }).catch(() => {})
   }, 1000)
 }
@@ -802,12 +814,15 @@ async function loadDockerImages() {
   }
 }
 
-async function loadNodeStates() {
+async function loadNodeStates(targetId = loadedLabId.value || props.id, generation = loadGeneration) {
+  if (generation !== loadGeneration || props.id !== targetId) return
   try {
-    const response = await api.labNodes(props.id)
+    const response = await api.labNodes(targetId)
+    if (generation !== loadGeneration || props.id !== targetId) return
     const entries = (response?.data?.nodes || []).map((node) => [String(node.node_id), node.state])
     nodeStates.value = Object.fromEntries(entries)
   } catch {
+    if (generation !== loadGeneration || props.id !== targetId) return
     // Node state is advisory. Forget what we had so the menus fall back to
     // offering every control instead of trusting a stale snapshot.
     nodeStates.value = {}
@@ -817,7 +832,8 @@ async function loadNodeStates() {
 // The admin-only host status supplies the uplink allowlist. A failed probe is
 // advisory here: the picker shows its own inline error instead of hiding the
 // form, and the API still fails closed when a binding is saved or started.
-async function loadHostUplinks() {
+async function loadHostUplinks(generation = loadGeneration, targetId = props.id) {
+  if (generation !== loadGeneration || props.id !== targetId) return
   if (!canAdmin.value || typeof api.host !== 'function') {
     hostUplinks.value = []
     hostState.value = ''
@@ -825,9 +841,11 @@ async function loadHostUplinks() {
   }
   try {
     const uplinks = hostUplinksFrom((await api.host())?.data)
+    if (generation !== loadGeneration || props.id !== targetId) return
     hostUplinks.value = uplinks
     hostState.value = uplinks.length ? '' : 'empty'
   } catch {
+    if (generation !== loadGeneration || props.id !== targetId) return
     hostUplinks.value = []
     hostState.value = 'unreachable'
   }
@@ -862,12 +880,16 @@ async function loadTemplateAllowlist() {
 }
 
 // Reset every piece of lab-owned state before an (re)load so a retry cannot
-// inherit a graph, draft or revision from a failed attempt.
+// inherit a graph, draft, history, timer or revision from a failed attempt or
+// another lab.
 function resetLoad() {
   clearRamDraft({ reschedule: false })
   window.clearTimeout(autosaveTimer)
+  autosaveTimer = null
+  clearJobPollTimers()
   loadState.value = 'loading'
   suppressWatch = true
+  loadedLabId.value = ''
   nodes.value = []
   edges.value = []
   selected.value = null
@@ -883,6 +905,11 @@ function resetLoad() {
   error.value = ''
   dirty.value = false
   cleanBaseline = ''
+  history.value = []
+  future.value = []
+  nodeStates.value = {}
+  snapshots.value = []
+  snapshotName.value = ''
   conflict.value = null
   conflictOpen.value = false
   autosavePaused.value = false
@@ -909,11 +936,15 @@ function resetLoad() {
 }
 
 async function load() {
+  const generation = ++loadGeneration
+  const labId = props.id
+  const current = () => generation === loadGeneration && props.id === labId
   resetLoad()
   try {
     // The lab must resolve first: no template/image request and no editable
     // controls for an id the API does not recognise.
-    const data = (await api.lab(props.id)).data
+    const data = (await api.lab(labId)).data
+    if (!current()) return
     labName.value = data.name
     revision.value = data.revision || 1
     labExtensions.value = data.extensions && typeof data.extensions === 'object' ? data.extensions : {}
@@ -928,16 +959,28 @@ async function load() {
     sanitizeLinks()
     showMinimap.value = nodes.value.length <= 80
     rebuildEdges()
-    templates.value = (await api.templates()).data
-    images.value = (await api.images()).data
-    engines.value = await loadEngines()
-    dockerImages.value = await loadDockerImages()
-    await loadHostUplinks()
-    await loadNodeStates()
+    const loadedTemplates = (await api.templates()).data
+    if (!current()) return
+    templates.value = loadedTemplates
+    const loadedImages = (await api.images()).data
+    if (!current()) return
+    images.value = loadedImages
+    const loadedEngines = await loadEngines()
+    if (!current()) return
+    engines.value = loadedEngines
+    const loadedDockerImages = await loadDockerImages()
+    if (!current()) return
+    dockerImages.value = loadedDockerImages
+    await loadHostUplinks(generation, labId)
+    if (!current()) return
+    await loadNodeStates(labId, generation)
+    if (!current()) return
     savedAt.value = new Date()
     dirty.value = false
+    loadedLabId.value = labId
     loadState.value = 'ready'
   } catch (exception) {
+    if (!current()) return
     error.value = exception.status === 404 ? 'This lab does not exist.' : exception.message
     loadState.value = 'failed'
     if (exception.status === 404) {
@@ -945,12 +988,16 @@ async function load() {
       void router.replace({ name: 'labs' })
     }
   } finally {
-    await nextTick()
-    restoreViewport()
-    // Baseline after the canvas has rendered: any Vue Flow bookkeeping added
-    // during the render is already present, but none of it is persisted.
-    if (loadState.value === 'ready') markClean()
-    suppressWatch = false
+    if (current()) {
+      await nextTick()
+      if (current()) {
+        restoreViewport()
+        // Baseline after the canvas has rendered: any Vue Flow bookkeeping added
+        // during the render is already present, but none of it is persisted.
+        if (loadState.value === 'ready') markClean()
+        suppressWatch = false
+      }
+    }
   }
 }
 
@@ -1580,21 +1627,33 @@ async function openSnapshots() {
 }
 
 async function loadSnapshots() {
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  if (!editorReady.value || !labId) return
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   try {
-    snapshots.value = (await api.snapshots(props.id)).data
+    const response = await api.snapshots(labId)
+    if (!current()) return
+    snapshots.value = response.data
   } catch (exception) {
+    if (!current()) return
     notify('error', exception.message)
   }
 }
 
 async function createSnapshot() {
   if (!editorReady.value) return
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   try {
-    await api.createSnapshot(props.id, snapshotName.value)
+    await api.createSnapshot(labId, snapshotName.value)
+    if (!current()) return
     snapshotName.value = ''
     notify('success', 'Snapshot created')
     await loadSnapshots()
   } catch (exception) {
+    if (!current()) return
     notify('error', exception.message)
   }
 }
@@ -1606,29 +1665,45 @@ async function restoreSnapshot(snapshot) {
     return
   }
   if (!window.confirm(`Restore snapshot “${snapshot.name}”?`)) return
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   try {
     if (!(await save({ silent: true }))) return
-    await api.restoreSnapshot(props.id, snapshot.id)
+    if (!current()) return
+    await api.restoreSnapshot(labId, snapshot.id)
+    if (!current()) return
     showSnapshots.value = false
     await load()
-    notify('success', 'Snapshot restored')
+    if (props.id === labId && loadedLabId.value === labId && loadState.value === 'ready') {
+      notify('success', 'Snapshot restored')
+    }
   } catch (exception) {
+    if (!current()) return
     notify('error', exception.message)
   }
 }
 
 async function deleteSnapshot(snapshot) {
   if (!editorReady.value) return
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   try {
-    await api.deleteSnapshot(props.id, snapshot.id)
+    await api.deleteSnapshot(labId, snapshot.id)
+    if (!current()) return
     await loadSnapshots()
   } catch (exception) {
+    if (!current()) return
     notify('error', exception.message)
   }
 }
 
 async function runBulk(action = bulkAction.value) {
   if (!editorReady.value) return
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
     .filter((node) => node.type === 'lab')
   if (!candidates.length) return
@@ -1639,18 +1714,21 @@ async function runBulk(action = bulkAction.value) {
   }
   try {
     for (const node of nodesToRun) {
+      if (!current()) return
       try {
-        if (action === 'start') await api.labNodeStart(props.id, node.data.id)
-        if (action === 'stop') await api.labNodeStop(props.id, node.data.id)
-        if (action === 'wipe') await api.labNodeWipe(props.id, node.data.id)
+        if (action === 'start') await api.labNodeStart(labId, node.data.id)
+        if (action === 'stop') await api.labNodeStop(labId, node.data.id)
+        if (action === 'wipe') await api.labNodeWipe(labId, node.data.id)
+        if (!current()) return
       } catch (exception) {
+        if (!current()) return
         notify('error', `${node.data.name}: ${exception.message}`)
         return
       }
     }
-    notify('success', `${action} requested for ${nodesToRun.length} node(s)`)
+    if (current()) notify('success', `${action} requested for ${nodesToRun.length} node(s)`)
   } finally {
-    await loadNodeStates()
+    if (current()) await loadNodeStates(labId, generation)
   }
 }
 
@@ -1715,19 +1793,24 @@ function openPaneMenu(payload) {
 
 async function nodeControl(action, node) {
   if (!editorReady.value) return
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   try {
-    if (action === 'start') await api.labNodeStart(props.id, node.data.id)
-    if (action === 'stop') await api.labNodeStop(props.id, node.data.id)
-    if (action === 'wipe') await api.labNodeWipe(props.id, node.data.id)
+    if (action === 'start') await api.labNodeStart(labId, node.data.id)
+    if (action === 'stop') await api.labNodeStop(labId, node.data.id)
+    if (action === 'wipe') await api.labNodeWipe(labId, node.data.id)
+    if (!current()) return
     notify('success', `${action} requested for ${node.data.name}`)
   } catch (exception) {
+    if (!current()) return
     if (/already running/i.test(exception.message || '')) {
       notify('error', `${node.data.name} is already running`)
     } else {
       notify('error', exception.message)
     }
   } finally {
-    await loadNodeStates()
+    if (current()) await loadNodeStates(labId, generation)
   }
 }
 
@@ -1901,6 +1984,9 @@ async function save({ silent = false } = {}) {
     return false
   }
   if (saving.value) return false
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   saving.value = true
   error.value = ''
   let sentCanonical = ''
@@ -1909,7 +1995,8 @@ async function save({ silent = false } = {}) {
     // The baseline must match the bytes sent, not the state when the response
     // arrives. An edit made during the request stays dirty and schedules next.
     sentCanonical = canonicalState()
-    const data = (await api.saveLab(props.id, payload())).data
+    const data = (await api.saveLab(labId, payload())).data
+    if (!current()) return false
     revision.value = data.revision
     savedAt.value = new Date()
     clearRamDraft({ reschedule: false })
@@ -1918,6 +2005,7 @@ async function save({ silent = false } = {}) {
     saved = true
     return true
   } catch (exception) {
+    if (!current()) return false
     if (exception.status === 409) {
       // No baseline update: the conflict flow keeps the editor dirty and the
       // conflict modal visible until the user reloads or overwrites.
@@ -1939,8 +2027,10 @@ async function save({ silent = false } = {}) {
       throw exception
     }
   } finally {
-    saving.value = false
-    if (saved) commitSaved(sentCanonical)
+    if (generation === loadGeneration) {
+      saving.value = false
+      if (saved) commitSaved(sentCanonical)
+    }
   }
 }
 
@@ -2020,45 +2110,70 @@ function openConflict() {
 
 async function overwrite() {
   if (!editorReady.value) return
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   try {
-    const remote = (await api.lab(props.id)).data
+    const remote = (await api.lab(labId)).data
+    if (!current()) return
     revision.value = remote.revision
     if (!(await save())) return
+    if (!current()) return
     // save() clears the pause and re-baselines dirty from the bytes it sent.
     conflict.value = null
     conflictOpen.value = false
   } catch (exception) {
+    if (!current()) return
     error.value = exception.message
   }
 }
 
 async function run(action) {
   if (!editorReady.value) return
+  const generation = loadGeneration
+  const labId = loadedLabId.value
+  const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   try {
     if (!(await save({ silent: true }))) return
-    const result = await api[`${action}Lab`](props.id)
+    if (!current()) return
+    const result = await api[`${action}Lab`](labId)
+    if (!current()) return
     if (result.job_id) {
       const id = notify('info', `${action} started`, 0)
       const poll = window.setInterval(async () => {
+        if (!current()) {
+          window.clearInterval(poll)
+          jobPollTimers.delete(poll)
+          return
+        }
         try {
           const job = (await api.job(result.job_id)).data
+          if (!current()) {
+            window.clearInterval(poll)
+            jobPollTimers.delete(poll)
+            return
+          }
           progress(id, job.progress)
           if (job.state !== 'running' && job.state !== 'queued') {
             window.clearInterval(poll)
+            jobPollTimers.delete(poll)
             dismiss(id)
             notify(job.state === 'succeeded' ? 'success' : 'error', `${action} ${job.state}`)
-            loadNodeStates()
+            loadNodeStates(labId, generation)
           }
         } catch {
           window.clearInterval(poll)
-          dismiss(id)
+          jobPollTimers.delete(poll)
+          if (current()) dismiss(id)
         }
       }, 500)
+      jobPollTimers.add(poll)
     } else {
       notify('success', `${action} requested`)
-      loadNodeStates()
+      loadNodeStates(labId, generation)
     }
   } catch (exception) {
+    if (!current()) return
     // A broken host binding fails before any node starts. Name the remediation
     // so an editor knows an administrator must fix the binding, not the device.
     const message = /uplink|host network/i.test(exception.message || '')
@@ -2249,7 +2364,9 @@ watch(() => props.id, (next, previous) => {
   faultDialogOpen.value = false
   assistantSettingsOpen.value = false
   assistantOpen.value = false
-  if (!dirty.value) load()
+  // Same-record navigation has already passed onBeforeRouteUpdate's dirty
+  // guard; load always targets the new route id with a fresh generation.
+  void load()
 })
 
 onMounted(() => {
@@ -2260,21 +2377,30 @@ onMounted(() => {
   window.addEventListener('blur', closeContextMenu)
 })
 
-// A session expiry redirect and an intentional route change both pass through
-// here. The draft lives only in memory, so warn before losing it; Cancel keeps
-// the editor (and its draft) in place.
-onBeforeRouteLeave(() => {
+// A session expiry redirect, an intentional route change and a same-record A→B
+// lab switch all discard an in-memory draft. Share one confirm so Cancel keeps
+// the route, lab id and draft in place for both navigation shapes.
+function confirmDiscardDraft() {
   if (!dirty.value) return true
   return window.confirm(
     'This lab has unsaved changes. Your session may have expired; signing in again will not restore the draft. Cancel to keep editing in this tab.'
   )
+}
+
+onBeforeRouteLeave(() => confirmDiscardDraft())
+onBeforeRouteUpdate((to, from) => {
+  if (String(to.params.id ?? '') === String(from.params.id ?? '')) return true
+  return confirmDiscardDraft()
 })
 onBeforeUnmount(() => {
+  loadGeneration += 1
   window.removeEventListener('keydown', keydown)
   window.removeEventListener('click', closeContextMenu)
   window.removeEventListener('blur', closeContextMenu)
   window.removeEventListener('beforeunload', beforeUnload)
   window.clearTimeout(autosaveTimer)
+  autosaveTimer = null
+  clearJobPollTimers()
 })
 </script>
 

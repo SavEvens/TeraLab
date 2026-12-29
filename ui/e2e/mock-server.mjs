@@ -481,6 +481,33 @@ export function startMockServer(port = 8099) {
     ]
   }
 
+  // A second lab lets the editor route be reused with a different :id, which
+  // is the same-record dirty navigation regression path.
+  let lab2 = {
+    id: 'lab2',
+    name: 'Other Lab',
+    owner: 'user1',
+    path: 'Other-Lab.unl',
+    revision: 4,
+    description: '',
+    body: '',
+    lock: null,
+    format: 'legacy',
+    running: false,
+    running_nodes: 0,
+    nodes: 1,
+    networks: 0,
+    network_list: [],
+    node_list: [{
+      id: '7', name: 'Other Router', type: 'vpcs', template: 'vpcs', image: '',
+      console: 'telnet', cpu: 1, ram: 256, uuid: '', platform: '', left: 180, top: 140,
+      interfaces: [{ id: 0, name: 'eth0', type: 'ethernet', network_id: '' }]
+    }]
+  }
+  let lab2GetCount = 0
+  let lab2PutCount = 0
+  let lab2Puts = []
+
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, `http://127.0.0.1:${port}`)
     const path = url.pathname
@@ -536,6 +563,15 @@ export function startMockServer(port = 8099) {
         lastYamlApply,
         lastDemoSweep,
         labPutCount: lab1PutCount,
+        lab2: {
+          name: lab2.name,
+          revision: lab2.revision,
+          node_list: lab2.node_list,
+          network_list: lab2.network_list
+        },
+        lab2GetCount,
+        lab2PutCount,
+        lab2Puts,
         nodeStates: { ...nodeStates.lab1 },
         host: {
           uplinks: [...hostUplinks],
@@ -1793,6 +1829,33 @@ export function startMockServer(port = 8099) {
       trash = []
       return send(response, 200, { status: 'success', data: { ...lab, id: 'trashed1', name: 'Trashed Lab' } })
     }
+    if (path === '/api/v2/labs/lab2' && request.method === 'GET') {
+      lab2GetCount += 1
+      return send(response, 200, { data: lab2 })
+    }
+    if (path === '/api/v2/labs/lab2' && request.method === 'PUT') {
+      lab2PutCount += 1
+      const input = await body(request)
+      lab2Puts.push({
+        name: input.name || lab2.name,
+        revision: input.revision,
+        node_ids: (input.nodes || []).map((node) => String(node.id)),
+        node_names: (input.nodes || []).map((node) => String(node.name || ''))
+      })
+      if (input.revision !== lab2.revision) {
+        return send(response, 409, { message: 'The lab was modified by another session.', details: { revision: lab2.revision } })
+      }
+      lab2 = {
+        ...lab2,
+        name: input.name || lab2.name,
+        revision: lab2.revision + 1,
+        node_list: input.nodes || lab2.node_list,
+        network_list: input.networks || lab2.network_list,
+        nodes: (input.nodes || lab2.node_list).length,
+        networks: (input.networks || lab2.network_list).length
+      }
+      return send(response, 200, { status: 'success', data: lab2 })
+    }
     if (path === '/api/v2/labs/lab1' && request.method === 'GET') {
       return send(response, 200, { data: lab })
     }
@@ -1811,7 +1874,7 @@ export function startMockServer(port = 8099) {
       if (statusUnavailable) return send(response, 503, { message: 'Node status is temporarily unavailable.' })
       const labId = decodeURIComponent(nodesMatch[1])
       const states = nodeStates[labId] || {}
-      const nodeList = labId === 'lab1' ? lab.node_list : []
+      const nodeList = labId === 'lab1' ? lab.node_list : (labId === 'lab2' ? lab2.node_list : [])
       return send(response, 200, {
         status: 'success',
         data: {
