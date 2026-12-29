@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
+import { sessionCookie } from './live-utils.mjs'
 
 const uiPort = 5174
 const api = process.env.TERALAB_REAL_API || 'http://127.0.0.1:18094'
@@ -43,8 +44,11 @@ async function login() {
   })
   if (!response.ok) throw new Error(`login failed: ${response.status}`)
   const data = await response.json()
-  const cookie = (response.headers.getSetCookie?.()[0] || '').split(';')[0]
-  return { cookie, csrf: data.csrf_token }
+  const cookie = sessionCookie(response)
+  if (!cookie.cookie) {
+    throw new Error('login failed: response did not set a session cookie (teralab_session)')
+  }
+  return { cookie: cookie.cookie, csrf: data.csrf_token }
 }
 
 async function createLab(session, payload) {

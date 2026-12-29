@@ -30,7 +30,7 @@ export const DEFAULT_MODES = Object.freeze({
   version: 'ok', // ok | mismatch | wrong-product | 500
   ui: 'ok', // ok | 500 | non-html | missing-headers | no-app
   setup: 'closed', // closed | notfound | accepted | 401 | 409 | 422
-  login: 'ok', // ok | 401 | 429 | missing-csrf | secure-cookie | no-cookie | echo
+  login: 'ok', // ok | 401 | 429 | missing-csrf | secure-cookie | no-cookie | echo | dual-legacy-first | dual-current-first | legacy-only
   me: 'ok', // ok | 401 | wrong-user | no-csrf | non-admin
   templates: 'ok', // ok | missing-ids | not-array | too-few | 500
   images: 'ok', // ok | not-array | 500
@@ -284,9 +284,24 @@ export async function startMockLiveServer({
     res.end(body)
   }
 
-  function setSessionCookie(res, session, { secure = false } = {}) {
-    const cookie = `teralab_session=${session.id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600`
-    res.setHeader('Set-Cookie', secure ? `${cookie}; Secure` : cookie)
+  function setSessionCookie(res, session, { mode = 'ok', secure = false } = {}) {
+    const base = `Max-Age=3600`
+    const current = `teralab_session=${session.id}; Path=/; HttpOnly; SameSite=Lax; ${base}`
+    const currentHeader = secure ? `${current}; Secure` : current
+    const legacy = `unetlab_session=${session.id}; Path=/api/; HttpOnly; SameSite=Lax; ${base}`
+    if (mode === 'legacy-only') {
+      res.setHeader('Set-Cookie', legacy)
+      return
+    }
+    if (mode === 'dual-legacy-first') {
+      res.setHeader('Set-Cookie', [legacy, currentHeader])
+      return
+    }
+    if (mode === 'dual-current-first') {
+      res.setHeader('Set-Cookie', [currentHeader, legacy])
+      return
+    }
+    res.setHeader('Set-Cookie', currentHeader)
   }
 
   function sessionFor(request) {
@@ -424,7 +439,10 @@ export async function startMockLiveServer({
         const payload = { status: 'success', user: session.user, expires_in: 3600 }
         if (mode !== 'missing-csrf') payload.csrf_token = session.csrf
         if (mode !== 'no-cookie') {
-          setSessionCookie(response, session, { secure: mode === 'secure-cookie' })
+          setSessionCookie(response, session, {
+            mode,
+            secure: mode === 'secure-cookie'
+          })
         }
         return send(response, entry, 200, payload)
       }

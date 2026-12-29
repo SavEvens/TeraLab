@@ -78,16 +78,16 @@ minimum fails the run, and a phase that executes zero cases always fails.
 
 | Phase | Scope | Cases | Floor |
 |---|---|---:|---:|
-| 0 | Harness, testability, evidence-module equivalence | 41 | 30 |
+| 0 | Harness, testability, evidence-module equivalence | 48 | 30 |
 | 1 | Deploy stamp / live evidence truth table | 100 | 100 |
-| 2 | `deploy-local` preflight, provenance, refusals | 122 | 120 |
+| 2 | `deploy-local` preflight, provenance, refusals | 127 | 120 |
 | 3 | `deploy-local` lifecycle, failures, rollback, signals | 101 | 100 |
 | 4 | `live-check` modes, suites, verify, cleanup | 100 | 100 |
-| 5 | `live.mjs` mock integration (API, labs, capture, evidence) | 134 | 133 |
+| 5 | `live.mjs` mock integration (API, labs, capture, evidence) | 139 | 138 |
 | 6 | Diagnostics redaction, no-mutation, output sections | 83 | 80 |
 | 7 | `test-all.sh`, CI, and meta-tests | 62 | 60 |
 | 8 | Debian 13 VM integration | 30 | 30 |
-| **Core total** | | **772** | **753** |
+| **Core total** | | **790** | **758** |
 
 Phase 9 (RPM/Arch) is conditional and is not part of the v1.6 gate.
 

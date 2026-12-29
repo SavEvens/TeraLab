@@ -14,7 +14,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { chromium } from 'playwright-core'
 import WebSocket from 'ws'
-import { adminPassword, expectedVersion } from './live-utils.mjs'
+import { adminPassword, expectedVersion, sessionCookie } from './live-utils.mjs'
 
 const base = (process.env.TERALAB_APACHE_URL || 'http://127.0.0.1:18080').replace(/\/$/, '')
 const adminUser = process.env.TERALAB_ADMIN_USER || 'admin'
@@ -72,9 +72,11 @@ async function login() {
   })
   if (!response.ok) throw new Error(`login failed: ${response.status} ${await response.text()}`)
   const data = await response.json()
-  const setCookie = (response.headers.getSetCookie?.()[0] || '').split(';')[0]
-  const rawCookie = response.headers.getSetCookie?.()[0] || ''
-  return { cookie: setCookie, csrf: data.csrf_token, cookieSecure: /;\s*Secure/i.test(rawCookie) }
+  const cookie = sessionCookie(response)
+  if (!cookie.cookie) {
+    throw new Error('login response did not set a session cookie (teralab_session)')
+  }
+  return { cookie: cookie.cookie, csrf: data.csrf_token, cookieSecure: cookie.secure }
 }
 
 /**

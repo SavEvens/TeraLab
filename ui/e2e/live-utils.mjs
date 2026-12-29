@@ -90,6 +90,31 @@ export function redact(text, secrets = []) {
   return result
 }
 
+/**
+ * Parse the current session cookie out of a login response.
+ *
+ * The API sets both the current `teralab_session` cookie and the legacy
+ * `unetlab_session` cookie, in either header order. Always select the exact
+ * current cookie and derive `secure` from that same header; never fall back to
+ * the legacy cookie or to another header's flags.
+ *
+ * @param {{ headers?: { getSetCookie?: () => string[] } }} response
+ * @returns {{ cookie: string, secure: boolean }}
+ */
+export function sessionCookie(response) {
+  const cookies = response?.headers?.getSetCookie?.() || []
+  const raw = Array.isArray(cookies)
+    ? cookies.find((value) => typeof value === 'string' && value.startsWith('teralab_session='))
+    : undefined
+  if (typeof raw !== 'string') return { cookie: '', secure: false }
+  const match = /^(teralab_session)=([^;]+)/.exec(raw)
+  if (!match) return { cookie: '', secure: false }
+  return {
+    cookie: `${match[1]}=${match[2]}`,
+    secure: /;\s*Secure(?:;|$)/i.test(raw)
+  }
+}
+
 /** Security headers Apache must send for /ui/ (see packaging/teralab/teralab.apache.conf). */
 export const REQUIRED_UI_HEADERS = [
   'content-security-policy',

@@ -530,6 +530,11 @@ P5-API-050	5	API	images 500 fails with the status	L3	<10s	P5-API-050	ignore the 
 P5-API-051	5	API	labs 500 fails with the status	L3	<10s	P5-API-051	ignore the labs status code	tl-ui
 P5-API-052	5	API	templates without a session is refused	L3	<10s	P5-API-052	request templates without the session cookie	tl-ui
 P5-API-053	5	API	a stale CSRF token is refused with 403	L3	<10s	P5-API-053	accept a CSRF token the server never issued	tl-ui
+P5-API-060	5	API	sessionCookie selects teralab_session in either header order	L3	<10s	P5-API-060	make sessionCookie fall back to the first Set-Cookie header	tl-ui
+P5-API-061	5	API	sessionCookie takes Secure from the selected header only	L3	<10s	P5-API-061	read Secure from a different Set-Cookie header	tl-ui
+P5-API-062	5	API	sessionCookie fails closed without a current cookie	L3	<10s	P5-API-062	fall back to unetlab_session when teralab_session is absent	tl-ui
+P5-API-063	5	API	live login accepts dual-cookie responses in both header orders	L3	<10s	P5-API-063	send the legacy cookie from a dual-cookie login response	tl-ui
+P5-API-064	5	API	live login rejects a legacy-only cookie response	L3	<10s	P5-API-064	accept a legacy-only login response as an authenticated session	tl-ui
 P5-CAP-001	5	CAP	the disposable lab has two connected VPCS nodes	L3	<10s	P5-CAP-001	declare one VPCS node instead of two on one bridge	tl-ui
 P5-CAP-002	5	CAP	the creation response pins the documented stream contract	L3	<10s	P5-CAP-002	drop the subprotocol from the parsed capture contract	tl-ui
 P5-CAP-003	5	CAP	a creation response without a subprotocol fails closed	L3	<10s	P5-CAP-003	accept a capture response with no capability binding	tl-ui
