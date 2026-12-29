@@ -1817,9 +1817,31 @@ try {
   await page.waitForFunction(() => /changed in another session/i.test(document.querySelector('[data-test="project-workspace-error"]')?.textContent || ''), null, { timeout: 10000 })
   const composedConflictError = (await page.locator('[data-test="project-workspace-error"]').innerText()).trim()
   const composedConflictDraftKept = (await page.locator('[data-test="project-file-content"]').inputValue()) === 'conflicting local draft\n'
-  await page.getByRole('button', { name: 'Reload project' }).click()
+  // Reloading with an unsaved draft asks for confirmation. Cancelling keeps
+  // the draft and inline error; accepting discards it and restores the saved file.
+  let composedReloadPrompt = ''
+  const cancelReloadDialog = (dialog) => { composedReloadPrompt = dialog.message(); dialog.dismiss() }
+  page.on('dialog', cancelReloadDialog)
+  try {
+    await page.getByRole('button', { name: 'Reload project' }).click()
+  } finally {
+    page.off('dialog', cancelReloadDialog)
+  }
+  await page.waitForFunction(() => /changed in another session/i.test(
+    document.querySelector('[data-test="project-workspace-error"]')?.textContent || ''
+  ) && document.querySelector('[data-test="project-file-content"]')?.value === 'conflicting local draft\n')
+  const composedReloadCancelledError = (await page.locator('[data-test="project-workspace-error"]').innerText()).trim()
+  const composedReloadCancelledDraft = (await page.locator('[data-test="project-file-content"]').inputValue()) === 'conflicting local draft\n'
+  const acceptReloadDialog = (dialog) => dialog.accept()
+  page.on('dialog', acceptReloadDialog)
+  try {
+    await page.getByRole('button', { name: 'Reload project' }).click()
+  } finally {
+    page.off('dialog', acceptReloadDialog)
+  }
   await page.waitForFunction(() => !document.querySelector('[data-test="project-workspace-error"]'))
   await page.waitForFunction((expected) => document.querySelector('[data-test="project-file-content"]')?.value === expected, composedDraftContent)
+  const composedReloadAcceptedContent = await page.locator('[data-test="project-file-content"]').inputValue()
 
   await page.locator('[data-test="project-validate-saved"]').click()
   await page.waitForSelector('.project-workspace-validation .ok', { timeout: 10000 })
@@ -2677,6 +2699,10 @@ try {
     composedLabRevisionAfterSave,
     composedConflictError,
     composedConflictDraftKept,
+    composedReloadPrompt,
+    composedReloadCancelledError,
+    composedReloadCancelledDraft,
+    composedReloadAcceptedContent,
     composedValidationText,
     composedResolvedPreview,
     composedDownloadResolved,
@@ -3006,6 +3032,15 @@ try {
   if (composedLabRevisionAfterSave !== 2) throw new Error(`draft save changed the compiled lab revision: ${composedLabRevisionAfterSave}`)
   if (!/changed in another session/.test(composedConflictError) || !composedConflictDraftKept) {
     throw new Error(`project conflict handling is wrong: ${composedConflictError}/${composedConflictDraftKept}`)
+  }
+  if (!/unsaved/i.test(composedReloadPrompt) || !/devices\/r1\.yaml/.test(composedReloadPrompt)) {
+    throw new Error(`project reload confirmation prompt is wrong: ${composedReloadPrompt}`)
+  }
+  if (!/changed in another session/.test(composedReloadCancelledError) || !composedReloadCancelledDraft) {
+    throw new Error(`cancelled project reload lost the draft: ${composedReloadCancelledError}/${composedReloadCancelledDraft}`)
+  }
+  if (composedReloadAcceptedContent !== composedDraftContent) {
+    throw new Error(`accepted project reload did not restore saved content: ${composedReloadAcceptedContent}`)
   }
   if (!/Saved revision is valid/.test(composedValidationText) || !/ResolvedPlan/.test(composedResolvedPreview)) {
     throw new Error(`saved validation/resolved preview is wrong: ${composedValidationText} / ${composedResolvedPreview}`)
