@@ -70,8 +70,39 @@ func fakeProgram(t *testing.T, name string) string {
 	return path
 }
 
+// fakeWorkDirOwnershipOps records the requested ownership per opened child
+// handle without requiring root, so unprivileged tests exercise the same
+// fail-closed preparation path against the fake lab identity.
+func fakeWorkDirOwnershipOps() workDirOwnershipOps {
+	real := defaultWorkDirOwnershipOps()
+	var mu sync.Mutex
+	owners := map[*os.File][2]uint32{}
+	return workDirOwnershipOps{
+		chmod: real.chmod,
+		chown: func(file *os.File, uid, gid int) error {
+			mu.Lock()
+			owners[file] = [2]uint32{uint32(uid), uint32(gid)}
+			mu.Unlock()
+			return nil
+		},
+		owner: func(file *os.File) (uint32, uint32, error) {
+			mu.Lock()
+			ids, ok := owners[file]
+			if ok {
+				delete(owners, file)
+			}
+			mu.Unlock()
+			if ok {
+				return ids[0], ids[1], nil
+			}
+			return real.owner(file)
+		},
+	}
+}
+
 func newTestManager(t *testing.T) (*Manager, *fakeResolver) {
 	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
 	resolver := &fakeResolver{target: fakeTarget()}
 	resolver.target.PrivateDir = filepath.Join(t.TempDir(), "lab-tmp")
 	manager := NewManager(Config{
@@ -80,6 +111,7 @@ func newTestManager(t *testing.T) (*Manager, *fakeResolver) {
 		Resolver: resolver,
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
+	manager.workDirOps = fakeWorkDirOwnershipOps()
 	t.Cleanup(manager.Shutdown)
 	return manager, resolver
 }

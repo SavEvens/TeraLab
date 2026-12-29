@@ -117,7 +117,7 @@ func minimalEnv(workDir string, extra ...string) []string {
 // captureTempRoot is the agent's private temp root. The systemd unit sets
 // PrivateTmp=yes, so it is agent-private and inherited by its children.
 func captureTempRoot() string {
-	return filepath.Join(os.TempDir(), "teralab-capture")
+	return filepath.Join(os.TempDir(), captureRootName)
 }
 
 // workDirFor derives the per-capture empty context. The lab's PrivateDir is

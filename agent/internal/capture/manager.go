@@ -182,11 +182,12 @@ func (s *Session) Reason() string {
 // Manager owns pending capabilities and active sessions. It never persists a
 // session and never writes a capture file.
 type Manager struct {
-	cfg      Config
-	store    *Store
-	resolver Resolver
-	logger   *slog.Logger
-	starter  processStarter
+	cfg        Config
+	store      *Store
+	resolver   Resolver
+	logger     *slog.Logger
+	starter    processStarter
+	workDirOps workDirOwnershipOps
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -202,12 +203,13 @@ func NewManager(cfg Config) *Manager {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	manager := &Manager{
-		cfg:      cfg,
-		store:    NewStore(),
-		resolver: cfg.Resolver,
-		logger:   logger,
-		starter:  defaultProcessStarter,
-		sessions: map[string]*Session{},
+		cfg:        cfg,
+		store:      NewStore(),
+		resolver:   cfg.Resolver,
+		logger:     logger,
+		starter:    defaultProcessStarter,
+		workDirOps: defaultWorkDirOwnershipOps(),
+		sessions:   map[string]*Session{},
 	}
 	if cfg.Now != nil {
 		manager.store = newStoreAt(cfg.Now)
@@ -599,7 +601,7 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 	if session.Mode == ModeAnalyzer && (session.Target.LabUID == 0 || session.Target.LabGID == 0) {
 		return nil, ErrUnavailable
 	}
-	if err := prepareWorkDir(session.WorkDir, session.Target); err != nil {
+	if err := prepareWorkDirWithOps(session.WorkDir, session.Target, m.workDirOps); err != nil {
 		return nil, err
 	}
 	stream := &captureStream{stderr: &cappedBuffer{limit: maxProgramStderr}}
@@ -650,30 +652,6 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 		}
 	}
 	return stream, nil
-}
-
-func prepareWorkDir(path string, target engine.CaptureTarget) error {
-	// Root-owned and traversable (0711): the unprivileged lab uid must be able
-	// to walk through it to reach its own private per-capture directory, with
-	// no teralab/api supplementary group.
-	if err := os.MkdirAll(captureTempRoot(), 0o711); err != nil {
-		return fmt.Errorf("create capture temp root: %w", err)
-	}
-	if err := os.Chmod(captureTempRoot(), 0o711); err != nil {
-		return fmt.Errorf("set capture temp root mode: %w", err)
-	}
-	if err := os.MkdirAll(path, captureWorkMode); err != nil {
-		return fmt.Errorf("create capture work directory: %w", err)
-	}
-	if err := os.Chmod(path, captureWorkMode); err != nil {
-		return fmt.Errorf("set capture work directory mode: %w", err)
-	}
-	// Ownership is best effort in tests; production runs as root and the lab
-	// identity must own its empty HOME/TMPDIR.
-	if target.LabUID > 0 {
-		_ = os.Chown(path, int(target.LabUID), int(target.LabGID))
-	}
-	return nil
 }
 
 // abortStreamPipes unblocks readers/writers on an immediate abort. It is only
@@ -733,18 +711,6 @@ func closeStream(stream *captureStream) {
 			_ = stream.tshark.wait()
 		}
 	}()
-}
-
-// cleanupWorkDir removes one per-capture context. It never removes the agent's
-// temp root or any other capture's directory; no capture files are written
-// there in the first place.
-func cleanupWorkDir(path string) {
-	if path == "" {
-		return
-	}
-	_ = os.RemoveAll(path)
-	// Optional tidy-up: only succeeds when no other session is using the base.
-	_ = os.Remove(captureTempRoot())
 }
 
 func normalizeOptions(request OpenRequest) (Options, error) {
