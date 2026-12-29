@@ -622,6 +622,149 @@ final class AiApiTest extends TestCase
         }
     }
 
+    public function testConnectionTestsFailClosedWhenAiDisabledWithoutOutboundCalls(): void
+    {
+        $remoteToken = 'remote-peer-bearer-MED19';
+        $providerKey = 'sk-med19-provider-secret';
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'peer',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $remoteToken,
+            'provider_api_key' => $providerKey,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+
+        $this->switchApp($this->testConfig(aiEnabled: false));
+        $this->httpRequests = [];
+        foreach (['mcp', 'model'] as $target) {
+            $response = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => $target]);
+            self::assertSame(409, $response->getStatusCode(), (string) $response->getBody());
+            self::assertStringContainsString(
+                'AI assistant is disabled',
+                (string) $this->json($response)['message'],
+            );
+        }
+        self::assertSame([], $this->httpRequests, 'a disabled AI kill-switch must block all model and MCP outbound calls');
+
+        $pdo = (new Database($this->config))->pdo();
+        $rows = $pdo->query("SELECT result, details_json FROM audit_log WHERE action = 'ai.test'")->fetchAll();
+        self::assertCount(2, $rows);
+        $targets = [];
+        foreach ($rows as $row) {
+            self::assertSame('failure', (string) $row['result']);
+            $details = json_decode((string) $row['details_json'], true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame('failure', $details['outcome']);
+            self::assertSame('http_409', $details['error_code']);
+            $targets[] = $details['target'];
+        }
+        sort($targets);
+        self::assertSame(['mcp', 'model'], $targets);
+    }
+
+    public function testPreviewContextTruncationPreservesUtf8AndReturnsValidJson(): void
+    {
+        $description = str_repeat('a', 511) . 'é' . str_repeat('b', 100);
+        $create = $this->adminRequest('POST', '/api/v2/labs', [
+            'name' => 'UTF-8 Preview Lab',
+            'description' => $description,
+            'networks' => [],
+            'nodes' => [],
+        ]);
+        self::assertSame(201, $create->getStatusCode(), (string) $create->getBody());
+        $lab = $this->json($create)['data'];
+        $labId = (string) $lab['id'];
+        $revision = (int) $lab['revision'];
+        [$readToken] = $this->createToken('assistant-read', ['read']);
+        $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $readToken,
+        ]);
+
+        $preview = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/context', [
+            'revision' => $revision,
+            'action' => 'explain_topology',
+        ]);
+        self::assertSame(200, $preview->getStatusCode(), (string) $preview->getBody());
+        $decoded = json_decode((string) $preview->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        $previewedDescription = $decoded['data']['context']['lab']['description'] ?? null;
+        self::assertIsString($previewedDescription);
+        self::assertSame(str_repeat('a', 509) . '…', $previewedDescription);
+        self::assertSame(1, preg_match('//u', $previewedDescription));
+        self::assertLessThanOrEqual(512, strlen($previewedDescription));
+        self::assertStringEndsWith('…', $previewedDescription);
+    }
+
+    public function testAssistantTruncatesOverCapAnswerAtUtf8BoundaryWithAccurateAudit(): void
+    {
+        $lab = $this->createLab('Over-cap Answer Lab', []);
+        $labId = (string) $lab['id'];
+        $revision = (int) $lab['revision'];
+        [$readToken] = $this->createToken('assistant-read', ['read']);
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $readToken,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+
+        $oversized = str_repeat('a', 65535) . 'é' . str_repeat('b', 32);
+        $this->httpRequests = [];
+        $this->httpHandler = function (
+            string $method,
+            string $url,
+            array $headers,
+            string $body,
+            int $timeout,
+            int $maxBytes,
+        ) use ($oversized): array {
+            $this->httpRequests[] = [
+                'method' => $method,
+                'url' => $url,
+                'headers' => $headers,
+                'body' => $body,
+            ];
+
+            return [
+                'status' => 200,
+                'body' => json_encode([
+                    'id' => 'chatcmpl-overcap',
+                    'model' => 'test-model',
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => ['role' => 'assistant', 'content' => $oversized],
+                        'finish_reason' => 'stop',
+                    ]],
+                ], JSON_THROW_ON_ERROR),
+            ];
+        };
+
+        $chat = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/assistant', [
+            'action' => 'explain_topology',
+            'revision' => $revision,
+        ]);
+        self::assertSame(200, $chat->getStatusCode(), (string) $chat->getBody());
+        $decoded = json_decode((string) $chat->getBody(), true, 512, JSON_THROW_ON_ERROR);
+        $answer = $decoded['data']['answer'] ?? null;
+        self::assertIsString($answer);
+        self::assertSame(str_repeat('a', 65533) . '…', $answer);
+        self::assertSame(1, preg_match('//u', $answer));
+        self::assertLessThanOrEqual(65536, strlen($answer));
+
+        $pdo = (new Database($this->config))->pdo();
+        $rows = $pdo->query("SELECT result, details_json FROM audit_log WHERE action = 'ai.assistant'")->fetchAll();
+        self::assertCount(1, $rows);
+        self::assertSame('success', (string) $rows[0]['result']);
+        $details = json_decode((string) $rows[0]['details_json'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('success', $details['outcome']);
+    }
+
     public function testContextIsBoundedAndConfiguredExclusionsHold(): void
     {
         $nodes = [];

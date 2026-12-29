@@ -47,7 +47,10 @@ final class OpenAiCompatibleChatClient
         $content = $this->complete($endpoint, $model, $apiKey, $messages, $maxTokens);
         $maxAnswer = $maxAnswerBytes === null ? self::MAX_ANSWER_BYTES : max(1024, min(262144, $maxAnswerBytes));
         if (strlen($content) > $maxAnswer) {
-            $content = substr($content, 0, $maxAnswer) . '…';
+            if ($maxAnswerBytes !== null) {
+                throw new HttpException(502, 'The model provider answer exceeded the maximum size limit.');
+            }
+            $content = TextTruncator::truncate($content, $maxAnswer);
         }
 
         return ['content' => $content, 'model' => $model];

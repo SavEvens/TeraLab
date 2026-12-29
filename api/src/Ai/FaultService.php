@@ -833,18 +833,7 @@ PROMPT;
 
     private function boundedText(string $value, int $maxBytes): string
     {
-        $value = trim($value);
-        if (strlen($value) <= $maxBytes) {
-            return $value;
-        }
-        $slice = substr($value, 0, $maxBytes);
-        if (preg_match('//u', $slice) !== 1) {
-            while ($slice !== '' && preg_match('//u', $slice) !== 1) {
-                $slice = substr($slice, 0, -1);
-            }
-        }
-
-        return $slice . '…';
+        return TextTruncator::truncate(trim($value), $maxBytes);
     }
 
     /**

@@ -903,6 +903,30 @@ final class AiGenerationApiTest extends TestCase
         self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_generation_proposals')->fetchColumn());
     }
 
+    public function testOversizeStructuredAnswerReturnsControlledSizeErrorAndFailureAudit(): void
+    {
+        $this->configureSettings();
+        $oversized = str_repeat('a', 131071) . 'é' . str_repeat('b', 32);
+        $this->modelHandler = fn (): string => $oversized;
+        $response = $this->adminRequest('POST', '/api/v2/ai/generate/chat', [
+            'messages' => [['role' => 'user', 'content' => 'Build a lab from an oversized answer']],
+        ]);
+        self::assertSame(502, $response->getStatusCode(), (string) $response->getBody());
+        $body = (string) $response->getBody();
+        self::assertStringContainsString('maximum size limit', $body);
+        self::assertStringNotContainsString('invalid JSON', $body);
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_generation_proposals')->fetchColumn());
+
+        $rows = $this->pdo()
+            ->query("SELECT result, details_json FROM audit_log WHERE action = 'ai.generate.chat'")
+            ->fetchAll();
+        self::assertCount(1, $rows);
+        self::assertSame('failure', (string) $rows[0]['result']);
+        $details = json_decode((string) $rows[0]['details_json'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('failure', $details['outcome']);
+        self::assertSame('http_502', $details['error_code']);
+    }
+
     public function testInputOutputBoundsModelFailureAndBrowserSession(): void
     {
         $this->switchApp($this->testConfig(
