@@ -420,7 +420,7 @@ p2_build_deb_repo() {
 	printf 'notice\n' >"$repo/NOTICE"
 	printf 'licence\n' >"$repo/LICENSE"
 	printf 'provenance\n' >"$repo/PROVENANCE.md"
-	for f in apply-state.sh prune-tree.sh teralab-firewall fpm-socket-acl; do
+	for f in apply-state.sh path-guard.sh prune-tree.sh teralab-firewall fpm-socket-acl; do
 		printf '#!/bin/sh\nexit 0\n' >"$repo/packaging/teralab/$f"
 	done
 	printf '<?php\n' >"$repo/packaging/teralab/import-legacy.php"
@@ -499,6 +499,7 @@ if [ "${1:-}" = "-c" ]; then
 ./opt/teralab/LICENSES/BSD-3-Clause.txt
 ./opt/teralab/LICENSES/GPL-2.0.txt
 ./opt/teralab/packaging/teralab/apply-state.sh
+./opt/teralab/packaging/teralab/path-guard.sh
 ./opt/teralab/packaging/teralab/prune-tree.sh
 ./opt/teralab/packaging/teralab/teralab.apache.conf
 ./opt/teralab/packaging/teralab/teralab-agent.service

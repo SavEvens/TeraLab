@@ -14,10 +14,29 @@ set -Eeuo pipefail
 
 ROOT="/opt/teralab"
 DATA="/var/lib/teralab"
-SOURCE="$(cd "$(dirname "$0")/../.." && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+SOURCE="$(cd "$SCRIPT_DIR/../.." && pwd -P)"
 AGENT_BINARY=""
 INSTALL_SYSTEMD=1
 INSTALL_KSM=0
+
+# Canonical path validation shared with apply-state.sh, including the Debian
+# package postinst entry point. It must load before Composer, directory
+# creation, rsync, ownership or mode changes.
+if [ ! -f "$SCRIPT_DIR/path-guard.sh" ]; then
+	printf 'missing shared path validator: %s\n' "$SCRIPT_DIR/path-guard.sh" >&2
+	exit 1
+fi
+# shellcheck disable=SC1091 # path-guard.sh resolves next to this script.
+. "$SCRIPT_DIR/path-guard.sh"
+
+need_value() {
+	if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+		printf '%s needs a value\n' "$1" >&2
+		usage >&2
+		exit 2
+	fi
+}
 
 usage() {
 	cat <<EOF
@@ -41,16 +60,23 @@ EOF
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
-		--root) ROOT="$2"; shift 2 ;;
-		--data) DATA="$2"; shift 2 ;;
-		--source) SOURCE="$2"; shift 2 ;;
-		--agent-binary) AGENT_BINARY="$2"; shift 2 ;;
+		--root) need_value "$@"; ROOT="$2"; shift 2 ;;
+		--data) need_value "$@"; DATA="$2"; shift 2 ;;
+		--source) need_value "$@"; SOURCE="$2"; shift 2 ;;
+		--agent-binary) need_value "$@"; AGENT_BINARY="$2"; shift 2 ;;
 		--no-systemd) INSTALL_SYSTEMD=0; shift ;;
 		--ksm) INSTALL_KSM=1; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage >&2; exit 2 ;;
 	esac
 done
+
+path_guard_validate_destination "--root" "$ROOT" || exit $?
+path_guard_validate_destination "--data" "$DATA" || exit $?
+path_guard_validate_source "--source" "$SOURCE" || exit $?
+path_guard_paths_disjoint "--root" "$ROOT" "--data" "$DATA" || exit $?
+path_guard_paths_disjoint "--root" "$ROOT" "--source" "$SOURCE" || exit $?
+path_guard_paths_disjoint "--data" "$DATA" "--source" "$SOURCE" || exit $?
 
 if [ "$(id -u)" -ne 0 ]; then
 	printf 'run as root\n' >&2

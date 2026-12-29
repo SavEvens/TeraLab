@@ -216,6 +216,7 @@ install -m 0644 "$SRC/LICENSE" "$PAYLOAD/LICENSE"
 install -m 0644 "$SRC/PROVENANCE.md" "$PAYLOAD/PROVENANCE.md"
 install -m 0644 "$SRC/TERALAB_VERSION" "$PAYLOAD/TERALAB_VERSION"
 install -m 0755 "$SRC/packaging/teralab/apply-state.sh" "$PAYLOAD/packaging/teralab/apply-state.sh"
+install -m 0644 "$SRC/packaging/teralab/path-guard.sh" "$PAYLOAD/packaging/teralab/path-guard.sh"
 install -m 0755 "$SRC/packaging/teralab/prune-tree.sh" "$PAYLOAD/packaging/teralab/prune-tree.sh"
 install -m 0755 "$SRC/packaging/teralab/teralab-firewall" "$PAYLOAD/packaging/teralab/teralab-firewall"
 install -m 0755 "$SRC/packaging/teralab/fpm-socket-acl" "$PAYLOAD/packaging/teralab/fpm-socket-acl"
@@ -370,6 +371,7 @@ for path in \
 	./opt/teralab/LICENSES/BSD-3-Clause.txt \
 	./opt/teralab/LICENSES/GPL-2.0.txt \
 	./opt/teralab/packaging/teralab/apply-state.sh \
+	./opt/teralab/packaging/teralab/path-guard.sh \
 	./opt/teralab/packaging/teralab/prune-tree.sh \
 	./opt/teralab/packaging/teralab/teralab.apache.conf \
 	./opt/teralab/packaging/teralab/teralab-agent.service \

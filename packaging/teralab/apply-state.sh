@@ -29,7 +29,16 @@ SETUP_TOKEN="/etc/teralab/setup.token"
 INSTALL_SYSTEMD=1
 INSTALL_KSM=0
 PACKAGE_MODE=0
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+
+# Canonical path validation shared with install.sh, including this script's
+# package postinst entry point. It must load before any host mutation.
+if [ ! -f "$SCRIPT_DIR/path-guard.sh" ]; then
+	printf 'missing shared path validator: %s\n' "$SCRIPT_DIR/path-guard.sh" >&2
+	exit 1
+fi
+# shellcheck disable=SC1091 # path-guard.sh resolves next to this script.
+. "$SCRIPT_DIR/path-guard.sh"
 
 usage() {
 	cat <<EOF
@@ -93,17 +102,9 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
-case "$ROOT" in
-	/*) ;;
-	*) printf -- '--root must be an absolute path\n' >&2; exit 2 ;;
-esac
-case "$DATA" in
-	/*) ;;
-	*) printf -- '--data must be an absolute path\n' >&2; exit 2 ;;
-esac
-case "$DATA/" in
-	"$ROOT/"*) printf -- '--data must not equal or live under --root\n' >&2; exit 2 ;;
-esac
+path_guard_validate_destination "--root" "$ROOT" || exit $?
+path_guard_validate_destination "--data" "$DATA" || exit $?
+path_guard_paths_disjoint "--root" "$ROOT" "--data" "$DATA" || exit $?
 
 if [ "$(id -u)" -ne 0 ]; then
 	printf 'run as root\n' >&2
