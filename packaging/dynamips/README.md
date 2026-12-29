@@ -18,6 +18,13 @@ The script downloads the pinned upstream tarball, verifies its SHA-256, builds
 the stable amd64 binary, and creates a `.deb` containing the binary plus the
 GPLv2 notice and the exact source location. The tarball is never committed.
 
+The build runs in a private unique directory. Without `--work`, it creates a
+fresh `mktemp` directory under `$TMPDIR` (or `/tmp`) and removes only that
+directory when finished or interrupted. `--work PATH` (or
+`TERALAB_DYNAMIPS_WORK`) is a validated parent for that private child, so
+existing contents and parallel builds survive untouched. `--out` must stay
+separate from the work tree and defaults to `./dist`.
+
 ## Runtime
 
 The agent looks for `/usr/bin/dynamips` (override with `TERALAB_DYNAMIPS`).

@@ -788,6 +788,497 @@ else
 	note "skipping Dynamips build success cases: libelf/pcap headers or setsid unavailable"
 fi
 
+# ---------------------------------------------------------------------------
+# D5 MED-23: check-install-perms verifies /etc/teralab and templates
+# ---------------------------------------------------------------------------
+D5="$WORK/d5"
+mkdir -p "$D5/perms-shims" "$D5/perms-etc"
+
+cat >"$D5/perms-shims/id" <<'SH'
+#!/bin/bash
+case "${1:-} ${2:-}" in
+	"-u teralab-api") printf '996\n' ;;
+	"-g teralab-api") printf '987\n' ;;
+	"-G teralab-api") printf '987 986\n' ;;
+	"-nG teralab-api") printf 'teralab teralab-images\n' ;;
+	"-u www-data") printf '33\n' ;;
+	"-g www-data") printf '33\n' ;;
+	"-G www-data") printf '33\n' ;;
+	"-nG www-data") printf 'www-data\n' ;;
+	"-u teralab-vm") printf '997\n' ;;
+	"-g teralab-vm") printf '997\n' ;;
+	"-G teralab-vm") printf '997 986\n' ;;
+	"-nG teralab-vm") printf 'teralab-vm teralab-images\n' ;;
+	*) printf '0\n' ;;
+esac
+SH
+chmod 0755 "$D5/perms-shims/id"
+
+cat >"$D5/perms-shims/getent" <<'SH'
+#!/bin/bash
+case "${1:-} ${2:-}" in
+	"group 987") printf 'teralab:x:987:\n' ;;
+	"group 986") printf 'teralab-images:x:986:\n' ;;
+	"group 33") printf 'www-data:x:33:\n' ;;
+	"passwd 996") printf 'teralab-api:x:996:987::/nonexistent:/usr/sbin/nologin\n' ;;
+	*) exit 2 ;;
+esac
+SH
+chmod 0755 "$D5/perms-shims/getent"
+
+cat >"$D5/perms-shims/stat" <<'SH'
+#!/bin/bash
+map="${D5_STAT_MAP:?}"
+format=""
+path=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-c) format="${2-}"; shift 2 ;;
+		--) shift; path="${1-}"; shift || true ;;
+		-*) shift ;;
+		*) path="$1"; shift ;;
+	esac
+done
+line="$(awk -F '\t' -v p="$path" '$1 == p { print; exit }' "$map")"
+if [ -z "$line" ]; then
+	exec /usr/bin/stat -c "$format" -- "$path"
+fi
+IFS=$'\t' read -r _ mode owner group uid gid perm <<<"$line"
+case "$format" in
+	'%a') printf '%s\n' "$mode" ;;
+	'%U') printf '%s\n' "$owner" ;;
+	'%G') printf '%s\n' "$group" ;;
+	'%u') printf '%s\n' "$uid" ;;
+	'%g') printf '%s\n' "$gid" ;;
+	'%A %U:%G') printf '%s %s:%s\n' "$perm" "$owner" "$group" ;;
+	*) exec /usr/bin/stat -c "$format" -- "$path" ;;
+esac
+SH
+chmod 0755 "$D5/perms-shims/stat"
+
+d5_perms_case() {
+	local etc_mode="$1" templates_mode="$2" templates_present="${3:-1}"
+	local templates_owner="${4:-teralab-api}" templates_uid="${5:-996}"
+	local etc="$D5/perms-etc"
+	rm -rf -- "$etc"
+	mkdir -p "$etc"
+	chmod "$etc_mode" "$etc"
+	{
+		printf '%s\t%s\troot\tteralab\t0\t987\tdrwxr-x---\n' "$etc" "$etc_mode"
+		if [ "$templates_present" = 1 ]; then
+			mkdir -p "$etc/templates"
+			chmod "$templates_mode" "$etc/templates"
+			printf '%s\t%s\t%s\tteralab\t%s\t987\tdrwxr-x---\n' \
+				"$etc/templates" "$templates_mode" "$templates_owner" "$templates_uid"
+		fi
+	} >"$D5/stat-map"
+}
+
+D5_PERMS_RC=0
+D5_PERMS_OUT=""
+d5_run_perms() {
+	D5_PERMS_RC=0
+	set +e
+	D5_PERMS_OUT="$(env D5_STAT_MAP="$D5/stat-map" \
+		PATH="$D5/perms-shims:$ORIGINAL_PATH" \
+		bash "$REPO/scripts/check-install-perms.sh" \
+		--root "$D5/absent-root" --data "$D5/absent-data" \
+		--etc "$D5/perms-etc" --helper "$D5/absent-helper" 2>&1)"
+	D5_PERMS_RC=$?
+	set -e
+}
+
+d5_assert_perms_ok() {
+	local label="$1"
+	if [ "$D5_PERMS_RC" -eq 0 ] && grep -Fq 'install perms OK' <<<"$D5_PERMS_OUT"; then
+		pass "$label"
+	else
+		fail "$label (rc=$D5_PERMS_RC) output: $(tr '\n' '|' <<<"$D5_PERMS_OUT")"
+	fi
+}
+
+d5_assert_perms_fail() {
+	local label="$1" pattern="$2"
+	if [ "$D5_PERMS_RC" -ne 0 ] && grep -Fq -- "$pattern" <<<"$D5_PERMS_OUT"; then
+		pass "$label"
+	else
+		fail "$label (rc=$D5_PERMS_RC, expected '$pattern') output: $(tr '\n' '|' <<<"$D5_PERMS_OUT")"
+	fi
+}
+
+d5_perms_case 750 750 1
+d5_run_perms
+d5_assert_perms_ok "MED-23 valid etc and templates matrix passes"
+
+d5_perms_case 700 750 1
+d5_run_perms
+d5_assert_perms_fail "MED-23 etc mode 0700 is refused" "$D5/perms-etc"
+
+d5_perms_case 750 700 1
+d5_run_perms
+d5_assert_perms_fail "MED-23 templates mode 0700 is refused" "$D5/perms-etc/templates"
+
+d5_perms_case 750 750 0
+d5_run_perms
+d5_assert_perms_fail "MED-23 missing templates directory is refused" "templates"
+
+d5_perms_case 750 750 1 root 0
+d5_run_perms
+d5_assert_perms_fail "MED-23 templates owned by root is refused" "templates"
+
+if command -v setfacl >/dev/null 2>&1; then
+	d5_perms_case 750 750 1
+	setfacl -m u:996:--- "$D5/perms-etc" 2>/dev/null || true
+	if getfacl -cpn -- "$D5/perms-etc" 2>/dev/null | grep -q '^user:996:---'; then
+		d5_run_perms
+		d5_assert_perms_fail "MED-23 blocked effective API traversal is refused" \
+			"not traversable"
+	else
+		note "MED-23 ACL traversal fixture unavailable; mode cases cover traversal"
+	fi
+	setfacl -b "$D5/perms-etc" 2>/dev/null || true
+fi
+
+# ---------------------------------------------------------------------------
+# D5 MED-24: validated UI publish, prebuilt source and stale-destination reuse
+# ---------------------------------------------------------------------------
+D5_RUN_ROOT="$D5/runs"
+D5_INSTALL_BIN="$D5/install-bin"
+D5_NPM_BIN="$D5/npm-bin"
+mkdir -p "$D5_RUN_ROOT" "$D5_INSTALL_BIN" "$D5_NPM_BIN"
+
+for tool in bash sh cat dirname basename find grep sed sleep flock realpath pwd rmdir; do
+	real_tool="$(command -v "$tool" 2>/dev/null || true)"
+	if [ -n "$real_tool" ]; then
+		ln -sf "$real_tool" "$D5_INSTALL_BIN/$tool"
+	fi
+done
+
+for stub in setfacl dumpcap tshark; do
+	cat >"$D5_INSTALL_BIN/$stub" <<'SH'
+#!/bin/bash
+exit 0
+SH
+	chmod 0755 "$D5_INSTALL_BIN/$stub"
+done
+
+cat >"$D5_INSTALL_BIN/systemctl" <<'SH'
+#!/bin/bash
+exit 1
+SH
+chmod 0755 "$D5_INSTALL_BIN/systemctl"
+
+cat >"$D5_INSTALL_BIN/id" <<'SH'
+#!/bin/bash
+if [ "$#" -eq 1 ] && [ "$1" = "-u" ]; then
+	printf '0\n'
+	exit 0
+fi
+exec /usr/bin/id "$@"
+SH
+chmod 0755 "$D5_INSTALL_BIN/id"
+
+d5_make_path_wrapper() {
+	local name="$1" real="$2" behavior="${3:-exec}"
+	cat >"$D5_INSTALL_BIN/$name" <<EOF
+#!/bin/bash
+printf '%s %s\\n' "$name" "\$*" >>"\${D5_INSTALL_LOG:-/dev/null}"
+for arg in "\$@"; do
+	case "\$arg" in
+		"$D5_RUN_ROOT"/*) ;;
+		/*)
+			printf 'unsafe $name path outside D5 run root: %s\\n' "\$arg" >&2
+			exit 97
+			;;
+	esac
+done
+EOF
+	if [ "$behavior" = noop ]; then
+		printf 'exit 0\n' >>"$D5_INSTALL_BIN/$name"
+	elif [ "$behavior" = cp_fail ]; then
+		cat >>"$D5_INSTALL_BIN/$name" <<EOF
+if [ "\${D5_FAIL_CP:-0}" = "1" ]; then
+	printf 'copy failed fixture\\n' >&2
+	exit 71
+fi
+exec "$real" "\$@"
+EOF
+	else
+		printf 'exec "%s" "$@"\n' "$real" >>"$D5_INSTALL_BIN/$name"
+	fi
+	chmod 0755 "$D5_INSTALL_BIN/$name"
+}
+
+d5_make_path_wrapper install "$(command -v install)"
+d5_make_path_wrapper rsync "$(command -v rsync)"
+d5_make_path_wrapper cp "$(command -v cp)" cp_fail
+d5_make_path_wrapper mv "$(command -v mv)"
+d5_make_path_wrapper rm "$(command -v rm)"
+d5_make_path_wrapper mktemp "$(command -v mktemp)"
+d5_make_path_wrapper chmod "$(command -v chmod)"
+d5_make_path_wrapper mkdir "$(command -v mkdir)"
+d5_make_path_wrapper chown "$(command -v chown)" noop
+
+cat >"$D5_NPM_BIN/npm" <<'SH'
+#!/bin/bash
+printf 'npm %s\n' "$*" >>"${D5_NPM_LOG:-/dev/null}"
+if [ "${FAKE_NPM_FAIL:-0}" = "1" ]; then
+	exit 3
+fi
+case "${1:-}" in
+	ci) exit 0 ;;
+	run)
+		if [ "${2:-}" = "build" ]; then
+			tag="${D5_NPM_TAG:-built}"
+			/usr/bin/mkdir -p dist/assets
+			if [ "${FAKE_NPM_MISSING_ASSET:-0}" = "1" ]; then
+				printf '<!DOCTYPE html><script type="module" src="/ui/assets/%s.js"></script>\n' \
+					"$tag" >dist/index.html
+			else
+				printf '<!DOCTYPE html><script type="module" src="/ui/assets/%s.js"></script>\n' \
+					"$tag" >dist/index.html
+				printf '%s\n' "$tag" >"dist/assets/$tag.js"
+			fi
+			exit 0
+		fi
+		;;
+esac
+exit 0
+SH
+chmod 0755 "$D5_NPM_BIN/npm"
+
+D5_CASE_SEQ=0
+D5_CASE=""
+D5_ROOT=""
+D5_DATA=""
+D5_SRC=""
+D5_INSTALL_RC=0
+
+d5_new_case() {
+	D5_CASE_SEQ=$((D5_CASE_SEQ + 1))
+	D5_CASE="$D5_RUN_ROOT/case$D5_CASE_SEQ"
+	mkdir -p "$D5_CASE/src/api/vendor" "$D5_CASE/src/ui" \
+		"$D5_CASE/src/html" "$D5_CASE/src/packaging/teralab" \
+		"$D5_CASE/root" "$D5_CASE/data"
+	D5_ROOT="$D5_CASE/root"
+	D5_DATA="$D5_CASE/data"
+	D5_SRC="$D5_CASE/src"
+	printf '<?php\nreturn [];\n' >"$D5_SRC/api/vendor/autoload.php"
+	printf '{"name":"ui-fixture"}\n' >"$D5_SRC/ui/package.json"
+	printf '<html></html>\n' >"$D5_SRC/html/index.html"
+	cat >"$D5_SRC/packaging/teralab/apply-state.sh" <<'SH'
+#!/bin/bash
+printf 'apply-state %s\n' "$*" >>"${D5_APPLY_LOG:-/dev/null}"
+exit 0
+SH
+	chmod 0755 "$D5_SRC/packaging/teralab/apply-state.sh"
+	printf '#!/bin/sh\nexit 0\n' >"$D5_CASE/agent"
+	chmod 0755 "$D5_CASE/agent"
+}
+
+d5_add_prebuilt_ui() {
+	local tag="$1" asset_present="${2:-1}"
+	rm -rf -- "$D5_SRC/ui/dist"
+	mkdir -p "$D5_SRC/ui/dist/assets"
+	printf '<!DOCTYPE html><script type="module" src="/ui/assets/%s.js"></script>\n' \
+		"$tag" >"$D5_SRC/ui/dist/index.html"
+	if [ "$asset_present" = 1 ]; then
+		printf '%s\n' "$tag" >"$D5_SRC/ui/dist/assets/$tag.js"
+	fi
+}
+
+D5_INSTALL_OUT=""
+d5_run_install() {
+	local npm_mode="$1"
+	shift
+	local path="$D5_INSTALL_BIN"
+	if [ "$npm_mode" = fake-npm ]; then
+		path="$D5_NPM_BIN:$D5_INSTALL_BIN"
+	fi
+	: >"$D5_CASE/install.log"
+	: >"$D5_CASE/apply.log"
+	: >"$D5_CASE/npm.log"
+	D5_INSTALL_RC=0
+	set +e
+	env PATH="$path" D5_RUN_ROOT="$D5_RUN_ROOT" \
+		D5_INSTALL_LOG="$D5_CASE/install.log" \
+		D5_APPLY_LOG="$D5_CASE/apply.log" \
+		D5_NPM_LOG="$D5_CASE/npm.log" \
+		D5_NPM_TAG="${D5_NPM_TAG:-built}" \
+		FAKE_NPM_FAIL="${FAKE_NPM_FAIL:-0}" \
+		FAKE_NPM_MISSING_ASSET="${FAKE_NPM_MISSING_ASSET:-0}" \
+		D5_FAIL_CP="${D5_FAIL_CP:-0}" \
+		bash "$INSTALL" --root "$D5_ROOT" --data "$D5_DATA" \
+		--source "$D5_SRC" --agent-binary "$D5_CASE/agent" \
+		--no-systemd "$@" >"$D5_CASE/out.log" 2>&1
+	D5_INSTALL_RC=$?
+	set -e
+	D5_INSTALL_OUT="$(cat -- "$D5_CASE/out.log")"
+}
+
+d5_assert_ui_ok() {
+	local label="$1" expected_tag="$2"
+	local index="$D5_ROOT/html/ui/index.html" asset="$D5_ROOT/html/ui/assets/$expected_tag.js"
+	if [ "$D5_INSTALL_RC" -eq 0 ] \
+		&& [ -f "$index" ] \
+		&& grep -Fq "/ui/assets/$expected_tag.js" "$index" \
+		&& [ "$(file_content "$asset")" = "$expected_tag" ]; then
+		pass "$label"
+	else
+		fail "$label (rc=$D5_INSTALL_RC) output: $(tr '\n' '|' <<<"$D5_INSTALL_OUT")"
+	fi
+}
+
+d5_assert_install_fail() {
+	local label="$1" pattern="$2"
+	if [ "$D5_INSTALL_RC" -ne 0 ] && grep -Fq -- "$pattern" <<<"$D5_INSTALL_OUT"; then
+		pass "$label"
+	else
+		fail "$label (rc=$D5_INSTALL_RC, expected '$pattern') output: $(tr '\n' '|' <<<"$D5_INSTALL_OUT")"
+	fi
+}
+
+d5_assert_no_ui_temp() {
+	local label="$1" leftover
+	leftover="$(find "$D5_ROOT/html" -mindepth 1 -maxdepth 1 \
+		\( -name '.ui-stage.*' -o -name '.ui-old.*' \) -print -quit 2>/dev/null || true)"
+	if [ -z "$leftover" ]; then
+		pass "$label"
+	else
+		fail "$label (leftover: $leftover)"
+	fi
+}
+
+# Fresh prebuilt source installs without npm.
+d5_new_case
+d5_add_prebuilt_ui prebuilt
+d5_run_install no-npm
+d5_assert_ui_ok "MED-24 fresh prebuilt source install publishes UI without npm" prebuilt
+assert_file "MED-24 fresh prebuilt install calls apply-state" \
+	"$D5_CASE/apply.log" "apply-state --root $D5_ROOT --data $D5_DATA --no-systemd"
+
+# Upgrade must ignore stale destination ui/dist and publish the current source.
+d5_new_case
+d5_add_prebuilt_ui current
+mkdir -p "$D5_ROOT/ui/dist/assets" "$D5_ROOT/html/ui/assets"
+printf 'OLD-DEST\n' >"$D5_ROOT/ui/dist/index.html"
+printf 'OLD-DEST-ASSET\n' >"$D5_ROOT/ui/dist/assets/old.js"
+printf 'OLD-PUBLISHED\n' >"$D5_ROOT/html/ui/index.html"
+printf 'OLD-PUB\n' >"$D5_ROOT/html/ui/assets/old.js"
+d5_run_install no-npm
+d5_assert_ui_ok "MED-24 upgrade ignores stale destination ui/dist" current
+if [ ! -e "$D5_ROOT/html/ui/assets/old.js" ] \
+	&& ! grep -Fq 'OLD-' "$D5_ROOT/html/ui/index.html"; then
+	pass "MED-24 upgrade replaces stale published assets"
+else
+	fail "MED-24 upgrade replaces stale published assets"
+fi
+
+# Upgrade with stale destination and a fresh build (fake npm) builds new UI.
+d5_new_case
+mkdir -p "$D5_ROOT/ui/dist"
+printf 'OLD-STALE\n' >"$D5_ROOT/ui/dist/index.html"
+D5_NPM_TAG=builtnew
+d5_run_install fake-npm
+D5_NPM_TAG=built
+d5_assert_ui_ok "MED-24 upgrade with stale destination builds fresh UI" builtnew
+if grep -Fq 'npm run build' "$D5_CASE/npm.log"; then
+	pass "MED-24 stale destination does not skip npm build"
+else
+	fail "MED-24 stale destination does not skip npm build"
+fi
+
+# Invalid prebuilt bundle (missing referenced asset) fails and preserves old UI.
+d5_new_case
+d5_add_prebuilt_ui bad 0
+mkdir -p "$D5_ROOT/html/ui/assets"
+printf 'KEEP-OLD\n' >"$D5_ROOT/html/ui/index.html"
+printf 'KEEP-OLD-ASSET\n' >"$D5_ROOT/html/ui/assets/keep.js"
+d5_run_install no-npm
+d5_assert_install_fail "MED-24 missing prebuilt asset fails clearly" \
+	"missing referenced asset"
+assert_file "MED-24 invalid prebuilt preserves existing UI" \
+	"$D5_ROOT/html/ui/index.html" "KEEP-OLD"
+assert_file "MED-24 invalid prebuilt preserves existing UI asset" \
+	"$D5_ROOT/html/ui/assets/keep.js" "KEEP-OLD-ASSET"
+d5_assert_no_ui_temp "MED-24 invalid prebuilt leaves no staging temp"
+
+# No prebuilt bundle and no npm fails clearly instead of installing no UI.
+d5_new_case
+mkdir -p "$D5_ROOT/html/ui"
+printf 'KEEP-NO-NPM\n' >"$D5_ROOT/html/ui/index.html"
+d5_run_install no-npm
+d5_assert_install_fail "MED-24 no prebuilt and no npm fails clearly" "prebuilt"
+if grep -Fq 'npm' <<<"$D5_INSTALL_OUT"; then
+	pass "MED-24 no prebuilt and no npm names npm in failure"
+else
+	fail "MED-24 no prebuilt and no npm names npm in failure"
+fi
+assert_file "MED-24 missing UI assets preserves existing UI" \
+	"$D5_ROOT/html/ui/index.html" "KEEP-NO-NPM"
+d5_assert_no_ui_temp "MED-24 missing assets leaves no staging temp"
+
+# Symlinked bundle asset is invalid and does not replace the live UI.
+d5_new_case
+d5_add_prebuilt_ui linked
+ln -s /etc/passwd "$D5_SRC/ui/dist/assets/link.js"
+mkdir -p "$D5_ROOT/html/ui"
+printf 'KEEP-LINK\n' >"$D5_ROOT/html/ui/index.html"
+d5_run_install no-npm
+d5_assert_install_fail "MED-24 symlinked bundle asset is refused" "symlink"
+assert_file "MED-24 invalid symlink bundle preserves existing UI" \
+	"$D5_ROOT/html/ui/index.html" "KEEP-LINK"
+d5_assert_no_ui_temp "MED-24 invalid symlink bundle leaves no staging temp"
+
+# A failed copy does not publish a partial UI and cleans its staging tree.
+d5_new_case
+d5_add_prebuilt_ui copyfail
+mkdir -p "$D5_ROOT/html/ui"
+printf 'KEEP-COPY\n' >"$D5_ROOT/html/ui/index.html"
+D5_FAIL_CP=1
+d5_run_install no-npm
+D5_FAIL_CP=0
+d5_assert_install_fail "MED-24 failed UI copy fails" "copy failed fixture"
+assert_file "MED-24 failed copy preserves existing UI" \
+	"$D5_ROOT/html/ui/index.html" "KEEP-COPY"
+d5_assert_no_ui_temp "MED-24 failed copy cleans staging temp"
+
+# Two concurrent installers sharing a destination serialize and publish a
+# complete validated UI without leaving shared temporary directories.
+d5_new_case
+d5_add_prebuilt_ui concurrent
+: >"$D5_CASE/install.log"
+: >"$D5_CASE/apply.log"
+env PATH="$D5_INSTALL_BIN" D5_RUN_ROOT="$D5_RUN_ROOT" \
+	D5_INSTALL_LOG="$D5_CASE/install.log" \
+	D5_APPLY_LOG="$D5_CASE/apply.log" \
+	bash "$INSTALL" --root "$D5_ROOT" --data "$D5_DATA" \
+	--source "$D5_SRC" --agent-binary "$D5_CASE/agent" \
+	--no-systemd >"$D5_CASE/concurrent1.log" 2>&1 &
+d5_pid1=$!
+env PATH="$D5_INSTALL_BIN" D5_RUN_ROOT="$D5_RUN_ROOT" \
+	D5_INSTALL_LOG="$D5_CASE/install.log" \
+	D5_APPLY_LOG="$D5_CASE/apply.log" \
+	bash "$INSTALL" --root "$D5_ROOT" --data "$D5_DATA" \
+	--source "$D5_SRC" --agent-binary "$D5_CASE/agent" \
+	--no-systemd >"$D5_CASE/concurrent2.log" 2>&1 &
+d5_pid2=$!
+set +e
+wait "$d5_pid1"
+d5_conc_rc1=$?
+wait "$d5_pid2"
+d5_conc_rc2=$?
+set -e
+if [ "$d5_conc_rc1" -eq 0 ] && [ "$d5_conc_rc2" -eq 0 ] \
+	&& [ -f "$D5_ROOT/html/ui/index.html" ] \
+	&& grep -Fq '/ui/assets/concurrent.js' "$D5_ROOT/html/ui/index.html" \
+	&& [ "$(file_content "$D5_ROOT/html/ui/assets/concurrent.js")" = "concurrent" ]; then
+	pass "MED-24 concurrent installers publish a complete valid UI"
+else
+	fail "MED-24 concurrent installers publish a complete valid UI (rc1=$d5_conc_rc1 rc2=$d5_conc_rc2) out1: $(tr '\n' '|' <"$D5_CASE/concurrent1.log") out2: $(tr '\n' '|' <"$D5_CASE/concurrent2.log")"
+fi
+d5_assert_no_ui_temp "MED-24 concurrent installers leave no staging temp"
+
 printf 'swarm-install-safety: %d passed, %d failed\n' "$PASS" "$FAIL"
 if [ "$FAIL" -ne 0 ]; then
 	printf 'swarm-install-safety: FAIL\n' >&2

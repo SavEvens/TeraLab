@@ -13,6 +13,8 @@
 # Fails when:
 #   - the database or its WAL/SHM is group/world readable, or not owned by
 #     teralab-api;
+#   - the configuration root or templates matrix is wrong or the API identity
+#     cannot effectively traverse/read it;
 #   - an image-store directory is not 0755, an image file is not 0640 (0750
 #     for .bin) with group teralab-images, or an image path is writable by
 #     group/other;
@@ -173,6 +175,117 @@ acl_allows_write() {
 		esac
 	done <<<"$acl"
 	return 1
+}
+
+# effective_perm_bits PATH PRINCIPAL prints the effective r/w/x bits for the
+# named identity, applying POSIX ACL named-user/named-group/mask precedence
+# when getfacl(1) is available and falling back to the mode bits otherwise.
+effective_perm_bits() {
+	local path="$1" principal="$2" mode uid gid p_uid p_gids
+	local acl has_acl=0 mask_bits=7 named_user_bits="" named_user_found=0
+	local owning_group_bits="" named_group_bits=0 matched_group_bits=0
+	local group_matched=0 other_bits=""
+	local line id bits
+	mode="$(stat_mode "$path")" || return 1
+	uid="$(stat_uid "$path")" || return 1
+	gid="$(stat_gid "$path")" || return 1
+	p_uid="$(id -u "$principal" 2>/dev/null)" || return 1
+	p_gids=" $(id -G "$principal" 2>/dev/null) " || return 1
+
+	if [ "$p_uid" = "$uid" ]; then
+		printf '%s' "$(((mode >> 6) & 7))"
+		return 0
+	fi
+
+	if command -v getfacl >/dev/null 2>&1; then
+		acl="$(getfacl -cpn -- "$path" 2>/dev/null)" || acl=""
+		if [ -n "$acl" ]; then
+			has_acl=1
+			while IFS= read -r line; do
+				case "$line" in
+					user:*)
+						case "$line" in
+							user::*) ;;
+							user:*)
+								id="${line#user:}"
+								id="${id%%:*}"
+								if [ "$id" = "$p_uid" ]; then
+									named_user_bits="$(perm_bits "${line##*:}")"
+									named_user_found=1
+								fi
+								;;
+						esac
+						;;
+					group::*)
+						owning_group_bits="$(perm_bits "${line##*:}")"
+						;;
+					group:*)
+						id="${line#group:}"
+						id="${id%%:*}"
+						case "$p_gids" in
+							*" $id "*)
+								bits="$(perm_bits "${line##*:}")"
+								named_group_bits=$((named_group_bits | bits))
+								group_matched=1
+								;;
+						esac
+						;;
+					mask::*)
+						mask_bits="$(perm_bits "${line##*:}")"
+						;;
+					other::*)
+						other_bits="$(perm_bits "${line##*:}")"
+						;;
+				esac
+			done <<<"$acl"
+		fi
+	fi
+
+	if [ "$named_user_found" -eq 1 ]; then
+		printf '%s' "$((named_user_bits & mask_bits))"
+		return 0
+	fi
+
+	if [ "$has_acl" -eq 1 ]; then
+		# The owning group entry is matched by the file's numeric GID; named
+		# groups are matched by the principal's numeric GIDs. The mask caps
+		# every group-class entry.
+		matched_group_bits=$((named_group_bits & mask_bits))
+		case "$p_gids" in
+			*" $gid "*)
+				bits="${owning_group_bits:-$(((mode >> 3) & 7))}"
+				matched_group_bits=$((matched_group_bits | (bits & mask_bits)))
+				group_matched=1
+				;;
+		esac
+		if [ "$group_matched" -eq 1 ]; then
+			printf '%s' "$matched_group_bits"
+			return 0
+		fi
+		printf '%s' "${other_bits:-$((mode & 7))}"
+		return 0
+	fi
+
+	case "$p_gids" in
+		*" $gid "*) printf '%s' "$(((mode >> 3) & 7))" ;;
+		*) printf '%s' "$((mode & 7))" ;;
+	esac
+}
+
+# principal_can PATH PRINCIPAL PERM checks every requested r/w/x bit.
+principal_can() {
+	local path="$1" principal="$2" need="$3" bits
+	bits="$(effective_perm_bits "$path" "$principal")" || return 1
+	case "$need" in
+		*r*) (( bits & 4 )) || return 1 ;;
+	esac
+	case "$need" in
+		*w*) (( bits & 2 )) || return 1 ;;
+	esac
+	case "$need" in
+		*x*) (( bits & 1 )) || return 1 ;;
+	esac
+	return 0
 }
 
 # An install is considered present if any principal path exists. A fully
@@ -403,7 +516,65 @@ if [ "$helper_present" -eq 1 ] && [ -d "$helper_dir" ]; then
 	fi
 fi
 
-# 6. www-data must not share the teralab group or be able to read the secret.
+# 6. The configuration root and custom-template directory must match the
+#    documented matrix and remain effectively usable by the API identity.
+#    Mode-only checks miss an ACL deny; effective checks use ACL named-user,
+#    named-group and mask precedence over the mode bits.
+if [ -d "$ETC_DIR" ]; then
+	checked=$((checked + 1))
+	if ! mode="$(stat_mode "$ETC_DIR")"; then
+		fail "cannot stat configuration root $ETC_DIR"
+	elif ! owner="$(stat_owner "$ETC_DIR")"; then
+		fail "cannot stat the owner of $ETC_DIR"
+	elif ! group="$(stat_group "$ETC_DIR")"; then
+		fail "cannot stat the group of $ETC_DIR"
+	else
+		(( mode & 0002 )) && fail "$ETC_DIR is world writable: $(describe "$ETC_DIR")"
+		if (( mode != MODE_0750 )); then
+			fail "$ETC_DIR mode is $(printf '%04o' "$mode"), expected 0750"
+		fi
+		[ "$owner" = "root" ] \
+			|| fail "$ETC_DIR is owned by $owner, expected root: $(describe "$ETC_DIR")"
+		[ "$group" = "$SERVICE_GROUP" ] \
+			|| fail "$ETC_DIR group is $group, expected $SERVICE_GROUP: $(describe "$ETC_DIR")"
+		if ! principal_can "$ETC_DIR" "$SERVICE_USER" x; then
+			fail "$ETC_DIR is not traversable by $SERVICE_USER"
+		fi
+	fi
+
+	templates="$ETC_DIR/templates"
+	if [ ! -d "$templates" ]; then
+		fail "templates directory is missing: $templates"
+	else
+		checked=$((checked + 1))
+		if ! mode="$(stat_mode "$templates")"; then
+			fail "cannot stat templates directory $templates"
+		elif ! owner="$(stat_owner "$templates")"; then
+			fail "cannot stat the owner of $templates"
+		elif ! group="$(stat_group "$templates")"; then
+			fail "cannot stat the group of $templates"
+		else
+			(( mode & 0002 )) && fail "$templates is world writable: $(describe "$templates")"
+			if (( mode != MODE_0750 )); then
+				fail "$templates mode is $(printf '%04o' "$mode"), expected 0750"
+			fi
+			[ "$owner" = "$SERVICE_USER" ] \
+				|| fail "$templates is owned by $owner, expected $SERVICE_USER: $(describe "$templates")"
+			[ "$group" = "$SERVICE_GROUP" ] \
+				|| fail "$templates group is $group, expected $SERVICE_GROUP: $(describe "$templates")"
+			if ! principal_can "$templates" "$SERVICE_USER" rx; then
+				fail "$templates is not readable/traversable by $SERVICE_USER"
+			fi
+		fi
+	fi
+elif [ -e "$ETC_DIR" ]; then
+	checked=$((checked + 1))
+	fail "$ETC_DIR is not a directory"
+else
+	skip "$ETC_DIR (not created yet)"
+fi
+
+# 7. www-data must not share the teralab group or be able to read the secret.
 if id -u www-data >/dev/null 2>&1; then
 	if id -nG www-data | tr ' ' '\n' | grep -qx "$SERVICE_GROUP"; then
 		fail "www-data is a member of the $SERVICE_GROUP group"
@@ -444,7 +615,7 @@ else
 	skip "www-data (user absent)"
 fi
 
-# 7. The first-run setup token, when it exists, is root:teralab 0640. The
+# 8. The first-run setup token, when it exists, is root:teralab 0640. The
 #    group read bit lets the teralab-api PHP-FPM identity verify the setup
 #    header; www-data is not in the teralab group. It is absent on hosts where
 #    setup has never run and on checkouts; that is not a failure, because the
@@ -475,7 +646,7 @@ else
 	skip "$setup_token (not created yet)"
 fi
 
-# 8. The agent state directory must not be writable by an engine or the API.
+# 9. The agent state directory must not be writable by an engine or the API.
 state_dir="$DATA/state"
 if [ -d "$state_dir" ]; then
 	checked=$((checked + 1))
