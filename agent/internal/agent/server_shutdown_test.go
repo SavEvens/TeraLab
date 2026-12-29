@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -48,16 +49,80 @@ func (r *serverShutdownResolver) CaptureTarget(nodeID string, _ int) (engine.Cap
 
 func (r *serverShutdownResolver) TouchCaptureActivity(string) {}
 
+func completePID(raw []byte) (int, bool) {
+	if len(raw) < 2 || raw[len(raw)-1] != '\n' {
+		return 0, false
+	}
+	digits := raw[:len(raw)-1]
+	for _, digit := range digits {
+		if digit < '0' || digit > '9' {
+			return 0, false
+		}
+	}
+	pid, err := strconv.Atoi(string(digits))
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+// waitForFile waits for the shell-created pid file to contain one complete,
+// newline-terminated positive pid rather than merely existing (the shell opens
+// and truncates the file before writing the pid).
 func waitForFile(t *testing.T, path string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if _, err := os.Stat(path); err == nil {
-			return
+	for {
+		if raw, err := os.ReadFile(path); err == nil {
+			if _, ok := completePID(raw); ok {
+				return
+			}
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("file %s did not contain a complete positive pid before deadline", path)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("file %s did not appear before deadline", path)
+}
+
+// Regression: shell `echo $$ > file` creates/truncates the pid file before
+// writing. waitForFile must not accept empty, partial or invalid content.
+func TestWaitForFileRequiresCompletePositivePID(t *testing.T) {
+	cases := []struct {
+		name    string
+		initial string
+	}{
+		{name: "empty file", initial: ""},
+		{name: "partial digits without newline", initial: "123"},
+		{name: "non numeric", initial: "not-a-pid\n"},
+		{name: "zero pid", initial: "0\n"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "dumpcap.pid")
+			if err := os.WriteFile(path, []byte(testCase.initial), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				waitForFile(t, path, 2*time.Second)
+			}()
+			select {
+			case <-done:
+				t.Fatalf("waitForFile accepted incomplete/invalid pid %q", testCase.initial)
+			case <-time.After(100 * time.Millisecond):
+			}
+			if err := os.WriteFile(path, []byte("4242\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("waitForFile did not return after a complete positive pid")
+			}
+		})
+	}
 }
 
 // Regression MED-32: cancelling the agent must stop admissions and cancel
