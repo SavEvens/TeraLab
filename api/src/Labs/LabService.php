@@ -13,6 +13,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\RouteId;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Image\ImageUsageLock;
 use TeraLab\Api\Labs\Compose\ComposeException;
 use TeraLab\Api\Labs\Compose\Diagnostic;
 use TeraLab\Api\Labs\Compose\NodeIdAllocator;
@@ -91,6 +92,7 @@ final class LabService
     private ?PlanService $composePlanner = null;
     private ?ProjectUploadStore $projectUploadStore = null;
     private ?ProjectWorkingCopyStore $workingCopyStore = null;
+    private ?ImageUsageLock $imageUsageLock = null;
 
     /** @var array<string, array<string, string>> Template id => resolved QEMU spec fields. */
     private array $templateOptions = [];
@@ -122,9 +124,11 @@ final class LabService
         bool $isAdmin = false,
         bool $checkUplinkAllowlist = true,
     ): array {
-        return $this->withGuestQuotaLock(
-            $ownerId,
-            fn (): array => $this->createLocked($input, $author, $ownerId, $extensions, $isAdmin, $checkUplinkAllowlist),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->createLocked($input, $author, $ownerId, $extensions, $isAdmin, $checkUplinkAllowlist),
+            ),
         );
     }
 
@@ -194,11 +198,13 @@ final class LabService
     {
         $labId = RouteId::lab($id);
 
-        return $this->withGuestQuotaLock(
-            $userId,
-            fn (): array => $this->withLabMutationLock(
-                $labId,
-                fn (): array => $this->saveLocked($labId, $input, $expectedRevision, $userId, $isAdmin),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->saveLocked($labId, $input, $expectedRevision, $userId, $isAdmin),
+                ),
             ),
         );
     }
@@ -311,9 +317,11 @@ final class LabService
         ?string $ownerId = null,
         bool $isAdmin = false,
     ): array {
-        return $this->withGuestQuotaLock(
-            $ownerId,
-            fn (): array => $this->importLocked($file, $author, $ownerId, $isAdmin),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->importLocked($file, $author, $ownerId, $isAdmin),
+            ),
         );
     }
 
@@ -396,9 +404,11 @@ final class LabService
         ?string $ownerId = null,
         bool $isAdmin = false,
     ): array {
-        return $this->withGuestQuotaLock(
-            $ownerId,
-            fn (): array => $this->importYamlLocked($contents, $filename, $author, $ownerId, $isAdmin),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->importYamlLocked($contents, $filename, $author, $ownerId, $isAdmin),
+            ),
         );
     }
 
@@ -446,16 +456,18 @@ final class LabService
         ?string $uploadId = null,
         ?string $uploadOwnerId = null,
     ): array {
-        return $this->withGuestQuotaLock(
-            $ownerId,
-            fn (): array => $this->importComposedProjectLocked(
-                $snapshot,
-                $root,
-                $author,
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
                 $ownerId,
-                $isAdmin,
-                $uploadId,
-                $uploadOwnerId,
+                fn (): array => $this->importComposedProjectLocked(
+                    $snapshot,
+                    $root,
+                    $author,
+                    $ownerId,
+                    $isAdmin,
+                    $uploadId,
+                    $uploadOwnerId,
+                ),
             ),
         );
     }
@@ -536,8 +548,18 @@ final class LabService
         bool $isAdmin,
         string $uploadOwnerId,
     ): array {
-        $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
-        return $this->importComposedProject($snapshot, $root, $author, $ownerId, $isAdmin, $uploadId, $uploadOwnerId);
+        return $this->withImageUsageShared(function () use (
+            $uploadId,
+            $root,
+            $author,
+            $ownerId,
+            $isAdmin,
+            $uploadOwnerId,
+        ): array {
+            $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
+
+            return $this->importComposedProject($snapshot, $root, $author, $ownerId, $isAdmin, $uploadId, $uploadOwnerId);
+        });
     }
 
     /**
@@ -1098,11 +1120,13 @@ final class LabService
     ): array {
         $labId = RouteId::lab($id);
 
-        return $this->withGuestQuotaLock(
-            $userId,
-            fn (): array => $this->withLabMutationLock(
-                $labId,
-                fn (): array => $this->applyYamlLocked($labId, $contents, $filename, $expectedRevision, $userId, $isAdmin),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->applyYamlLocked($labId, $contents, $filename, $expectedRevision, $userId, $isAdmin),
+                ),
             ),
         );
     }
@@ -1510,18 +1534,20 @@ final class LabService
     ): array {
         $labId = RouteId::lab($id);
 
-        return $this->withGuestQuotaLock(
-            $userId,
-            fn (): array => $this->withLabMutationLock(
-                $labId,
-                fn (): array => $this->applyProjectUploadLocked(
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
                     $labId,
-                    $uploadId,
-                    $root,
-                    $expectedRevision,
-                    $userId,
-                    $isAdmin,
-                    $uploadOwnerId,
+                    fn (): array => $this->applyProjectUploadLocked(
+                        $labId,
+                        $uploadId,
+                        $root,
+                        $expectedRevision,
+                        $userId,
+                        $isAdmin,
+                        $uploadOwnerId,
+                    ),
                 ),
             ),
         );
@@ -1586,17 +1612,19 @@ final class LabService
     ): array {
         $labId = RouteId::lab($id);
 
-        return $this->withGuestQuotaLock(
-            $userId,
-            fn (): array => $this->withLabMutationLock(
-                $labId,
-                fn (): array => $this->applyProjectFilesLocked(
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
                     $labId,
-                    $files,
-                    $root,
-                    $expectedRevision,
-                    $userId,
-                    $isAdmin,
+                    fn (): array => $this->applyProjectFilesLocked(
+                        $labId,
+                        $files,
+                        $root,
+                        $expectedRevision,
+                        $userId,
+                        $isAdmin,
+                    ),
                 ),
             ),
         );
@@ -1664,16 +1692,18 @@ final class LabService
     ): array {
         $labId = RouteId::lab($id);
 
-        return $this->withGuestQuotaLock(
-            $userId,
-            fn (): array => $this->withLabMutationLock(
-                $labId,
-                fn (): array => $this->applySavedProjectLocked(
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
                     $labId,
-                    $expectedProjectRevision,
-                    $expectedRevision,
-                    $userId,
-                    $isAdmin,
+                    fn (): array => $this->applySavedProjectLocked(
+                        $labId,
+                        $expectedProjectRevision,
+                        $expectedRevision,
+                        $userId,
+                        $isAdmin,
+                    ),
                 ),
             ),
         );
@@ -1853,11 +1883,13 @@ final class LabService
     {
         $labId = RouteId::lab($id);
 
-        return $this->withGuestQuotaLock(
-            $userId,
-            fn (): array => $this->withLabMutationLock(
-                $labId,
-                fn (): array => $this->restoreSnapshotLocked($labId, $snapshotID, $userId, $isAdmin),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->restoreSnapshotLocked($labId, $snapshotID, $userId, $isAdmin),
+                ),
             ),
         );
     }
@@ -1935,11 +1967,13 @@ final class LabService
     {
         $labId = RouteId::lab($id);
 
-        return $this->withGuestQuotaLock(
-            $ownerId,
-            fn (): array => $this->withLabMutationLock(
-                $labId,
-                fn (): array => $this->duplicateLocked($labId, $ownerId, $isAdmin),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->duplicateLocked($labId, $ownerId, $isAdmin),
+                ),
             ),
         );
     }
@@ -2209,9 +2243,11 @@ final class LabService
     {
         $entry = $this->resolveTrashEntry($id);
 
-        return $this->withLabMutationLock(
-            (string) $entry['id'],
-            fn (): array => $this->restoreTrashEntry($entry),
+        return $this->withImageUsageShared(
+            fn (): array => $this->withLabMutationLock(
+                (string) $entry['id'],
+                fn (): array => $this->restoreTrashEntry($entry),
+            ),
         );
     }
 
@@ -2396,6 +2432,16 @@ final class LabService
      * @return array<string, mixed>
      */
     public function start(string $id, ?string $userId = null, bool $isAdmin = false): array
+    {
+        return $this->withImageUsageShared(
+            fn (): array => $this->startWithImageUsageLock($id, $userId, $isAdmin),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function startWithImageUsageLock(string $id, ?string $userId, bool $isAdmin): array
     {
         [$lab] = $this->loadById($id);
         NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
@@ -2621,6 +2667,16 @@ final class LabService
      * @return array<string, mixed>
      */
     public function startNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
+    {
+        return $this->withImageUsageShared(
+            fn (): array => $this->startNodeWithImageUsageLock($id, $nodeID, $userId, $isAdmin),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function startNodeWithImageUsageLock(string $id, string $nodeID, ?string $userId, bool $isAdmin): array
     {
         [$lab] = $this->loadById($id);
         NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
@@ -2955,8 +3011,14 @@ final class LabService
         [$lab] = $this->loadById($id);
         NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
+        $info = $this->agent->nodeStatus($this->agentNodeID((string) $lab['id'], (string) $node['id']));
+        // The versioned runtime image inventory is internal deletion data.
+        // Public lab-scoped node status never projects internal image paths.
+        foreach (['image', 'images', 'iso', 'kernel', 'initrd', 'disks', 'backing_file', 'image_inventory_version'] as $key) {
+            unset($info[$key]);
+        }
 
-        return $this->agent->nodeStatus($this->agentNodeID((string) $lab['id'], (string) $node['id']));
+        return $info;
     }
 
     /**
@@ -3728,6 +3790,21 @@ final class LabService
     private function withLabMutationLock(string $labId, callable $callback): mixed
     {
         return LabFileLocks::withLab($this->config->labsDir, $labId, $callback);
+    }
+
+    /**
+     * Hold the shared image-usage lock across mutations that can introduce a
+     * new image reference, so image deletion's final check cannot miss it.
+     *
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function withImageUsageShared(callable $callback): mixed
+    {
+        $lock = $this->imageUsageLock ??= new ImageUsageLock($this->config);
+
+        return $lock->withShared($callback);
     }
 
     /**

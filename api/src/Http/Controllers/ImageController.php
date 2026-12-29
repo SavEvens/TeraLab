@@ -16,9 +16,11 @@ use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\Json;
 use TeraLab\Api\Http\RouteId;
 use TeraLab\Api\Http\RequestIp;
+use TeraLab\Api\Image\AgentImageInventory;
 use TeraLab\Api\Image\ImageStore;
+use TeraLab\Api\Image\ImageUsageInventory;
+use TeraLab\Api\Image\ImageUsageLock;
 use TeraLab\Api\Image\LegacyAddonsImporter;
-use TeraLab\Api\Labs\LabRepository;
 use TeraLab\Api\System\DemoGuard;
 use TeraLab\Api\System\DemoPolicy;
 
@@ -29,7 +31,9 @@ final class ImageController
         private readonly AgentClient $agent,
         private readonly AuditLogger $audit,
         private readonly AccessService $access,
-        private readonly LabRepository $labs,
+        private readonly ImageUsageInventory $usage,
+        private readonly AgentImageInventory $runtimeInventory,
+        private readonly ImageUsageLock $usageLock,
         private readonly LegacyAddonsImporter $importer,
         private readonly Config $config,
         private readonly DemoGuard $demoGuard,
@@ -194,57 +198,37 @@ final class ImageController
         $this->assertNotGuest($request);
         $this->access->requireRole($this->access->user($request), 'admin');
         $id = RouteId::image($args['id'] ?? '');
-        $nodeImages = [];
-        try {
-            $status = $this->agent->status();
-            foreach (($status['nodes'] ?? []) as $node) {
-                // The agent keeps stopped nodes in its map, still carrying the
-                // spec image. Only a running node holds the on-disk image, so a
-                // stopped node must not pin an otherwise unused image.
-                if (!is_array($node) || ($node['state'] ?? '') !== 'running') {
-                    continue;
-                }
-                if (isset($node['image']) && is_string($node['image'])) {
-                    $nodeImages[] = $node['image'];
-                }
-            }
-        } catch (\Throwable) {
-            $nodeImages = [];
+        if ($this->store->find($id) === null) {
+            throw new HttpException(404, 'Image not found.');
         }
 
-        // Lab files reference images by name; deleting a referenced image
-        // would leave those labs unstartable.
-        $image = $this->store->find($id);
-        $reference = is_array($image) && is_string($image['reference'] ?? null) ? $image['reference'] : '';
-        $imagePath = is_array($image) && is_string($image['path'] ?? null) ? (string) $image['path'] : '';
-        foreach ($this->labs->all() as $lab) {
-            foreach ((array) ($lab['node_list'] ?? []) as $node) {
-                if (!is_array($node)) {
-                    continue;
-                }
-                foreach (['image', 'iso', 'kernel', 'initrd'] as $key) {
-                    $value = (string) ($node[$key] ?? '');
-                    if ($value === '') {
-                        continue;
-                    }
-                    if (($reference !== '' && $value === $reference)
-                        || $this->store->resolveReference($value) === $imagePath
-                    ) {
-                        throw new HttpException(
-                            409,
-                            'The image is referenced by lab "' . (string) ($lab['name'] ?? '') . '".',
-                        );
-                    }
-                }
+        $deleted = null;
+        $this->usageLock->withExclusive(function () use ($id, &$deleted): void {
+            // Re-read the row and every reference while new use is locked out,
+            // so the final check and the removal see one consistent inventory.
+            $image = $this->store->find($id);
+            if ($image === null) {
+                throw new HttpException(404, 'Image not found.');
             }
-        }
+            try {
+                $status = $this->agent->status();
+            } catch (\Throwable) {
+                throw new HttpException(
+                    503,
+                    'The agent status is unavailable; refusing to delete an image without the full inventory.',
+                );
+            }
+            $nodeImages = $this->runtimeInventory->activePaths($status);
+            $this->usage->assertUnused($image);
+            $this->store->delete($id, $nodeImages);
+            $deleted = $image;
+        });
 
         $user = $request->getAttribute('user');
         $userId = is_array($user) && isset($user['id']) && is_string($user['id']) ? $user['id'] : null;
-        $this->store->delete($id, $nodeImages);
         $this->audit->log($userId, $this->ip($request), 'image.delete', (string) ($args['id'] ?? ''), 'success', [
-            'reference' => $image['reference'] ?? null,
-            'sha256' => $image['sha256'] ?? null,
+            'reference' => is_array($deleted) ? ($deleted['reference'] ?? null) : null,
+            'sha256' => is_array($deleted) ? ($deleted['sha256'] ?? null) : null,
         ]);
 
         return Json::response($response, ['status' => 'success']);

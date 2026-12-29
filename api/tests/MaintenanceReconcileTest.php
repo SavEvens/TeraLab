@@ -103,6 +103,64 @@ final class MaintenanceReconcileTest extends TestCase
         )), 'an unreadable lab list must not become an empty keep-set');
     }
 
+    public function testReconcileRefusesAPartiallyUnreadableLabSet(): void
+    {
+        $this->lab($this->root . '/labs/live-one.unl', 'live-lab-1', 'Live One');
+        file_put_contents($this->root . '/labs/broken.unl', '<lab name="broken"><topology>');
+
+        $response = $this->request('POST', '/api/v2/maintenance/reconcile');
+
+        self::assertSame(500, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame([], $this->cleanupCalls(), 'an incomplete lab list must not be reconciled');
+    }
+
+    public function testReconcileRefusesAWhollyUnreadableLabSet(): void
+    {
+        file_put_contents($this->root . '/labs/broken-one.unl', '<lab name="one"><topology>');
+        file_put_contents($this->root . '/labs/broken-two.unl', '<lab name="two"><topology>');
+
+        $response = $this->request('POST', '/api/v2/maintenance/reconcile');
+
+        self::assertSame(500, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame([], $this->cleanupCalls(), 'unreadable labs must not produce an empty keep-set');
+    }
+
+    public function testReconcileAllowsAGenuinelyEmptyLabStore(): void
+    {
+        $response = $this->request('POST', '/api/v2/maintenance/reconcile');
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+        $calls = $this->cleanupCalls();
+        self::assertCount(1, $calls);
+        self::assertSame(['lab_ids' => []], $calls[0]['payload']);
+    }
+
+    public function testReconcileRefusesAFileWithUnreadablePermissions(): void
+    {
+        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+            self::markTestSkipped('root can read a mode 000 file');
+        }
+        $path = $this->root . '/labs/unreadable.unl';
+        $this->lab($path, 'unreadable-lab', 'Unreadable');
+        chmod($path, 0000);
+
+        $response = $this->request('POST', '/api/v2/maintenance/reconcile');
+
+        self::assertSame(500, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame([], $this->cleanupCalls(), 'an unreadable lab file must block reconciliation');
+    }
+
+    /**
+     * @return list<array{method: string, path: string, payload: array<string, mixed>}>
+     */
+    private function cleanupCalls(): array
+    {
+        return array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['path'] === '/v1/cleanup.stale',
+        ));
+    }
+
     public function testAgentClientReconcilePayloadSemantics(): void
     {
         $payloads = [];

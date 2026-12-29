@@ -11,6 +11,7 @@ use Symfony\Component\Yaml\Exception\ParseException;
 use Symfony\Component\Yaml\Yaml;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Image\ImageUsageLock;
 use TeraLab\Api\Policy\IconPolicy;
 
 final class TemplateRepository
@@ -31,6 +32,8 @@ final class TemplateRepository
     public const MAX_DEFAULT_KEYS = 16;
 
     private readonly IconPolicy $icons;
+
+    private ?ImageUsageLock $imageUsageLock = null;
 
     public function __construct(private readonly Config $config, ?IconPolicy $icons = null)
     {
@@ -94,6 +97,16 @@ final class TemplateRepository
      */
     public function saveCustom(string $id, string $yaml): array
     {
+        return $this->withImageUsageShared(
+            fn (): array => $this->saveCustomLocked($id, $yaml),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function saveCustomLocked(string $id, string $yaml): array
+    {
         if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z/', $id) !== 1) {
             throw new HttpException(422, 'Invalid template id.');
         }
@@ -146,6 +159,16 @@ final class TemplateRepository
      */
     public function import(string $yaml): array
     {
+        return $this->withImageUsageShared(
+            fn (): array => $this->importLocked($yaml),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function importLocked(string $yaml): array
+    {
         $parsed = $this->parse($yaml);
         $id = $parsed['id'] ?? null;
         if (!is_string($id) || $id === '') {
@@ -166,6 +189,16 @@ final class TemplateRepository
      * @return array<string, mixed>
      */
     public function duplicate(string $id): array
+    {
+        return $this->withImageUsageShared(
+            fn (): array => $this->duplicateLocked($id),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function duplicateLocked(string $id): array
     {
         $template = $this->find($id);
         if ($template === null) {
@@ -243,6 +276,18 @@ final class TemplateRepository
         $template['yaml'] = $yaml;
 
         return $template;
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function withImageUsageShared(callable $callback): mixed
+    {
+        $lock = $this->imageUsageLock ??= new ImageUsageLock($this->config);
+
+        return $lock->withShared($callback);
     }
 
     /**

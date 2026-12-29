@@ -305,6 +305,90 @@ final class ImageStoreTest extends TestCase
         self::assertSame('legacy image', file_get_contents($target));
     }
 
+    public function testDeleteFlatLayoutRowRemovesOnlyItsFileAndPreservesSiblings(): void
+    {
+        $kindDir = $this->config->imagesDir . '/qemu';
+        mkdir($kindDir, 0755, true);
+        $flat = $kindDir . '/flat.qcow2';
+        $sibling = $kindDir . '/sibling.qcow2';
+        file_put_contents($flat, "QFI\xfb" . str_repeat('f', 64));
+        file_put_contents($sibling, "QFI\xfb" . str_repeat('s', 64));
+        $this->insertImageRow('qemu-flat', $flat, 68, 0, str_repeat('f', 64), 'flat.qcow2');
+
+        $this->store->delete('qemu-flat');
+
+        self::assertNull($this->store->find('qemu-flat'));
+        self::assertFileDoesNotExist($flat);
+        self::assertFileExists($sibling);
+        self::assertDirectoryExists($kindDir);
+    }
+
+    public function testDeleteFlatSymlinkRowPreservesExternalTargetAndSiblings(): void
+    {
+        $kindDir = $this->config->imagesDir . '/qemu';
+        mkdir($kindDir, 0755, true);
+        $target = $this->root . '/addons/flat-target.qcow2';
+        mkdir(dirname($target), 0770, true);
+        file_put_contents($target, 'legacy flat image');
+        $link = $kindDir . '/flat-link.qcow2';
+        $sibling = $kindDir . '/flat-sibling.qcow2';
+        symlink($target, $link);
+        file_put_contents($sibling, "QFI\xfb" . str_repeat('s', 64));
+        $this->insertImageRow('qemu-flat-link', $link, 18, 1, str_repeat('l', 64), 'flat-link.qcow2');
+
+        $this->store->delete('qemu-flat-link');
+
+        self::assertNull($this->store->find('qemu-flat-link'));
+        self::assertFalse(is_link($link));
+        self::assertFileExists($target);
+        self::assertSame('legacy flat image', file_get_contents($target));
+        self::assertFileExists($sibling);
+    }
+
+    public function testDeleteExternalPathRowKeepsExternalFile(): void
+    {
+        $externalDir = $this->root . '/addons';
+        mkdir($externalDir, 0770, true);
+        $target = $externalDir . '/external.qcow2';
+        file_put_contents($target, 'external image');
+        $this->insertImageRow('qemu-external', $target, 14, 1, str_repeat('x', 64), 'external.qcow2');
+
+        $this->store->delete('qemu-external');
+
+        self::assertNull($this->store->find('qemu-external'));
+        self::assertFileExists($target);
+        self::assertSame('external image', file_get_contents($target));
+    }
+
+    public function testDeleteManagedImageLeavesUnrelatedSiblingsAndDoesNotFollowSymlinks(): void
+    {
+        $image = $this->store->store(
+            $this->upload("QFI\xfb" . str_repeat('m', 60), 'managed.qcow2'),
+            'qemu',
+            null,
+            null,
+        );
+        $kindDir = $this->config->imagesDir . '/qemu';
+        $kindSibling = $kindDir . '/keep-in-kind.txt';
+        file_put_contents($kindSibling, 'keep');
+        $imageDir = dirname((string) $image['path']);
+        $dirSibling = $imageDir . '/keep-in-image.txt';
+        file_put_contents($dirSibling, 'keep inside');
+        $externalDir = $this->root . '/addons/external-dir';
+        mkdir($externalDir, 0770, true);
+        $externalSentinel = $externalDir . '/sentinel';
+        file_put_contents($externalSentinel, 'outside');
+        symlink($externalDir, $imageDir . '/external-link');
+
+        $this->store->delete((string) $image['id']);
+
+        self::assertNull($this->store->find((string) $image['id']));
+        self::assertDirectoryDoesNotExist($imageDir);
+        self::assertFileExists($kindSibling);
+        self::assertFileExists($externalSentinel);
+        self::assertSame('outside', file_get_contents($externalSentinel));
+    }
+
     public function testSetReferenceNormalisesAnExistingImageMode(): void
     {
         $image = $this->store->store(

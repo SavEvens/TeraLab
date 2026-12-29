@@ -13,6 +13,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Database\DatabaseFile;
 use TeraLab\Api\Database\ProcessLock;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Image\ImageUsageLock;
 use TeraLab\Api\Labs\Compose\ComposeException;
 use TeraLab\Api\Labs\Compose\ProjectWorkingCopyStore;
 use ZipArchive;
@@ -113,6 +114,16 @@ final class BackupService
      * @return array<string, mixed>
      */
     public function restore(UploadedFileInterface $file): array
+    {
+        return $this->withImageUsageShared(
+            fn (): array => $this->restoreUnderImageUsageLock($file),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function restoreUnderImageUsageLock(UploadedFileInterface $file): array
     {
         if (!class_exists(ZipArchive::class)) {
             throw new HttpException(422, 'The PHP zip extension is required for restores.');
@@ -327,6 +338,16 @@ final class BackupService
             }
             ProcessLock::release($lock);
         }
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function withImageUsageShared(callable $callback): mixed
+    {
+        return (new ImageUsageLock($this->config))->withShared($callback);
     }
 
     private function ensureRestoreRoot(): string

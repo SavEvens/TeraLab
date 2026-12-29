@@ -15,6 +15,7 @@ use TeraLab\Api\Database\DatabaseFile;
 use TeraLab\Api\Database\DatabaseGuard;
 use TeraLab\Api\Database\Migrator;
 use TeraLab\Api\Database\ProcessLock;
+use TeraLab\Api\Image\ImageUsageLock;
 
 final class RestoreManager
 {
@@ -37,11 +38,13 @@ final class RestoreManager
 
         $databaseHandle = DatabaseGuard::acquireExclusive($config);
         try {
-            ProcessLock::withLock(self::restoreLockPath($config), true, static function () use ($config): void {
-                self::recoverIncompleteLocked($config);
-                if (is_file(RestoreJournal::restoreRoot($config) . '/' . self::PENDING_FILE)) {
-                    self::applyPendingLocked($config);
-                }
+            (new ImageUsageLock($config))->withShared(static function () use ($config): void {
+                ProcessLock::withLock(self::restoreLockPath($config), true, static function () use ($config): void {
+                    self::recoverIncompleteLocked($config);
+                    if (is_file(RestoreJournal::restoreRoot($config) . '/' . self::PENDING_FILE)) {
+                        self::applyPendingLocked($config);
+                    }
+                });
             });
         } finally {
             DatabaseGuard::release($databaseHandle);
