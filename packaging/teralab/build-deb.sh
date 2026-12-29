@@ -163,11 +163,11 @@ stage_tracked_sources() {
 	if ! command -v git >/dev/null 2>&1; then
 		fail "git is required to stage tracked source inputs"
 	fi
-	if ! git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+	if ! git -c "safe.directory=$REPO" -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
 		fail "source is not a git checkout: $REPO"
 	fi
 	STAGE_MANIFEST="$BUILD/.stage-files.$$"
-	if ! git -C "$REPO" ls-files -z >"$STAGE_MANIFEST"; then
+	if ! git -c "safe.directory=$REPO" -C "$REPO" ls-files -z >"$STAGE_MANIFEST"; then
 		fail "cannot list tracked source inputs"
 	fi
 	while IFS= read -r -d '' rel; do

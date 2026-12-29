@@ -1334,9 +1334,644 @@ PY
 	fi
 }
 
+a1_make_integration_fixture() {
+	local name="$1"
+	local dir="$A1_BASE/integration-$name"
+	local repo="$dir/repo" user uid gid
+	rm -rf -- "$dir"
+	mkdir -p "$repo/scripts/lib" "$repo/packaging/teralab" \
+		"$repo/agent/systemd" "$repo/api" "$repo/ui" "$repo/html" \
+		"$repo/docs" "$repo/LICENSES" "$repo/dist/.tools" \
+		"$dir/etc" "$dir/root" "$dir/data" "$dir/backups" \
+		"$dir/evidence" "$dir/proc" "$dir/tmp" "$dir/bin" \
+		"$dir/home/.local/go/bin" "$dir/rollback-bin"
+	chmod 0755 "$dir" "$repo" "$repo/scripts" "$repo/scripts/lib" \
+		"$repo/packaging" "$repo/packaging/teralab" "$repo/agent" \
+		"$repo/agent/systemd" "$repo/api" "$repo/ui" "$repo/html" \
+		"$repo/docs" "$repo/LICENSES" "$repo/dist" "$repo/dist/.tools" \
+		"$dir/etc" "$dir/root" "$dir/data" "$dir/backups" \
+		"$dir/evidence" "$dir/proc" "$dir/tmp" "$dir/bin" "$dir/home" \
+		"$dir/home/.local" "$dir/home/.local/go" \
+		"$dir/home/.local/go/bin" "$dir/rollback-bin"
+	printf '1.6.0\n' >"$repo/TERALAB_VERSION"
+	printf '%s\n' 'dist/' 'api/vendor/' 'api/.phpstan-cache/' >"$repo/.gitignore"
+	printf '{"name":"api"}\n' >"$repo/api/composer.json"
+	printf '{"packages":[]}\n' >"$repo/api/composer.lock"
+	printf 'parameters: {}\n' >"$repo/api/phpstan.neon"
+	printf '{"name":"ui"}\n' >"$repo/ui/package.json"
+	printf '{"lockfileVersion":3}\n' >"$repo/ui/package-lock.json"
+	printf 'module example.invalid/agent\n' >"$repo/agent/go.mod"
+	printf '' >"$repo/agent/go.sum"
+	printf '<html></html>\n' >"$repo/html/index.html"
+	printf '# release notes\n' >"$repo/docs/RELEASE-NOTES.md"
+	printf 'BSD-3\n' >"$repo/LICENSES/BSD-3-Clause.txt"
+	printf 'GPL-2\n' >"$repo/LICENSES/GPL-2.0.txt"
+	printf 'notice\n' >"$repo/NOTICE"
+	printf 'licence\n' >"$repo/LICENSE"
+	printf 'provenance\n' >"$repo/PROVENANCE.md"
+	cp "$REPO/scripts/deploy-local.sh" "$repo/scripts/deploy-local.sh"
+	cp "$REPO/scripts/lib/live_evidence.py" "$repo/scripts/lib/live_evidence.py"
+	cp "$REPO/packaging/teralab/build-deb.sh" "$repo/packaging/teralab/build-deb.sh"
+	cp "$REPO/packaging/teralab/nfpm.yaml" "$repo/packaging/teralab/nfpm.yaml"
+	cp "$REPO/packaging/teralab/teralab.apache.conf" \
+		"$repo/packaging/teralab/teralab.apache.conf"
+	cp "$REPO/agent/systemd/teralab-agent.service" \
+		"$repo/agent/systemd/teralab-agent.service"
+	local f
+	for f in apply-state.sh path-guard.sh prune-tree.sh teralab-firewall \
+		fpm-socket-acl import-legacy.php php-fpm-pool.conf \
+		teralab-firewall.service copyright logrotate; do
+		printf 'placeholder %s\n' "$f" >"$repo/packaging/teralab/$f"
+	done
+	cat >"$repo/scripts/check-install-perms.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf 'install-perms\n' >>"${A1_CALLS:-/dev/null}"
+exit 0
+SH
+	chmod 0755 "$repo/scripts/deploy-local.sh" \
+		"$repo/scripts/check-install-perms.sh" \
+		"$repo/packaging/teralab/build-deb.sh"
+	chmod 0644 "$repo/TERALAB_VERSION" "$repo/.gitignore" \
+		"$repo/scripts/lib/live_evidence.py" "$repo/api/composer.json" \
+		"$repo/api/composer.lock" "$repo/api/phpstan.neon" \
+		"$repo/ui/package.json" "$repo/ui/package-lock.json" \
+		"$repo/agent/go.mod" "$repo/agent/go.sum" \
+		"$repo/html/index.html" "$repo/docs/RELEASE-NOTES.md" \
+		"$repo/LICENSES/BSD-3-Clause.txt" "$repo/LICENSES/GPL-2.0.txt" \
+		"$repo/NOTICE" "$repo/LICENSE" "$repo/PROVENANCE.md" \
+		"$repo/packaging/teralab/"*
+	chmod 0755 "$repo/packaging/teralab/build-deb.sh"
+	git -C "$repo" init -q -b main
+	git -C "$repo" config user.email "a1@example.invalid"
+	git -C "$repo" config user.name "A1 integration"
+	git -C "$repo" config commit.gpgsign false
+	git -C "$repo" add -A
+	git -C "$repo" commit -qm "A1 integration fixture"
+	printf '%s\n' "$(git -C "$repo" rev-parse HEAD)" >"$dir/head"
+
+	# Local ignored development artifacts are allowed by deploy preflight, but
+	# build-deb must stage only the tracked inputs.
+	mkdir -p "$repo/api/vendor" "$repo/api/.phpstan-cache"
+	printf '<?php\n' >"$repo/api/vendor/local-evil.php"
+	printf 'cache\n' >"$repo/api/.phpstan-cache/local-cache.php"
+	printf 'tarball\n' >"$repo/dist/.tools/nfpm_2.49.0_Linux_x86_64.tar.gz"
+	printf 'old-marker\n' >"$dir/root/marker"
+	printf 'precious\n' >"$dir/data/precious.txt"
+	printf 'config-marker\n' >"$dir/etc/marker"
+	user="$(id -un)"
+	uid="$(id -u)"
+	gid="$(id -g)"
+
+	cat >"$dir/home/.local/go/bin/id" <<'SH'
+#!/bin/sh
+if [ "$#" -eq 1 ] && [ "$1" = "-u" ]; then
+	printf '0\n'
+	exit 0
+fi
+if [ "$#" -eq 1 ] && [ "$1" = "-g" ]; then
+	printf '0\n'
+	exit 0
+fi
+exec /usr/bin/id "$@"
+SH
+	cat >"$dir/home/.local/go/bin/runuser" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf 'runuser\t%s\n' "$*" >>"${A1_CALLS:-/dev/null}"
+while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+[ "$#" -gt 0 ] && shift
+exec "$@"
+SH
+	cat >"$dir/home/.local/go/bin/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf 'systemctl\t%s\n' "$*" >>"${A1_CALLS:-/dev/null}"
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/apt-get" <<'SH'
+#!/usr/bin/env bash
+printf 'apt-get\t%s\n' "$*" >>"${A1_CALLS:-/dev/null}"
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/docker" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/dpkg-query" <<'SH'
+#!/usr/bin/env bash
+printf '1.6.0-1\n'
+SH
+	cat >"$dir/home/.local/go/bin/dpkg-deb" <<'SH'
+#!/usr/bin/env bash
+set -u
+case "${1:-}" in
+	-I) exit 0 ;;
+	-f)
+		case "${3:-}" in
+			Package) printf 'teralab\n' ;;
+			Version) printf '1.6.0-1\n' ;;
+			Architecture) printf 'amd64\n' ;;
+			Depends) printf 'acl, apache2, php8.4-fpm, php8.4-cli, php8.4-sqlite3, php8.4-mbstring, php8.4-xml, qemu-system-x86, qemu-utils, logrotate, tshark, wireshark-common\n' ;;
+			Recommends) printf 'vpcs\n' ;;
+			Suggests) printf 'teralab-dynamips\n' ;;
+		esac
+		exit 0
+		;;
+	-c)
+		cat <<'LIST'
+./opt/teralab/bin/teralab-agent
+./opt/teralab/html/ui/index.html
+./opt/teralab/api/vendor/autoload.php
+./opt/teralab/LICENSE
+./opt/teralab/NOTICE
+./opt/teralab/PROVENANCE.md
+./opt/teralab/TERALAB_VERSION
+./opt/teralab/LICENSES/BSD-3-Clause.txt
+./opt/teralab/LICENSES/GPL-2.0.txt
+./opt/teralab/packaging/teralab/apply-state.sh
+./opt/teralab/packaging/teralab/path-guard.sh
+./opt/teralab/packaging/teralab/prune-tree.sh
+./opt/teralab/packaging/teralab/teralab.apache.conf
+./opt/teralab/packaging/teralab/teralab-agent.service
+./opt/teralab/packaging/teralab/teralab-firewall.service
+./opt/teralab/packaging/teralab/php-fpm-pool.conf
+./opt/teralab/packaging/teralab/fpm-socket-acl
+./etc/systemd/system/teralab-agent.service
+./etc/systemd/system/teralab-firewall.service
+./etc/apache2/conf-available/teralab.conf
+./etc/php/8.4/apache2/conf.d/99-teralab-uploads.ini
+./etc/php/8.4/fpm/conf.d/99-teralab-uploads.ini
+./etc/php/8.4/fpm/pool.d/teralab.conf
+./etc/php/8.4/cli/conf.d/99-teralab-uploads.ini
+./usr/local/libexec/teralab/teralab-firewall
+./usr/local/libexec/teralab/fpm-socket-acl
+./etc/logrotate.d/teralab
+./usr/share/doc/teralab/copyright
+./usr/share/doc/teralab/changelog.gz
+LIST
+		exit 0
+		;;
+	-e)
+		ctrl="$3"
+		mkdir -p "$ctrl"
+		cat >"$ctrl/conffiles" <<'CF'
+/etc/apache2/conf-available/teralab.conf
+/etc/php/8.4/apache2/conf.d/99-teralab-uploads.ini
+/etc/php/8.4/fpm/conf.d/99-teralab-uploads.ini
+/etc/php/8.4/cli/conf.d/99-teralab-uploads.ini
+/etc/php/8.4/fpm/pool.d/teralab.conf
+/etc/systemd/system/teralab-agent.service
+/etc/systemd/system/teralab-firewall.service
+/etc/logrotate.d/teralab
+/usr/share/doc/teralab/copyright
+CF
+		for s in postinst prerm postrm; do
+			printf '#!/bin/sh\nexit 0\n' >"$ctrl/$s"
+			chmod 0755 "$ctrl/$s"
+		done
+		exit 0
+		;;
+esac
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/php" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/composer" <<'SH'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+if [ ! -f composer.lock ]; then
+	printf 'composer: missing composer.lock\n' >&2
+	exit 1
+fi
+mkdir -p vendor/phpstan/phpdoc-parser/src/Parser vendor/phpstan/phpstan
+cat > vendor/autoload.php <<'PHP'
+<?php
+return new class {
+    public function getClassMap(): array
+    {
+        return [
+            'PHPStan\\PhpDocParser\\Parser\\TypeParser' => __DIR__ . '/phpstan/phpdoc-parser/src/Parser/TypeParser.php',
+        ];
+    }
+};
+PHP
+cat > vendor/phpstan/phpdoc-parser/src/Parser/TypeParser.php <<'PHP'
+<?php
+namespace PHPStan\PhpDocParser\Parser;
+final class TypeParser {}
+PHP
+: > vendor/phpstan/phpstan/phpstan.phar
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/node" <<'SH'
+#!/usr/bin/env bash
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/npm" <<'SH'
+#!/usr/bin/env bash
+set -u
+if [ ! -f package-lock.json ]; then
+	printf 'npm: missing package-lock.json\n' >&2
+	exit 1
+fi
+if [ "${1:-}" = "run" ]; then
+	mkdir -p dist
+	printf '<html></html>\n' > dist/index.html
+fi
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/go" <<'SH'
+#!/usr/bin/env bash
+set -u
+out=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-o) out="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+mkdir -p "$(dirname "$out")"
+printf '#!/bin/sh\n' >"$out"
+chmod 0755 "$out"
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/sha256sum" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "-c" ]; then
+	cat >/dev/null
+	exit 0
+fi
+exec /usr/bin/sha256sum "$@"
+SH
+	cat >"$dir/home/.local/go/bin/tar" <<'SH'
+#!/usr/bin/env bash
+set -u
+dir=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-C) dir="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+[ -n "$dir" ] || exit 1
+cat >"$dir/nfpm" <<'NFPM'
+#!/usr/bin/env bash
+set -u
+out=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-t) out="$2"; shift 2 ;;
+		*) shift ;;
+	esac
+done
+mkdir -p "$out"
+printf 'fake deb %s\n' "${TERALAB_DEB_VERSION:?}" \
+	>"$out/teralab_${TERALAB_DEB_VERSION}_amd64.deb"
+exit 0
+NFPM
+chmod 0755 "$dir/nfpm"
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/curl" <<'SH'
+#!/usr/bin/env bash
+set -u
+url=""
+for arg in "$@"; do
+	case "$arg" in
+		http://*|https://*) url="$arg" ;;
+	esac
+done
+case "$url" in
+	*api/v2/health)
+		printf '{"status":"ok","version":"1.6.0"}\n'
+		;;
+	*api/v2/setup)
+		printf '403'
+		;;
+	*ui/*)
+		case " $* " in
+			*" -D "*) printf 'HTTP/1.1 200 OK\nContent-Security-Policy: default-src '\''self'\''\nX-Content-Type-Options: nosniff\nX-Frame-Options: DENY\n' ;;
+			*) printf '200' ;;
+		esac
+		;;
+	*)
+		exit 1
+		;;
+esac
+exit 0
+SH
+	cat >"$dir/home/.local/go/bin/find" <<'SH'
+#!/bin/sh
+case "$*" in
+	*"-user root"*) exit 0 ;;
+esac
+exec /usr/bin/find "$@"
+SH
+	cat >"$dir/bin/getent" <<SH
+#!/bin/sh
+printf '%s:x:%s:%s::%s:/bin/bash\n' "$user" "$uid" "$gid" "$dir/home"
+SH
+	cat >"$dir/bin/deploy-tar" <<'SH'
+#!/usr/bin/env bash
+set -u
+orig=("$@")
+mode=""
+target=""
+cdir=""
+paths=()
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		-czf) mode=create; target="$2"; shift 2 ;;
+		-tzf) mode=list; target="$2"; shift 2 ;;
+		-C) cdir="$2"; shift 2 ;;
+		-T) shift 2 ;;
+		*) paths+=("$1"); shift ;;
+	esac
+done
+if [ "$mode" = list ]; then
+	exec /usr/bin/tar "${orig[@]}"
+fi
+if [ "$mode" = create ]; then
+	case "$target" in
+		*-code.tgz)
+			exec /usr/bin/tar -czf "$target" -C "$cdir" "${paths[@]}"
+			;;
+		*)
+			marker="${A1_DATA_BACKUP_SOURCE:?}"
+			exec /usr/bin/tar -czf "$target" -C "$(dirname -- "$marker")" \
+				"$(basename -- "$marker")"
+			;;
+	esac
+fi
+exec /usr/bin/tar "${orig[@]}"
+SH
+	cat >"$dir/rollback-bin/stat" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "-c" ] && [ "${2:-}" = "%u" ] &&
+	[ "${*: -1}" = "${A1_RB_ARCHIVE:-}" ]; then
+	printf '0\n'
+	exit 0
+fi
+exec /usr/bin/stat "$@"
+SH
+	chmod 0755 "$dir/home/.local/go/bin/"* "$dir/bin/getent" \
+		"$dir/bin/deploy-tar" "$dir/rollback-bin/stat"
+}
+
+a1_run_integration_deploy() {
+	local dir="$1" mode="$2" out="$3" rc=0
+	local repo="$dir/repo" head marker="$dir/marker"
+	head="$(cat "$dir/head")"
+	: >"$dir/calls"
+	rm -f -- "$marker"
+	(
+		# shellcheck disable=SC2030,SC2031
+		export HOME="$dir/home" TMPDIR="$dir/tmp" TERALAB_TEST_MODE=1 \
+			TERALAB_ETC="$dir/etc" \
+			TERALAB_PROC_ROOT="$dir/proc" \
+			TERALAB_GETENT="$dir/bin/getent" \
+			TERALAB_SYSTEMCTL="$dir/home/.local/go/bin/systemctl" \
+			TERALAB_DOCKER="$dir/home/.local/go/bin/docker" \
+			TERALAB_CURL="$dir/home/.local/go/bin/curl" \
+			TERALAB_APT_GET="$dir/home/.local/go/bin/apt-get" \
+			TERALAB_DPKG="$dir/home/.local/go/bin/dpkg-query" \
+			TERALAB_DPKG_DEB="$dir/home/.local/go/bin/dpkg-deb" \
+			TERALAB_TAR="$dir/bin/deploy-tar" \
+			TERALAB_RUNUSER="$dir/home/.local/go/bin/runuser" \
+			TERALAB_DF=/usr/bin/df TERALAB_DU=/usr/bin/du \
+			A1_CALLS="$dir/calls" \
+			A1_DATA_BACKUP_SOURCE="$dir/data/precious.txt"
+		if [ "$mode" = dry ]; then
+			bash "$repo/scripts/deploy-local.sh" --dry-run \
+				--source "$repo" \
+				--root "$dir/root" \
+				--data "$dir/data" \
+				--stamp "$dir/evidence/live-deploy.json" \
+				--backup-dir "$dir/backups" \
+				--evidence-dir "$dir/evidence" \
+				--expected-commit "$head"
+		else
+			bash "$repo/scripts/deploy-local.sh" --skip-tests \
+				--source "$repo" \
+				--root "$dir/root" \
+				--data "$dir/data" \
+				--stamp "$dir/evidence/live-deploy.json" \
+				--backup-dir "$dir/backups" \
+				--evidence-dir "$dir/evidence" \
+				--expected-commit "$head"
+		fi
+	) >"$out" 2>&1 || rc=$?
+	return "$rc"
+}
+
+a1_test_integration() {
+	local dir="$A1_BASE/integration"
+	local head dry_out deploy_out rc=0
+	a1_make_integration_fixture "deploy"
+	dir="$A1_BASE/integration-deploy"
+	head="$(cat "$dir/head")"
+
+	# The test-mode config path must keep the isolated fixture out of the
+	# production /etc/teralab tree.
+	dry_out="$dir/dry-run.log"
+	a1_run_integration_deploy "$dir" dry "$dry_out" || rc=$?
+	if [ "$rc" -ne 0 ] || ! grep -Fq -- "plus $dir/etc" "$dry_out"; then
+		cat "$dry_out" >&2 || true
+		fail "A1 integration: dry-run uses the isolated test-mode config path (rc=$rc)"
+	fi
+	pass "A1 integration: dry-run uses the isolated test-mode config path"
+
+	deploy_out="$dir/deploy.log"
+	rc=0
+	a1_run_integration_deploy "$dir" deploy "$deploy_out" || rc=$?
+	local stamp="$dir/evidence/live-deploy.json"
+	local mirror="$dir/evidence/deploy-$head.json"
+	local stage_src="$dir/repo/dist/stage-src"
+	local payload="$dir/repo/dist/stage/opt/teralab"
+	local detail=""
+	if [ "$rc" -ne 0 ]; then
+		detail+="deploy failed (exit $rc); "
+	fi
+	if ! grep -Fq 'deploy-local: PASS' "$deploy_out"; then
+		detail+="deploy did not report PASS; "
+	fi
+	if [ ! -f "$stamp" ] || [ ! -f "$mirror" ]; then
+		detail+="stamp or mirror missing; "
+	elif ! python3 - "$stamp" "$head" <<'PY'
+import json
+import sys
+
+stamp_path, commit = sys.argv[1:3]
+with open(stamp_path, encoding="utf-8") as handle:
+    document = json.load(handle)
+assert document["pass"] is True, document
+assert document["commit"] == commit, document
+assert document["tests"]["ran"] is False and document["tests"]["skipped"] is True
+for key in ("services", "health", "ui", "setupClosed", "securityHeaders", "installPerms"):
+    assert document["checks"][key] is True, (key, document)
+PY
+	then
+		detail+="stamp content is invalid; "
+	fi
+	for tracked in "$stage_src/api/composer.lock" "$stage_src/agent/go.mod" \
+		"$stage_src/agent/go.sum"; do
+		[ -f "$tracked" ] || detail+="missing staged tracked input $tracked; "
+	done
+	for extra in \
+		"$stage_src/api/vendor/local-evil.php" \
+		"$stage_src/api/.phpstan-cache/local-cache.php" \
+		"$payload/api/vendor/local-evil.php" \
+		"$payload/api/.phpstan-cache/local-cache.php" \
+		"$payload/api/phpstan.neon" \
+		"$payload/api/vendor/phpstan/phpstan"; do
+		[ ! -e "$extra" ] || detail+="local extra entered build: $extra; "
+	done
+	[ -f "$payload/api/vendor/phpstan/phpdoc-parser/src/Parser/TypeParser.php" ] \
+		|| detail+="production runtime dependency missing; "
+	if [ -n "$(find "$dir/tmp" -maxdepth 1 -name 'teralab-evidence.*' -print -quit)" ]; then
+		detail+="validated helper snapshot left behind; "
+	fi
+	local code_archive=""
+	code_archive="$(find "$dir/backups" -maxdepth 1 -name '*-code.tgz' -print -quit)"
+	[ -n "$code_archive" ] && [ -s "$code_archive" ] || detail+="code backup missing; "
+	if [ -z "$detail" ]; then
+		pass "A1 integration: deploy-local validates evidence, stages tracked source and stamps"
+	else
+		printf '%s\n' "$detail" >&2
+		cat "$deploy_out" >&2 || true
+		fail "A1 integration: deploy-local validates evidence, stages tracked source and stamps ($detail)"
+	fi
+
+	# The rollback archive produced by the deploy entrypoint must restore the
+	# prior tree through the new staged-swap rollback.
+	if [ -n "$code_archive" ] && [ -s "$code_archive" ]; then
+		printf 'new-marker\n' >"$dir/root/marker"
+		printf 'newly-added\n' >"$dir/root/new-sentinel.txt"
+		local rollback_out="$dir/rollback.log" rollback_rc=0
+		(
+			# shellcheck disable=SC2030,SC2031
+			export PATH="$dir/rollback-bin:$dir/home/.local/go/bin:$PATH"
+			# shellcheck disable=SC2030,SC2031
+			export TERALAB_TEST_MODE=1 TERALAB_ETC="$dir/etc"
+			# shellcheck disable=SC2030,SC2031
+			export A1_RB_ARCHIVE="$code_archive" A1_CALLS="$dir/calls"
+			# shellcheck disable=SC1091,SC2034
+			source "$dir/repo/scripts/deploy-local.sh"
+			ROOT="$dir/root"
+			DATA="$dir/data"
+			BACKUP_DIR="$dir/backups"
+			EVIDENCE_DIR="$dir/evidence"
+			STAMP="$dir/evidence/live-deploy.json"
+			DEFAULT_ROOT="$dir/root"
+			DEFAULT_BACKUP_DIR="$dir/backups"
+			SYSTEMCTL="$dir/home/.local/go/bin/systemctl"
+			TAR="/usr/bin/tar"
+			DRY_RUN=0
+			ROLLBACK="$code_archive"
+			do_rollback
+		) >"$rollback_out" 2>&1 || rollback_rc=$?
+		if [ "$rollback_rc" -eq 0 ] &&
+			[ "$(cat "$dir/root/marker")" = "old-marker" ] &&
+			[ ! -e "$dir/root/new-sentinel.txt" ] &&
+			[ "$(cat "$dir/data/precious.txt")" = "precious" ] &&
+			[ -z "$(find "$dir" -maxdepth 1 -name '.teralab-rollback*' -print -quit)" ]; then
+			pass "A1 integration: deploy-produced rollback archive restores the previous tree"
+		else
+			cat "$rollback_out" >&2 || true
+			fail "A1 integration: deploy-produced rollback archive restores the previous tree (rc=$rollback_rc)"
+		fi
+	else
+		fail "A1 integration: deploy-produced rollback archive is unavailable for rollback test"
+	fi
+}
+
+a1_test_shellcheck_lists() {
+	local ci_list all_list coverage detail="" err
+	err="$A1_BASE/shellcheck-lists.err"
+	ci_list="$(python3 "$REPO/tests/ci/phase7/ci_parse.py" \
+		shellcheck-workflow "$REPO/.github/workflows/ci.yml" 2>"$err")" \
+		|| { cat "$err" >&2 || true; fail "tooling: explicit ShellCheck lists are parseable"; }
+	all_list="$(python3 "$REPO/tests/ci/phase7/ci_parse.py" \
+		shellcheck-testall "$REPO/scripts/test-all.sh" 2>"$err")" \
+		|| { cat "$err" >&2 || true; fail "tooling: local ShellCheck list is parseable"; }
+	grep -Fxq -- "packaging/teralab/path-guard.sh" <<<"$ci_list" \
+		|| detail+="CI explicit list missing path-guard.sh; "
+	grep -Fxq -- "tests/ci/swarm-install-safety.sh" <<<"$ci_list" \
+		|| detail+="CI explicit list missing swarm-install-safety.sh; "
+	grep -Fxq -- "packaging/teralab/path-guard.sh" <<<"$all_list" \
+		|| detail+="local test-all explicit list missing path-guard.sh; "
+	# shellcheck disable=SC2016 # literal array entry text in static.sh.
+	grep -Fq -- '"$CI_REPO/packaging/teralab/path-guard.sh"' \
+		"$REPO/tests/ci/phase0/static.sh" \
+		|| detail+="Phase 0 static shellcheck list missing path-guard.sh; "
+	# shellcheck disable=SC2016 # literal array entry text in static.sh.
+	grep -Fq -- '"$CI_REPO/tests/ci/swarm-install-safety.sh"' \
+		"$REPO/tests/ci/phase0/static.sh" \
+		|| detail+="Phase 0 static shellcheck list missing swarm-install-safety.sh; "
+	coverage="$(python3 "$REPO/tests/ci/phase7/ci_parse.py" \
+		shellcheck-coverage "$REPO" 2>"$err")" \
+		|| { cat "$err" >&2 || true; detail+="shellcheck coverage check failed; "; }
+	if ! grep -Fxq "stability_not_workflow=0" <<<"$coverage"; then
+		detail+="stability shell file uncovered by workflow; "
+	fi
+	if ! grep -Fxq "testall_not_workflow=0" <<<"$coverage"; then
+		detail+="local gate misses a workflow shell file; "
+	fi
+	if [ -z "$detail" ]; then
+		pass "tooling: explicit ShellCheck lists cover path-guard and stability safety"
+	else
+		cat "$err" >&2 || true
+		fail "tooling: explicit ShellCheck lists cover path-guard and stability safety ($detail)"
+	fi
+}
+
+a1_test_build_entrypoints() {
+	local detail="" lock
+	for lock in api/composer.lock ui/package-lock.json agent/go.mod agent/go.sum; do
+		git -C "$REPO" ls-files --error-unmatch -- "$lock" >/dev/null 2>&1 \
+			|| detail+="lockfile is not tracked: $lock; "
+	done
+	# shellcheck disable=SC2016 # literal deploy-local invocation text.
+	grep -Fq -- 'run_as_owner "$SOURCE/packaging/teralab/build-deb.sh" --output "$SOURCE/dist"' \
+		"$REPO/scripts/deploy-local.sh" \
+		|| detail+="deploy-local build-deb invocation changed; "
+	if ! python3 - "$REPO/.github/workflows/ci.yml" <<'PY'
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    lines = handle.read().splitlines()
+start = lines.index("  deb-package:")
+end = len(lines)
+for index in range(start + 1, len(lines)):
+    line = lines[index]
+    if line.startswith("  ") and not line.startswith("    ") and line.strip().endswith(":"):
+        end = index
+        break
+block = "\n".join(lines[start:end])
+checkout = block.find("uses: actions/checkout@")
+build = block.find("./packaging/teralab/build-deb.sh --output dist")
+if checkout < 0 or build < 0 or checkout > build:
+    raise SystemExit("deb-package job does not check out before build-deb")
+PY
+	then
+		detail+="CI deb-package job lacks checkout-before-build-deb; "
+	fi
+	if [ -z "$detail" ]; then
+		pass "A1 integration: deploy and CI build entrypoints have git checkout and lockfile inputs"
+	else
+		fail "A1 integration: deploy and CI build entrypoints have git checkout and lockfile inputs ($detail)"
+	fi
+}
+
 a1_test_med25
 a1_test_med26
 a1_test_med28
+a1_test_build_entrypoints
+a1_test_shellcheck_lists
+a1_test_integration
 
 # 15. A2 installer and build boundary suite.
 expect_ok "A2 installer and build boundary safety" \

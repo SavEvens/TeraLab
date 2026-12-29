@@ -63,12 +63,14 @@ ROLLBACK=""
 OVERRIDES=()
 LIVE_URL="${TERALAB_LIVE_URL:-http://127.0.0.1}"
 SERVICES=(teralab-agent apache2 php8.4-fpm)
+ETC_DIR="/etc/teralab"
 
 # Test-only command overrides, honoured only when TERALAB_TEST_MODE=1.
 # Production defaults are the unchanged real commands. The host-touching
 # guards still run in test mode; only the executable, the fake /proc root,
 # and (in the Python module) the clock change.
 if [ "${TERALAB_TEST_MODE:-0}" = "1" ]; then
+	ETC_DIR="${TERALAB_ETC:-/etc/teralab}"
 	PROC_ROOT="${TERALAB_PROC_ROOT:-/proc}"
 	SYSTEMCTL="${TERALAB_SYSTEMCTL:-systemctl}"
 	DOCKER="${TERALAB_DOCKER:-docker}"
@@ -82,6 +84,7 @@ if [ "${TERALAB_TEST_MODE:-0}" = "1" ]; then
 	TAR="${TERALAB_TAR:-tar}"
 	GETENT="${TERALAB_GETENT:-getent}"
 else
+	ETC_DIR="/etc/teralab"
 	PROC_ROOT="/proc"
 	SYSTEMCTL="systemctl"
 	DOCKER="docker"
@@ -1255,7 +1258,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
 		printf '  tests:           %s/scripts/test-all.sh as %s\n' "$SOURCE" "$SOURCE_OWNER"
 	fi
 	printf '  would build:     %s/packaging/teralab/build-deb.sh --output %s/dist\n' "$SOURCE" "$SOURCE"
-	printf '  would back up:   %s and %s plus /etc/teralab\n' "$BACKUP_DIR" "$DATA"
+	printf '  would back up:   %s and %s plus %s\n' "$BACKUP_DIR" "$DATA" "$ETC_DIR"
 	printf '  would install:   apt-get install --reinstall -o Dpkg::Options::=--force-confold <artifact>\n'
 	printf '  would stamp:     %s\n' "$STAMP"
 	printf '\nNo changes were made.\n'
@@ -1353,7 +1356,7 @@ SERVICES_STOPPED=1
 # Backup (services are stopped so the database snapshot is write-free)
 # ---------------------------------------------------------------------------
 FAIL_STAGE="backup"
-[ -d /etc/teralab ] || die "configuration directory is missing: /etc/teralab"
+[ -d "$ETC_DIR" ] || die "configuration directory is missing: $ETC_DIR"
 STAMP_ID="$(date +%Y%m%d%H%M%S)"
 BRANCH_SAFE="$(printf '%s' "$BRANCH" | tr '/ ' '--' | tr -cd 'A-Za-z0-9._-')"
 [ -n "$BRANCH_SAFE" ] || BRANCH_SAFE="branch"
@@ -1385,7 +1388,7 @@ fi
 log "backing up configuration and runtime data to $DATA_TAR"
 backup_list="$(mktemp "${TMPDIR:-/tmp}/teralab-backup.XXXXXX")" \
 	|| die "cannot create the backup file list"
-printf '%s\n' /etc/teralab > "$backup_list"
+printf '%s\n' "$ETC_DIR" > "$backup_list"
 # Include the persistent per-lab project working-copy store ($DATA/projects).
 # Transient staged uploads ($DATA/project-uploads) are TTL-scoped transfer
 # state and are intentionally excluded from the deploy backup.
