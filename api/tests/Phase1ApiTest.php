@@ -51,24 +51,38 @@ final class Phase1ApiTest extends TestCase
         );
         $config = Config::forTests($this->root, $this->root . '/data');
         $this->installSetupToken($config);
-        $agent = new AgentClient($config, static function (string $method, string $path, array $payload): array {
+        $nodeState = new class {
+            /** @var array<string, bool> */
+            public array $running = [];
+        };
+        $agent = new AgentClient($config, static function (string $method, string $path, array $payload) use ($nodeState): array {
             if ($path === '/v1/lab.ensure') {
                 return [200, '{"ok":true,"result":{"bridges":{"0":"tl-test-bridge-0"}}}'];
             }
             if ($path === '/v1/node.start') {
-                if (str_ends_with((string) ($payload['id'] ?? ''), '-boom')) {
+                $id = (string) ($payload['id'] ?? '');
+                if (str_ends_with($id, '-boom')) {
                     return [400, '{"ok":false,"error":{"code":"start_failed","message":"node is already running"}}'];
                 }
+                $nodeState->running[$id] = true;
 
                 return [200, json_encode([
                     'ok' => true,
-                    'result' => ['id' => $payload['id'] ?? '', 'state' => 'running'],
+                    'result' => ['id' => $id, 'state' => 'running'],
                 ], JSON_THROW_ON_ERROR)];
             }
             if (str_starts_with($path, '/v1/node.status')) {
+                parse_str((string) parse_url($path, PHP_URL_QUERY), $query);
+                $id = (string) ($query['id'] ?? '');
+                if (!isset($nodeState->running[$id])) {
+                    return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
+                }
+
                 return [200, '{"ok":true,"result":{"id":"n","state":"running","memory_bytes":123,"cpu_usage_usec":456,"uptime_seconds":7}}'];
             }
             if ($path === '/v1/node.stop' || $path === '/v1/node.wipe') {
+                unset($nodeState->running[(string) ($payload['id'] ?? '')]);
+
                 return [200, '{"ok":true,"result":{"state":"ok"}}'];
             }
             if ($path === '/v1/system/status') {

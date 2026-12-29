@@ -122,11 +122,17 @@ final class LabController
         $authorized = $this->access->assertLabAccessWithRole($user, $args['id'] ?? '', 'editor');
         $labID = (string) $authorized['id'];
         $body = Json::body($request);
-        $revision = $body['revision'] ?? null;
+        $revision = null;
+        if (array_key_exists('revision', $body)) {
+            if (!is_int($body['revision'])) {
+                throw new HttpException(422, 'revision must be an integer.');
+            }
+            $revision = $body['revision'];
+        }
         $lab = $this->service->save(
             $labID,
             $body,
-            is_int($revision) ? $revision : null,
+            $revision,
             (string) $user['id'],
             $this->access->isAdmin($user),
         );

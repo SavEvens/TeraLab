@@ -48,6 +48,12 @@ final class LabServiceTest extends TestCase
     /** @var list<string> Uplinks the fake agent must reject at lab.ensure. */
     private array $failingEnsureUplinks = [];
 
+    /** When true the fake agent fails every lab.ensure with 503. */
+    private bool $failingEnsure = false;
+
+    /** @var list<string> Node id suffixes whose /v1/node.wipe must fail. */
+    private array $failingWipes = [];
+
     /** @var array<string, string> Agent node id => node name, for running nodes. */
     private array $running = [];
 
@@ -3561,6 +3567,253 @@ final class LabServiceTest extends TestCase
         self::assertSame($second['id'], $remaining[0]['id']);
     }
 
+    public function testStartEnsureFailureReleasesNewLeaseAndAllowsAnotherEditor(): void
+    {
+        $owner = $this->insertUser('lease-owner', 'editor', 0, -1);
+        $other = $this->insertUser('lease-other', 'editor', 0, -1);
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Lease Ensure Failure',
+            'networks' => [['id' => '0', 'name' => 'Net-1']],
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [0])],
+        ]);
+        $labID = (string) $lab['id'];
+        $this->failingEnsure = true;
+        try {
+            $service->start($labID, $owner, false);
+            self::fail('the failed network setup must propagate');
+        } catch (HttpException $exception) {
+            self::assertSame(503, $exception->status);
+        }
+        self::assertSame(
+            0,
+            (int) $this->pdo->query("SELECT COUNT(*) FROM lab_locks WHERE lab_id = " . $this->pdo->quote($labID))->fetchColumn(),
+            'a network-setup failure before any node start must not leak the lease',
+        );
+
+        $this->failingEnsure = false;
+        $saved = $service->save($labID, ['name' => 'Other Editor Can Save'], null, $other, false);
+        self::assertSame('Other Editor Can Save', $saved['name']);
+    }
+
+    public function testStartEnsurePolicyFailureReleasesNewLease(): void
+    {
+        $owner = $this->insertUser('policy-owner', 'admin', 0, -1);
+        $service = $this->service();
+        $this->hostUplinks = ['br0'];
+        $this->failingEnsureUplinks = ['br0'];
+        $lab = $service->create([
+            'name' => 'Lease Policy Failure',
+            'networks' => [['id' => '1', 'name' => 'Uplink', 'type' => 'host', 'uplink' => 'br0']],
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [1])],
+        ], 'admin', $owner, null, true);
+        $labID = (string) $lab['id'];
+        try {
+            $service->start($labID, $owner, true);
+            self::fail('the rejected host uplink must fail start');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+        }
+        self::assertSame(
+            0,
+            (int) $this->pdo->query("SELECT COUNT(*) FROM lab_locks WHERE lab_id = " . $this->pdo->quote($labID))->fetchColumn(),
+            'a policy failure during network setup must not leak the lease',
+        );
+    }
+
+    public function testStartNodeEnsureFailureReleasesNewLeaseAndAllowsAnotherEditor(): void
+    {
+        $owner = $this->insertUser('node-lease-owner', 'editor', 0, -1);
+        $other = $this->insertUser('node-lease-other', 'editor', 0, -1);
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Node Lease Failure',
+            'networks' => [['id' => '0', 'name' => 'Net-1']],
+            'nodes' => [$this->node('1', 'PC1', 'vpcs', '', [0])],
+        ]);
+        $labID = (string) $lab['id'];
+        $this->failingEnsure = true;
+        try {
+            $service->startNode($labID, '1', $owner, false);
+            self::fail('the failed node network setup must propagate');
+        } catch (HttpException $exception) {
+            self::assertSame(503, $exception->status);
+        }
+        self::assertSame(
+            0,
+            (int) $this->pdo->query("SELECT COUNT(*) FROM lab_locks WHERE lab_id = " . $this->pdo->quote($labID))->fetchColumn(),
+            'a node network-setup failure must not leak a newly acquired lease',
+        );
+
+        $this->failingEnsure = false;
+        $saved = $service->save($labID, ['name' => 'Node Lease Save'], null, $other, false);
+        self::assertSame('Node Lease Save', $saved['name']);
+    }
+
+    public function testSnapshotRestoreRefusesRunningAndUnknownStatesWithoutWriting(): void
+    {
+        $snapshots = new SnapshotRepository($this->pdo);
+        $service = $this->service(null, $snapshots);
+        $lab = $service->create([
+            'name' => 'Snapshot State Guard',
+            'nodes' => [
+                $this->node('1', 'R1', 'vpcs', '', []),
+                $this->node('2', 'R2', 'vpcs', '', []),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+        $snapshot = $service->createSnapshot($labID, 'before', null);
+        $path = $this->config->labsDir . '/' . (string) $lab['path'];
+        $before = (string) file_get_contents($path);
+        $service->start($labID);
+
+        try {
+            $service->restoreSnapshot($labID, (string) $snapshot['id'], null, false);
+            self::fail('a running lab must refuse snapshot replacement');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->status);
+        }
+        self::assertSame($before, (string) file_get_contents($path));
+
+        $service->stop($labID);
+        $this->calls = [];
+        $this->unknownStatuses = ['1'];
+        try {
+            $service->restoreSnapshot($labID, (string) $snapshot['id'], null, false);
+            self::fail('an unknown node state must refuse snapshot replacement');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->status);
+        }
+        self::assertSame($before, (string) file_get_contents($path));
+        self::assertSame([], $this->stopWipeIDs());
+    }
+
+    public function testSnapshotRestoreCleansRemovedStoppedRuntimeOnly(): void
+    {
+        $snapshots = new SnapshotRepository($this->pdo);
+        $service = $this->service(null, $snapshots);
+        $node1 = $this->node('1', 'R1', 'vpcs', '', []);
+        $node2 = $this->node('2', 'R2', 'vpcs', '', []);
+        $lab = $service->create(['name' => 'Snapshot Cleanup', 'nodes' => [$node1]]);
+        $labID = (string) $lab['id'];
+        $snapshot = $service->createSnapshot($labID, 'one node', null);
+        $service->save($labID, ['nodes' => [$node1, $node2]], 1);
+        $service->start($labID);
+        $service->stop($labID);
+        $this->calls = [];
+
+        $restored = $service->restoreSnapshot($labID, (string) $snapshot['id'], null, false);
+
+        self::assertSame(3, $restored['revision']);
+        self::assertSame(['1'], array_column($restored['node_list'], 'id'));
+        self::assertSame(
+            [$this->agentID($lab, '2'), $this->agentID($lab, '2')],
+            $this->stopWipeIDs(),
+            'the removed stopped node is stopped and wiped while the survivor is untouched',
+        );
+        self::assertNotContains($this->agentID($lab, '1'), $this->stopWipeIDs());
+    }
+
+    public function testSnapshotRestoreCleanupFailureReportsSavedRevision(): void
+    {
+        $snapshots = new SnapshotRepository($this->pdo);
+        $service = $this->service(null, $snapshots);
+        $node1 = $this->node('1', 'R1', 'vpcs', '', []);
+        $node2 = $this->node('2', 'R2', 'vpcs', '', []);
+        $lab = $service->create(['name' => 'Snapshot Cleanup Failure', 'nodes' => [$node1]]);
+        $labID = (string) $lab['id'];
+        $snapshot = $service->createSnapshot($labID, 'one node', null);
+        $service->save($labID, ['nodes' => [$node1, $node2]], 1);
+        $service->start($labID);
+        $service->stop($labID);
+        $this->failingWipes = ['2'];
+
+        try {
+            $service->restoreSnapshot($labID, (string) $snapshot['id'], null, false);
+            self::fail('a failed post-write cleanup must be reported honestly');
+        } catch (HttpException $exception) {
+            self::assertSame(500, $exception->status);
+            self::assertStringContainsString('was saved', $exception->getMessage());
+            self::assertStringContainsString('runtime cleanup failed', $exception->getMessage());
+            self::assertSame(true, $exception->details['saved']);
+            self::assertSame(3, $exception->details['revision']);
+            self::assertSame('2', $exception->details['node']);
+            self::assertSame('R2', $exception->details['node_name']);
+        }
+        $stored = $this->parser->parse($this->config->labsDir . '/' . $lab['path']);
+        self::assertSame(3, $stored['revision']);
+        self::assertSame(['1'], array_column($stored['node_list'], 'id'));
+    }
+
+    public function testStoppingOneRunningSiblingKeepsLabLockUntilLastStop(): void
+    {
+        $owner = $this->insertUser('sibling-stop-owner', 'editor', 0, -1);
+        $other = $this->insertUser('sibling-stop-other', 'editor', 0, -1);
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Sibling Stop',
+            'nodes' => [
+                $this->node('1', 'R1', 'vpcs', '', []),
+                $this->node('2', 'R2', 'vpcs', '', []),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+        $service->start($labID, $owner, false);
+
+        $service->stopNode($labID, '1', $owner, false);
+        try {
+            $service->save($labID, ['name' => 'Blocked While Sibling Runs'], null, $other, false);
+            self::fail('the lab lock must remain while a sibling node still runs');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->status);
+        }
+
+        $service->stopNode($labID, '2', $owner, false);
+        $saved = $service->save($labID, ['name' => 'Allowed After Last Stop'], null, $other, false);
+        self::assertSame('Allowed After Last Stop', $saved['name']);
+    }
+
+    public function testWipingOneRunningSiblingKeepsLabLockUntilLastWipe(): void
+    {
+        $owner = $this->insertUser('sibling-wipe-owner', 'editor', 0, -1);
+        $other = $this->insertUser('sibling-wipe-other', 'editor', 0, -1);
+        $service = $this->service();
+        $lab = $service->create([
+            'name' => 'Sibling Wipe',
+            'nodes' => [
+                $this->node('1', 'R1', 'vpcs', '', []),
+                $this->node('2', 'R2', 'vpcs', '', []),
+            ],
+        ]);
+        $labID = (string) $lab['id'];
+        $service->start($labID, $owner, false);
+
+        $service->wipeNode($labID, '1', $owner, false);
+        try {
+            $service->save($labID, ['name' => 'Blocked While Sibling Runs'], null, $other, false);
+            self::fail('the lab lock must remain while a sibling node still runs after a wipe');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->status);
+        }
+
+        $service->wipeNode($labID, '2', $owner, false);
+        $saved = $service->save($labID, ['name' => 'Allowed After Last Wipe'], null, $other, false);
+        self::assertSame('Allowed After Last Wipe', $saved['name']);
+    }
+
+    public function testImportYamlV2ComposeValidationFailureIsAStructured422(): void
+    {
+        $service = $this->service();
+        $yaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: badv2, name: Bad}\ndevices: []\n";
+        try {
+            $service->importYaml($yaml, 'archive.zip');
+            self::fail('a v2 snapshot failing project validation must reject with 422');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+    }
+
     /**
      * @param list<int> $networks
      * @return array<string, mixed>
@@ -3609,6 +3862,9 @@ final class LabServiceTest extends TestCase
                 ], JSON_THROW_ON_ERROR)];
             }
             if ($path === '/v1/lab.ensure') {
+                if ($this->failingEnsure) {
+                    return [503, '{"ok":false,"error":{"code":"unavailable","message":"the agent is unavailable"}}'];
+                }
                 foreach ($payload['networks'] ?? [] as $network) {
                     if (is_array($network)
                         && in_array((string) ($network['uplink'] ?? ''), $this->failingEnsureUplinks, true)
@@ -3707,9 +3963,15 @@ final class LabServiceTest extends TestCase
                 return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
             }
             if ($path === '/v1/node.wipe') {
+                $wipeID = (string) ($payload['id'] ?? '');
                 foreach ($this->missingWipes as $suffix) {
-                    if (str_ends_with((string) ($payload['id'] ?? ''), '-' . $suffix)) {
+                    if (str_ends_with($wipeID, '-' . $suffix)) {
                         return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
+                    }
+                }
+                foreach ($this->failingWipes as $suffix) {
+                    if (str_ends_with($wipeID, '-' . $suffix)) {
+                        return [500, '{"ok":false,"error":{"code":"wipe_failed","message":"agent busy"}}'];
                     }
                 }
 

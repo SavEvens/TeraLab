@@ -8,6 +8,7 @@ namespace TeraLab\Api\System;
 
 use PDO;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Labs\LabFileLocks;
 use TeraLab\Api\Labs\LabRepository;
 use TeraLab\Api\Templates\DockerOptions;
 use TeraLab\Api\Templates\TemplateRepository;
@@ -50,6 +51,26 @@ final class DemoGuard
 
         /** @var array<string, mixed> $row */
         return $row;
+    }
+
+    /**
+     * Serialize one guarded guest's quota-check-and-publish mutation.
+     *
+     * Non-guests (and missing/expired actors) stay exempt and take no lock.
+     * The lock is acquired before any canonical lab mutation lock so the plan
+     * order guest quota guard -> lab mutation lock -> project store lock holds.
+     *
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    public function withMutationLock(?string $userId, callable $callback): mixed
+    {
+        if (!$this->isGuarded($userId)) {
+            return $callback();
+        }
+
+        return LabFileLocks::withGuest($this->labs->root(), (string) $userId, $callback);
     }
 
     /**

@@ -1442,6 +1442,75 @@ final class LabApiTest extends TestCase
         self::assertSame($bBefore, (string) file_get_contents($bPath));
     }
 
+    public function testPutRevisionMustBeIntegerWhenSuppliedAndOmissionStaysCompatible(): void
+    {
+        $lab = $this->createLab('Revision Validation');
+        $labID = (string) $lab['id'];
+
+        foreach (['1', 1.5, true, false, [], null] as $revision) {
+            $response = $this->request('PUT', '/api/v2/labs/' . $labID, [
+                'name' => 'Rejected Revision',
+                'revision' => $revision,
+            ]);
+            self::assertSame(422, $response->getStatusCode(), var_export($revision, true) . ': ' . (string) $response->getBody());
+            self::assertStringContainsString('revision', strtolower((string) $this->json($response)['message']));
+        }
+        $unchanged = $this->json($this->request('GET', '/api/v2/labs/' . $labID))['data'];
+        self::assertSame(1, $unchanged['revision']);
+        self::assertSame('Revision Validation', $unchanged['name']);
+
+        // Omitting revision remains compatible.
+        $omitted = $this->request('PUT', '/api/v2/labs/' . $labID, ['name' => 'Omitted Revision']);
+        self::assertSame(200, $omitted->getStatusCode(), (string) $omitted->getBody());
+        self::assertSame(2, $this->json($omitted)['data']['revision']);
+
+        // A supplied stale revision still reports the current revision.
+        $stale = $this->request('PUT', '/api/v2/labs/' . $labID, ['name' => 'Stale', 'revision' => 1]);
+        self::assertSame(409, $stale->getStatusCode(), (string) $stale->getBody());
+        self::assertSame(2, $this->json($stale)['details']['revision']);
+
+        // Apply keeps its optional semantics and rejects invalid supplied types.
+        $this->writeBuiltinTemplate('vpcs');
+        $yaml = "schema: 1\nname: Applied Revision\ndefaults: {template: vpcs}\nnodes: {PC1: {}}\n";
+        foreach (['1', 1.5, true, []] as $bad) {
+            $apply = $this->request('POST', '/api/v2/labs/' . $labID . '/apply', [
+                'yaml' => $yaml,
+                'revision' => $bad,
+            ]);
+            self::assertSame(422, $apply->getStatusCode(), var_export($bad, true) . ': ' . (string) $apply->getBody());
+        }
+        $applied = $this->request('POST', '/api/v2/labs/' . $labID . '/apply', ['yaml' => $yaml]);
+        self::assertSame(200, $applied->getStatusCode(), (string) $applied->getBody());
+        self::assertSame(3, $this->json($applied)['data']['revision']);
+    }
+
+    public function testImportYamlV2ValidationFailureReturnsStructured422(): void
+    {
+        $v2 = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: badv2, name: Bad V2}\ndevices: []\n";
+        $cases = [
+            'archive filename' => [$v2, 'v2.zip'],
+            'invalid utf8' => [
+                "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: badutf, name: Bad UTF}\ndescription: \"\xFF\"\n",
+                'bad-utf8.yaml',
+            ],
+        ];
+        foreach ($cases as $label => [$contents, $filename]) {
+            $response = $this->request(
+                'POST',
+                '/api/v2/labs/import',
+                [],
+                [],
+                null,
+                $this->upload($contents, $filename),
+            );
+            self::assertSame(422, $response->getStatusCode(), $label . ': ' . (string) $response->getBody());
+            $body = $this->json($response);
+            self::assertSame('error', $body['status'] ?? null, $label);
+            self::assertNotSame('Internal server error.', $body['message'] ?? null, $label);
+        }
+        self::assertSame([], glob($this->root . '/labs/*.unl') ?: []);
+    }
+
     private function writeBuiltinTemplate(string $id): void
     {
         $directory = $this->root . '/data/templates';
