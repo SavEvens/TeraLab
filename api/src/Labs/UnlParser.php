@@ -57,7 +57,7 @@ final class UnlParser
     /**
      * @return array<string, mixed>
      */
-    public function parseXml(string $xml): array
+    public function parseXml(string $xml, bool $strictNodeIdentities = false): array
     {
         $previous = libxml_use_internal_errors(true);
         $document = new DOMDocument();
@@ -168,7 +168,7 @@ final class UnlParser
 
         $revision = (int) ($root->getAttribute('revision') !== '' ? $root->getAttribute('revision') : 1);
 
-        return [
+        $lab = [
             'id' => trim($root->getAttribute('id')) !== '' ? trim($root->getAttribute('id')) : '',
             'name' => $name,
             'author' => trim($root->getAttribute('author')),
@@ -187,6 +187,14 @@ final class UnlParser
             'nodes' => count($nodes),
             'networks' => count($networks),
         ];
+        if ($strictNodeIdentities) {
+            // Import/snapshot validation is strict; stored-lab loading stays
+            // tolerant so an existing ambiguous file can be refused at its
+            // runtime boundary with an actionable error instead of vanishing.
+            NodeIdentity::assertEngineNodeIds($lab);
+        }
+
+        return $lab;
     }
 
     /**

@@ -8,6 +8,7 @@ namespace TeraLab\Api\Tests;
 
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Labs\UnlParser;
 use TeraLab\Api\Labs\UnlWriter;
 
@@ -93,6 +94,34 @@ final class UnlParserTest extends TestCase
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('too many interfaces to generate');
         (new UnlParser())->parseXml($xml);
+    }
+
+    public function testStrictNodeIdentityValidationRejectsAmbiguousIdsWhileLegacyParsingStaysTolerant(): void
+    {
+        $parser = new UnlParser();
+        $duplicate = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Duplicate" id="duplicate" version="1"><topology><nodes>'
+            . '<node id="1" name="R1" type="vpcs"/>'
+            . '<node id="1" name="R2" type="vpcs"/>'
+            . '</nodes><networks/></topology></lab>';
+        $blank = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Blank" id="blank" version="1"><topology><nodes>'
+            . '<node id="" name="R1" type="vpcs"/>'
+            . '</nodes><networks/></topology></lab>';
+
+        $tolerant = $parser->parseXml($duplicate);
+        self::assertCount(2, $tolerant['node_list']);
+        $tolerantBlank = $parser->parseXml($blank);
+        self::assertSame('', $tolerantBlank['node_list'][0]['id']);
+
+        foreach (['duplicate' => $duplicate, 'blank' => $blank] as $label => $xml) {
+            try {
+                $parser->parseXml($xml, true);
+                self::fail('strict parsing must reject ' . $label . ' engine node ids');
+            } catch (HttpException $exception) {
+                self::assertSame(422, $exception->status, $label);
+            }
+        }
     }
 
     public function testParsesEveNgDialect(): void

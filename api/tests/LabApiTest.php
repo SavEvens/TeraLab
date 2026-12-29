@@ -1260,6 +1260,188 @@ final class LabApiTest extends TestCase
         self::assertFalse($unl['composed']);
     }
 
+    public function testUnlImportRejectsAmbiguousNodeIdsWith422AndNoFile(): void
+    {
+        $cases = [
+            'duplicate' => '<node id="1" name="R1" type="vpcs"/><node id="1" name="R2" type="vpcs"/>',
+            'blank' => '<node id="" name="R1" type="vpcs"/>',
+            'collision' => '<node id="node/id" name="R1" type="vpcs"/><node id="node-id" name="R2" type="vpcs"/>',
+        ];
+        foreach ($cases as $label => $nodes) {
+            $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+                . '<lab name="Bad IDs" id="bad-ids" version="1"><topology><nodes>'
+                . $nodes
+                . '</nodes><networks/></topology></lab>';
+            $response = $this->request(
+                'POST',
+                '/api/v2/labs/import',
+                [],
+                [],
+                null,
+                $this->upload($xml, 'bad-ids.unl'),
+            );
+            self::assertSame(422, $response->getStatusCode(), $label . ': ' . (string) $response->getBody());
+            self::assertSame([], glob($this->root . '/labs/*.unl') ?: [], $label);
+        }
+    }
+
+    public function testTrashRestoreRequiresCanonicalIdAcrossSameNameOwners(): void
+    {
+        $this->createUser('trash-owner-a', 'Teralab-A-2026!', 'editor');
+        $this->createUser('trash-owner-b', 'Teralab-B-2026!', 'editor');
+        [$aCookie, $aCsrf] = $this->login('trash-owner-a', 'Teralab-A-2026!');
+        [$bCookie, $bCsrf] = $this->login('trash-owner-b', 'Teralab-B-2026!');
+
+        $payload = [
+            'name' => 'SharedTrash',
+            'nodes' => [['id' => '1', 'name' => 'PC1', 'type' => 'vpcs', 'interfaces' => []]],
+        ];
+        $aCreate = $this->request('POST', '/api/v2/labs', $payload, [], $aCookie, null, $aCsrf);
+        self::assertSame(201, $aCreate->getStatusCode(), (string) $aCreate->getBody());
+        $aLab = $this->json($aCreate)['data'];
+        $bCreate = $this->request('POST', '/api/v2/labs', $payload, [], $bCookie, null, $bCsrf);
+        self::assertSame(201, $bCreate->getStatusCode(), (string) $bCreate->getBody());
+        $bLab = $this->json($bCreate)['data'];
+
+        self::assertSame(200, $this->request('DELETE', '/api/v2/labs/' . $aLab['id'], [], [], $aCookie, null, $aCsrf)->getStatusCode());
+        self::assertSame(200, $this->request('DELETE', '/api/v2/labs/' . $bLab['id'], [], [], $bCookie, null, $bCsrf)->getStatusCode());
+
+        $trash = $this->json($this->request('GET', '/api/v2/labs/trash'))['data'];
+        $byId = [];
+        foreach ($trash as $entry) {
+            $byId[(string) $entry['id']] = $entry;
+        }
+        self::assertArrayHasKey((string) $bLab['id'], $byId);
+
+        // Make the other owner's same-name entry newest so a first-match
+        // lookup would deny owner A before reaching A's own entry.
+        $bToken = (string) $byId[(string) $bLab['id']]['trash_token'];
+        $bMetaPath = $this->root . '/labs/.trash/' . $bToken . '.json';
+        $bUnlPath = $this->root . '/labs/.trash/' . $bToken . '.unl';
+        $meta = json_decode((string) file_get_contents($bMetaPath), true, 512, JSON_THROW_ON_ERROR);
+        $meta['deleted_at'] = (int) $meta['deleted_at'] + 10;
+        file_put_contents($bMetaPath, json_encode($meta, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
+        $bMetaBefore = (string) file_get_contents($bMetaPath);
+        $bUnlBefore = (string) file_get_contents($bUnlPath);
+
+        $ambiguous = $this->request(
+            'POST',
+            '/api/v2/labs/SharedTrash/restore',
+            [],
+            [],
+            $aCookie,
+            null,
+            $aCsrf,
+        );
+        self::assertSame(409, $ambiguous->getStatusCode(), (string) $ambiguous->getBody());
+        self::assertStringContainsString('ambiguous', strtolower((string) $this->json($ambiguous)['message']));
+        self::assertSame($bMetaBefore, (string) file_get_contents($bMetaPath));
+        self::assertSame($bUnlBefore, (string) file_get_contents($bUnlPath));
+
+        $restore = $this->request(
+            'POST',
+            '/api/v2/labs/' . $aLab['id'] . '/restore',
+            [],
+            [],
+            $aCookie,
+            null,
+            $aCsrf,
+        );
+        self::assertSame(200, $restore->getStatusCode(), (string) $restore->getBody());
+        self::assertSame($aLab['id'], $this->json($restore)['data']['id']);
+        self::assertSame($bMetaBefore, (string) file_get_contents($bMetaPath));
+        self::assertSame($bUnlBefore, (string) file_get_contents($bUnlPath));
+        self::assertFileDoesNotExist($this->root . '/labs/' . $bLab['path']);
+
+        $remaining = $this->json($this->request('GET', '/api/v2/labs/trash'))['data'];
+        self::assertSame([$bLab['id']], array_column($remaining, 'id'));
+
+        $bRestore = $this->request(
+            'POST',
+            '/api/v2/labs/' . $bLab['id'] . '/restore',
+            [],
+            [],
+            $bCookie,
+            null,
+            $bCsrf,
+        );
+        self::assertSame(200, $bRestore->getStatusCode(), (string) $bRestore->getBody());
+        self::assertSame($bLab['id'], $this->json($bRestore)['data']['id']);
+    }
+
+    public function testSnapshotRestoreStaysScopedToCanonicalLabIdAcrossSameNameLabs(): void
+    {
+        $this->createUser('snap-owner-a', 'Teralab-SA-2026!', 'editor');
+        $this->createUser('snap-owner-b', 'Teralab-SB-2026!', 'editor');
+        [$aCookie, $aCsrf] = $this->login('snap-owner-a', 'Teralab-SA-2026!');
+        [$bCookie, $bCsrf] = $this->login('snap-owner-b', 'Teralab-SB-2026!');
+
+        $payload = [
+            'name' => 'SharedSnap',
+            'nodes' => [['id' => '1', 'name' => 'PC1', 'type' => 'vpcs', 'interfaces' => []]],
+        ];
+        $aCreate = $this->request('POST', '/api/v2/labs', $payload, [], $aCookie, null, $aCsrf);
+        self::assertSame(201, $aCreate->getStatusCode(), (string) $aCreate->getBody());
+        $aLab = $this->json($aCreate)['data'];
+        $bCreate = $this->request('POST', '/api/v2/labs', $payload, [], $bCookie, null, $bCsrf);
+        self::assertSame(201, $bCreate->getStatusCode(), (string) $bCreate->getBody());
+        $bLab = $this->json($bCreate)['data'];
+
+        $snapshot = $this->request(
+            'POST',
+            '/api/v2/labs/' . $aLab['id'] . '/snapshots',
+            ['name' => 'first'],
+            [],
+            $aCookie,
+            null,
+            $aCsrf,
+        );
+        self::assertSame(201, $snapshot->getStatusCode(), (string) $snapshot->getBody());
+        $snapshotID = (string) $this->json($snapshot)['data']['id'];
+
+        $aPath = $this->root . '/labs/' . $aLab['path'];
+        $bPath = $this->root . '/labs/' . $bLab['path'];
+        $aBefore = (string) file_get_contents($aPath);
+        $bBefore = (string) file_get_contents($bPath);
+
+        $cross = $this->request(
+            'POST',
+            '/api/v2/labs/' . $bLab['id'] . '/snapshots/' . $snapshotID . '/restore',
+            [],
+            [],
+            $bCookie,
+            null,
+            $bCsrf,
+        );
+        self::assertSame(404, $cross->getStatusCode(), (string) $cross->getBody());
+        self::assertSame($bBefore, (string) file_get_contents($bPath));
+
+        $forbidden = $this->request(
+            'POST',
+            '/api/v2/labs/' . $aLab['id'] . '/snapshots/' . $snapshotID . '/restore',
+            [],
+            [],
+            $bCookie,
+            null,
+            $bCsrf,
+        );
+        self::assertSame(403, $forbidden->getStatusCode(), (string) $forbidden->getBody());
+        self::assertSame($aBefore, (string) file_get_contents($aPath));
+
+        $own = $this->request(
+            'POST',
+            '/api/v2/labs/' . $aLab['id'] . '/snapshots/' . $snapshotID . '/restore',
+            [],
+            [],
+            $aCookie,
+            null,
+            $aCsrf,
+        );
+        self::assertSame(200, $own->getStatusCode(), (string) $own->getBody());
+        self::assertSame($aLab['id'], $this->json($own)['data']['id']);
+        self::assertSame($bBefore, (string) file_get_contents($bPath));
+    }
+
     private function writeBuiltinTemplate(string $id): void
     {
         $directory = $this->root . '/data/templates';

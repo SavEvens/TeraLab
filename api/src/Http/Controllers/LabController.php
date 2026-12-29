@@ -636,8 +636,8 @@ final class LabController
     {
         $user = $this->access->user($request);
         $this->access->requireRole($user, 'editor');
-        $this->assertTrashEntry($user, $args['id'] ?? '');
-        $lab = $this->service->restore($args['id'] ?? '');
+        $entry = $this->assertTrashEntry($user, $args['id'] ?? '');
+        $lab = $this->service->restore((string) $entry['id']);
         $this->audit->log(
             (string) $user['id'],
             $this->ip($request),
@@ -657,30 +657,25 @@ final class LabController
     {
         $user = $this->access->user($request);
         $this->access->requireRole($user, 'editor');
-        $this->assertTrashEntry($user, $args['id'] ?? '');
-        $this->service->purge($args['id'] ?? '');
-        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.purge', (string) ($args['id'] ?? ''), 'success');
+        $entry = $this->assertTrashEntry($user, $args['id'] ?? '');
+        $this->service->purge((string) $entry['id']);
+        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.purge', (string) $entry['id'], 'success');
 
         return Json::response($response, ['status' => 'success']);
     }
 
     /**
      * @param array<string, mixed> $user
+     * @return array<string, mixed>
      */
-    private function assertTrashEntry(array $user, string $id): void
+    private function assertTrashEntry(array $user, string $id): array
     {
-        foreach ($this->service->trash() as $entry) {
-            if ((string) $entry['id'] !== $id && (string) $entry['name'] !== $id) {
-                continue;
-            }
-            if (!$this->access->isAdmin($user) && (string) ($entry['deleted_by'] ?? '') !== (string) $user['id']) {
-                throw new HttpException(403, 'You cannot restore a lab deleted by another user.');
-            }
-
-            return;
+        $entry = $this->service->resolveTrashEntry($id);
+        if (!$this->access->isAdmin($user) && (string) ($entry['deleted_by'] ?? '') !== (string) $user['id']) {
+            throw new HttpException(403, 'You cannot restore a lab deleted by another user.');
         }
 
-        throw new HttpException(404, 'Lab not found in trash.');
+        return $entry;
     }
 
     /**

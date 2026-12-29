@@ -3232,6 +3232,335 @@ final class LabServiceTest extends TestCase
         self::assertSame('br0', $ensures[0]['payload']['networks'][0]['uplink']);
     }
 
+    public function testUnlImportRejectsDuplicateNodeIds(): void
+    {
+        $service = $this->service();
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Duplicate IDs" id="duplicate-ids" version="1"><topology><nodes>'
+            . '<node id="1" name="R1" type="vpcs" image="" ethernet="0"/>'
+            . '<node id="1" name="R2" type="vpcs" image="" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+
+        try {
+            $service->import($this->upload($xml, 'duplicate-ids.unl'), 'tester');
+            self::fail('duplicate engine node ids must be rejected on import');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('Duplicate node id', $exception->getMessage());
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+        self::assertSame([], $this->calls);
+    }
+
+    public function testUnlImportRejectsBlankNodeId(): void
+    {
+        $service = $this->service();
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Blank ID" id="blank-id" version="1"><topology><nodes>'
+            . '<node id="" name="R1" type="vpcs" image="" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+
+        try {
+            $service->import($this->upload($xml, 'blank-id.unl'), 'tester');
+            self::fail('a blank engine node id must be rejected on import');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('Node id is required', $exception->getMessage());
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+        self::assertSame([], $this->calls);
+    }
+
+    public function testUnlImportRejectsDerivedTruncatedAgentIdCollision(): void
+    {
+        $service = $this->service();
+        $prefix = str_repeat('a', 27);
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Truncated Collision" id="truncated-collision" version="1"><topology><nodes>'
+            . '<node id="' . $prefix . 'b" name="R1" type="vpcs" image="" ethernet="0"/>'
+            . '<node id="' . $prefix . 'c" name="R2" type="vpcs" image="" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+
+        try {
+            $service->import($this->upload($xml, 'truncated-collision.unl'), 'tester');
+            self::fail('node ids that truncate to one agent id must be rejected on import');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('agent node id', $exception->getMessage());
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+        self::assertSame([], $this->calls);
+    }
+
+    public function testUnlImportRejectsDerivedSanitizedAgentIdCollision(): void
+    {
+        $service = $this->service();
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Sanitized Collision" id="sanitized-collision" version="1"><topology><nodes>'
+            . '<node id="node/id" name="R1" type="vpcs" image="" ethernet="0"/>'
+            . '<node id="node-id" name="R2" type="vpcs" image="" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+
+        try {
+            $service->import($this->upload($xml, 'sanitized-collision.unl'), 'tester');
+            self::fail('node ids that sanitize to one agent id must be rejected on import');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('agent node id', $exception->getMessage());
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+        self::assertSame([], $this->calls);
+    }
+
+    public function testNodeIdentityRejectsDerivedAgentIdCollisionOnCreateAndSave(): void
+    {
+        $service = $this->service();
+        $prefix = str_repeat('b', 27);
+        $colliding = [
+            $this->node($prefix . 'x', 'R1', 'vpcs', '', []),
+            $this->node($prefix . 'y', 'R2', 'vpcs', '', []),
+        ];
+
+        try {
+            $service->create(['name' => 'Collision Create', 'nodes' => $colliding]);
+            self::fail('a create with colliding derived agent ids must be rejected');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('agent node id', $exception->getMessage());
+        }
+        self::assertSame([], glob($this->config->labsDir . '/*.unl') ?: []);
+
+        $lab = $service->create([
+            'name' => 'Collision Save',
+            'nodes' => [$this->node('1', 'R1', 'vpcs', '', [])],
+        ]);
+        $path = $this->config->labsDir . '/' . (string) $lab['path'];
+        $before = (string) file_get_contents($path);
+
+        try {
+            $service->save((string) $lab['id'], ['nodes' => $colliding], 1);
+            self::fail('a save with colliding derived agent ids must be rejected');
+        } catch (HttpException $exception) {
+            self::assertSame(422, $exception->status);
+            self::assertStringContainsString('agent node id', $exception->getMessage());
+        }
+        self::assertSame($before, (string) file_get_contents($path));
+        self::assertSame([], $this->calls);
+    }
+
+    public function testUnlImportPreservesLegacyUnambiguousNodeIdsAndDisplayNamespaces(): void
+    {
+        $service = $this->service();
+        $text = base64_encode('<div style="position:absolute;left:10px;top:10px;">note</div>');
+        $xml = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Legacy IDs" id="legacy-ids" version="1"><topology><nodes>'
+            . '<node id="node/id" name="R1" type="vpcs" image="" ethernet="0"/>'
+            . '<node id="2" name="R2" type="vpcs" image="" ethernet="0"/>'
+            . '</nodes><networks/></topology>'
+            . '<objects><textobjects><textobject id="1" name="Note" type="text">'
+            . '<data>' . $text . '</data></textobject></textobjects></objects></lab>';
+
+        $lab = $service->import($this->upload($xml, 'legacy-ids.unl'), 'tester');
+        $nodes = $lab['node_list'];
+        self::assertSame('node/id', $nodes[0]['id']);
+        self::assertSame('2', $nodes[1]['id']);
+        self::assertSame('text', $nodes[2]['type']);
+        self::assertNotSame('node/id', $nodes[2]['id']);
+        self::assertNotSame('2', $nodes[2]['id']);
+
+        $service->start((string) $lab['id']);
+        $starts = $this->nodeCalls('/v1/node.start');
+        self::assertCount(2, $starts);
+        self::assertSame(
+            [$this->agentID($lab, 'node/id'), $this->agentID($lab, '2')],
+            array_column(array_column($starts, 'payload'), 'id'),
+        );
+    }
+
+    public function testSnapshotRestoreRejectsAmbiguousNodeIdentitiesBeforeWriting(): void
+    {
+        $snapshots = new SnapshotRepository($this->pdo);
+        $service = $this->service(null, $snapshots);
+        $lab = $service->create([
+            'name' => 'Snapshot Identities',
+            'nodes' => [$this->node('1', 'R1', 'vpcs', '', [])],
+        ]);
+        $labID = (string) $lab['id'];
+        $path = $this->config->labsDir . '/' . (string) $lab['path'];
+        $before = (string) file_get_contents($path);
+
+        $duplicate = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Snapshot Identities" id="' . $labID . '" version="1"><topology><nodes>'
+            . '<node id="dup" name="R1" type="vpcs" image="" ethernet="0"/>'
+            . '<node id="dup" name="R2" type="vpcs" image="" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+        $blank = '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Snapshot Identities" id="' . $labID . '" version="1"><topology><nodes>'
+            . '<node id="" name="R1" type="vpcs" image="" ethernet="0"/>'
+            . '</nodes><networks/></topology></lab>';
+
+        foreach (['duplicate' => $duplicate, 'blank' => $blank] as $label => $xml) {
+            $snapshot = $snapshots->create($labID, 'bad ' . $label, 1, $xml, null);
+            try {
+                $service->restoreSnapshot($labID, (string) $snapshot['id'], null, false);
+                self::fail('a snapshot with ' . $label . ' node ids must be rejected');
+            } catch (HttpException $exception) {
+                self::assertSame(422, $exception->status, $label);
+            }
+            self::assertSame($before, (string) file_get_contents($path), $label);
+        }
+        self::assertSame([], $this->calls);
+    }
+
+    public function testRuntimeActionsRefuseAmbiguousStoredNodeIdentitiesWithoutAgentCalls(): void
+    {
+        $path = $this->config->labsDir . '/ambiguous-unl.unl';
+        file_put_contents(
+            $path,
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            . '<lab name="Ambiguous UNL" id="ambiguous-unl" version="1" revision="1" author="TeraLab">'
+            . '<topology><nodes>'
+            . '<node id="node/id" name="R1" type="vpcs" image="" ethernet="1">'
+            . '<interface id="0" name="eth0" type="ethernet" network_id="0"/></node>'
+            . '<node id="node-id" name="R2" type="vpcs" image="" ethernet="1">'
+            . '<interface id="0" name="eth0" type="ethernet" network_id="0"/></node>'
+            . '</nodes><networks><network id="0" type="bridge" name="Net-0"/></networks>'
+            . '</topology></lab>',
+        );
+        $service = $this->service();
+        $labID = 'ambiguous-unl';
+        $options = [
+            'capture_filter' => '',
+            'snaplen' => 0,
+            'max_packets' => 0,
+            'max_bytes' => 0,
+            'max_seconds' => 0,
+        ];
+        $actions = [
+            'lab start' => static fn () => $service->start($labID),
+            'lab status' => static fn () => $service->nodes($labID),
+            'lab stop' => static fn () => $service->stop($labID),
+            'lab wipe' => static fn () => $service->wipe($labID),
+            'node start' => static fn () => $service->startNode($labID, 'node/id'),
+            'node status' => static fn () => $service->nodeStatus($labID, 'node/id'),
+            'node stop' => static fn () => $service->stopNode($labID, 'node/id'),
+            'node wipe' => static fn () => $service->wipeNode($labID, 'node/id'),
+            'node console' => static fn () => $service->openConsole($labID, 'node/id', 'user-1'),
+            'node capture' => static fn () => $service->openCapture($labID, 'node/id', 0, 'user-1', $options),
+            'stop capture' => static fn () => $service->stopCapture($labID, 'node/id', 0, 'capture-1', 'user-1'),
+            'delete' => static fn () => $service->delete($labID, 'user-1'),
+        ];
+
+        foreach ($actions as $label => $action) {
+            try {
+                $action();
+                self::fail($label . ' must refuse a lab with ambiguous node identity');
+            } catch (HttpException $exception) {
+                self::assertSame(409, $exception->status, $label);
+                self::assertStringContainsString('ambiguous', strtolower($exception->getMessage()), $label);
+            }
+            self::assertSame([], $this->calls, $label . ' must not call the agent');
+        }
+        self::assertFileExists($path);
+    }
+
+    public function testNodeResolutionPrefersExactIdThenUniqueNameAndRejectsAmbiguity(): void
+    {
+        $service = $this->service();
+        $shadow = $service->create([
+            'name' => 'Name Shadow',
+            'nodes' => [
+                $this->node('1', '2', 'vpcs', '', []),
+                $this->node('2', 'B', 'vpcs', '', []),
+            ],
+        ]);
+        $service->stopNode((string) $shadow['id'], '2');
+        $stops = $this->nodeCalls('/v1/node.stop');
+        self::assertCount(1, $stops);
+        self::assertSame($this->agentID($shadow, '2'), $stops[0]['payload']['id']);
+        self::assertNotSame($this->agentID($shadow, '1'), $stops[0]['payload']['id']);
+
+        $unique = $service->create([
+            'name' => 'Unique Name',
+            'nodes' => [$this->node('1', 'Router', 'vpcs', '', [])],
+        ]);
+        $this->calls = [];
+        $service->stopNode((string) $unique['id'], 'Router');
+        $stops = $this->nodeCalls('/v1/node.stop');
+        self::assertSame($this->agentID($unique, '1'), $stops[0]['payload']['id']);
+
+        $duplicates = $service->create([
+            'name' => 'Duplicate Names',
+            'nodes' => [
+                $this->node('1', 'Same', 'vpcs', '', []),
+                $this->node('2', 'Same', 'vpcs', '', []),
+            ],
+        ]);
+        $this->calls = [];
+        try {
+            $service->stopNode((string) $duplicates['id'], 'Same');
+            self::fail('an ambiguous duplicate node name must be rejected');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->status);
+            self::assertStringContainsString('ambiguous', strtolower($exception->getMessage()));
+        }
+        self::assertSame([], $this->calls);
+
+        $service->stopNode((string) $duplicates['id'], '2');
+        $stops = $this->nodeCalls('/v1/node.stop');
+        self::assertCount(1, $stops);
+        self::assertSame($this->agentID($duplicates, '2'), $stops[0]['payload']['id']);
+    }
+
+    public function testTrashResolutionRejectsAmbiguousNameAcrossOwners(): void
+    {
+        $service = $this->service();
+        $first = $service->create(['name' => 'Same Trash', 'nodes' => []], 'a', 'user-a');
+        $second = $service->create(['name' => 'Same Trash', 'nodes' => []], 'b', 'user-b');
+        $service->delete((string) $first['id'], 'user-a');
+        $service->delete((string) $second['id'], 'user-b');
+
+        try {
+            $service->restore('Same Trash');
+            self::fail('an ambiguous trash name must not restore an arbitrary lab');
+        } catch (HttpException $exception) {
+            self::assertSame(409, $exception->status);
+            self::assertStringContainsString('id', strtolower($exception->getMessage()));
+        }
+        self::assertCount(2, $service->trash());
+
+        $restored = $service->restore((string) $first['id']);
+        self::assertSame($first['id'], $restored['id']);
+        $remaining = $service->trash();
+        self::assertCount(1, $remaining);
+        self::assertSame($second['id'], $remaining[0]['id']);
+    }
+
+    public function testTrashRestorePrefersCanonicalIdOverAnotherEntryName(): void
+    {
+        $service = $this->service();
+        $first = $service->create(['name' => 'Canonical Target', 'nodes' => []], 'a', 'user-a');
+        $second = $service->create(['name' => (string) $first['id'], 'nodes' => []], 'b', 'user-b');
+        $service->delete((string) $first['id'], 'user-a');
+        $service->delete((string) $second['id'], 'user-b');
+        foreach ($service->trash() as $entry) {
+            if ((string) $entry['id'] !== (string) $second['id']) {
+                continue;
+            }
+            $metadataPath = $this->config->labsDir . '/.trash/' . (string) $entry['trash_token'] . '.json';
+            $metadata = json_decode((string) file_get_contents($metadataPath), true, 512, JSON_THROW_ON_ERROR);
+            $metadata['deleted_at'] = (int) $metadata['deleted_at'] + 10;
+            file_put_contents($metadataPath, json_encode($metadata, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT));
+        }
+
+        $restored = $service->restore((string) $first['id']);
+        self::assertSame($first['id'], $restored['id']);
+        self::assertSame('Canonical Target', $restored['name']);
+        $remaining = $service->trash();
+        self::assertCount(1, $remaining);
+        self::assertSame($second['id'], $remaining[0]['id']);
+    }
+
     /**
      * @param list<int> $networks
      * @return array<string, mixed>

@@ -174,6 +174,7 @@ final class LabService
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -294,7 +295,7 @@ final class LabService
             throw new HttpException(422, 'The lab file is empty or too large.');
         }
 
-        $lab = $this->parser->parseXml($xml);
+        $lab = $this->parser->parseXml($xml, true);
         $this->assertLabBounds($lab);
         $prepared = $this->demoGuard?->prepareImport($ownerId, $lab);
         if ($prepared !== null) {
@@ -1011,6 +1012,7 @@ final class LabService
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1391,6 +1393,7 @@ final class LabService
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1435,6 +1438,7 @@ final class LabService
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1482,6 +1486,7 @@ final class LabService
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1587,7 +1592,9 @@ final class LabService
         ) {
             throw new HttpException(422, 'Snapshot name is required.');
         }
-        // Snapshot XML is persisted too; it must not bake in a truncated RAM.
+        // Snapshot XML is persisted too; ambiguous node identity or a
+        // truncated RAM must not enter the snapshot store.
+        NodeIdentity::assertValid((string) $lab['id'], $lab);
         $this->validateEngineRam($lab);
 
         $repository = $this->snapshotRepository();
@@ -1635,7 +1642,7 @@ final class LabService
         if ($snapshot === null) {
             throw new HttpException(404, 'Snapshot not found.');
         }
-        $restored = $this->parser->parseXml((string) $snapshot['xml']);
+        $restored = $this->parser->parseXml((string) $snapshot['xml'], true);
         $restoredNetworks = $this->labNetworks($restored);
         if (!$isAdmin) {
             $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($restored));
@@ -1753,6 +1760,7 @@ final class LabService
     public function delete(string $id, ?string $userId = null): void
     {
         [$lab, $path] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         // A running lab is never a delete candidate: stop retention is
         // deliberate and stopping alone must not release a runtime slot.
         $this->assertNoRunningNodes($lab);
@@ -1856,65 +1864,85 @@ final class LabService
     }
 
     /**
+     * Resolve one trash entry by canonical lab id first, then by a unique
+     * display name. Ambiguous names are refused instead of picking a token.
+     *
      * @return array<string, mixed>
      */
-    public function restore(string $id): array
+    public function resolveTrashEntry(string $reference): array
     {
-        $this->purgeExpiredTrash();
-        $directory = $this->trashDir();
-        if (!is_dir($directory)) {
-            throw new HttpException(404, 'Lab not found in trash.');
+        $entries = $this->trash();
+        $byId = [];
+        foreach ($entries as $entry) {
+            if ((string) ($entry['id'] ?? '') === $reference) {
+                $byId[] = $entry;
+            }
         }
-        foreach ($this->trash() as $entry) {
-            if ((string) $entry['id'] !== $id && (string) $entry['name'] !== $id) {
-                continue;
-            }
-            $token = (string) $entry['trash_token'];
-            $labFile = $directory . '/' . $token . '.unl';
-            $lab = $this->parser->parse($labFile);
-            // Trash restore moves the same lab back; it does not introduce a
-            // new binding, so editors stay allowed. Demo guests still may not
-            // get a host network back into their labs.
-            $networks = $this->labNetworks($lab);
-            $this->uplinkPolicy()->assertNetworks($networks);
-            $this->demoGuard?->assertNoHostNetworks($lab['attributes']['owner'] ?? null, $networks);
-            $folder = dirname((string) $entry['original_path']);
-            $folder = $folder === '.' ? '' : $folder;
-            $path = $this->targetPath($this->slug((string) $lab['name']), $folder === '' ? null : $folder);
-            if (!rename($labFile, $path)) {
-                throw new RuntimeException('Cannot restore the lab.');
-            }
-            @unlink($directory . '/' . $token . '.json');
+        if (count($byId) === 1) {
+            return $byId[0];
+        }
+        if (count($byId) > 1) {
+            throw new HttpException(409, 'Ambiguous trash lab id; use the trash entry list.');
+        }
 
-            return $this->metadata($lab, $path);
+        $byName = [];
+        foreach ($entries as $entry) {
+            if ((string) ($entry['name'] ?? '') === $reference) {
+                $byName[] = $entry;
+            }
+        }
+        if (count($byName) === 1) {
+            return $byName[0];
+        }
+        if (count($byName) > 1) {
+            throw new HttpException(409, 'Ambiguous lab name in trash; restore or purge by canonical lab id.');
         }
 
         throw new HttpException(404, 'Lab not found in trash.');
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    public function restore(string $id): array
+    {
+        $entry = $this->resolveTrashEntry($id);
+        $directory = $this->trashDir();
+        $token = (string) $entry['trash_token'];
+        $labFile = $directory . '/' . $token . '.unl';
+        $lab = $this->parser->parse($labFile);
+        // Trash restore moves the same lab back; it does not introduce a
+        // new binding, so editors stay allowed. Demo guests still may not
+        // get a host network back into their labs.
+        $networks = $this->labNetworks($lab);
+        $this->uplinkPolicy()->assertNetworks($networks);
+        $this->demoGuard?->assertNoHostNetworks($lab['attributes']['owner'] ?? null, $networks);
+        $folder = dirname((string) $entry['original_path']);
+        $folder = $folder === '.' ? '' : $folder;
+        $path = $this->targetPath($this->slug((string) $lab['name']), $folder === '' ? null : $folder);
+        if (!rename($labFile, $path)) {
+            throw new RuntimeException('Cannot restore the lab.');
+        }
+        @unlink($directory . '/' . $token . '.json');
+
+        return $this->metadata($lab, $path);
+    }
+
     public function purge(string $id): void
     {
+        $entry = $this->resolveTrashEntry($id);
         $directory = $this->trashDir();
-        foreach ($this->trash() as $entry) {
-            if ((string) $entry['id'] !== $id && (string) $entry['name'] !== $id) {
-                continue;
+        $token = (string) $entry['trash_token'];
+        $labFile = $directory . '/' . $token . '.unl';
+        if (is_file($labFile)) {
+            try {
+                $trashedLab = $this->parser->parse($labFile);
+                $this->projectWorkingCopyStore()->deleteForLab((string) ($trashedLab['id'] ?? ''));
+            } catch (\Throwable) {
             }
-            $token = (string) $entry['trash_token'];
-            $labFile = $directory . '/' . $token . '.unl';
-            if (is_file($labFile)) {
-                try {
-                    $trashedLab = $this->parser->parse($labFile);
-                    $this->projectWorkingCopyStore()->deleteForLab((string) ($trashedLab['id'] ?? ''));
-                } catch (\Throwable) {
-                }
-            }
-            @unlink($labFile);
-            @unlink($directory . '/' . $token . '.json');
-
-            return;
         }
-
-        throw new HttpException(404, 'Lab not found in trash.');
+        @unlink($labFile);
+        @unlink($directory . '/' . $token . '.json');
     }
 
     private function trashDir(): string
@@ -2054,6 +2082,7 @@ final class LabService
     public function start(string $id, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         // Validate stored RAM before locks, bridges or any agent call so a
         // malformed file cannot reach the agent as a truncated value.
         $this->validateEngineRam($lab);
@@ -2230,6 +2259,7 @@ final class LabService
     public function stop(string $id, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $stopped = [];
         foreach ($this->engineNodes($lab) as $node) {
             $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
@@ -2256,6 +2286,7 @@ final class LabService
     public function wipe(string $id, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $wiped = [];
         $this->stopAndWipeLabRuntime($lab, $wiped);
         $this->safeCleanupLab((string) $lab['id']);
@@ -2272,6 +2303,7 @@ final class LabService
     public function startNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $this->validateEngineRam($lab);
         // A guest with an edit grant on a non-guest lab must not get L2 access
         // through an administrator's host binding. The check uses the actor and
@@ -2303,6 +2335,7 @@ final class LabService
     public function stopNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
         $result = $this->agent->stop($this->agentNodeID((string) $lab['id'], (string) $node['id']));
         if ($userId !== null) {
@@ -2318,6 +2351,7 @@ final class LabService
     public function wipeNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
         $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
         try {
@@ -2347,6 +2381,7 @@ final class LabService
     public function openConsole(string $id, string $nodeID, ?string $userId = null): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
 
         try {
@@ -2527,6 +2562,7 @@ final class LabService
         bool $requireConnected = true,
     ): array {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
         $interfaces = is_array($node['interfaces'] ?? null) ? array_values($node['interfaces']) : [];
         if ($requireConnected) {
@@ -2591,6 +2627,7 @@ final class LabService
     public function nodeStatus(string $id, string $nodeID): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
 
         return $this->agent->nodeStatus($this->agentNodeID((string) $lab['id'], (string) $node['id']));
@@ -2602,6 +2639,7 @@ final class LabService
     public function nodes(string $id): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $result = [];
         foreach ($this->engineNodes($lab) as $node) {
             $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
@@ -2763,6 +2801,7 @@ final class LabService
         }
 
         $nodes = $this->labNodes($lab);
+        NodeIdentity::assertEngineNodeIds($lab);
         foreach ($nodes as $node) {
             $id = (string) ($node['id'] ?? '');
             if ($id !== '' && (strlen($id) > LabLimits::MAX_FIELD_BYTES
@@ -3284,10 +3323,7 @@ final class LabService
 
     private function agentNodeID(string $labID, string $nodeID): string
     {
-        $value = (string) preg_replace('/[^A-Za-z0-9_.-]/', '-', $labID . '-' . $nodeID);
-        $value = ltrim($value, '.-');
-
-        return substr($value, 0, 64);
+        return NodeIdentity::agentNodeID($labID, $nodeID);
     }
 
     /**
@@ -3296,10 +3332,37 @@ final class LabService
      */
     private function findNode(array $lab, string $nodeID): array
     {
-        $nodeID = RouteId::node($nodeID);
-        foreach ($this->labNodes($lab) as $node) {
-            if ((string) $node['id'] === $nodeID || (string) $node['name'] === $nodeID) {
-                return $node;
+        $reference = RouteId::node($nodeID);
+        $all = $this->labNodes($lab);
+        $engine = array_values(array_filter($all, static fn (array $node): bool => NodeIdentity::isEngineNode($node)));
+
+        // Prefer engine nodes so a display-only text/picture element cannot
+        // shadow a runtime node with its generic id or name namespace.
+        foreach ([$engine, $all] as $nodes) {
+            $byId = [];
+            foreach ($nodes as $node) {
+                if ((string) ($node['id'] ?? '') === $reference) {
+                    $byId[] = $node;
+                }
+            }
+            if (count($byId) === 1) {
+                return $byId[0];
+            }
+            if (count($byId) > 1) {
+                throw new HttpException(409, 'Ambiguous node reference; use a unique node id.');
+            }
+
+            $byName = [];
+            foreach ($nodes as $node) {
+                if ((string) ($node['name'] ?? '') === $reference) {
+                    $byName[] = $node;
+                }
+            }
+            if (count($byName) === 1) {
+                return $byName[0];
+            }
+            if (count($byName) > 1) {
+                throw new HttpException(409, 'Ambiguous node reference; use the node id.');
             }
         }
 
@@ -3667,6 +3730,9 @@ final class LabService
         ?string $quotaOwner = null,
         ?string $quotaExcludeLabId = null,
     ): array {
+        // Every persisted lab must have unambiguous engine node ids and derived
+        // agent ids before any writer output or file is produced.
+        NodeIdentity::assertValid((string) ($lab['id'] ?? ''), $lab);
         // Every persisted revision passes the same RAM gate before the writer
         // can cast an attribute to int. This also covers metadata-only saves,
         // duplicate/move and snapshot restores, which never normalize nodes.
