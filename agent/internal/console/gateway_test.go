@@ -5,8 +5,11 @@ package console
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -581,6 +584,403 @@ func (s *fakeStream) writtenBytes() []byte {
 	defer s.mu.Unlock()
 
 	return append([]byte(nil), s.written...)
+}
+
+// Regression MED-31: console WebSocket admissions must have explicit per-node
+// capacity (default 4), reject excess connections, and release slots on close.
+func TestConsoleWebSocketConnectionLimitRejectsExcessAndReleases(t *testing.T) {
+	store := token.New()
+	value, err := store.Issue("node-1", "user-1", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := New("127.0.0.1:0", nil, store, Options{})
+	var streamsMu sync.Mutex
+	var streams []*fakeStream
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		_, protocol, ok := gateway.authorizeConsole(writer, request)
+		if !ok {
+			return
+		}
+		stream := newFakeStream()
+		streamsMu.Lock()
+		streams = append(streams, stream)
+		streamsMu.Unlock()
+		gateway.bridgeProtocol(writer, request, stream, nil, protocol)
+	}))
+	t.Cleanup(server.Close)
+
+	protocol := token.SubprotocolPrefix + value
+	var connections []*websocket.Conn
+	defer func() {
+		for _, connection := range connections {
+			_ = connection.Close()
+		}
+		streamsMu.Lock()
+		for _, stream := range streams {
+			_ = stream.Close()
+		}
+		streamsMu.Unlock()
+	}()
+
+	const allowed = 4
+	for index := 0; index < allowed; index++ {
+		connection, _, dialErr := tryDial(server, "/ws", nil, []string{protocol})
+		if dialErr != nil {
+			t.Fatalf("connection %d: %v", index, dialErr)
+		}
+		connections = append(connections, connection)
+	}
+
+	excess, response, dialErr := tryDial(server, "/ws", nil, []string{protocol})
+	if dialErr == nil {
+		_ = excess.Close()
+		t.Fatal("fifth concurrent console connection was admitted")
+	}
+	if response == nil || response.StatusCode != http.StatusTooManyRequests {
+		if response != nil {
+			_ = response.Body.Close()
+			t.Fatalf("excess connection status = %d, want 429", response.StatusCode)
+		}
+		t.Fatalf("excess connection failed without a response: %v", dialErr)
+	}
+	_ = response.Body.Close()
+
+	if err := connections[0].Close(); err != nil {
+		t.Fatalf("close first connection: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var replacement *websocket.Conn
+	for time.Now().Before(deadline) {
+		connection, retryResponse, retryErr := tryDial(server, "/ws", nil, []string{protocol})
+		if retryErr == nil {
+			replacement = connection
+			break
+		}
+		if retryResponse != nil {
+			_ = retryResponse.Body.Close()
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if replacement == nil {
+		t.Fatal("console connection capacity was not released after close")
+	}
+	_ = replacement.Close()
+}
+
+// Regression MED-31: an oversized inbound console frame closes the socket
+// without being forwarded to the engine stream, and releases admission.
+func TestConsoleWebSocketOversizedFrameRejected(t *testing.T) {
+	store := token.New()
+	value, err := store.Issue("node-1", "user-1", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := New("127.0.0.1:0", nil, store, Options{})
+	stream := newFakeStream()
+	defer stream.Close()
+	server := newConsoleTestServer(t, gateway, stream)
+	connection, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + value})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer connection.Close()
+
+	_ = connection.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	_ = connection.WriteMessage(websocket.BinaryMessage, make([]byte, (1<<20)+1))
+	_ = connection.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		if _, _, readErr := connection.ReadMessage(); readErr != nil {
+			var netErr net.Error
+			if errors.As(readErr, &netErr) && netErr.Timeout() {
+				t.Fatal("oversized console frame left the connection open")
+			}
+			break
+		}
+	}
+	if written := stream.writtenBytes(); len(written) != 0 {
+		t.Fatalf("oversized console frame reached the engine stream: %d bytes", len(written))
+	}
+}
+
+func issueConsoleToken(t *testing.T, store *token.Store, node, user string) string {
+	t.Helper()
+	value, err := store.Issue(node, user, time.Minute)
+	if err != nil {
+		t.Fatalf("issue console token %s/%s: %v", user, node, err)
+	}
+	return value
+}
+
+// newConsoleIdentityTestServer mirrors the production handlers: authenticate,
+// acquire the per-user/node admission lease, then bridge with that lease.
+func newConsoleIdentityTestServer(t *testing.T, gateway *Gateway) *httptest.Server {
+	t.Helper()
+	var streamsMu sync.Mutex
+	var streams []*fakeStream
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		entry, protocol, ok := gateway.authorizeConsole(writer, request)
+		if !ok {
+			return
+		}
+		lease, ok := gateway.acquireBridgeLease(entry.UserID, entry.NodeID)
+		if !ok {
+			writeConnectionLimit(writer)
+			return
+		}
+		defer lease.release()
+		stream := newFakeStream()
+		streamsMu.Lock()
+		streams = append(streams, stream)
+		streamsMu.Unlock()
+		defer stream.Close()
+		gateway.bridgeWithLease(writer, request, stream, nil, protocol, lease)
+	}))
+	t.Cleanup(func() {
+		server.Close()
+		streamsMu.Lock()
+		for _, stream := range streams {
+			_ = stream.Close()
+		}
+		streamsMu.Unlock()
+	})
+	return server
+}
+
+func TestConsoleConnectionLimitsPerPrincipalNodeGlobal(t *testing.T) {
+	t.Run("per node", func(t *testing.T) {
+		store := token.New()
+		gateway := New("127.0.0.1:0", nil, store, Options{})
+		gateway.connections.limits = wsLimits{global: 4, perUser: 4, perNode: 1}
+		server := newConsoleIdentityTestServer(t, gateway)
+		firstToken := issueConsoleToken(t, store, "node-1", "user-1")
+		connection, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + firstToken})
+		if err != nil {
+			t.Fatalf("first dial: %v", err)
+		}
+		defer connection.Close()
+		secondToken := issueConsoleToken(t, store, "node-1", "user-2")
+		excess, response, dialErr := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + secondToken})
+		if dialErr == nil {
+			_ = excess.Close()
+			t.Fatal("second console connection on the same node was admitted")
+		}
+		if response == nil || response.StatusCode != http.StatusTooManyRequests {
+			if response != nil {
+				_ = response.Body.Close()
+				t.Fatalf("per-node rejection status = %d, want 429", response.StatusCode)
+			}
+			t.Fatalf("per-node rejection error: %v", dialErr)
+		}
+		_ = response.Body.Close()
+		_ = connection.Close()
+		deadline := time.Now().Add(time.Second)
+		for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		recovered, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + secondToken})
+		if err != nil {
+			t.Fatalf("capacity was not released after close: %v", err)
+		}
+		_ = recovered.Close()
+	})
+
+	t.Run("per user", func(t *testing.T) {
+		store := token.New()
+		gateway := New("127.0.0.1:0", nil, store, Options{})
+		gateway.connections.limits = wsLimits{global: 4, perUser: 1, perNode: 4}
+		server := newConsoleIdentityTestServer(t, gateway)
+		first := issueConsoleToken(t, store, "node-1", "user-1")
+		connection, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + first})
+		if err != nil {
+			t.Fatalf("first dial: %v", err)
+		}
+		defer connection.Close()
+		second := issueConsoleToken(t, store, "node-2", "user-1")
+		excess, response, dialErr := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + second})
+		if dialErr == nil {
+			_ = excess.Close()
+			t.Fatal("second console connection for the same user was admitted")
+		}
+		if response == nil || response.StatusCode != http.StatusTooManyRequests {
+			if response != nil {
+				_ = response.Body.Close()
+				t.Fatalf("per-user rejection status = %d, want 429", response.StatusCode)
+			}
+			t.Fatalf("per-user rejection error: %v", dialErr)
+		}
+		_ = response.Body.Close()
+		_ = connection.Close()
+		deadline := time.Now().Add(time.Second)
+		for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		recovered, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + second})
+		if err != nil {
+			t.Fatalf("user capacity was not released after close: %v", err)
+		}
+		_ = recovered.Close()
+	})
+
+	t.Run("global", func(t *testing.T) {
+		store := token.New()
+		gateway := New("127.0.0.1:0", nil, store, Options{})
+		gateway.connections.limits = wsLimits{global: 2, perUser: 4, perNode: 4}
+		server := newConsoleIdentityTestServer(t, gateway)
+		first := issueConsoleToken(t, store, "node-1", "user-1")
+		second := issueConsoleToken(t, store, "node-2", "user-2")
+		firstConn, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + first})
+		if err != nil {
+			t.Fatalf("first dial: %v", err)
+		}
+		defer firstConn.Close()
+		secondConn, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + second})
+		if err != nil {
+			t.Fatalf("second dial: %v", err)
+		}
+		defer secondConn.Close()
+		third := issueConsoleToken(t, store, "node-3", "user-3")
+		excess, response, dialErr := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + third})
+		if dialErr == nil {
+			_ = excess.Close()
+			t.Fatal("third console connection exceeded the global limit")
+		}
+		if response == nil || response.StatusCode != http.StatusTooManyRequests {
+			if response != nil {
+				_ = response.Body.Close()
+				t.Fatalf("global rejection status = %d, want 429", response.StatusCode)
+			}
+			t.Fatalf("global rejection error: %v", dialErr)
+		}
+		_ = response.Body.Close()
+		_ = secondConn.Close()
+		deadline := time.Now().Add(time.Second)
+		for gateway.connections.activeCount() != 1 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		recovered, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + third})
+		if err != nil {
+			t.Fatalf("global capacity was not released: %v", err)
+		}
+		_ = recovered.Close()
+	})
+}
+
+func TestConsoleHandshakeFailureReleasesCapacity(t *testing.T) {
+	store := token.New()
+	gateway := New("127.0.0.1:0", nil, store, Options{})
+	gateway.connections.limits = wsLimits{global: 1, perUser: 1, perNode: 1}
+	server := newConsoleIdentityTestServer(t, gateway)
+	value := issueConsoleToken(t, store, "node-1", "user-1")
+	request, err := http.NewRequest(http.MethodGet, server.URL+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", server.URL)
+	request.Header.Set("Sec-WebSocket-Protocol", token.SubprotocolPrefix+value)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode < 400 {
+		t.Fatalf("non-WebSocket upgrade status = %d, want error", response.StatusCode)
+	}
+	deadline := time.Now().Add(time.Second)
+	for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gateway.connections.activeCount() != 0 {
+		t.Fatal("failed console handshake leaked connection capacity")
+	}
+	connection, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + value})
+	if err != nil {
+		t.Fatalf("capacity unavailable after failed handshake: %v", err)
+	}
+	_ = connection.Close()
+}
+
+func TestConsoleLivenessReleasesCapacity(t *testing.T) {
+	store := token.New()
+	gateway := New("127.0.0.1:0", nil, store, Options{})
+	gateway.connections.limits = wsLimits{global: 1, perUser: 1, perNode: 1}
+	gateway.pongWait = 120 * time.Millisecond
+	gateway.pingInterval = 30 * time.Millisecond
+	gateway.writeTimeout = 100 * time.Millisecond
+	server := newConsoleIdentityTestServer(t, gateway)
+	value := issueConsoleToken(t, store, "node-1", "user-1")
+	connection, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + value})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer connection.Close()
+	// Do not read, so the client cannot answer pings. The server must expire
+	// the connection and release capacity.
+	deadline := time.Now().Add(2 * time.Second)
+	for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if gateway.connections.activeCount() != 0 {
+		t.Fatal("unresponsive console connection was not released by liveness timeout")
+	}
+	recovered, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + value})
+	if err != nil {
+		t.Fatalf("capacity unavailable after liveness timeout: %v", err)
+	}
+	_ = recovered.Close()
+}
+
+func TestConsoleShutdownClosesConnectionsAndIsIdempotent(t *testing.T) {
+	store := token.New()
+	gateway := New("127.0.0.1:0", nil, store, Options{})
+	gateway.connections.limits = wsLimits{global: 1, perUser: 1, perNode: 1}
+	server := newConsoleIdentityTestServer(t, gateway)
+	value := issueConsoleToken(t, store, "node-1", "user-1")
+	connection, _, err := tryDial(server, "/ws", nil, []string{token.SubprotocolPrefix + value})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer connection.Close()
+	gateway.StopAdmissions()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := gateway.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	if err := gateway.Shutdown(context.Background()); err != nil {
+		t.Fatalf("second Shutdown: %v", err)
+	}
+	if gateway.connections.activeCount() != 0 {
+		t.Fatalf("active console connections after shutdown = %d", gateway.connections.activeCount())
+	}
+	_ = connection.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, _, err := connection.ReadMessage(); err == nil {
+		t.Fatal("console connection still readable after shutdown")
+	}
+}
+
+// MED-31: legitimate terminal/VNC-sized frames remain accepted and forwarded.
+func TestConsoleBridgeForwardsLargeLegitimateFrame(t *testing.T) {
+	gateway := New("127.0.0.1:0", nil, nil, Options{})
+	stream := newFakeStream()
+	defer stream.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		gateway.bridge(writer, request, stream, nil)
+	}))
+	defer server.Close()
+	connection := dialTestWebSocket(t, server)
+	defer connection.Close()
+	payload := bytes.Repeat([]byte("A"), 128<<10)
+	if err := connection.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+		t.Fatalf("write legitimate frame: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(stream.writtenBytes()) != len(payload) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := stream.writtenBytes(); !bytes.Equal(got, payload) {
+		t.Fatalf("large legitimate frame was not forwarded intact: got %d bytes", len(got))
+	}
 }
 
 func dialTestWebSocket(t *testing.T, server *httptest.Server) *websocket.Conn {

@@ -143,6 +143,67 @@ final class LabDeletionRemediationTest extends TestCase
         self::assertFileDoesNotExist($this->labPath());
     }
 
+    public function testSnapshotCleanupFailureLeavesOriginalOrDiscoverableTrashEntry(): void
+    {
+        $lab = $this->writeLab(['1' => 'vpcs']);
+        $this->snapshots->create((string) $lab['id'], 'before trash', 1, '<lab/>', null);
+        $this->pdo->exec(
+            "CREATE TRIGGER fail_trash_snapshot_delete BEFORE DELETE ON lab_snapshots "
+            . "BEGIN SELECT RAISE(ABORT, 'snapshot cleanup injected'); END"
+        );
+        $service = $this->service();
+
+        try {
+            $service->delete((string) $lab['id'], 'user-1');
+        } catch (\Throwable) {
+            // The failure may surface; recoverability is asserted below.
+        }
+
+        $originalExists = is_file($this->labPath());
+        $trash = $service->trash();
+        $inTrash = in_array((string) $lab['id'], array_column($trash, 'id'), true);
+        self::assertTrue(
+            $originalExists || $inTrash,
+            'a snapshot cleanup failure must leave the original lab or a discoverable trash entry',
+        );
+        if ($originalExists) {
+            self::assertSame([], $trash, 'rolling back the trash rename leaves no orphan trash entry');
+        }
+        $orphanFiles = glob($this->config->labsDir . '/.trash/*.unl') ?: [];
+        if ($inTrash) {
+            self::assertCount(1, $trash);
+        } else {
+            self::assertSame([], $orphanFiles, 'no invisible .unl may remain in trash');
+        }
+    }
+
+    public function testTrashMetadataFailureLeavesLabDiscoverable(): void
+    {
+        $lab = $this->writeLab(['1' => 'vpcs']);
+        $trashDir = $this->config->labsDir . '/.trash';
+        if (!is_dir($trashDir)) {
+            mkdir($trashDir, 0770, true);
+        }
+        chmod($trashDir, 0500);
+        $service = $this->service();
+
+        try {
+            $service->delete((string) $lab['id'], 'user-1');
+        } catch (\Throwable) {
+            // The metadata write failure may surface; recoverability is asserted below.
+        } finally {
+            chmod($trashDir, 0770);
+        }
+
+        $originalExists = is_file($this->labPath());
+        $trash = $service->trash();
+        $inTrash = in_array((string) $lab['id'], array_column($trash, 'id'), true);
+        self::assertTrue(
+            $originalExists || $inTrash,
+            'a trash metadata failure must leave the original lab or a discoverable trash entry',
+        );
+    }
+
     /**
      * @param array<int|string, string> $nodes Node id => engine type
      * @return array<string, mixed>

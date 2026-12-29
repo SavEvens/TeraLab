@@ -5,6 +5,7 @@ package engine
 
 import (
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -58,6 +59,80 @@ func TestReconcileRemovesStaleUplinkVethsButSparesHostBridge(t *testing.T) {
 	}
 }
 
+// waitForProcessExecutable tolerates the kernel exec window where CLOEXEC
+// fds are closed before the new mm is installed (Linux 6.12.117): Cmd.Start
+// can return while /proc/<pid>/exe still names the parent executable. A
+// simulated orphan must settle on its recorded executable and start time before
+// reconcile sees it, matching a real process left by a previous agent.
+func waitForProcessExecutable(
+	pid int,
+	exePath string,
+	timeout time.Duration,
+	startTicks func(int) uint64,
+	matches func(int, string, uint64) bool,
+) (uint64, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		if ticks := startTicks(pid); ticks != 0 && matches(pid, exePath, ticks) {
+			return ticks, nil
+		}
+		if time.Now().After(deadline) {
+			return 0, fmt.Errorf("process %d did not settle on executable %q", pid, exePath)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func requireProcessExecutable(t *testing.T, pid int, exePath string) uint64 {
+	t.Helper()
+	ticks, err := waitForProcessExecutable(pid, exePath, 5*time.Second, processStartTicks, processMatches)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return ticks
+}
+
+func TestWaitForProcessExecutableWaitsForTicksAndExecutable(t *testing.T) {
+	t.Run("waits through exec transition", func(t *testing.T) {
+		tickCalls := 0
+		matchCalls := 0
+		ticks, err := waitForProcessExecutable(
+			123,
+			"/usr/bin/sleep",
+			time.Second,
+			func(int) uint64 {
+				tickCalls++
+				if tickCalls < 3 {
+					return 0
+				}
+
+				return 4242
+			},
+			func(_ int, _ string, ticks uint64) bool {
+				matchCalls++
+				return ticks == 4242 && matchCalls >= 2
+			},
+		)
+		if err != nil || ticks != 4242 || tickCalls != 4 || matchCalls != 2 {
+			t.Fatalf("wait result = ticks:%d err:%v tickCalls:%d matchCalls:%d", ticks, err, tickCalls, matchCalls)
+		}
+	})
+
+	t.Run("reports timeout", func(t *testing.T) {
+		_, err := waitForProcessExecutable(
+			123,
+			"/usr/bin/sleep",
+			5*time.Millisecond,
+			func(int) uint64 { return 4242 },
+			func(int, string, uint64) bool { return false },
+		)
+		if err == nil {
+			t.Fatal("unsettled process must time out")
+		}
+	})
+}
+
 func TestReconcileKillsOrphansAndRemovesResources(t *testing.T) {
 	cfg := reconcileTestConfig(t)
 	sleepPath, err := exec.LookPath("sleep")
@@ -88,13 +163,14 @@ func TestReconcileKillsOrphansAndRemovesResources(t *testing.T) {
 		_ = orphan.Wait()
 	})
 
+	orphanTicks := requireProcessExecutable(t, orphan.Process.Pid, sleepPath)
 	statePath, err := writeTrustedState(t, manager, nodeState{
 		ID:         "node1",
 		LabID:      "lab1",
 		Engine:     "qemu",
 		Exe:        sleepPath,
 		PID:        orphan.Process.Pid,
-		StartTicks: processStartTicks(orphan.Process.Pid),
+		StartTicks: orphanTicks,
 		Taps:       []string{Spec{LabID: "lab1", ID: "node1"}.TapName(0)},
 	})
 	if err != nil {
@@ -391,6 +467,7 @@ func TestReconcileRejectsForgedTrustedState(t *testing.T) {
 		_ = victim.Wait()
 	})
 	_ = os.MkdirAll(filepath.Join(manager.net.SysClassNet, "eth0"), 0o755)
+	requireProcessExecutable(t, victim.Process.Pid, sleepPath)
 
 	cases := []struct {
 		name       string
@@ -496,10 +573,7 @@ func TestProcessMatchesRejectsEmptyExeAndReusedPid(t *testing.T) {
 		_ = command.Process.Kill()
 		_ = command.Wait()
 	})
-	ticks := processStartTicks(command.Process.Pid)
-	if ticks == 0 {
-		t.Fatal("cannot read the process start time")
-	}
+	ticks := requireProcessExecutable(t, command.Process.Pid, sleepPath)
 
 	cases := []struct {
 		name  string

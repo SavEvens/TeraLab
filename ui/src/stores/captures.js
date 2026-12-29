@@ -282,29 +282,48 @@ export async function startCapture({ labId, nodeId, labName, nodeName, index, la
   const response = await api.createCapture(labId, nodeId, index, options)
   const data = response?.data || {}
   const subprotocol = captureSubprotocol(data.token)
+  const captureId = String(data.id || '')
+  const cleanupServerCapture = async () => {
+    if (!captureId) return
+    try { await api.deleteCapture(labId, nodeId, index, captureId) } catch {}
+  }
   if (!data.ws_path || !subprotocol) {
+    await cleanupServerCapture()
     throw new Error('The capture response did not include a browser capability')
   }
   const tab = newTab({ labId, nodeId, labName, nodeName, index, label, data })
   tab.subprotocol = subprotocol
-  captureState.tabs.push(tab)
-  captureState.active = tab.id
-  // Every mutation after insertion must go through the reactive proxy: writing
-  // to the raw object bypasses Vue and leaves the analyzer view frozen at
-  // "connecting" while the store quietly accumulates packets.
-  const tracked = captureState.tabs[captureState.tabs.length - 1]
-
-  const socket = createSocket(wsUrl(tracked.wsPath), [subprotocol])
-  tracked.socket = socket
-  socket.binaryType = 'arraybuffer'
-  socket.onmessage = (event) => handleMessage(tracked, event)
-  socket.onerror = () => {
-    if (!tracked.ended && !tracked.error) {
-      tracked.error = 'Capture connection failed. Start a new capture to retry.'
+  const previousActive = captureState.active
+  let tracked = null
+  let inserted = false
+  try {
+    const socket = createSocket(wsUrl(tab.wsPath), [subprotocol])
+    captureState.tabs.push(tab)
+    inserted = true
+    // Every mutation after insertion must go through the reactive proxy: writing
+    // to the raw object bypasses Vue and leaves the analyzer view frozen at
+    // "connecting" while the store quietly accumulates packets.
+    tracked = captureState.tabs[captureState.tabs.length - 1]
+    captureState.active = tracked.id
+    tracked.socket = socket
+    socket.binaryType = 'arraybuffer'
+    socket.onmessage = (event) => handleMessage(tracked, event)
+    socket.onerror = () => {
+      if (!tracked.ended && !tracked.error) {
+        tracked.error = 'Capture connection failed. Start a new capture to retry.'
+      }
     }
+    socket.onclose = () => handleClose(tracked)
+    return tracked
+  } catch (exception) {
+    if (inserted && tracked) {
+      const position = captureState.tabs.indexOf(tracked)
+      if (position >= 0) captureState.tabs.splice(position, 1)
+      if (captureState.active === tracked.id) captureState.active = previousActive
+    }
+    await cleanupServerCapture()
+    throw exception instanceof Error ? exception : new Error('Could not open the capture connection')
   }
-  socket.onclose = () => handleClose(tracked)
-  return tracked
 }
 
 export function clearCapture(id) {

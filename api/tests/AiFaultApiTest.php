@@ -11,8 +11,10 @@ use Psr\Http\Message\ResponseInterface;
 use Slim\App as SlimApp;
 use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Factory\StreamFactory;
+use Symfony\Component\Yaml\Yaml;
 use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\Ai\AiHttpClient;
+use TeraLab\Api\Ai\GenerationProposalStore;
 use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
@@ -448,7 +450,7 @@ CFG,
 
     private function proposalLockIsHeld(string $proposalId): bool
     {
-        $path = $this->config->dataDir . '/ai-generation-locks/' . $proposalId . '.lock';
+        $path = GenerationProposalStore::lockPath($this->config, $proposalId);
         if (!is_file($path)) {
             return false;
         }
@@ -615,6 +617,206 @@ CFG,
         self::assertStringNotContainsString('configs/r2.cfg', $modelRequest);
         self::assertStringNotContainsString('sk-provider-fault-secret', $modelRequest);
         self::assertStringNotContainsString('fault-rw', $modelRequest);
+    }
+
+    public function testConfigFaultScopesInlineEditToResolvedOwnerAndReparses(): void
+    {
+        $labYaml = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata:\n  id: shared-inline-source\n  name: Shared Inline Lab\n  description: Two inline configs share a line.\nlayout:\n  mode: grid\ntopology:\n  source: ./topologies/root.yaml\n";
+        $topology = <<<'YAML'
+apiVersion: teralab.io/v2
+kind: Topology
+metadata:
+  id: shared-inline-root
+  name: Shared inline root
+devices:
+  - id: R1
+    name: Router 1
+    template: vpcs
+    ports: 1
+    config:
+      startup:
+        - inline: |
+            hostname R1
+            ip default-gateway 10.0.12.1
+  - id: R2
+    name: Router 2
+    template: vpcs
+    ports: 1
+    config:
+      startup:
+        - inline: |
+            hostname R2
+            ip default-gateway 10.0.12.1
+YAML;
+        $labId = $this->createSourceLabFromFiles([
+            'lab.yaml' => $labYaml,
+            'topologies/root.yaml' => $topology,
+        ], 'Shared Inline Lab');
+        $this->configureSettings();
+        $options = $this->faultOptions($labId);
+        $r2Target = null;
+        foreach ($options['targets'] as $target) {
+            if (str_contains((string) $target['label'], 'Router 2 startup config')) {
+                $r2Target = $target;
+                break;
+            }
+        }
+        self::assertIsArray($r2Target);
+
+        $this->modelFault('wrong_gateway', (string) $r2Target['id']);
+        $preview = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/faults/preview', [
+            'category' => 'config',
+            'difficulty' => 'beginner',
+            'mode' => 'review',
+            'target' => $r2Target['id'],
+        ]);
+        self::assertSame(200, $preview->getStatusCode(), (string) $preview->getBody());
+        $proposal = $this->json($preview)['data']['proposal'];
+        self::assertSame('valid', $proposal['status']);
+        self::assertSame('topologies/root.yaml', $proposal['reveal']['changes'][0]['path']);
+
+        $file = $this->json($this->adminRequest(
+            'GET',
+            '/api/v2/ai/faults/proposals/' . $proposal['id'] . '/files?path=topologies/root.yaml',
+        ))['data'];
+        $content = (string) $file['content'];
+        $parsed = Yaml::parse($content);
+        self::assertIsArray($parsed);
+        self::assertIsArray($parsed['devices'] ?? null);
+        $r1 = (string) $parsed['devices'][0]['config']['startup'][0]['inline'];
+        $r2 = (string) $parsed['devices'][1]['config']['startup'][0]['inline'];
+        self::assertStringContainsString('hostname R1', $r1);
+        self::assertStringContainsString('ip default-gateway 10.0.12.1', $r1);
+        self::assertStringNotContainsString('10.0.12.254', $r1);
+        self::assertStringContainsString('hostname R2', $r2);
+        self::assertStringContainsString('ip default-gateway 10.0.12.254', $r2);
+        self::assertStringNotContainsString('10.0.12.1', $r2);
+    }
+
+    public function testAmbiguousInlineConfigEditIsRefused(): void
+    {
+        $labYaml = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata:\n  id: ambiguous-inline-source\n  name: Ambiguous Inline Lab\n  description: Two identical inline configs.\nlayout:\n  mode: grid\ntopology:\n  source: ./topologies/root.yaml\n";
+        $topology = <<<'YAML'
+apiVersion: teralab.io/v2
+kind: Topology
+metadata:
+  id: ambiguous-inline-root
+  name: Ambiguous inline root
+devices:
+  - id: R1
+    name: Router 1
+    template: vpcs
+    ports: 1
+    config:
+      startup:
+        - inline: |
+            hostname Shared
+            ip default-gateway 10.0.12.1
+  - id: R2
+    name: Router 2
+    template: vpcs
+    ports: 1
+    config:
+      startup:
+        - inline: |
+            hostname Shared
+            ip default-gateway 10.0.12.1
+YAML;
+        $labId = $this->createSourceLabFromFiles([
+            'lab.yaml' => $labYaml,
+            'topologies/root.yaml' => $topology,
+        ], 'Ambiguous Inline Lab');
+        $this->configureSettings();
+        $options = $this->faultOptions($labId);
+        $r2Target = null;
+        foreach ($options['targets'] as $target) {
+            if (str_contains((string) $target['label'], 'Router 2 startup config')) {
+                $r2Target = $target;
+                break;
+            }
+        }
+        self::assertIsArray($r2Target);
+
+        $this->modelFault('wrong_gateway', (string) $r2Target['id']);
+        $preview = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/faults/preview', [
+            'category' => 'config',
+            'difficulty' => 'beginner',
+            'mode' => 'review',
+            'target' => $r2Target['id'],
+        ]);
+        self::assertSame(409, $preview->getStatusCode(), (string) $preview->getBody());
+        self::assertStringContainsString('ambiguous', strtolower((string) $preview->getBody()));
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_generation_proposals')->fetchColumn());
+    }
+
+    public function testOversizeStructuredFaultSuggestionReturnsControlledSizeError(): void
+    {
+        $labId = $this->createSourceLab();
+        $this->configureSettings();
+        $options = $this->faultOptions($labId);
+        $targetId = (string) array_values(array_filter(
+            $options['targets'],
+            static fn (array $target): bool => str_contains((string) $target['label'], 'Router 1 startup config'),
+        ))[0]['id'];
+        $this->modelHandler = fn (array $payload): string => str_repeat('a', 65535) . 'é' . str_repeat('b', 32);
+        $preview = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/faults/preview', [
+            'category' => 'config',
+            'difficulty' => 'beginner',
+            'mode' => 'review',
+            'target' => $targetId,
+        ]);
+        self::assertSame(502, $preview->getStatusCode(), (string) $preview->getBody());
+        $body = (string) $preview->getBody();
+        self::assertStringContainsString('maximum size limit', $body);
+        self::assertStringNotContainsString('invalid JSON', $body);
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_generation_proposals')->fetchColumn());
+        $rows = $this->pdo()
+            ->query("SELECT result, details_json FROM audit_log WHERE action = 'ai.fault.preview'")
+            ->fetchAll();
+        self::assertCount(1, $rows);
+        self::assertSame('failure', (string) $rows[0]['result']);
+        $details = json_decode((string) $rows[0]['details_json'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('http_502', $details['error_code']);
+    }
+
+    public function testCommentedLinksHeaderStillDiscoversWiringTargets(): void
+    {
+        $files = $this->sourceProjectFiles('Commented Links Lab');
+        $files['topologies/root.yaml'] = str_replace(
+            "\nlinks:\n",
+            "\nlinks: # link list\n",
+            $files['topologies/root.yaml'],
+        );
+        self::assertStringContainsString('links: # link list', $files['topologies/root.yaml']);
+        $labId = $this->createSourceLabFromFiles($files, 'Commented Links Lab');
+        $this->configureSettings();
+        $options = $this->faultOptions($labId);
+        self::assertContains('disconnect_link', array_column($options['recipes'], 'id'));
+        self::assertContains('swap_interfaces', array_column($options['recipes'], 'id'));
+        $wiringTarget = null;
+        foreach ($options['targets'] as $target) {
+            if ($target['category'] === 'wiring' && in_array('disconnect_link', $target['recipes'], true)) {
+                $wiringTarget = $target;
+                break;
+            }
+        }
+        self::assertIsArray($wiringTarget);
+
+        $this->modelFault('disconnect_link', (string) $wiringTarget['id']);
+        $preview = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/faults/preview', [
+            'category' => 'wiring',
+            'difficulty' => 'beginner',
+            'mode' => 'review',
+            'target' => $wiringTarget['id'],
+        ]);
+        self::assertSame(200, $preview->getStatusCode(), (string) $preview->getBody());
+        $proposal = $this->json($preview)['data']['proposal'];
+        self::assertSame('valid', $proposal['status']);
+        $file = $this->json($this->adminRequest(
+            'GET',
+            '/api/v2/ai/faults/proposals/' . $proposal['id'] . '/files?path=topologies/root.yaml',
+        ))['data'];
+        self::assertStringContainsString('# link list', (string) $file['content']);
     }
 
     public function testFreshComposedV2WorkingCopyIsRequiredAndStaleOrMissingLabsAreRejected(): void

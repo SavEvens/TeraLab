@@ -334,8 +334,15 @@ async function loadProjectData() {
   }
 }
 
+function confirmDiscard(action) {
+  if (!dirtyFile.value) return true
+  return window.confirm(`Discard unsaved changes to ${selectedPath.value || 'this file'} and ${action}?`)
+}
+
 async function openFile(path) {
   if (!path || busy.value) return
+  if (path === selectedPath.value) return
+  if (!confirmDiscard(`open ${path}`)) return
   await loadFile(path)
 }
 
@@ -356,6 +363,7 @@ async function loadFile(path) {
 
 async function reloadProject() {
   if (!props.open || busy.value) return
+  if (!confirmDiscard('reload the project')) return
   const path = selectedPath.value
   if (path) selectedPath.value = path
   await loadProjectData()
@@ -388,6 +396,7 @@ async function saveDraft() {
 async function addFile() {
   const path = newPath.value.trim()
   if (!canEdit.value || !path || busy.value) return
+  if (!confirmDiscard(`add ${path}`)) return
   busy.value = true
   error.value = ''
   try {
@@ -416,6 +425,7 @@ async function addFile() {
 
 async function deleteSelected() {
   if (!canEdit.value || !selectedPath.value || busy.value) return
+  if (!confirmDiscard('delete this file')) return
   const deleting = selectedPath.value
   busy.value = true
   error.value = ''
@@ -445,6 +455,7 @@ async function deleteSelected() {
 
 function requestReplace() {
   if (!canEdit.value || busy.value) return
+  if (!confirmDiscard('replace the project source')) return
   emit('replace', { projectRevision: project.value.projectRevision })
 }
 
@@ -511,6 +522,7 @@ async function applySaved() {
 
 function close() {
   if (busy.value) return
+  if (!confirmDiscard('close the project')) return
   emit('close')
 }
 
@@ -522,6 +534,7 @@ watch(() => props.open, async (open) => {
 
 watch(() => props.refreshKey, async () => {
   if (!props.open) return
+  if (!confirmDiscard('reload the project')) return
   await loadProjectData()
 })
 </script>

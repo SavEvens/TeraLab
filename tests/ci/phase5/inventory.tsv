@@ -2,7 +2,7 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Phase 5 inventory: the live smoke harness exercised against
-# tests/ci/mock-live-server.mjs without Chromium or a live host (134 cases).
+# tests/ci/mock-live-server.mjs without Chromium or a live host (139 cases).
 # Columns: ID, phase, group, title, layer, runtime (seconds), requirement or
 # risk, mutation note (the local change that must make the case fail), owner.
 # IDs are unique across tests/ci/inventory.tsv and every phase inventory.
@@ -141,3 +141,8 @@ P5-CAP-030	5	CAP	a close before any terminal event still rejects	L3	<10s	P5-CAP-
 P5-CAP-031	5	CAP	an error frame followed by close settles only once	L3	<10s	P5-CAP-031	allow a later close to replace the error outcome	tl-ui
 P5-CAP-032	5	CAP	four capture bursts stay within the per-node console cap	L3	<10s	P5-CAP-032	reopen a third console per traffic burst	tl-ui
 P5-CAP-033	5	CAP	exchange results omit interface_index but reject a wrong one	L3	<10s	P5-CAP-033	require interface_index in the exchange response	tl-ui
+P5-API-060	5	API	sessionCookie selects teralab_session in either header order	L3	<10s	P5-API-060	make sessionCookie fall back to the first Set-Cookie header	tl-ui
+P5-API-061	5	API	sessionCookie takes Secure from the selected header only	L3	<10s	P5-API-061	read Secure from a different Set-Cookie header	tl-ui
+P5-API-062	5	API	sessionCookie fails closed without a current cookie	L3	<10s	P5-API-062	fall back to unetlab_session when teralab_session is absent	tl-ui
+P5-API-063	5	API	live login accepts dual-cookie responses in both header orders	L3	<10s	P5-API-063	send the legacy cookie from a dual-cookie login response	tl-ui
+P5-API-064	5	API	live login rejects a legacy-only cookie response	L3	<10s	P5-API-064	accept a legacy-only login response as an authenticated session	tl-ui

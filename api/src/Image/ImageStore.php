@@ -9,8 +9,6 @@ namespace TeraLab\Api\Image;
 use Closure;
 use PDO;
 use Psr\Http\Message\UploadedFileInterface;
-use RecursiveDirectoryIterator;
-use RecursiveIteratorIterator;
 use RuntimeException;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
@@ -342,25 +340,95 @@ final class ImageStore
         if ($image === null) {
             throw new HttpException(404, 'Image not found.');
         }
-        $path = (string) $image['path'];
+        $path = is_string($image['path'] ?? null) ? $image['path'] : '';
         foreach ($activePaths as $active) {
-            if ($active !== '' && realpath($active) === realpath($path)) {
+            if ($active !== '' && $this->samePath($active, $path)) {
                 throw new HttpException(409, 'The image is in use by a running node.');
             }
         }
 
-        $directory = dirname($path);
         $root = realpath($this->config->imagesDir);
-        $resolved = realpath($directory);
-        if ($root === false || $resolved === false || !str_starts_with($resolved, $root . DIRECTORY_SEPARATOR)) {
-            throw new HttpException(409, 'Refusing to delete outside the image store.');
+        $root = $root === false ? null : $root;
+        $kind = is_string($image['kind'] ?? null) ? $image['kind'] : '';
+        $managedDirectory = $this->managedImageDirectory($root, $id, $kind, $path);
+        if ($managedDirectory !== null) {
+            // A managed image owns exactly <images>/<kind>/<id>/. Recursive
+            // removal is limited to that validated directory and never follows
+            // a symlink inside it.
+            $this->removeDirectory($managedDirectory);
+        } else {
+            // Flat-layout rows only own their single file; adopt external rows
+            // only unlink a link inside the store and never touch the target.
+            $this->removeUnmanagedPath($root, $path);
         }
 
-        // Adopted images keep only a symlink in the store: removing the
-        // directory unlinks it and never follows or removes the legacy file.
-        $this->removeDirectory($resolved);
         $statement = $this->pdo->prepare('DELETE FROM images WHERE id = :id');
         $statement->execute([':id' => $id]);
+    }
+
+    private function managedImageDirectory(?string $root, string $id, string $kind, string $path): ?string
+    {
+        if ($root === null || $path === '' || !in_array($kind, self::KINDS, true)) {
+            return null;
+        }
+        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*\z/', $id) !== 1 || str_contains($id, '..')) {
+            return null;
+        }
+        $expected = $root . DIRECTORY_SEPARATOR . $kind . DIRECTORY_SEPARATOR . $id;
+        if (is_link($expected) || !is_dir($expected)) {
+            return null;
+        }
+        $expectedReal = realpath($expected);
+        if ($expectedReal === false || $expectedReal !== $expected) {
+            return null;
+        }
+        $directory = dirname($path);
+        if (is_link($directory)) {
+            return null;
+        }
+        $resolved = realpath($directory);
+        if ($resolved === false || $resolved !== $expectedReal) {
+            return null;
+        }
+
+        return $expectedReal;
+    }
+
+    private function removeUnmanagedPath(?string $root, string $path): void
+    {
+        if ($path === '') {
+            return;
+        }
+        if (is_dir($path) && !is_link($path)) {
+            throw new HttpException(409, 'Refusing to delete an unmanaged image directory.');
+        }
+        if (!is_link($path) && !file_exists($path)) {
+            return;
+        }
+        if ($root === null) {
+            return;
+        }
+        $parent = realpath(dirname($path));
+        if ($parent === false || ($parent !== $root && !str_starts_with($parent, $root . DIRECTORY_SEPARATOR))) {
+            return;
+        }
+        if (!@unlink($path) && (is_link($path) || file_exists($path))) {
+            throw new RuntimeException('Cannot remove the image file.');
+        }
+    }
+
+    private function samePath(string $left, string $right): bool
+    {
+        if ($left === '' || $right === '') {
+            return false;
+        }
+        $leftReal = realpath($left);
+        $rightReal = realpath($right);
+        if ($leftReal !== false && $rightReal !== false) {
+            return $leftReal === $rightReal;
+        }
+
+        return rtrim($left, '/\\') === rtrim($right, '/\\');
     }
 
     /**
@@ -587,17 +655,25 @@ final class ImageStore
 
     private function removeDirectory(string $directory): void
     {
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
-            RecursiveIteratorIterator::CHILD_FIRST
-        );
-        foreach ($iterator as $item) {
-            if ($item->isDir()) {
-                rmdir($item->getPathname());
-            } else {
-                unlink($item->getPathname());
-            }
+        $entries = @scandir($directory);
+        if ($entries === false) {
+            throw new RuntimeException('Cannot read the image directory.');
         }
-        rmdir($directory);
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $directory . DIRECTORY_SEPARATOR . $entry;
+            if (is_link($path) || !is_dir($path)) {
+                if (!@unlink($path)) {
+                    throw new RuntimeException('Cannot remove the image file.');
+                }
+                continue;
+            }
+            $this->removeDirectory($path);
+        }
+        if (!@rmdir($directory)) {
+            throw new RuntimeException('Cannot remove the image directory.');
+        }
     }
 }

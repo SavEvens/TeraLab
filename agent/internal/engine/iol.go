@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/creack/pty"
@@ -64,6 +65,10 @@ func iolAppID(spec Spec) int {
 }
 
 func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startIOLAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startIOLAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
 	if err := ensureExecutable(spec.Image); err != nil {
 		return NodeInfo{}, fmt.Errorf("%w: iol image is not executable: %v", ErrEngineUnavailable, err)
 	}
@@ -71,20 +76,38 @@ func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
 	if iourc == "" {
 		iourc = m.cfg.IOLIourc
 	}
-	if _, err := os.Stat(iourc); err != nil {
-		return NodeInfo{}, fmt.Errorf(
-			"%w: iourc not found at %s; install the user-supplied licence file",
-			ErrEngineUnavailable,
-			iourc,
-		)
+	licence, err := readIOLIourc(iourc)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return NodeInfo{}, fmt.Errorf(
+				"%w: iourc not found at %s; install the user-supplied licence file",
+				ErrEngineUnavailable,
+				iourc,
+			)
+		}
+		return NodeInfo{}, fmt.Errorf("%w: cannot read iourc: %v", ErrEngineUnavailable, err)
 	}
 	identity, err := m.labIdentityFor(spec)
 	if err != nil {
 		return NodeInfo{}, err
 	}
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
 
-	appID := iolAppID(spec)
-	peerID := iolPeerID(appID)
+	appID, peerID, iolReservation, err := m.reserveIOLIDs(spec, identity)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	registered := false
+	defer func() {
+		if !registered {
+			m.releaseIOLReservation(iolReservation)
+		}
+	}()
 	l1Keepalive := m.iolImageSupportsL1(identity, spec.Image)
 	if !l1Keepalive {
 		m.logger.Info("iol image does not advertise layer-1 keepalives; interface state will not follow the topology",
@@ -132,7 +155,7 @@ func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
 		m.cleanupTaps(taps)
 	}
 
-	if err := m.prepareIOLFiles(identity, runDir, iourc, strings.Join(netmapLines, "\n")+"\n"); err != nil {
+	if err := m.prepareIOLFilesContent(identity, handle, licence, strings.Join(netmapLines, "\n")+"\n", attempt); err != nil {
 		cleanup()
 		return NodeInfo{}, err
 	}
@@ -148,11 +171,10 @@ func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
 				startupConfig = fixed
 			}
 		}
-		if err := os.WriteFile(filepath.Join(runDir, "startup-config"), []byte(startupConfig), 0o640); err != nil {
+		if err := handle.writeFile("startup-config", []byte(startupConfig), 0o640, identity, attempt); err != nil {
 			cleanup()
 			return NodeInfo{}, fmt.Errorf("write iol startup configuration: %w", err)
 		}
-		m.chownAs(identity, filepath.Join(runDir, "startup-config"))
 		args = append(args, "-c", "startup-config")
 	}
 
@@ -161,7 +183,7 @@ func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
 		cleanup()
 		return NodeInfo{}, fmt.Errorf("open iol pty: %w", err)
 	}
-	logFile, err := os.OpenFile(filepath.Join(runDir, "engine.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	logFile, err := handle.openLog("engine.log", 0o640, identity, attempt)
 	if err != nil {
 		_ = ptmx.Close()
 		_ = tty.Close()
@@ -210,20 +232,21 @@ func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
 	}
 
 	node := &Node{
-		Spec:        spec,
-		Cmd:         command,
-		PTY:         ptmx,
-		Relays:      relays,
-		RunDir:      runDir,
-		Taps:        taps,
-		CgroupPath:  cgroupPath,
-		LabUID:      identity.UID,
-		LabGID:      identity.GID,
-		State:       "running",
-		Started:     time.Now(),
-		Done:        make(chan struct{}),
-		consoleDone: make(chan struct{}),
-		subscribers: map[chan []byte]struct{}{},
+		Spec:           spec,
+		Cmd:            command,
+		PTY:            ptmx,
+		Relays:         relays,
+		RunDir:         runDir,
+		Taps:           taps,
+		CgroupPath:     cgroupPath,
+		LabUID:         identity.UID,
+		LabGID:         identity.GID,
+		State:          "running",
+		Started:        time.Now(),
+		iolReservation: iolReservation,
+		Done:           make(chan struct{}),
+		consoleDone:    make(chan struct{}),
+		subscribers:    map[chan []byte]struct{}{},
 	}
 	go m.pumpPTY(node)
 
@@ -231,6 +254,7 @@ func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
 	if err != nil {
 		return info, err
 	}
+	registered = true
 	// The probe only runs once the node is registered: it attaches through
 	// the same console session as a client. It never fails the start.
 	m.startIOLPostBoot(node)
@@ -238,23 +262,64 @@ func (m *Manager) startIOL(spec Spec, runDir string) (NodeInfo, error) {
 	return info, nil
 }
 
+// readIOLIourc opens the configured licence once, verifies the checked inode
+// is regular, and reads that same descriptor. The startup path never reopens
+// the configured path after checking it.
+func readIOLIourc(iourc string) ([]byte, error) {
+	if iourc == "" {
+		return nil, &os.PathError{Op: "open", Path: iourc, Err: syscall.ENOENT}
+	}
+	absolute, err := filepath.Abs(iourc)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(absolute, string(os.PathSeparator)) {
+		return nil, errors.New("iourc path is not absolute")
+	}
+	file, err := os.OpenFile(absolute, os.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("iourc is not a regular file")
+	}
+
+	return io.ReadAll(file)
+}
+
 // prepareIOLFiles places the licence and interface map where IOL expects them.
 func (m *Manager) prepareIOLFiles(identity labIdentity, runDir, iourc, netmap string) error {
-	licence, err := os.ReadFile(iourc)
+	handle, err := openRunDirHandle(m.runRoot(), runDir)
+	if err != nil {
+		return err
+	}
+	defer handle.close()
+	licence, err := readIOLIourc(iourc)
 	if err != nil {
 		return fmt.Errorf("%w: cannot read iourc: %v", ErrEngineUnavailable, err)
 	}
-	licencePath := filepath.Join(runDir, "iourc")
-	if err := os.WriteFile(licencePath, licence, 0o640); err != nil {
+
+	return m.prepareIOLFilesContent(identity, handle, licence, netmap, nil)
+}
+
+func (m *Manager) prepareIOLFilesContent(
+	identity labIdentity,
+	handle *runDirHandle,
+	licence []byte,
+	netmap string,
+	attempt *startAttempt,
+) error {
+	if err := handle.writeFile("iourc", licence, 0o640, identity, attempt); err != nil {
 		return fmt.Errorf("write iol licence: %w", err)
 	}
-	m.chownAs(identity, licencePath)
-
-	netmapPath := filepath.Join(runDir, "NETMAP")
-	if err := os.WriteFile(netmapPath, []byte(netmap), 0o640); err != nil {
+	if err := handle.writeFile("NETMAP", []byte(netmap), 0o640, identity, attempt); err != nil {
 		return fmt.Errorf("write iol netmap: %w", err)
 	}
-	m.chownAs(identity, netmapPath)
 
 	return nil
 }

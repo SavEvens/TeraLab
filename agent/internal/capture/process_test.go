@@ -5,11 +5,14 @@ package capture
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 
@@ -288,6 +291,227 @@ func TestWrapperCommandStartsWithNilStdin(t *testing.T) {
 	}
 }
 
+// isolatedCaptureTempRoot points captureTempRoot at a private directory so
+// every workdir test can run as an unprivileged user without touching /tmp.
+func isolatedCaptureTempRoot(t *testing.T) string {
+	t.Helper()
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	return captureTempRoot()
+}
+
+func sentinelDirectory(t *testing.T, parent, name string) string {
+	t.Helper()
+	dir := filepath.Join(parent, name)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "keep"), []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func assertSentinelUntouched(t *testing.T, dir string) {
+	t.Helper()
+	info, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatalf("sentinel disappeared: %v", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o755 {
+		t.Fatalf("sentinel mode/type changed: %v %v", info.Mode(), info.IsDir())
+	}
+	content, err := os.ReadFile(filepath.Join(dir, "keep"))
+	if err != nil || string(content) != "untouched" {
+		t.Fatalf("sentinel content changed: %q, %v", content, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "keep" {
+		t.Fatalf("unexpected entries created in sentinel: %v", entries)
+	}
+}
+
+func testTargetForCurrentUser() engine.CaptureTarget {
+	target := fakeTarget()
+	if os.Geteuid() != 0 {
+		target.LabUID = uint32(os.Geteuid())
+		target.LabGID = uint32(os.Getegid())
+	}
+	return target
+}
+
+// Regression CRIT-01: a lab UID pre-creates the predictable capture temp root
+// as a symlink to a victim directory. The root agent must refuse it and must
+// not chmod/chown the symlink target.
+func TestPrepareWorkDirRefusesSymlinkedTempRoot(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	sentinel := sentinelDirectory(t, parent, "victim")
+	root := captureTempRoot()
+	if err := os.Symlink(sentinel, root); err != nil {
+		t.Fatal(err)
+	}
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+
+	if err := prepareWorkDir(path, target); err == nil {
+		t.Fatal("prepareWorkDir accepted a symlinked capture temp root")
+	}
+	assertSentinelUntouched(t, sentinel)
+}
+
+// Regression CRIT-01: a lab UID pre-creates the per-capture entry as a symlink
+// to a victim directory. Exclusive creation must refuse it and leave the
+// target's owner/mode/content untouched.
+func TestPrepareWorkDirRefusesPrecreatedSessionSymlink(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	root := captureTempRoot()
+	if err := os.Mkdir(root, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := sentinelDirectory(t, parent, "victim")
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	if err := os.Symlink(sentinel, path); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := prepareWorkDir(path, target); err == nil {
+		t.Fatal("prepareWorkDir accepted a pre-created session symlink")
+	}
+	assertSentinelUntouched(t, sentinel)
+}
+
+// Regression CRIT-01: an existing base with unsafe permissions is not silently
+// adopted; validation refuses it leaving unrelated entries unchanged.
+func TestPrepareWorkDirRejectsUntrustedBaseMode(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	root := captureTempRoot()
+	if err := os.Mkdir(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+
+	if err := prepareWorkDir(path, target); err == nil {
+		t.Fatal("prepareWorkDir accepted an unsafe temp root mode")
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o777 {
+		t.Fatalf("unsafe base mode was changed to %o", info.Mode().Perm())
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("session entry was created under an unsafe base: %v", err)
+	}
+}
+
+// Regression CRIT-01: session directories are created exclusively; a
+// pre-existing entry is not reused or modified.
+func TestPrepareWorkDirRefusesExistingSessionDirectory(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	root := captureTempRoot()
+	if err := os.Mkdir(root, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := prepareWorkDir(path, target); err == nil {
+		t.Fatal("prepareWorkDir reused a pre-existing session directory")
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o755 {
+		t.Fatalf("pre-existing session entry was modified: %v", info.Mode())
+	}
+}
+
+// Regression CRIT-01: cleanup must remove only owned session entries and must
+// never delete an arbitrary path supplied to it.
+func TestCleanupWorkDirRefusesPathOutsideBase(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	victim := sentinelDirectory(t, parent, "victim")
+
+	cleanupWorkDir(victim)
+	assertSentinelUntouched(t, victim)
+
+	root := captureTempRoot()
+	if err := os.Mkdir(root, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	traversal := filepath.Join(root, "..", "victim")
+	cleanupWorkDir(traversal)
+	assertSentinelUntouched(t, victim)
+}
+
+// Regression CRIT-01: cleanup refuses a symlinked session entry instead of
+// treating it as an owned directory to remove.
+func TestCleanupWorkDirRefusesSessionSymlink(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	root := captureTempRoot()
+	if err := os.Mkdir(root, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := sentinelDirectory(t, parent, "victim")
+	path := workDirFor(fakeTarget(), "0123456789abcdef0123456789abcdef")
+	if err := os.Symlink(sentinel, path); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanupWorkDir(path)
+	assertSentinelUntouched(t, sentinel)
+	if info, err := os.Lstat(path); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("unsafe session symlink was removed or replaced: %v, %v", info, err)
+	}
+}
+
+// Regression CRIT-01: the trusted base is stable across sessions; cleanup
+// removes the session directory but keeps the validated base in place.
+func TestPrepareWorkDirKeepsStableBaseAfterCleanup(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	root := captureTempRoot()
+
+	if err := prepareWorkDir(path, target); err != nil {
+		t.Fatalf("prepareWorkDir: %v", err)
+	}
+	cleanupWorkDir(path)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("session directory was not removed: %v", err)
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		t.Fatalf("stable capture base was removed: %v", err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o711 {
+		t.Fatalf("capture base changed after cleanup: %v", info.Mode())
+	}
+}
+
 // Regression: a lab uid with no supplementary groups cannot traverse
 // /var/lib/teralab (0750 teralab-api:teralab), so TShark's chdir failed and the
 // analyzer WS reported startup_failed. The work dir must live under the
@@ -299,6 +523,11 @@ func TestWorkDirUsesTraversableTempRoot(t *testing.T) {
 		LabUID:     200001,
 		LabGID:     200001,
 	}
+	if os.Geteuid() != 0 {
+		target.LabUID = uint32(os.Geteuid())
+		target.LabGID = uint32(os.Getegid())
+	}
+	isolatedCaptureTempRoot(t)
 	path := workDirFor(target, id)
 	root := captureTempRoot()
 	if !strings.HasPrefix(path, root+string(os.PathSeparator)) {
@@ -345,5 +574,447 @@ func TestWorkDirUsesTraversableTempRoot(t *testing.T) {
 	cleanupWorkDir(path)
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("cleanup did not remove %q: %v", path, err)
+	}
+}
+
+func TestPrepareWorkDirRejectsUnsafePaths(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	cases := []struct {
+		name string
+		path func(parent string) string
+	}{
+		{name: "empty", path: func(string) string { return "" }},
+		{name: "outside base", path: func(parent string) string {
+			return filepath.Join(parent, "capture-"+id)
+		}},
+		{name: "traversal", path: func(string) string {
+			return filepath.Join(captureTempRoot(), "..", "capture-"+id)
+		}},
+		{name: "unexpected prefix", path: func(string) string {
+			return filepath.Join(captureTempRoot(), "other-"+id)
+		}},
+		{name: "invalid id", path: func(string) string {
+			return filepath.Join(captureTempRoot(), "capture-not-a-valid-id")
+		}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			parent := t.TempDir()
+			t.Setenv("TMPDIR", parent)
+			target := testTargetForCurrentUser()
+			path := testCase.path(parent)
+			if err := prepareWorkDir(path, target); err == nil {
+				t.Fatalf("prepareWorkDir accepted unsafe path %q", path)
+			}
+			if _, err := os.Lstat(captureTempRoot()); !os.IsNotExist(err) {
+				t.Fatalf("unsafe path created the capture base: %v", err)
+			}
+			if path != "" {
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatalf("unsafe path created an entry: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareWorkDirRejectsUntrustedBaseType(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	root := captureTempRoot()
+	if err := os.WriteFile(root, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	if err := prepareWorkDir(path, target); err == nil {
+		t.Fatal("prepareWorkDir accepted a non-directory capture base")
+	}
+	content, err := os.ReadFile(root)
+	if err != nil || string(content) != "not a directory" {
+		t.Fatalf("untrusted base file changed: %q, %v", content, err)
+	}
+	if _, err := os.Lstat(path); err == nil || (!os.IsNotExist(err) && !errors.Is(err, syscall.ENOTDIR)) {
+		t.Fatalf("session entry created under untrusted base: %v", err)
+	}
+}
+
+func TestPrepareWorkDirRefusesWrongBaseOwner(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	root := captureTempRoot()
+	if err := os.Mkdir(root, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	ops := fakeWorkDirOwnershipOps()
+	ops.owner = func(*os.File) (uint32, uint32, error) {
+		return uint32(os.Geteuid()) + 1, uint32(os.Getegid()) + 1, nil
+	}
+	if err := prepareWorkDirWithOps(path, target, ops); err == nil {
+		t.Fatal("prepareWorkDir accepted a base owned by a foreign identity")
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.IsDir() || info.Mode().Perm() != 0o711 {
+		t.Fatalf("base changed after owner refusal: %v", info.Mode())
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("session entry created under foreign-owned base: %v", err)
+	}
+}
+
+func TestPrepareWorkDirRefusesWrongChildOwner(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	root := captureTempRoot()
+	if err := os.Mkdir(root, 0o711); err != nil {
+		t.Fatal(err)
+	}
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	real := defaultWorkDirOwnershipOps()
+	calls := 0
+	ops := fakeWorkDirOwnershipOps()
+	ops.owner = func(file *os.File) (uint32, uint32, error) {
+		calls++
+		if calls == 1 {
+			return real.owner(file)
+		}
+		return 424242, 424242, nil
+	}
+	if err := prepareWorkDirWithOps(path, target, ops); err == nil {
+		t.Fatal("prepareWorkDir accepted a child with the wrong owner")
+	}
+	if calls != 2 {
+		t.Fatalf("owner verification calls = %d, want base and child", calls)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("child directory was not removed after owner refusal: %v", err)
+	}
+	if info, err := os.Lstat(root); err != nil || !info.IsDir() || info.Mode().Perm() != 0o711 {
+		t.Fatalf("base changed after child owner refusal: %v, %v", info, err)
+	}
+}
+
+func TestPrepareWorkDirFailsClosedOnOwnershipChangeError(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	ops := fakeWorkDirOwnershipOps()
+	ops.chown = func(*os.File, int, int) error {
+		return errors.New("injected ownership failure")
+	}
+	if err := prepareWorkDirWithOps(path, target, ops); err == nil {
+		t.Fatal("prepareWorkDir ignored an ownership failure")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("failed session directory was not removed: %v", err)
+	}
+	if info, err := os.Lstat(captureTempRoot()); err != nil || !info.IsDir() || info.Mode().Perm() != 0o711 {
+		t.Fatalf("base not usable after ownership failure: %v, %v", info, err)
+	}
+	if err := prepareWorkDir(path, target); err != nil {
+		t.Fatalf("retry after ownership failure: %v", err)
+	}
+	cleanupWorkDir(path)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("retry session directory was not removed: %v", err)
+	}
+}
+
+func TestPrepareWorkDirFailsClosedOnChmodError(t *testing.T) {
+	t.Run("existing base keeps child cleaned", func(t *testing.T) {
+		parent := t.TempDir()
+		t.Setenv("TMPDIR", parent)
+		root := captureTempRoot()
+		if err := os.Mkdir(root, 0o711); err != nil {
+			t.Fatal(err)
+		}
+		target := testTargetForCurrentUser()
+		path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+		ops := defaultWorkDirOwnershipOps()
+		ops.chmod = func(*os.File, os.FileMode) error {
+			return errors.New("injected mode failure")
+		}
+		if err := prepareWorkDirWithOps(path, target, ops); err == nil {
+			t.Fatal("prepareWorkDir ignored a mode failure")
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("failed session directory was not removed: %v", err)
+		}
+		if info, err := os.Lstat(root); err != nil || info.Mode().Perm() != 0o711 {
+			t.Fatalf("base changed after mode failure: %v, %v", info, err)
+		}
+	})
+
+	t.Run("fresh base removed and retry works", func(t *testing.T) {
+		parent := t.TempDir()
+		t.Setenv("TMPDIR", parent)
+		target := testTargetForCurrentUser()
+		path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+		ops := defaultWorkDirOwnershipOps()
+		ops.chmod = func(*os.File, os.FileMode) error {
+			return errors.New("injected base mode failure")
+		}
+		if err := prepareWorkDirWithOps(path, target, ops); err == nil {
+			t.Fatal("prepareWorkDir ignored a base mode failure")
+		}
+		if _, err := os.Lstat(captureTempRoot()); !os.IsNotExist(err) {
+			t.Fatalf("partially created base was left behind: %v", err)
+		}
+		if err := prepareWorkDir(path, target); err != nil {
+			t.Fatalf("retry after mode failure: %v", err)
+		}
+		cleanupWorkDir(path)
+	})
+}
+
+func TestCleanupWorkDirRefusesUnsafeBaseAndChildTypes(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	t.Run("symlinked base", func(t *testing.T) {
+		parent := t.TempDir()
+		t.Setenv("TMPDIR", parent)
+		sentinel := filepath.Join(parent, "victim")
+		childDir := filepath.Join(sentinel, "capture-"+id)
+		if err := os.MkdirAll(childDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(childDir, "keep"), []byte("untouched"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		root := captureTempRoot()
+		if err := os.Symlink(sentinel, root); err != nil {
+			t.Fatal(err)
+		}
+		cleanupWorkDir(filepath.Join(root, "capture-"+id))
+		content, err := os.ReadFile(filepath.Join(childDir, "keep"))
+		if err != nil || string(content) != "untouched" {
+			t.Fatalf("cleanup through symlinked base touched victim: %q, %v", content, err)
+		}
+	})
+	t.Run("regular child entry", func(t *testing.T) {
+		parent := t.TempDir()
+		t.Setenv("TMPDIR", parent)
+		root := captureTempRoot()
+		if err := os.Mkdir(root, 0o711); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "capture-"+id)
+		if err := os.WriteFile(path, []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cleanupWorkDir(path)
+		content, err := os.ReadFile(path)
+		if err != nil || string(content) != "not a directory" {
+			t.Fatalf("cleanup removed an unexpected child type: %q, %v", content, err)
+		}
+	})
+	t.Run("invalid child name", func(t *testing.T) {
+		parent := t.TempDir()
+		t.Setenv("TMPDIR", parent)
+		root := captureTempRoot()
+		if err := os.Mkdir(root, 0o711); err != nil {
+			t.Fatal(err)
+		}
+		victim := filepath.Join(root, "victim")
+		if err := os.Mkdir(victim, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		cleanupWorkDir(victim)
+		if info, err := os.Lstat(victim); err != nil || !info.IsDir() {
+			t.Fatalf("cleanup removed an unrelated base entry: %v, %v", info, err)
+		}
+	})
+}
+
+func TestCleanupWorkDirRemovesNestedContentsWithoutFollowingLinks(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	target := testTargetForCurrentUser()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	if err := prepareWorkDir(path, target); err != nil {
+		t.Fatalf("prepareWorkDir: %v", err)
+	}
+	sentinel := sentinelDirectory(t, parent, "victim")
+	if err := os.Mkdir(filepath.Join(path, "nested"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "nested", "file"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sentinel, filepath.Join(path, "nested", "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sentinel, "keep"), filepath.Join(path, "linkfile")); err != nil {
+		t.Fatal(err)
+	}
+	cleanupWorkDir(path)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("session directory was not removed: %v", err)
+	}
+	assertSentinelUntouched(t, sentinel)
+	if info, err := os.Lstat(captureTempRoot()); err != nil || !info.IsDir() || info.Mode().Perm() != 0o711 {
+		t.Fatalf("stable base changed during nested cleanup: %v, %v", info, err)
+	}
+}
+
+func TestPrepareWorkDirConcurrentSessionsAndCleanup(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	target := fakeTarget()
+	ops := fakeWorkDirOwnershipOps()
+	const count = 12
+	paths := make([]string, count)
+	for i := range paths {
+		paths[i] = workDirFor(target, fmt.Sprintf("%032x", i+1))
+	}
+	var wait sync.WaitGroup
+	errs := make(chan error, count)
+	for _, path := range paths {
+		wait.Add(1)
+		go func(path string) {
+			defer wait.Done()
+			errs <- prepareWorkDirWithOps(path, target, ops)
+		}(path)
+	}
+	wait.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent prepare failed: %v", err)
+		}
+	}
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatalf("missing concurrent session %q: %v", path, err)
+		}
+		if !info.IsDir() || info.Mode().Perm() != 0o700 {
+			t.Fatalf("concurrent session mode/type = %v", info.Mode())
+		}
+	}
+	var cleanupWait sync.WaitGroup
+	for _, path := range paths {
+		cleanupWait.Add(1)
+		go func(path string) {
+			defer cleanupWait.Done()
+			cleanupWorkDir(path)
+		}(path)
+	}
+	cleanupWait.Wait()
+	for _, path := range paths {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatalf("concurrent cleanup left %q: %v", path, err)
+		}
+	}
+	if info, err := os.Lstat(captureTempRoot()); err != nil || !info.IsDir() || info.Mode().Perm() != 0o711 {
+		t.Fatalf("stable base changed after concurrent cleanup: %v, %v", info, err)
+	}
+}
+
+func TestPrepareWorkDirExclusiveSameSessionConcurrent(t *testing.T) {
+	parent := t.TempDir()
+	t.Setenv("TMPDIR", parent)
+	target := fakeTarget()
+	ops := fakeWorkDirOwnershipOps()
+	path := workDirFor(target, "0123456789abcdef0123456789abcdef")
+	type result struct {
+		err error
+	}
+	results := make(chan result, 2)
+	var wait sync.WaitGroup
+	for range 2 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			results <- result{err: prepareWorkDirWithOps(path, target, ops)}
+		}()
+	}
+	wait.Wait()
+	close(results)
+	successes, failures := 0, 0
+	for result := range results {
+		if result.err == nil {
+			successes++
+		} else {
+			failures++
+		}
+	}
+	if successes != 1 || failures != 1 {
+		t.Fatalf("same-id prepare results = %d success, %d failure; want 1/1", successes, failures)
+	}
+	cleanupWorkDir(path)
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("same-id session was not removed: %v", err)
+	}
+}
+
+// Regression MED-29: dumpcap and TShark share one bounded stderr sink. The
+// sink must be safe for concurrent writers and never grow past its limit.
+func TestCappedBufferConcurrentWritesStayBounded(t *testing.T) {
+	buffer := &cappedBuffer{limit: 1024}
+	chunk := []byte("abcdefgh")
+	const writers = 8
+	const writes = 500
+	var wait sync.WaitGroup
+	errs := make(chan error, writers)
+	for range writers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for range writes {
+				n, err := buffer.Write(chunk)
+				if n != len(chunk) || err != nil {
+					errs <- fmt.Errorf("Write = %d, %v; want %d, nil", n, err, len(chunk))
+					return
+				}
+			}
+		}()
+	}
+	wait.Wait()
+	close(errs)
+	for err := range errs {
+		t.Error(err)
+	}
+	if buffer.buffer.Len() > buffer.limit {
+		t.Fatalf("capped buffer grew to %d bytes, limit %d", buffer.buffer.Len(), buffer.limit)
+	}
+	if buffer.buffer.Len() == 0 {
+		t.Fatal("capped buffer discarded every concurrent write")
+	}
+}
+
+func TestManagerStartStreamFailsClosedOnOwnershipError(t *testing.T) {
+	manager, _ := newTestManager(t)
+	starter := &recordingStarter{}
+	manager.starter = starter.startProcess
+	ops := defaultWorkDirOwnershipOps()
+	ops.chown = func(*os.File, int, int) error {
+		return errors.New("injected manager ownership failure")
+	}
+	manager.workDirOps = ops
+	opened, err := manager.Open(validOpenRequest())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	session, err := manager.StartSession(opened.Token, ModeRaw)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer manager.Finish(session, EndUser)
+	if stream, err := manager.startStream(session); err == nil {
+		closeStream(stream)
+		t.Fatal("startStream ignored an ownership failure")
+	}
+	if starter.starts() != 0 {
+		t.Fatalf("startStream launched %d processes after ownership failure", starter.starts())
+	}
+	if _, err := os.Lstat(session.WorkDir); !os.IsNotExist(err) {
+		t.Fatalf("failed session directory was not cleaned: %v", err)
 	}
 }

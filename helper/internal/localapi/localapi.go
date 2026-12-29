@@ -113,6 +113,8 @@ func (s *pendingStore) take(launchID, challenge string) (pending, bool) {
 	return entry, true
 }
 
+const maxRateKeys = 1024
+
 type rateLimiter struct {
 	mu       sync.Mutex
 	now      func() time.Time
@@ -125,24 +127,56 @@ func newRateLimiter(now func() time.Time, max int, window time.Duration) *rateLi
 	return &rateLimiter{now: now, max: max, window: window, failures: map[string][]time.Time{}}
 }
 
+func (r *rateLimiter) pruneExpiredLocked(now time.Time) {
+	cutoff := now.Add(-r.window)
+	for key, entries := range r.failures {
+		recent := entries[:0]
+		for _, at := range entries {
+			if at.After(cutoff) {
+				recent = append(recent, at)
+			}
+		}
+		if len(recent) == 0 {
+			delete(r.failures, key)
+		} else {
+			r.failures[key] = recent
+		}
+	}
+}
+
+func (r *rateLimiter) evictExcessKeysLocked() {
+	for len(r.failures) > maxRateKeys {
+		var oldestKey string
+		var oldest time.Time
+		found := false
+		for key, entries := range r.failures {
+			latest := entries[len(entries)-1]
+			if !found || latest.Before(oldest) || (latest.Equal(oldest) && key < oldestKey) {
+				oldestKey, oldest, found = key, latest, true
+			}
+		}
+		delete(r.failures, oldestKey)
+	}
+}
+
 func (r *rateLimiter) Blocked(key string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	cutoff := r.now().Add(-r.window)
-	recent := make([]time.Time, 0, len(r.failures[key]))
-	for _, at := range r.failures[key] {
-		if at.After(cutoff) {
-			recent = append(recent, at)
-		}
-	}
-	r.failures[key] = recent
-	return len(recent) >= r.max
+	r.pruneExpiredLocked(r.now())
+	return len(r.failures[key]) >= r.max
 }
 
 func (r *rateLimiter) Fail(key string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.failures[key] = append(r.failures[key], r.now())
+	now := r.now()
+	r.pruneExpiredLocked(now)
+	recent := append(r.failures[key], now)
+	if r.max > 0 && len(recent) > r.max {
+		recent = recent[len(recent)-r.max:]
+	}
+	r.failures[key] = recent
+	r.evictExcessKeysLocked()
 }
 
 // Server serves the fixed loopback API.

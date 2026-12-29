@@ -13,7 +13,9 @@ the kernel remain separate components with their own licences.
 - `qemu-system-x86_64`, `qemu-img`
 - `composer` (only when `api/vendor` is absent)
 - Go 1.27+ (only when no prebuilt agent is supplied)
-- Node 22.12+ or 24+ and npm (to build the Vue UI; prebuilt `ui/dist` is used when present)
+- Node 22.12+ or 24+ and npm (to build the Vue UI; a valid prebuilt `ui/dist`
+  in the source tree is published without npm. The installer fails clearly when
+  neither a prebuilt bundle nor npm is available)
 - Apache 2.4 with `mod_proxy`, `mod_proxy_fcgi`, `mod_proxy_wstunnel`,
   `mod_setenvif`, `mod_rewrite`, and `mod_headers` (the browser security
   headers and CSP come from `mod_headers`)
@@ -252,7 +254,10 @@ The installer:
    bytes; never overwritten) and prints the token once;
 5. creates the `/var/lib/teralab` matrix, the `/etc/teralab/templates`
    directory and `/run/teralab`;
-6. builds the Vue UI and installs it at `html/ui`;
+6. validates and publishes the Vue UI atomically at `html/ui`: a valid
+   prebuilt `ui/dist` from the source tree is copied without npm, otherwise a
+   fresh npm build is made; a stale destination `ui/dist` is never reused and
+   the install fails clearly when neither bundle nor build tool exists;
 7. installs the root-owned firewall helper under
    `/usr/local/libexec/teralab/`, the Apache configuration and the
    `/etc/php/8.4/fpm/pool.d/teralab.conf` pool;
@@ -265,6 +270,14 @@ The installer:
 
 Options: `--root`, `--data`, `--source`, `--agent-binary`, `--no-systemd`,
 `--ksm`.
+
+Path options are validated before any mutation. `--root`, `--data` and
+`--source` must be absolute normalized paths without symlink components, and
+the install root, runtime data and source trees must not equal or nest in
+either direction. Broad destinations such as `/`, `/opt` and `/var` are
+refused. Existing dedicated custom layouts (for example
+`--root /srv/teralab --data /srv/teralab-data`) remain supported, and
+`apply-state.sh --package` uses the same validation for the package postinst.
 
 ### Service identities and file permissions
 
@@ -349,7 +362,10 @@ sudo scripts/check-install-perms.sh   # from a source checkout
 
 The check is read-only and exits non-zero when the database is group/world
 readable, code or a root helper (or its directory) is group/world writable, the
-tree is not root-owned, `www-data` is in `teralab` or can read the secret, the
+tree is not root-owned, `/etc/teralab` is not `root:teralab 0750` or
+`/etc/teralab/templates` is missing or not `teralab-api:teralab 0750`, the API
+identity cannot effectively traverse or read those directories (including
+through ACL precedence), `www-data` is in `teralab` or can read the secret, the
 first-run setup token is not `root:teralab 0640`, or the state directory is
 writable by an engine or the API identity. An absent setup token is skipped,
 so a host that has never run setup still passes.
@@ -940,8 +956,9 @@ and every visitor shares one rate-limit bucket.
   made by this release.
 - Dynamips: build and install the separate package:
   `sudo apt-get install cmake libelf-dev libpcap-dev && packaging/dynamips/build.sh`
-  then `sudo dpkg -i dist/teralab-dynamips_*.deb`. A licensed IOS image is
-  required and is never bundled.
+  then `sudo dpkg -i dist/teralab-dynamips_*.deb`. The build uses a private
+  unique work directory (`--work PATH` is a validated parent; `--out` must
+  remain separate). A licensed IOS image is required and is never bundled.
 - Docker: `docker` CLI and daemon on the agent host (`TERALAB_DOCKER`, default
   `/usr/bin/docker`); containers are unprivileged and connect only through lab
   bridges. See [Docker nodes](#docker-nodes).

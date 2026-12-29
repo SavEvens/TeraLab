@@ -146,8 +146,20 @@ final class CidrValue
         if ($this->bits !== $other->bits || $other->prefix < $this->prefix) {
             return false;
         }
+        $fullBytes = intdiv($this->prefix, 8);
+        if ($fullBytes > 0
+            && substr($other->bytes, 0, $fullBytes) !== substr($this->bytes, 0, $fullBytes)
+        ) {
+            return false;
+        }
+        $remainingBits = $this->prefix % 8;
+        if ($remainingBits === 0) {
+            return true;
+        }
+        $mask = (0xFF << (8 - $remainingBits)) & 0xFF;
 
-        return self::maskBytes($other->bytes, $this->bits, $this->prefix) === $this->bytes;
+        return (ord($other->bytes[$fullBytes]) & $mask)
+            === (ord($this->bytes[$fullBytes]) & $mask);
     }
 
     /**
@@ -165,15 +177,22 @@ final class CidrValue
      * network is exhausted.
      *
      * @param list<self> $reserved
+     * @param (callable(): void)|null $onCheck invoked before each CIDR comparison
      */
-    public function findFreeSubnet(int $prefix, array $reserved): ?self
+    public function findFreeSubnet(int $prefix, array $reserved, ?callable $onCheck = null): ?self
     {
         if ($prefix < $this->prefix || $prefix > $this->bits) {
             return null;
         }
         $overlapping = [];
         foreach ($reserved as $allocation) {
-            if ($allocation->bits === $this->bits && $this->overlaps($allocation)) {
+            if ($allocation->bits !== $this->bits) {
+                continue;
+            }
+            if ($onCheck !== null) {
+                $onCheck();
+            }
+            if ($this->overlaps($allocation)) {
                 $overlapping[] = $allocation;
             }
         }
@@ -191,11 +210,17 @@ final class CidrValue
         $candidate = $this->bytes;
         while (true) {
             $candidateCidr = new self($candidate, $this->bits, $prefix);
+            if ($onCheck !== null) {
+                $onCheck();
+            }
             if (!$this->contains($candidateCidr)) {
                 return null;
             }
             $conflict = null;
             foreach ($overlapping as $allocation) {
+                if ($onCheck !== null) {
+                    $onCheck();
+                }
                 if ($candidateCidr->overlaps($allocation)) {
                     $conflict = $allocation;
                     break;

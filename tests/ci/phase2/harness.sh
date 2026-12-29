@@ -124,6 +124,15 @@ p2_repo_write() {
 	git -C "$dir" update-index --add --cacheinfo "$mode,$blob,$rel"
 }
 
+p2_repo_write_live_evidence() {
+	local dir="$1" content
+	mkdir -p "$dir/scripts/lib"
+	chmod 0755 "$dir/scripts" "$dir/scripts/lib" 2>/dev/null || true
+	content="$(cat "$CI_REPO/scripts/lib/live_evidence.py")"
+	p2_repo_write "$dir" "scripts/lib/live_evidence.py" "$content" 100644
+	chmod 0644 "$dir/scripts/lib/live_evidence.py"
+}
+
 p2_repo_commit() {
 	local dir="$1" msg="${2:-commit}" branch="${3:-main}" parent="" tree commit cdate
 	if git -C "$dir" rev-parse --verify -q HEAD >/dev/null 2>&1; then
@@ -198,6 +207,7 @@ p2_clean_repo() {
 	p2_repo_write "$P2_REPO" "scripts/deploy-local.sh" '#!/usr/bin/env bash
 exit 0
 ' 100755
+	p2_repo_write_live_evidence "$P2_REPO"
 	# shellcheck disable=SC2034 # read by the case modules.
 	P2_HEAD="$(p2_repo_commit "$P2_REPO" init main)"
 }
@@ -413,14 +423,29 @@ p2_build_deb_repo() {
 		"$repo/html" "$repo/docs" "$repo/LICENSES" "$repo/dist/.tools"
 	printf '1.6.0\n' >"$repo/TERALAB_VERSION"
 	printf '{"name":"api"}\n' >"$repo/api/composer.json"
+	printf '{"packages":[]}\n' >"$repo/api/composer.lock"
+	printf 'parameters: {}\n' >"$repo/api/phpstan.neon"
 	printf '{"name":"ui"}\n' >"$repo/ui/package.json"
+	printf '{"lockfileVersion":3}\n' >"$repo/ui/package-lock.json"
+	printf 'module example.invalid/agent\n' >"$repo/agent/go.mod"
+	printf '' >"$repo/agent/go.sum"
 	printf '<html></html>\n' >"$repo/html/index.html"
 	printf '# release notes\n' >"$repo/docs/RELEASE-NOTES.md"
 	printf 'BSD-3\n' >"$repo/LICENSES/BSD-3-Clause.txt"
 	printf 'notice\n' >"$repo/NOTICE"
 	printf 'licence\n' >"$repo/LICENSE"
 	printf 'provenance\n' >"$repo/PROVENANCE.md"
-	for f in apply-state.sh prune-tree.sh teralab-firewall fpm-socket-acl; do
+	printf '%s\n' \
+		'dist/' \
+		'api/vendor/' \
+		'api/.phpstan-cache/' \
+		'ui/.cache/' \
+		'ui/.env*' \
+		'html/*.local.php' \
+		'docs/*.local.md' \
+		'helper/*.local.go' \
+		'agent/*.local.go' >"$repo/.gitignore"
+	for f in apply-state.sh path-guard.sh prune-tree.sh teralab-firewall fpm-socket-acl; do
 		printf '#!/bin/sh\nexit 0\n' >"$repo/packaging/teralab/$f"
 	done
 	printf '<?php\n' >"$repo/packaging/teralab/import-legacy.php"
@@ -433,6 +458,12 @@ p2_build_deb_repo() {
 	cp -- "$CI_REPO/packaging/teralab/nfpm.yaml" "$repo/packaging/teralab/nfpm.yaml"
 	cp -- "$CI_REPO/packaging/teralab/teralab.apache.conf" "$repo/packaging/teralab/teralab.apache.conf"
 	cp -- "$CI_REPO/agent/systemd/teralab-agent.service" "$repo/agent/systemd/teralab-agent.service"
+	git -C "$repo" init -q -b main
+	git -C "$repo" config user.email "p2@example.invalid"
+	git -C "$repo" config user.name "TeraLab phase 2"
+	git -C "$repo" config commit.gpgsign false
+	git -C "$repo" add -A
+	git -C "$repo" commit -qm "build-deb fixture"
 }
 
 # p2_build_deb_full_bin DIR adds the fakes that let build-deb.sh run to its
@@ -499,6 +530,7 @@ if [ "${1:-}" = "-c" ]; then
 ./opt/teralab/LICENSES/BSD-3-Clause.txt
 ./opt/teralab/LICENSES/GPL-2.0.txt
 ./opt/teralab/packaging/teralab/apply-state.sh
+./opt/teralab/packaging/teralab/path-guard.sh
 ./opt/teralab/packaging/teralab/prune-tree.sh
 ./opt/teralab/packaging/teralab/teralab.apache.conf
 ./opt/teralab/packaging/teralab/teralab-agent.service

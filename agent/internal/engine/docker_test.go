@@ -316,12 +316,12 @@ inspect)
     exit 1
   fi
   cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
 JSON
   ;;
 create) echo fakeid ;;
 start) exit 0 ;;
-cp) exit 0 ;;
+cp) cat >/dev/null; exit 0 ;;
 exec) exit 0 ;;
 *) exit 0 ;;
 esac`
@@ -383,7 +383,7 @@ func TestDockerStartWithoutProbeIsImmediatelyReady(t *testing.T) {
 	body := `case "$1" in
 image) exit 0 ;;
 inspect) cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]
 JSON
   ;;
 start) exit 0 ;;
@@ -433,7 +433,7 @@ func TestDockerStartProbeTimeoutCleansUp(t *testing.T) {
     exit 1
   fi
   cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]
 JSON`,
 			wantCleanup:   "rm -f fakeid",
 			forbiddenCall: "stop fakeid",
@@ -441,7 +441,7 @@ JSON`,
 		{
 			name: "reused container is stopped",
 			inspectBody: `cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]
 JSON`,
 			wantCleanup:   "stop fakeid",
 			forbiddenCall: "rm -f fakeid",
@@ -457,7 +457,7 @@ inspect)
   ;;
 create) echo fakeid ;;
 start) exit 0 ;;
-cp) exit 0 ;;
+cp) cat >/dev/null; exit 0 ;;
 exec) exit 0 ;;
 *) exit 0 ;;
 esac`
@@ -718,7 +718,7 @@ func TestDockerStartReusesContainerAndBuildsVeths(t *testing.T) {
 	body := `case "$1" in
 image) exit 0 ;;
 inspect) cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
 JSON
   ;;
 start) exit 0 ;;
@@ -825,7 +825,7 @@ func TestDockerStopPreservesContainerAndWipeRemovesIt(t *testing.T) {
 	body := `case "$1" in
 image) exit 0 ;;
 inspect) cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]
 JSON
   ;;
 create) echo fakeid ;;
@@ -1035,7 +1035,7 @@ func TestDockerConsoleIOTouchesActivity(t *testing.T) {
 	body := `case "$1" in
 image) exit 0 ;;
 inspect) cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
 JSON
   ;;
 start) exit 0 ;;
@@ -1085,7 +1085,7 @@ func TestDockerConsoleOutputDuringRegistrationTouchesActivity(t *testing.T) {
 	body := `case "$1" in
 image) exit 0 ;;
 inspect) cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{"SandboxKey":"/var/run/docker/netns/abc"}}]
 JSON
   ;;
 start) exit 0 ;;
@@ -1128,7 +1128,7 @@ func TestDockerConsoleFailureIsNotFatal(t *testing.T) {
 	body := `case "$1" in
 image) exit 0 ;;
 inspect) cat <<'JSON'
-[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]
+[{"Id":"fakeid","Config":{"Image":"frrouting/frr:10.0.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]
 JSON
   ;;
 create) echo fakeid ;;

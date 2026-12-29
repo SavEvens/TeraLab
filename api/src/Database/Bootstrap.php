@@ -42,10 +42,26 @@ final class Bootstrap
             return false;
         }
 
-        $this->migrator->migrate();
-        $this->writeMarker($fingerprint);
+        return (bool) $this->migrator->withLock(function () use ($fingerprint): bool {
+            // A second worker may have migrated while this one waited for the
+            // lock; re-read the marker and the applied versions under it.
+            if ($this->markerValue() === $fingerprint) {
+                return false;
+            }
+            $this->migrator->migrate();
+            $this->writeMarker($fingerprint);
 
-        return true;
+            return true;
+        });
+    }
+
+    /**
+     * Atomically refresh the marker after a restore has installed and verified
+     * a migrated database.
+     */
+    public function refreshMarker(): void
+    {
+        $this->writeMarker($this->fingerprint());
     }
 
     public function fingerprint(): string
@@ -85,7 +101,7 @@ final class Bootstrap
     {
         $directory = $this->config->dataDir;
         if (!is_dir($directory) && !mkdir($directory, 0750, true) && !is_dir($directory)) {
-            return;
+            throw new \RuntimeException('Cannot create the data directory for the bootstrap marker.');
         }
         $records = [
             'fingerprint' => $fingerprint,
@@ -94,12 +110,33 @@ final class Bootstrap
         ];
         $payload = json_encode($records, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT);
         $temporary = $directory . '/' . self::MARKER_FILE . '.' . bin2hex(random_bytes(4));
-        if (file_put_contents($temporary, $payload) === false) {
-            return;
+        $handle = @fopen($temporary, 'wb');
+        if ($handle === false) {
+            throw new \RuntimeException('Cannot write the bootstrap marker.');
+        }
+        try {
+            $remaining = strlen($payload);
+            $offset = 0;
+            while ($offset < $remaining) {
+                $written = @fwrite($handle, substr($payload, $offset));
+                if ($written === false || $written === 0) {
+                    throw new \RuntimeException('Cannot write the bootstrap marker.');
+                }
+                $offset += $written;
+            }
+            if (!@fflush($handle)) {
+                throw new \RuntimeException('Cannot flush the bootstrap marker.');
+            }
+        } finally {
+            if (!@fclose($handle)) {
+                @unlink($temporary);
+                throw new \RuntimeException('Cannot close the bootstrap marker.');
+            }
         }
         @chmod($temporary, 0640);
         if (!@rename($temporary, $this->markerPath())) {
             @unlink($temporary);
+            throw new \RuntimeException('Cannot publish the bootstrap marker.');
         }
     }
 }

@@ -180,18 +180,25 @@ final class SystemController
     {
         $this->access->user($request);
         $backup = $this->backup->create();
-        $contents = file_get_contents($backup['path']);
-        if ($contents === false) {
+        $resource = @fopen($backup['path'], 'rb');
+        if ($resource === false) {
             @unlink($backup['path']);
             throw new HttpException(500, 'Cannot read the backup archive.');
         }
+        $stat = fstat($resource);
+        $size = is_array($stat) ? $stat['size'] : null;
         @unlink($backup['path']);
-        $response->getBody()->write($contents);
+        $response = $response->withBody(new \Slim\Psr7\Stream($resource));
 
-        return $response
+        $response = $response
             ->withHeader('Content-Type', 'application/zip')
             ->withHeader('Content-Disposition', 'attachment; filename="' . $backup['filename'] . '"')
             ->withHeader('Cache-Control', 'no-store');
+        if (is_int($size)) {
+            $response = $response->withHeader('Content-Length', (string) $size);
+        }
+
+        return $response;
     }
 
     public function restore(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
@@ -277,14 +284,13 @@ final class SystemController
             );
         }
         $address = $this->address($request);
-        $this->rateLimiter->assertCountBelow(
+        $this->rateLimiter->reserve(
             'token:' . $userId,
             $address,
             RateLimiter::TOKEN_MAX_PER_WINDOW,
             RateLimiter::TOKEN_WINDOW_SECONDS,
             RateLimiter::TOKEN_LIMIT_MESSAGE,
         );
-        $this->rateLimiter->consume('token:' . $userId, $address);
 
         $token = $this->tokens->create(
             $userId,

@@ -139,6 +139,171 @@ final class GenerationProposalStoreTest extends TestCase
         self::assertNotNull($this->store->find((string) $currentValid['id']));
     }
 
+    public function testRepeatedDiscardAndExpiryDoNotGrowLockFiles(): void
+    {
+        $now = time();
+        for ($index = 0; $index < 200; $index++) {
+            $row = $this->createRow('valid', ['expires_at' => $now + 3600]);
+            $id = (string) $row['id'];
+            $this->store->withLock($id, function () use ($id): void {
+                $this->store->delete($id);
+            });
+        }
+        $lockDirectory = $this->config->dataDir . '/ai-generation-locks';
+        $files = $this->lockFiles($lockDirectory);
+        self::assertNotEmpty($files);
+        self::assertLessThanOrEqual(64, count($files), 'repeated discard must not accumulate per-proposal lock files');
+
+        for ($index = 0; $index < 100; $index++) {
+            $this->createRow('valid', [
+                'expires_at' => $now - 10,
+                'created_at' => $now - 20,
+                'updated_at' => $now - 20,
+            ]);
+        }
+        self::assertSame(100, $this->store->cleanupExpired($now));
+        $files = $this->lockFiles($lockDirectory);
+        self::assertNotEmpty($files);
+        self::assertLessThanOrEqual(64, count($files), 'expiry cleanup must not accumulate per-proposal lock files');
+    }
+
+    public function testConcurrentWaitersAreSerializedWhenHolderDeletesProposal(): void
+    {
+        if (!function_exists('proc_open')) {
+            self::markTestSkipped('proc_open is required for the concurrent proposal lock test');
+        }
+        $row = $this->createRow('valid', ['expires_at' => time() + 3600]);
+        $id = (string) $row['id'];
+        $acquired = $this->root . '/waiter-acquired.log';
+        $autoload = dirname(__DIR__) . '/vendor/autoload.php';
+        $code = <<<'CHILD'
+require getenv('TERALAB_PROPOSAL_AUTOLOAD');
+$root = getenv('TERALAB_PROPOSAL_ROOT');
+$config = TeraLab\Api\Config::forTests($root, $root . '/data');
+$pdo = (new TeraLab\Api\Database\Database($config))->pdo();
+$store = new TeraLab\Api\Ai\GenerationProposalStore($config, $pdo);
+$acquired = getenv('TERALAB_PROPOSAL_ACQUIRED');
+file_put_contents(getenv('TERALAB_PROPOSAL_STARTED'), '1');
+$store->withLock(getenv('TERALAB_PROPOSAL_ID'), static function () use ($acquired): void {
+    file_put_contents($acquired, getmypid() . "\n", FILE_APPEND | LOCK_EX);
+});
+CHILD;
+        $processes = [];
+        $startWaiter = function (string $label) use ($autoload, $id, $acquired, $code, &$processes): string {
+            $started = $this->root . '/waiter-' . $label . '-started';
+            $env = getenv();
+            $env['TERALAB_PROPOSAL_AUTOLOAD'] = $autoload;
+            $env['TERALAB_PROPOSAL_ROOT'] = $this->root;
+            $env['TERALAB_PROPOSAL_ID'] = $id;
+            $env['TERALAB_PROPOSAL_STARTED'] = $started;
+            $env['TERALAB_PROPOSAL_ACQUIRED'] = $acquired;
+            $process = proc_open(
+                [PHP_BINARY, '-d', 'display_errors=0', '-r', $code],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+                null,
+                $env,
+            );
+            self::assertIsResource($process);
+            $processes[] = ['process' => $process, 'pipes' => $pipes];
+
+            return $started;
+        };
+        try {
+            $this->store->withLock($id, function () use ($acquired, $id, $startWaiter): void {
+                $startedFirst = $startWaiter('first');
+                self::assertTrue($this->waitForPath($startedFirst), 'first waiter did not start');
+                usleep(150000);
+                $this->store->delete($id);
+                $startedSecond = $startWaiter('second');
+                self::assertTrue($this->waitForPath($startedSecond), 'second waiter did not start');
+                usleep(300000);
+                self::assertFileDoesNotExist($acquired, 'a waiter must not acquire a split lock while the holder is active');
+            });
+            $this->finishProcesses($processes);
+            $processes = [];
+            self::assertFileExists($acquired);
+            $lines = array_values(array_filter(array_map('trim', file($acquired) ?: [])));
+            self::assertCount(2, $lines, 'both waiters must acquire and complete after the holder releases');
+        } finally {
+            $this->closeProcesses($processes);
+        }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function lockFiles(string $directory): array
+    {
+        if (!is_dir($directory)) {
+            return [];
+        }
+        $entries = scandir($directory);
+        if ($entries === false) {
+            return [];
+        }
+        $files = [];
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $directory . '/' . $entry;
+            if (is_file($path)) {
+                $files[] = $path;
+            }
+        }
+
+        return $files;
+    }
+
+    private function waitForPath(string $path): bool
+    {
+        for ($attempt = 0; $attempt < 300; $attempt++) {
+            if (is_file($path)) {
+                return true;
+            }
+            usleep(10000);
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<array{process: resource, pipes: array<int, resource>}> $processes
+     */
+    private function finishProcesses(array &$processes): void
+    {
+        foreach ($processes as $entry) {
+            $stderr = (string) stream_get_contents($entry['pipes'][2]);
+            foreach ([1, 2] as $index) {
+                if (is_resource($entry['pipes'][$index])) {
+                    fclose($entry['pipes'][$index]);
+                }
+            }
+            $status = proc_close($entry['process']);
+            self::assertSame(0, $status, 'proposal waiter failed: ' . $stderr);
+        }
+    }
+
+    /**
+     * @param list<array{process: resource, pipes: array<int, resource>}> $processes
+     */
+    private function closeProcesses(array &$processes): void
+    {
+        foreach ($processes as $entry) {
+            foreach ($entry['pipes'] as $pipe) {
+                if (is_resource($pipe)) {
+                    fclose($pipe);
+                }
+            }
+            if (is_resource($entry['process'])) {
+                proc_terminate($entry['process']);
+                proc_close($entry['process']);
+            }
+        }
+        $processes = [];
+    }
+
     /**
      * @param array<string, mixed> $overrides
      * @return array<string, mixed>

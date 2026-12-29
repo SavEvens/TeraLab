@@ -215,10 +215,10 @@ inspect)
     echo "Error: No such object: $2" >&2
     exit 1
   fi
-  echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]'
+  echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]'
   ;;
 create) echo fakeid ;;
-cp) exit %d ;;
+cp) cat >/dev/null; exit %d ;;
 exec)
   if [ "$2" = "fakeid" ] && [ "$3" = "chown" ]; then
     echo "chown: invalid user: frr" >&2
@@ -233,8 +233,8 @@ esac`, cpExit, chownExit)
 func dockerReusedInjectionBody(cpExit int) string {
 	return fmt.Sprintf(`case "$1" in
 image) exit 0 ;;
-inspect) echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"NetworkSettings":{}}]' ;;
-cp) exit %d ;;
+inspect) echo '[{"Id":"fakeid","Config":{"Image":"quay.io/frrouting/frr:10.7.1","Labels":{"teralab.node":"node-1","teralab.lab":"lab-1"}},"State":{"Status":"running","Running":true,"Pid":4242},"HostConfig":{"Memory":536870912,"NanoCpus":1000000000,"CapAdd":["CHOWN","DAC_OVERRIDE","FSETID","FOWNER","MKNOD","NET_RAW","SETGID","SETUID","SETFCAP","SETPCAP","NET_BIND_SERVICE","SYS_CHROOT","KILL","AUDIT_WRITE","NET_ADMIN"],"CapDrop":["ALL"]},"NetworkSettings":{}}]' ;;
+cp) cat >/dev/null; exit %d ;;
 start) exit 0 ;;
 exec) exit 0 ;;
 *) exit 0 ;;
@@ -311,8 +311,7 @@ func TestDockerStartInjectsDaemonsAndConfig(t *testing.T) {
 
 	calls := dockerCalls(t, logPath)
 	for _, expected := range []string{
-		fmt.Sprintf("cp %s fakeid:/etc/frr/daemons", daemonsPath),
-		fmt.Sprintf("cp %s fakeid:/etc/frr/frr.conf", configPath),
+		"cp - fakeid:/etc/frr",
 		"start fakeid",
 		"exec fakeid chown frr:frr /etc/frr/frr.conf",
 	} {
@@ -320,9 +319,20 @@ func TestDockerStartInjectsDaemonsAndConfig(t *testing.T) {
 			t.Fatalf("expected docker call %q in %v", expected, calls)
 		}
 	}
-	assertCallOrder(t, calls, "create -i -t", "cp "+daemonsPath)
-	assertCallOrder(t, calls, "cp "+daemonsPath, "start fakeid")
-	assertCallOrder(t, calls, "cp "+configPath, "start fakeid")
+	cpCalls := 0
+	for _, call := range calls {
+		if strings.HasPrefix(call, "cp ") {
+			cpCalls++
+			if !strings.HasPrefix(call, "cp - fakeid:/etc/frr") {
+				t.Fatalf("docker cp must receive only stdin and a container dir, got %q", call)
+			}
+		}
+	}
+	if cpCalls != 2 {
+		t.Fatalf("expected two docker cp calls, got %d in %v", cpCalls, calls)
+	}
+	assertCallOrder(t, calls, "create -i -t", "cp - fakeid:/etc/frr")
+	assertCallOrder(t, calls, "cp - fakeid:/etc/frr", "start fakeid")
 	manager.Shutdown()
 }
 
@@ -340,15 +350,19 @@ func TestDockerStartReusedContainerInjectsFiles(t *testing.T) {
 		t.Fatalf("a matching labelled container must be reused: %v", calls)
 	}
 	for _, expected := range []string{
-		fmt.Sprintf("cp %s fakeid:/etc/frr/daemons", filepath.Join(runDir, dockerDaemonsRunFile)),
-		fmt.Sprintf("cp %s fakeid:/etc/frr/frr.conf", filepath.Join(runDir, dockerConfigRunFile)),
+		"cp - fakeid:/etc/frr",
 		"start fakeid",
 	} {
 		if !callsContain(calls, expected) {
 			t.Fatalf("expected docker call %q in %v", expected, calls)
 		}
 	}
-	assertCallOrder(t, calls, fmt.Sprintf("cp %s", filepath.Join(runDir, dockerDaemonsRunFile)), "start fakeid")
+	for _, call := range calls {
+		if strings.HasPrefix(call, "cp ") && !strings.HasPrefix(call, "cp - fakeid:/etc/frr") {
+			t.Fatalf("docker cp must receive only stdin and a container dir, got %q", call)
+		}
+	}
+	assertCallOrder(t, calls, "cp - fakeid:/etc/frr", "start fakeid")
 	if _, err := os.Stat(filepath.Join(runDir, dockerDaemonsRunFile)); err != nil {
 		t.Fatalf("reused start did not write the daemons file: %v", err)
 	}

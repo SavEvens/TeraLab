@@ -3,20 +3,21 @@
 # Copyright (C) 2026 TeraLab contributors
 #
 # Build the TeraLab Debian package for Debian 13. The build host needs PHP 8.4,
-# Composer, Go, Node/npm, rsync and dpkg-deb; CI uses ubuntu-24.04 with the
-# pinned setup actions.
+# Composer, Go, Node/npm, git, rsync and dpkg-deb; CI uses ubuntu-24.04 with
+# the pinned setup actions.
 #
-# The script stages a copy of the repository, installs the production PHP
-# dependencies, builds the Vue UI and the Go agent, lays out the package
-# filesystem, downloads a pinned nfpm release (checksum-verified) and then
-# checks the resulting artifact. Build outputs stay under dist/, which is
-# untracked.
+# The script stages only git-tracked files from the repository, installs the
+# production PHP dependencies from the lockfile, builds the Vue UI and the Go
+# agent, lays out the package filesystem, downloads a pinned nfpm release
+# (checksum-verified) and then checks the resulting artifact. Build outputs
+# stay under dist/, which is untracked.
 set -Eeuo pipefail
 
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 BUILD="$REPO/dist"
 OUT="$BUILD"
 VERSION=""
+STAGE_MANIFEST=""
 
 NFPM_VERSION="2.49.0"
 NFPM_SHA256="2afaa5ffb5e3493402e31e7c67a5a1fb42133e3f66fc315ca0051934125561c7"
@@ -37,9 +38,11 @@ The version is mapped to Debian syntax: a leading "v" is stripped, the first
 "-" becomes "~", and "-1" is appended as the revision, so a prerelease such as
 1.6.0-rc1 becomes 1.6.0~rc1-1 and the final 1.6.0 becomes 1.6.0-1.
 
-Build dependencies: php, composer, go, node/npm, rsync, dpkg-deb, sha256sum,
-curl, tar, gzip. nfpm is downloaded into dist/.tools with a pinned version and
-checksum; it is build tooling only (MIT) and is never committed or shipped.
+Build dependencies: php, composer, go, node/npm, git, rsync, dpkg-deb,
+sha256sum, curl, tar, gzip. nfpm is downloaded into dist/.tools with a pinned
+version and checksum; it is build tooling only (MIT) and is never committed or
+shipped. Only git-tracked inputs are staged; local ignored or untracked vendor
+trees, caches and extra files never enter the package.
 EOF
 }
 
@@ -47,6 +50,14 @@ fail() {
 	printf 'build-deb: %s\n' "$*" >&2
 	exit 1
 }
+
+cleanup_stage_manifest() {
+	if [ -n "$STAGE_MANIFEST" ]; then
+		rm -f -- "$STAGE_MANIFEST"
+		STAGE_MANIFEST=""
+	fi
+}
+trap cleanup_stage_manifest EXIT
 
 require_tool() {
 	local tool="$1" hint="${2-}"
@@ -144,24 +155,55 @@ safe_rm "$SRC"
 safe_rm "$STAGE"
 mkdir -p "$SRC"
 
-printf 'Staging the source tree...\n'
-rsync -a --delete \
-	--exclude '.git' \
-	--exclude 'AGENTS.md' \
-	--exclude 'agent/teralab-agent' \
-	--exclude 'agent/bin' \
-	--exclude 'dist' \
-	--exclude 'node_modules' \
-	--exclude 'ui/node_modules' \
-	--exclude 'ui/dist' \
-	"$REPO/" "$SRC/"
+# Stage only tracked inputs from the working tree. Untracked or ignored local
+# files (dependency vendor trees, caches, env files and extra source) must
+# never reach the build or the package payload.
+stage_tracked_sources() {
+	local rel staged=0
+	if ! command -v git >/dev/null 2>&1; then
+		fail "git is required to stage tracked source inputs"
+	fi
+	if ! git -c "safe.directory=$REPO" -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+		fail "source is not a git checkout: $REPO"
+	fi
+	STAGE_MANIFEST="$BUILD/.stage-files.$$"
+	if ! git -c "safe.directory=$REPO" -C "$REPO" ls-files -z >"$STAGE_MANIFEST"; then
+		fail "cannot list tracked source inputs"
+	fi
+	while IFS= read -r -d '' rel; do
+		case "$rel" in
+			''|/*|../*|*/../*|*/..)
+				fail "refusing unsafe tracked source path: $rel"
+				;;
+		esac
+		if [ ! -f "$REPO/$rel" ] && [ ! -L "$REPO/$rel" ]; then
+			fail "tracked source input is missing from the working tree: $rel"
+		fi
+		if ! mkdir -p "$SRC/$(dirname -- "$rel")"; then
+			fail "cannot create staging directory for tracked input: $rel"
+		fi
+		if ! cp -a -- "$REPO/$rel" "$SRC/$rel"; then
+			fail "cannot stage tracked source input: $rel"
+		fi
+		staged=$((staged + 1))
+	done <"$STAGE_MANIFEST"
+	cleanup_stage_manifest
+	if [ "$staged" -eq 0 ]; then
+		fail "no tracked source inputs to stage"
+	fi
+}
+
+printf 'Staging tracked source inputs...\n'
+stage_tracked_sources
 
 [ -f "$SRC/api/composer.json" ] || fail "staged API tree is missing composer.json"
+[ -f "$SRC/api/composer.lock" ] || fail "staged API tree is missing composer.lock"
 printf 'Installing production API dependencies...\n'
 ( cd "$SRC/api" && composer install --no-dev --no-interaction --prefer-dist --classmap-authoritative )
 [ -f "$SRC/api/vendor/autoload.php" ] || fail "composer did not produce api/vendor/autoload.php"
 
 [ -f "$SRC/ui/package.json" ] || fail "staged UI tree is missing package.json"
+[ -f "$SRC/ui/package-lock.json" ] || fail "staged UI tree is missing package-lock.json"
 printf 'Building the Vue UI...\n'
 ( cd "$SRC/ui" && npm ci --no-audit --no-fund && npm run build )
 [ -f "$SRC/ui/dist/index.html" ] || fail "the UI build did not produce ui/dist/index.html"
@@ -170,6 +212,8 @@ cp -a "$SRC/ui/dist/." "$PAYLOAD/html/ui/"
 safe_rm "$SRC/ui"
 
 [ -d "$SRC/agent" ] || fail "staged agent tree is missing"
+[ -f "$SRC/agent/go.mod" ] || fail "staged agent tree is missing go.mod"
+[ -f "$SRC/agent/go.sum" ] || fail "staged agent tree is missing go.sum"
 printf 'Building teralab-agent...\n'
 install -d -m 0755 "$PAYLOAD/bin"
 ( cd "$SRC/agent" && go build -o "$PAYLOAD/bin/teralab-agent" ./cmd/teralab-agent )
@@ -216,6 +260,7 @@ install -m 0644 "$SRC/LICENSE" "$PAYLOAD/LICENSE"
 install -m 0644 "$SRC/PROVENANCE.md" "$PAYLOAD/PROVENANCE.md"
 install -m 0644 "$SRC/TERALAB_VERSION" "$PAYLOAD/TERALAB_VERSION"
 install -m 0755 "$SRC/packaging/teralab/apply-state.sh" "$PAYLOAD/packaging/teralab/apply-state.sh"
+install -m 0644 "$SRC/packaging/teralab/path-guard.sh" "$PAYLOAD/packaging/teralab/path-guard.sh"
 install -m 0755 "$SRC/packaging/teralab/prune-tree.sh" "$PAYLOAD/packaging/teralab/prune-tree.sh"
 install -m 0755 "$SRC/packaging/teralab/teralab-firewall" "$PAYLOAD/packaging/teralab/teralab-firewall"
 install -m 0755 "$SRC/packaging/teralab/fpm-socket-acl" "$PAYLOAD/packaging/teralab/fpm-socket-acl"
@@ -370,6 +415,7 @@ for path in \
 	./opt/teralab/LICENSES/BSD-3-Clause.txt \
 	./opt/teralab/LICENSES/GPL-2.0.txt \
 	./opt/teralab/packaging/teralab/apply-state.sh \
+	./opt/teralab/packaging/teralab/path-guard.sh \
 	./opt/teralab/packaging/teralab/prune-tree.sh \
 	./opt/teralab/packaging/teralab/teralab.apache.conf \
 	./opt/teralab/packaging/teralab/teralab-agent.service \

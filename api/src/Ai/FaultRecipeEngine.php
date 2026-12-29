@@ -148,7 +148,7 @@ final class FaultRecipeEngine
                     continue;
                 }
                 foreach ($owner['sources'] as $source) {
-                    if ($this->transformConfigSource($files, $source, $recipeId) !== null) {
+                    if ($this->sourceSupportsRecipe($source, $recipeId)) {
                         $supported[] = $recipeId;
                         break;
                     }
@@ -596,6 +596,32 @@ final class FaultRecipeEngine
     }
 
     /**
+     * @param array{raw_file: string, text: string, kind: string} $source
+     */
+    private function sourceSupportsRecipe(array $source, string $recipeId): bool
+    {
+        $configLines = preg_split('/\r\n|\n|\r/', $source['text']);
+        if ($configLines === false) {
+            return false;
+        }
+        if (count($configLines) > self::MAX_SCAN_LINES) {
+            throw new HttpException(409, 'A source startup configuration exceeds the fault recipe scan bound.');
+        }
+        foreach ($configLines as $configLine) {
+            $trimmed = trim($configLine, " \t\r");
+            if ($trimmed === '' || str_starts_with($trimmed, '#') || str_starts_with($trimmed, '!')) {
+                continue;
+            }
+            $candidate = $this->transformConfigLine($recipeId, $trimmed);
+            if ($candidate !== null && $candidate !== $trimmed) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @param array<string, string> $files
      * @param array{raw_file: string, text: string, kind: string} $source
      */
@@ -615,6 +641,14 @@ final class FaultRecipeEngine
             throw new HttpException(409, 'A source startup configuration exceeds the fault recipe scan bound.');
         }
         $rawChunks = $this->splitChunks($raw);
+        if ($source['kind'] === 'inline') {
+            $range = $this->resolveInlineSourceRange($raw, $configText);
+            if ($range === null) {
+                return null;
+            }
+        } else {
+            $range = ['start' => 0, 'end' => count($rawChunks)];
+        }
         foreach ($configLines as $configLine) {
             $trimmed = trim($configLine, " \t\r");
             if ($trimmed === '' || str_starts_with($trimmed, '#') || str_starts_with($trimmed, '!')) {
@@ -624,22 +658,181 @@ final class FaultRecipeEngine
             if ($candidate === null || $candidate === $trimmed) {
                 continue;
             }
-            foreach ($rawChunks as $index => $chunk) {
-                [$lineText, $ending] = $this->splitLineEnding($chunk);
+            $matches = [];
+            for ($index = $range['start']; $index < $range['end']; $index++) {
+                if (!isset($rawChunks[$index])) {
+                    continue;
+                }
+                [$lineText] = $this->splitLineEnding($rawChunks[$index]);
                 if (trim($lineText, " \t\r") !== $trimmed) {
                     continue;
                 }
-                $newLine = $this->transformConfigLine($recipeId, $lineText);
-                if ($newLine === null || $newLine === $lineText) {
-                    continue;
-                }
-                $rawChunks[$index] = $newLine . $ending;
-
-                return implode('', $rawChunks);
+                $matches[] = $index;
             }
+            if (count($matches) > 1) {
+                throw new HttpException(
+                    409,
+                    'The selected configuration line is ambiguous within the resolved device startup configuration.',
+                );
+            }
+            if ($matches === []) {
+                continue;
+            }
+            $index = $matches[0];
+            [$lineText, $ending] = $this->splitLineEnding($rawChunks[$index]);
+            $newLine = $this->transformConfigLine($recipeId, $lineText);
+            if ($newLine === null || $newLine === $lineText) {
+                continue;
+            }
+            $rawChunks[$index] = $newLine . $ending;
+
+            return implode('', $rawChunks);
         }
 
         return null;
+    }
+
+    /**
+     * Resolve the raw chunk range of the inline block scalar that belongs to
+     * the selected owner. Identical inline blocks in one YAML file are refused
+     * rather than silently editing the first matching device.
+     *
+     * @return array{start: int, end: int}|null
+     */
+    private function resolveInlineSourceRange(string $raw, string $configText): ?array
+    {
+        $needle = $this->normalizeInlineText($configText);
+        $matches = [];
+        foreach ($this->inlineSourceRanges($raw) as $range) {
+            if ($this->normalizeInlineText($range['text']) === $needle) {
+                $matches[] = ['start' => $range['start'], 'end' => $range['end']];
+            }
+        }
+        if ($matches === []) {
+            return null;
+        }
+        if (count($matches) > 1) {
+            throw new HttpException(
+                409,
+                'The selected device inline startup configuration is ambiguous in the source project and cannot be edited safely.',
+            );
+        }
+
+        return $matches[0];
+    }
+
+    /**
+     * @return list<array{start: int, end: int, text: string}>
+     */
+    private function inlineSourceRanges(string $raw): array
+    {
+        $chunks = $this->splitChunks($raw);
+        $count = count($chunks);
+        $ranges = [];
+        for ($index = 0; $index < $count; $index++) {
+            [$lineText] = $this->splitLineEnding($chunks[$index]);
+            if (preg_match('/^([ \t]*)(?:-[ \t]+)?inline[ \t]*:[ \t]*(.*)$/', $lineText, $matches) !== 1) {
+                continue;
+            }
+            $baseIndent = strlen($matches[1]);
+            $header = (string) preg_replace('/\s+#.*$/', '', $matches[2]);
+            $header = trim($header);
+            if (preg_match('/^([|>])(.*)$/', $header, $indicator) !== 1) {
+                continue;
+            }
+            $style = $indicator[1];
+            $options = $indicator[2];
+            if ($options !== '' && preg_match('/^(?:[+-][1-9]?|[1-9][+-]?)$/', $options) !== 1) {
+                continue;
+            }
+            $chomp = str_contains($options, '-') ? 'strip' : (str_contains($options, '+') ? 'keep' : 'clip');
+            $contentIndent = null;
+            if (preg_match('/([1-9])/', $options, $digit) === 1) {
+                $contentIndent = $baseIndent + (int) $digit[1];
+            }
+            $contentStart = null;
+            $collected = [];
+            $end = $count;
+            for ($scan = $index + 1; $scan < $count; $scan++) {
+                [$chunkText] = $this->splitLineEnding($chunks[$scan]);
+                if (trim($chunkText, " \t\r") === '') {
+                    if ($contentStart !== null) {
+                        $collected[] = $chunkText;
+                        $end = $scan + 1;
+                    }
+                    continue;
+                }
+                $indent = strlen($chunkText) - strlen(ltrim($chunkText, " \t"));
+                if ($contentStart === null) {
+                    if ($indent <= $baseIndent) {
+                        break;
+                    }
+                    if ($contentIndent === null) {
+                        $contentIndent = $indent;
+                    }
+                    if ($indent < $contentIndent) {
+                        break;
+                    }
+                    $contentStart = $scan;
+                } elseif ($indent < $contentIndent) {
+                    break;
+                }
+                $collected[] = $chunkText;
+                $end = $scan + 1;
+            }
+            if ($contentStart === null || $contentIndent === null || $collected === []) {
+                continue;
+            }
+            $lines = [];
+            foreach ($collected as $text) {
+                if (trim($text, " \t\r") === '') {
+                    $lines[] = '';
+                    continue;
+                }
+                $lines[] = substr($text, min($contentIndent, strlen($text)));
+            }
+            $ranges[] = [
+                'start' => $contentStart,
+                'end' => $end,
+                'text' => $this->decodeBlockScalar($style, $chomp, $lines),
+            ];
+        }
+
+        return $ranges;
+    }
+
+    /**
+     * @param list<string> $lines
+     */
+    private function decodeBlockScalar(string $style, string $chomp, array $lines): string
+    {
+        if ($style === '|') {
+            $text = implode("\n", $lines);
+        } else {
+            $text = '';
+            foreach ($lines as $line) {
+                if ($line === '') {
+                    $text .= "\n";
+                    continue;
+                }
+                if ($text !== '' && !str_ends_with($text, "\n")) {
+                    $text .= ' ';
+                }
+                $text .= $line;
+            }
+        }
+        if ($chomp !== 'strip' && $lines !== []) {
+            $text .= "\n";
+        }
+
+        return $text;
+    }
+
+    private function normalizeInlineText(string $text): string
+    {
+        $text = str_replace(["\r\n", "\r"], "\n", $text);
+
+        return rtrim($text, "\n");
     }
 
     private function transformConfigLine(string $recipeId, string $line): ?string
@@ -770,9 +963,8 @@ final class FaultRecipeEngine
                 continue;
             }
             if (preg_match('/^links\s*:(.*)$/', ltrim($text, " \t"), $matches) === 1) {
-                $rest = trim((string) $matches[1]);
-                $rest = trim((string) preg_replace('/\s+#.*$/', '', $rest));
-                if ($rest !== '') {
+                $rest = (string) preg_replace('/(?:^|\s)#.*$/', '', (string) $matches[1]);
+                if (trim($rest) !== '') {
                     return null;
                 }
                 if ($keyIndex !== null) {

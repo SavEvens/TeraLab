@@ -21,23 +21,37 @@ final class ProjectWorkingCopyStore
 {
     private const LAB_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z/';
     private const MANIFEST = 'manifest.json';
+    private const ORPHAN_PATTERN = '/^\.(staging|old)-([A-Za-z0-9][A-Za-z0-9_.-]{0,63})-([0-9a-f]{12})\z/';
+    private const ORPHAN_GRACE_SECONDS = 300;
 
     private readonly string $root;
 
     private ?Closure $beforeSwap;
 
+    private ?Closure $afterRetire;
+
+    /** @var array<string, array{handle: resource, exclusive: bool, depth: int}> */
+    private static array $heldLocks = [];
+
     /**
      * @param callable(): void|null $beforeSwap internal failpoint used by tests
      *        to simulate a filesystem swap failure after the caller commit
+     * @param callable(): void|null $afterRetire internal failpoint used by tests
+     *        to pause or interrupt after the live tree is retired and before
+     *        the staged tree is installed
      */
-    public function __construct(private readonly Config $config, ?callable $beforeSwap = null)
-    {
+    public function __construct(
+        private readonly Config $config,
+        ?callable $beforeSwap = null,
+        ?callable $afterRetire = null,
+    ) {
         $root = rtrim($config->projectStoreDir, '/');
         if (self::inside($root, $config->labsDir) || self::inside($root, $config->root . '/html')) {
             throw new \RuntimeException('The project working-copy store must be outside lab storage and web-served directories.');
         }
         $this->root = $root;
         $this->beforeSwap = $beforeSwap !== null ? Closure::fromCallable($beforeSwap) : null;
+        $this->afterRetire = $afterRetire !== null ? Closure::fromCallable($afterRetire) : null;
     }
 
     /**
@@ -183,7 +197,14 @@ final class ProjectWorkingCopyStore
         if (preg_match(self::LAB_PATTERN, $labId) !== 1) {
             return null;
         }
-        return $this->readValidatedManifest($this->labDir($labId), $labId);
+        $lock = $this->lockForRead($labId);
+        try {
+            return $this->readValidatedManifest($this->labDir($labId), $labId);
+        } finally {
+            if ($lock !== null) {
+                $this->unlock($lock);
+            }
+        }
     }
 
     /**
@@ -192,55 +213,62 @@ final class ProjectWorkingCopyStore
     public function load(string $labId, ?int $expectedProjectRevision = null): array
     {
         $this->assertLabId($labId);
-        $directory = $this->labDir($labId);
-        $manifest = $this->readValidatedManifest($directory, $labId);
-        if ($manifest === null) {
-            throw new HttpException(404, 'No stored project working copy exists for this lab.');
-        }
-        $revision = (int) ($manifest['projectRevision'] ?? 0);
-        if ($expectedProjectRevision !== null && $expectedProjectRevision !== $revision) {
-            throw new HttpException(409, 'The project was modified by another session.', [
-                'projectRevision' => $revision,
-            ]);
-        }
-        $filesRoot = realpath($directory . '/files');
-        if ($filesRoot === false) {
-            throw new HttpException(500, 'The stored project working copy is incomplete or corrupt.');
-        }
-        $files = [];
-        foreach (($manifest['files'] ?? []) as $entry) {
-            if (!is_array($entry)) {
-                throw new HttpException(500, 'The stored project manifest is invalid.');
+        $lock = $this->lockForRead($labId);
+        try {
+            $directory = $this->labDir($labId);
+            $manifest = $this->readValidatedManifest($directory, $labId);
+            if ($manifest === null) {
+                throw new HttpException(404, 'No stored project working copy exists for this lab.');
             }
-            $path = (string) ($entry['path'] ?? '');
-            $sha = (string) ($entry['sha256'] ?? '');
-            $bytes = (int) ($entry['bytes'] ?? -1);
-            $file = $directory . '/files/' . $path;
-            $real = realpath($file);
-            if ($path === ''
-                || $sha === ''
-                || $real === false
-                || !str_starts_with($real, $filesRoot . DIRECTORY_SEPARATOR)
-                || !is_file($real)
-                || !is_readable($real)
-                || filesize($real) !== $bytes
-                || hash_file('sha256', $real) !== $sha
-            ) {
+            $revision = (int) ($manifest['projectRevision'] ?? 0);
+            if ($expectedProjectRevision !== null && $expectedProjectRevision !== $revision) {
+                throw new HttpException(409, 'The project was modified by another session.', [
+                    'projectRevision' => $revision,
+                ]);
+            }
+            $filesRoot = realpath($directory . '/files');
+            if ($filesRoot === false) {
                 throw new HttpException(500, 'The stored project working copy is incomplete or corrupt.');
             }
-            $contents = file_get_contents($real);
-            if ($contents === false) {
-                throw new HttpException(500, 'Cannot read the stored project working copy.');
+            $files = [];
+            foreach (($manifest['files'] ?? []) as $entry) {
+                if (!is_array($entry)) {
+                    throw new HttpException(500, 'The stored project manifest is invalid.');
+                }
+                $path = (string) ($entry['path'] ?? '');
+                $sha = (string) ($entry['sha256'] ?? '');
+                $bytes = (int) ($entry['bytes'] ?? -1);
+                $file = $directory . '/files/' . $path;
+                $real = realpath($file);
+                if ($path === ''
+                    || $sha === ''
+                    || $real === false
+                    || !str_starts_with($real, $filesRoot . DIRECTORY_SEPARATOR)
+                    || !is_file($real)
+                    || !is_readable($real)
+                    || filesize($real) !== $bytes
+                    || hash_file('sha256', $real) !== $sha
+                ) {
+                    throw new HttpException(500, 'The stored project working copy is incomplete or corrupt.');
+                }
+                $contents = file_get_contents($real);
+                if ($contents === false) {
+                    throw new HttpException(500, 'Cannot read the stored project working copy.');
+                }
+                $files[$path] = $contents;
             }
-            $files[$path] = $contents;
-        }
-        try {
-            $snapshot = ProjectSnapshot::fromMap($files, is_string($manifest['root'] ?? null) ? $manifest['root'] : null);
-        } catch (ComposeException $exception) {
-            throw new HttpException(500, $exception->getMessage());
-        }
+            try {
+                $snapshot = ProjectSnapshot::fromMap($files, is_string($manifest['root'] ?? null) ? $manifest['root'] : null);
+            } catch (ComposeException $exception) {
+                throw new HttpException(500, $exception->getMessage());
+            }
 
-        return ['snapshot' => $snapshot, 'manifest' => $manifest];
+            return ['snapshot' => $snapshot, 'manifest' => $manifest];
+        } finally {
+            if ($lock !== null) {
+                $this->unlock($lock);
+            }
+        }
     }
 
     public function copy(string $fromLabId, string $toLabId): void
@@ -297,15 +325,204 @@ final class ProjectWorkingCopyStore
         if (!is_dir($this->root)) {
             return 0;
         }
+        $names = @scandir($this->root);
+        if ($names === false) {
+            return 0;
+        }
+        /** @var array<string, array{staging: list<string>, old: list<string>}> $groups */
+        $groups = [];
+        foreach ($names as $name) {
+            if ($name === '.' || $name === '..') {
+                continue;
+            }
+            $parsed = self::parseOrphanName($name);
+            if ($parsed === null) {
+                continue;
+            }
+            $path = $this->root . '/' . $name;
+            if (!is_dir($path) || is_link($path)) {
+                continue;
+            }
+            $labId = $parsed['labId'];
+            if (!isset($groups[$labId])) {
+                $groups[$labId] = ['staging' => [], 'old' => []];
+            }
+            $groups[$labId][$parsed['kind']][] = $path;
+        }
+
         $removed = 0;
-        foreach (array_merge(glob($this->root . '/.staging-*') ?: [], glob($this->root . '/.old-*') ?: []) as $entry) {
-            if (is_dir($entry)) {
-                $this->removeDir($entry);
+        foreach ($groups as $labId => $group) {
+            $handle = $this->tryLockLab($labId);
+            if ($handle === null) {
+                continue;
+            }
+            try {
+                clearstatcache();
+                $removed += $this->cleanupLabOrphans($labId, $group);
+            } finally {
+                @flock($handle, LOCK_UN);
+                @fclose($handle);
+            }
+        }
+
+        return $removed;
+    }
+
+    /**
+     * @param array{staging: list<string>, old: list<string>} $group
+     */
+    private function cleanupLabOrphans(string $labId, array $group): int
+    {
+        $removed = 0;
+        $live = $this->labDir($labId);
+        $liveExists = is_dir($live) && !is_link($live);
+        $liveValid = $liveExists && $this->isValidTree($live, $labId);
+        $olds = $this->existingOrphans($group['old']);
+        $stagings = $this->existingOrphans($group['staging']);
+
+        if (!$liveExists) {
+            if (file_exists($live) || is_link($live)) {
+                return 0;
+            }
+            $validOlds = [];
+            foreach ($olds as $old) {
+                if ($this->isValidTree($old, $labId)) {
+                    $validOlds[] = $old;
+                }
+            }
+            if (count($validOlds) > 1) {
+                return 0;
+            }
+            if (count($validOlds) === 1) {
+                $old = $validOlds[0];
+                if (!@rename($old, $live)) {
+                    return 0;
+                }
+                @chmod($live, 0700);
+                $liveExists = true;
+                $liveValid = true;
+                $olds = array_values(array_filter(
+                    $olds,
+                    static fn (string $entry): bool => $entry !== $old,
+                ));
+            } elseif ($olds !== []) {
+                return 0;
+            }
+        }
+
+        if ($liveExists && !$liveValid) {
+            return $removed;
+        }
+
+        foreach ($olds as $old) {
+            if (!$this->isOrphanAged($old)) {
+                continue;
+            }
+            if ($this->removeOrphanDirectory($old)) {
+                $removed++;
+            }
+        }
+        foreach ($stagings as $staging) {
+            if (!$this->isOrphanAged($staging)) {
+                continue;
+            }
+            if ($this->removeOrphanDirectory($staging)) {
                 $removed++;
             }
         }
 
         return $removed;
+    }
+
+    /**
+     * @return array{kind: string, labId: string}|null
+     */
+    private static function parseOrphanName(string $name): ?array
+    {
+        if (preg_match(self::ORPHAN_PATTERN, $name, $matches) !== 1) {
+            return null;
+        }
+        if (preg_match(self::LAB_PATTERN, $matches[2]) !== 1) {
+            return null;
+        }
+
+        return ['kind' => $matches[1], 'labId' => $matches[2]];
+    }
+
+    /**
+     * @param list<string> $entries
+     * @return list<string>
+     */
+    private function existingOrphans(array $entries): array
+    {
+        $existing = [];
+        foreach ($entries as $entry) {
+            if (is_dir($entry) && !is_link($entry)) {
+                $existing[] = $entry;
+            }
+        }
+
+        return $existing;
+    }
+
+    private function isOrphanAged(string $entry): bool
+    {
+        $mtime = @filemtime($entry);
+
+        return $mtime !== false && $mtime <= time() - self::ORPHAN_GRACE_SECONDS;
+    }
+
+    private function removeOrphanDirectory(string $path): bool
+    {
+        if (!is_dir($path) || is_link($path)) {
+            return false;
+        }
+        $this->removeDir($path);
+        clearstatcache(true, $path);
+
+        return !file_exists($path) && !is_link($path);
+    }
+
+    private function isValidTree(string $directory, string $labId): bool
+    {
+        if (!is_dir($directory) || is_link($directory)) {
+            return false;
+        }
+        try {
+            $manifest = $this->readValidatedManifest($directory, $labId);
+        } catch (\Throwable) {
+            return false;
+        }
+        if ($manifest === null) {
+            return false;
+        }
+        $filesRoot = realpath($directory . '/files');
+        if ($filesRoot === false || !is_dir($filesRoot)) {
+            return false;
+        }
+        foreach (($manifest['files'] ?? []) as $entry) {
+            if (!is_array($entry)) {
+                return false;
+            }
+            $path = (string) ($entry['path'] ?? '');
+            $sha = (string) ($entry['sha256'] ?? '');
+            $bytes = (int) ($entry['bytes'] ?? -1);
+            $file = $directory . '/files/' . $path;
+            $real = realpath($file);
+            if ($path === ''
+                || $sha === ''
+                || $real === false
+                || !str_starts_with($real, $filesRoot . DIRECTORY_SEPARATOR)
+                || !is_file($real)
+                || !is_readable($real)
+                || filesize($real) !== $bytes
+                || hash_file('sha256', $real) !== $sha
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -434,6 +651,16 @@ final class ProjectWorkingCopyStore
             $old = $this->root . '/.old-' . $labId . '-' . bin2hex(random_bytes(6));
             if (!@rename($directory, $old)) {
                 throw new HttpException(500, 'Cannot replace the stored project working copy.');
+            }
+        }
+        if ($this->afterRetire !== null) {
+            try {
+                ($this->afterRetire)();
+            } catch (\Throwable $exception) {
+                if ($old !== null) {
+                    @rename($old, $directory);
+                }
+                throw $exception;
             }
         }
         if (!@rename($staging, $directory)) {
@@ -611,31 +838,78 @@ final class ProjectWorkingCopyStore
         return $this->root . '/.lock-' . $labId;
     }
 
-    /**
-     * @return resource
-     */
-    private function lock(string $labId): mixed
+    private function lockForRead(string $labId): ?string
+    {
+        if (!is_dir($this->root)) {
+            return null;
+        }
+
+        return $this->lock($labId, LOCK_SH);
+    }
+
+    private function lock(string $labId, int $operation = LOCK_EX): string
     {
         $this->ensureRoot();
-        $handle = @fopen($this->lockPath($labId), 'c');
+        $path = $this->lockPath($labId);
+        if (isset(self::$heldLocks[$path])) {
+            if ($operation === LOCK_EX && !self::$heldLocks[$path]['exclusive']) {
+                if (!flock(self::$heldLocks[$path]['handle'], LOCK_EX)) {
+                    throw new HttpException(500, 'Cannot lock the project working-copy store.');
+                }
+                self::$heldLocks[$path]['exclusive'] = true;
+            }
+            self::$heldLocks[$path]['depth']++;
+
+            return $path;
+        }
+        $handle = @fopen($path, 'c');
         if ($handle === false) {
             throw new HttpException(500, 'Cannot lock the project working-copy store.');
         }
-        if (!flock($handle, LOCK_EX)) {
+        if (!flock($handle, $operation)) {
             fclose($handle);
             throw new HttpException(500, 'Cannot lock the project working-copy store.');
         }
+        self::$heldLocks[$path] = [
+            'handle' => $handle,
+            'exclusive' => $operation === LOCK_EX,
+            'depth' => 1,
+        ];
 
-        return $handle;
+        return $path;
+    }
+
+    private function unlock(string $path): void
+    {
+        if (!isset(self::$heldLocks[$path])) {
+            return;
+        }
+        if (self::$heldLocks[$path]['depth'] > 1) {
+            self::$heldLocks[$path]['depth']--;
+
+            return;
+        }
+        $entry = self::$heldLocks[$path];
+        unset(self::$heldLocks[$path]);
+        @flock($entry['handle'], LOCK_UN);
+        @fclose($entry['handle']);
     }
 
     /**
-     * @param resource $handle
+     * @return resource|null
      */
-    private function unlock(mixed $handle): void
+    private function tryLockLab(string $labId): mixed
     {
-        @flock($handle, LOCK_UN);
-        @fclose($handle);
+        $handle = @fopen($this->lockPath($labId), 'c');
+        if ($handle === false) {
+            return null;
+        }
+        if (!@flock($handle, LOCK_EX | LOCK_NB)) {
+            @fclose($handle);
+            return null;
+        }
+
+        return $handle;
     }
 
     private function ensureRoot(): void

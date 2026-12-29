@@ -108,14 +108,13 @@ final class McpEndpoint
 
         $rateKey = 'mcp:' . $caller->userId() . ':' . $caller->tokenId;
         try {
-            $this->rateLimiter->assertCountBelow(
+            $this->rateLimiter->reserve(
                 $rateKey,
                 $clientIp,
                 $this->config->mcpRateLimitMax,
                 $this->config->mcpRateLimitWindow,
                 'Too many MCP requests. Try again later.',
             );
-            $this->rateLimiter->consume($rateKey, $clientIp);
         } catch (HttpException $exception) {
             $mcpContext->auditRateLimit();
             $response = $this->reject($responseFactory, $streamFactory, $exception->status, $exception->getMessage());

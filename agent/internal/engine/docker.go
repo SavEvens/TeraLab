@@ -4,6 +4,7 @@
 package engine
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -11,10 +12,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -66,6 +70,13 @@ func newDockerClient(binary string) *dockerClient {
 // the wrapped error so callers can distinguish "no such object" from a daemon
 // failure without parsing stdout.
 func (c *dockerClient) execute(ctx context.Context, args ...string) ([]byte, error) {
+	return c.executeWithInput(ctx, nil, args...)
+}
+
+// executeWithInput runs one docker command, optionally streaming stdin to it.
+// Copy input comes from memory so no lab-writable host path is ever handed to
+// the privileged docker CLI.
+func (c *dockerClient) executeWithInput(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
 	if c == nil {
 		return nil, errors.New("docker client is not configured")
 	}
@@ -73,6 +84,9 @@ func (c *dockerClient) execute(ctx context.Context, args ...string) ([]byte, err
 		return c.run(ctx, args...)
 	}
 	command := exec.CommandContext(ctx, c.binary, args...)
+	if input != nil {
+		command.Stdin = input
+	}
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
@@ -301,6 +315,22 @@ func (m *Manager) injectDockerFiles(
 	containerID string,
 	runDir string,
 ) (bool, error) {
+	handle, err := openRunDirHandle(m.runRoot(), runDir)
+	if err != nil {
+		return false, err
+	}
+	defer handle.close()
+
+	return m.injectDockerFilesIn(ctx, spec, containerID, handle, nil)
+}
+
+func (m *Manager) injectDockerFilesIn(
+	ctx context.Context,
+	spec Spec,
+	containerID string,
+	handle *runDirHandle,
+	attempt *startAttempt,
+) (bool, error) {
 	if !needsDockerInjection(spec) {
 		return false, nil
 	}
@@ -314,22 +344,34 @@ func (m *Manager) injectDockerFiles(
 	}
 
 	if len(spec.Docker.Daemons) > 0 {
-		path := filepath.Join(runDir, dockerDaemonsRunFile)
-		if err := writeDockerRunFile(path, []byte(renderDockerDaemons(spec.Docker.Daemons))); err != nil {
+		rendered := []byte(renderDockerDaemons(spec.Docker.Daemons))
+		if err := handle.writeFile(
+			dockerDaemonsRunFile,
+			rendered,
+			0o644,
+			labIdentity{},
+			attempt,
+		); err != nil {
 			return false, fmt.Errorf("write docker daemons file: %w", err)
 		}
-		if err := m.dockerCopy(ctx, path, containerID, dockerDaemonsPath); err != nil {
+		if err := m.dockerCopyContent(ctx, containerID, dockerDaemonsPath, rendered); err != nil {
 			return false, err
 		}
 	}
 
 	copied := false
 	if spec.Docker.ConfigPath != "" && spec.Config != "" {
-		path := filepath.Join(runDir, dockerConfigRunFile)
-		if err := writeDockerRunFile(path, []byte(spec.Config)); err != nil {
+		config := []byte(spec.Config)
+		if err := handle.writeFile(
+			dockerConfigRunFile,
+			config,
+			0o644,
+			labIdentity{},
+			attempt,
+		); err != nil {
 			return false, fmt.Errorf("write docker startup configuration: %w", err)
 		}
-		if err := m.dockerCopy(ctx, path, containerID, spec.Docker.ConfigPath); err != nil {
+		if err := m.dockerCopyContent(ctx, containerID, spec.Docker.ConfigPath, config); err != nil {
 			return false, err
 		}
 		copied = true
@@ -338,21 +380,73 @@ func (m *Manager) injectDockerFiles(
 	return copied, nil
 }
 
-// writeDockerRunFile writes an injected file with a fixed mode. The explicit
-// chmod keeps the mode independent of the agent's umask.
+// writeDockerRunFile writes an injected file with a fixed mode through a
+// pinned parent descriptor. The explicit mode keeps it independent of umask;
+// symlinks, non-regular entries and hard links are refused before truncation.
 func writeDockerRunFile(path string, data []byte) error {
-	if err := os.WriteFile(path, data, 0o644); err != nil {
+	clean := filepath.Clean(path)
+	parent, err := openPinnedDirPath(filepath.Dir(clean))
+	if err != nil {
 		return err
 	}
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(clean)}
+	defer handle.close()
 
-	return os.Chmod(path, 0o644)
+	return handle.writeFile(filepath.Base(clean), data, 0o644, labIdentity{}, nil)
 }
 
-// dockerCopy copies one host file into the container. The destination is the
-// container id from inspect plus the validated absolute path, passed as a
-// single argv element.
-func (m *Manager) dockerCopy(ctx context.Context, source, containerID, destination string) error {
-	output, err := m.docker.execute(ctx, "cp", source, containerID+":"+destination)
+// buildDockerCopyArchive renders a single-file tar archive for `docker cp -`.
+// The entry name comes from the validated container destination basename and
+// the archive is extracted into its validated parent directory.
+func buildDockerCopyArchive(destination string, data []byte) ([]byte, string, error) {
+	clean := path.Clean(destination)
+	if !dockerConfigPathAllowlist[clean] {
+		return nil, "", fmt.Errorf("refusing docker copy destination %q", destination)
+	}
+	name := path.Base(clean)
+	directory := path.Dir(clean)
+	if name == "" || name == "." || name == ".." || name == "/" || directory == "." {
+		return nil, "", fmt.Errorf("refusing docker copy destination %q", destination)
+	}
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+	header := &tar.Header{
+		Name:     name,
+		Mode:     0o644,
+		Size:     int64(len(data)),
+		Typeflag: tar.TypeReg,
+		Format:   tar.FormatUSTAR,
+		ModTime:  time.Unix(0, 0).UTC(),
+	}
+	if err := writer.WriteHeader(header); err != nil {
+		return nil, "", fmt.Errorf("build docker copy archive: %w", err)
+	}
+	if _, err := writer.Write(data); err != nil {
+		return nil, "", fmt.Errorf("build docker copy archive: %w", err)
+	}
+	if err := writer.Close(); err != nil {
+		return nil, "", fmt.Errorf("build docker copy archive: %w", err)
+	}
+
+	return buffer.Bytes(), directory, nil
+}
+
+// dockerCopyContent streams trusted in-memory content to the container through
+// `docker cp - CONTAINER:DEST_DIR`. The privileged CLI never receives a
+// lab-writable host path, so substituting run-directory entries cannot alter
+// what is injected or make the CLI read an unrelated host file.
+func (m *Manager) dockerCopyContent(ctx context.Context, containerID, destination string, data []byte) error {
+	archive, directory, err := buildDockerCopyArchive(destination, data)
+	if err != nil {
+		return err
+	}
+	output, err := m.docker.executeWithInput(
+		ctx,
+		bytes.NewReader(archive),
+		"cp",
+		"-",
+		containerID+":"+directory,
+	)
 	if err != nil {
 		return fmt.Errorf(
 			"copy %s into docker container %s: %s: %w",
@@ -438,6 +532,16 @@ type dockerInspectState struct {
 	Error    string `json:"Error"`
 }
 
+type dockerHostConfig struct {
+	Memory    int64    `json:"Memory"`
+	NanoCpus  int64    `json:"NanoCpus"`
+	NanoCPUs  int64    `json:"NanoCPUs"`
+	CpuQuota  int64    `json:"CpuQuota"`
+	CpuPeriod int64    `json:"CpuPeriod"`
+	CapAdd    []string `json:"CapAdd"`
+	CapDrop   []string `json:"CapDrop"`
+}
+
 type dockerInspect struct {
 	ID     string `json:"Id"`
 	Name   string `json:"Name"`
@@ -447,10 +551,121 @@ type dockerInspect struct {
 		Tty       bool              `json:"Tty"`
 		OpenStdin bool              `json:"OpenStdin"`
 	} `json:"Config"`
+	HostConfig      *dockerHostConfig  `json:"HostConfig"`
 	State           dockerInspectState `json:"State"`
 	NetworkSettings struct {
 		SandboxKey string `json:"SandboxKey"`
 	} `json:"NetworkSettings"`
+}
+
+func normalizeDockerCapabilities(values []string) []string {
+	seen := map[string]bool{}
+	normalized := make([]string, 0, len(values))
+	for _, value := range values {
+		capability := strings.TrimSpace(strings.ToUpper(value))
+		capability = strings.TrimPrefix(capability, "CAP_")
+		if capability == "" || seen[capability] {
+			continue
+		}
+		seen[capability] = true
+		normalized = append(normalized, capability)
+	}
+	sort.Strings(normalized)
+
+	return normalized
+}
+
+func expectedDockerCapabilities(spec Spec) []string {
+	capabilities := append([]string{}, dockerBaselineCaps...)
+	capabilities = append(capabilities, dockerCapAdd(spec.Docker)...)
+	return normalizeDockerCapabilities(capabilities)
+}
+
+func dockerHostCPUEquivalent(cpu int, host *dockerHostConfig) bool {
+	wantNano := int64(cpu) * 1_000_000_000
+	checked := false
+	nano := host.NanoCpus
+	if nano == 0 {
+		nano = host.NanoCPUs
+	}
+	if nano > 0 {
+		if nano != wantNano {
+			return false
+		}
+		checked = true
+	}
+	if host.CpuQuota > 0 || host.CpuPeriod > 0 {
+		if host.CpuQuota <= 0 || host.CpuPeriod <= 0 {
+			return false
+		}
+		if host.CpuQuota != int64(cpu)*host.CpuPeriod {
+			return false
+		}
+		checked = true
+	}
+
+	return checked
+}
+
+func dockerHostConfigMismatches(spec Spec, host *dockerHostConfig) []string {
+	if host == nil {
+		return []string{"inspect reported no HostConfig; capabilities and resources cannot be verified"}
+	}
+	reasons := make([]string, 0, 4)
+	wantMemory := int64(spec.RAM) * 1024 * 1024
+	if host.Memory != wantMemory {
+		reasons = append(reasons, fmt.Sprintf("memory is %d bytes, expected %d bytes", host.Memory, wantMemory))
+	}
+	if !dockerHostCPUEquivalent(spec.CPU, host) {
+		reasons = append(reasons, fmt.Sprintf("cpu limit is not %d", spec.CPU))
+	}
+	wantCaps := expectedDockerCapabilities(spec)
+	gotCaps := normalizeDockerCapabilities(host.CapAdd)
+	wantSet := map[string]bool{}
+	for _, capability := range wantCaps {
+		wantSet[capability] = true
+	}
+	gotSet := map[string]bool{}
+	for _, capability := range gotCaps {
+		gotSet[capability] = true
+	}
+	missing := make([]string, 0)
+	for _, capability := range wantCaps {
+		if !gotSet[capability] {
+			missing = append(missing, capability)
+		}
+	}
+	extra := make([]string, 0)
+	for _, capability := range gotCaps {
+		if !wantSet[capability] {
+			extra = append(extra, capability)
+		}
+	}
+	if len(missing) > 0 {
+		reasons = append(reasons, "missing capabilities: "+strings.Join(missing, ","))
+	}
+	if len(extra) > 0 {
+		reasons = append(reasons, "extra capabilities: "+strings.Join(extra, ","))
+	}
+	gotDrop := normalizeDockerCapabilities(host.CapDrop)
+	if len(gotDrop) != 1 || gotDrop[0] != "ALL" {
+		reasons = append(reasons, "capability drop set is ["+strings.Join(gotDrop, ",")+"], expected [ALL]")
+	}
+
+	return reasons
+}
+
+func validateDockerReuse(spec Spec, name string, existing *dockerInspect) error {
+	reasons := dockerHostConfigMismatches(spec, existing.HostConfig)
+	if len(reasons) == 0 {
+		return nil
+	}
+
+	return fmt.Errorf(
+		"docker container %s cannot be reused: %s; wipe the node to recreate it with the current template settings (stopped data is preserved until wipe)",
+		name,
+		strings.Join(reasons, "; "),
+	)
 }
 
 func (m *Manager) inspectContainer(ctx context.Context, reference string) (*dockerInspect, error) {
@@ -635,9 +850,19 @@ func (m *Manager) dockerExitError(containerID string, inspect *dockerInspect) er
 // veth end per interface into its network namespace, and attaches the console
 // exec client. The container keeps its filesystem between stop and start.
 func (m *Manager) startDocker(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startDockerAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startDockerAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
 	if m.docker == nil || m.docker.binary == "" {
 		return NodeInfo{}, fmt.Errorf("%w: docker binary is not configured", ErrEngineUnavailable)
 	}
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
 	// Docker containers are daemon-owned, so SysProcAttr does not apply and the
 	// CLI/console stay root (documented exception). The lab identity is still
 	// recorded and the node run directory is lab-owned.
@@ -689,6 +914,9 @@ func (m *Manager) startDocker(spec Spec, runDir string) (NodeInfo, error) {
 				)
 			}
 		} else {
+			if err := validateDockerReuse(spec, name, existing); err != nil {
+				return NodeInfo{}, err
+			}
 			containerID = existing.ID
 		}
 	}
@@ -718,7 +946,7 @@ func (m *Manager) startDocker(spec Spec, runDir string) (NodeInfo, error) {
 	// and the lab, not by the container filesystem: inject them before every
 	// start so a stop/start cycle applies the current declaration. A failure
 	// must not leave a half-configured node behind.
-	configCopied, err := m.injectDockerFiles(ctx, spec, containerID, runDir)
+	configCopied, err := m.injectDockerFilesIn(ctx, spec, containerID, handle, attempt)
 	if err != nil {
 		if createdFresh {
 			_ = m.removeDockerContainer(containerID)
@@ -1075,21 +1303,32 @@ func (m *Manager) stopDocker(id string, node *Node) error {
 	m.cleanupTaps(taps)
 
 	m.mu.Lock()
-	node.Taps = nil
-	node.State = "stopped"
-	node.Ready.Store(false)
-	node.ContainerPID = 0
+	current, tracked := m.nodes[id]
+	if tracked && current == node {
+		node.Taps = nil
+		node.State = "stopped"
+		node.Ready.Store(false)
+		node.ContainerPID = 0
+	}
 	m.mu.Unlock()
-	m.saveNodeState(node)
+	if tracked && current == node {
+		m.saveNodeState(node)
+	}
 	m.logger.Info("node stopped", "id", id, "engine", "docker", "container", container)
 
 	return nil
 }
 
 // wipeDocker removes the preserved container, every veth, the state file and
-// the run directory.
+// the run directory. Callers hold the reconciliation barrier and ownership
+// lock; it uses the internal stop path instead of recursively calling Stop.
 func (m *Manager) wipeDocker(id string, node *Node) error {
-	_ = m.Stop(id)
+	m.mu.Lock()
+	running := node.State == "running"
+	m.mu.Unlock()
+	if running {
+		_ = m.stopDocker(id, node)
+	}
 	m.stopDockerConsole(node)
 
 	m.mu.Lock()
@@ -1116,7 +1355,9 @@ func (m *Manager) wipeDocker(id string, node *Node) error {
 	m.cleanupTaps(taps)
 
 	m.mu.Lock()
-	delete(m.nodes, id)
+	if current, ok := m.nodes[id]; ok && current == node {
+		delete(m.nodes, id)
+	}
 	m.mu.Unlock()
 
 	m.removeStatePath(statePath)

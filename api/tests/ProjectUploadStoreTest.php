@@ -227,6 +227,42 @@ final class ProjectUploadStoreTest extends TestCase
         self::assertDirectoryDoesNotExist($this->config->projectStagingDir . '/' . $id2);
     }
 
+    public function testNumericOnlyPathRoundTripsThroughUploadAndSnapshot(): void
+    {
+        $id = (string) $this->store->create('owner-1')['id'];
+        $root = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: l, name: L}\n";
+        $put = $this->store->put($id, 'owner-1', '123', "payload\n");
+        self::assertSame('123', $put['path']);
+        $this->store->put($id, 'owner-1', 'lab.yaml', $root);
+        $completed = $this->store->complete($id, 'owner-1');
+        self::assertSame(['123', 'lab.yaml'], array_column($completed['files'], 'path'));
+        self::assertSame(['lab.yaml'], $completed['rootCandidates']);
+
+        $snapshot = $this->store->snapshot($id, 'owner-1');
+        self::assertSame(['123', 'lab.yaml'], $snapshot->paths());
+        self::assertSame("payload\n", $snapshot->content('123'));
+        self::assertSame('123', $snapshot->manifest()[0]['path']);
+    }
+
+    public function testSequentialNumericPathsRoundTripThroughUploadAndSnapshot(): void
+    {
+        $id = (string) $this->store->create('owner-1')['id'];
+        $topology = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: zero-path}\n"
+            . "devices:\n  - id: D\n    template: vpcs\n    config:\n      startup:\n"
+            . "        - source: ./1\n";
+        self::assertSame('0', $this->store->put($id, 'owner-1', '0', $topology)['path']);
+        self::assertSame('1', $this->store->put($id, 'owner-1', '1', "hostname zero\n")['path']);
+        $inspect = $this->store->inspect($id, 'owner-1');
+        self::assertSame(['0', '1'], array_column($inspect['files'], 'path'));
+        $completed = $this->store->complete($id, 'owner-1');
+        self::assertSame(['0', '1'], array_column($completed['files'], 'path'));
+        $snapshot = $this->store->snapshot($id, 'owner-1');
+        self::assertSame(['0', '1'], $snapshot->paths());
+        self::assertSame($topology, $snapshot->content('0'));
+        self::assertSame("hostname zero\n", $snapshot->content('1'));
+        self::assertSame(['0', '1'], array_column($snapshot->manifest(), 'path'));
+    }
+
     public function testMultipleStoreInstancesShareSessionLocks(): void
     {
         $storeA = new ProjectUploadStore($this->config, fn (): int => $this->now);

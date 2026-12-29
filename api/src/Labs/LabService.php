@@ -13,6 +13,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\RouteId;
 use TeraLab\Api\Image\ImageReferences;
+use TeraLab\Api\Image\ImageUsageLock;
 use TeraLab\Api\Labs\Compose\ComposeException;
 use TeraLab\Api\Labs\Compose\Diagnostic;
 use TeraLab\Api\Labs\Compose\NodeIdAllocator;
@@ -91,6 +92,7 @@ final class LabService
     private ?PlanService $composePlanner = null;
     private ?ProjectUploadStore $projectUploadStore = null;
     private ?ProjectWorkingCopyStore $workingCopyStore = null;
+    private ?ImageUsageLock $imageUsageLock = null;
 
     /** @var array<string, array<string, string>> Template id => resolved QEMU spec fields. */
     private array $templateOptions = [];
@@ -122,6 +124,27 @@ final class LabService
         bool $isAdmin = false,
         bool $checkUplinkAllowlist = true,
     ): array {
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->createLocked($input, $author, $ownerId, $extensions, $isAdmin, $checkUplinkAllowlist),
+            ),
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @param array<string, mixed>|null $extensions
+     * @return array<string, mixed>
+     */
+    private function createLocked(
+        array $input,
+        ?string $author = null,
+        ?string $ownerId = null,
+        ?array $extensions = null,
+        bool $isAdmin = false,
+        bool $checkUplinkAllowlist = true,
+    ): array {
         $name = self::labName($input['name'] ?? null);
         [$nodes, $networks] = $this->pruneLinks(
             $this->normalizeNodes($input['nodes'] ?? []),
@@ -136,8 +159,9 @@ final class LabService
             $this->assertUplinkAllowlist($this->uplinkPolicy()->changedUplinks([], $networks));
         }
         $this->assertNodeTemplatePolicy($nodes, $isAdmin);
+        $labId = $this->uuid();
         $lab = [
-            'id' => $this->uuid(),
+            'id' => $labId,
             'name' => $name,
             'author' => $author ?? '',
             'description' => $this->text($input['description'] ?? '', 'description', LabLimits::MAX_DESCRIPTION_BYTES),
@@ -158,10 +182,12 @@ final class LabService
             $lab['extensions'] = $extensions;
         }
 
-        $path = $this->targetPath($name, null);
-        $lab = $this->write($path, $lab, $ownerId);
+        return $this->withLabMutationLock($labId, function () use ($name, $lab, $ownerId): array {
+            $path = $this->targetPath($name, null);
+            $lab = $this->write($path, $lab, $ownerId);
 
-        return $this->metadata($lab, $path);
+            return $this->metadata($lab, $path);
+        });
     }
 
     /**
@@ -170,10 +196,30 @@ final class LabService
      */
     public function save(string $id, array $input, ?int $expectedRevision, ?string $userId = null, bool $isAdmin = false): array
     {
+        $labId = RouteId::lab($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->saveLocked($labId, $input, $expectedRevision, $userId, $isAdmin),
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     * @return array<string, mixed>
+     */
+    private function saveLocked(string $id, array $input, ?int $expectedRevision, ?string $userId = null, bool $isAdmin = false): array
+    {
         [$lab, $path] = $this->loadById($id);
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -255,20 +301,7 @@ final class LabService
             try {
                 $this->stopAndWipeRunState((string) $lab['id'], (string) $nodeID);
             } catch (\Throwable $exception) {
-                throw new HttpException(
-                    500,
-                    'New revision ' . $lab['revision'] . ' was saved, but runtime cleanup failed for node "'
-                        . (string) $nodeName . '" (id ' . (string) $nodeID . '): '
-                        . $exception->getMessage()
-                        . ' The lab file was not rolled back; stop/wipe the node or reconcile run state.',
-                    [
-                        'saved' => true,
-                        'revision' => $lab['revision'],
-                        'node' => (string) $nodeID,
-                        'node_name' => (string) $nodeName,
-                        'runtime_cleanup_failed' => true,
-                    ],
-                );
+                throw $this->postWriteCleanupFailure($lab, (string) $nodeID, (string) $nodeName, $exception);
             }
         }
 
@@ -284,6 +317,23 @@ final class LabService
         ?string $ownerId = null,
         bool $isAdmin = false,
     ): array {
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->importLocked($file, $author, $ownerId, $isAdmin),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function importLocked(
+        UploadedFileInterface $file,
+        ?string $author,
+        ?string $ownerId = null,
+        bool $isAdmin = false,
+    ): array {
         if ($file->getError() !== UPLOAD_ERR_OK) {
             throw new HttpException(400, 'The lab upload did not complete.');
         }
@@ -294,7 +344,7 @@ final class LabService
             throw new HttpException(422, 'The lab file is empty or too large.');
         }
 
-        $lab = $this->parser->parseXml($xml);
+        $lab = $this->parser->parseXml($xml, true);
         $this->assertLabBounds($lab);
         $prepared = $this->demoGuard?->prepareImport($ownerId, $lab);
         if ($prepared !== null) {
@@ -326,16 +376,20 @@ final class LabService
         $lab['attributes']['updated_at'] = gmdate('c');
 
         $name = self::labName($lab['name']);
-        // The filename already gets a numeric suffix on collision. Mirror it
-        // in the display name so repeated exports are distinguishable; this is
-        // collision clarity, not a global uniqueness guarantee.
-        [$path, $suffix] = $this->targetAndSuffix($name, null);
-        if ($suffix > 1) {
-            $lab['name'] = self::labName($this->suffixedName($name, $suffix));
-        }
-        $lab = $this->write($path, $lab, $ownerId);
+        $labId = (string) $lab['id'];
 
-        return $this->metadata($lab, $path);
+        return $this->withLabMutationLock($labId, function () use ($name, $lab, $ownerId): array {
+            // The filename already gets a numeric suffix on collision. Mirror it
+            // in the display name so repeated exports are distinguishable; this is
+            // collision clarity, not a global uniqueness guarantee.
+            [$path, $suffix] = $this->targetAndSuffix($name, null);
+            if ($suffix > 1) {
+                $lab['name'] = self::labName($this->suffixedName($name, $suffix));
+            }
+            $lab = $this->write($path, $lab, $ownerId);
+
+            return $this->metadata($lab, $path);
+        });
     }
 
     /**
@@ -350,8 +404,26 @@ final class LabService
         ?string $ownerId = null,
         bool $isAdmin = false,
     ): array {
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->importYamlLocked($contents, $filename, $author, $ownerId, $isAdmin),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function importYamlLocked(
+        string $contents,
+        string $filename,
+        ?string $author = null,
+        ?string $ownerId = null,
+        bool $isAdmin = false,
+    ): array {
         if (YamlEnvelopeDetector::isV2($contents)) {
-            $snapshot = ProjectSnapshot::fromSingleYaml($contents, $filename);
+            $snapshot = $this->projectSnapshotFromYaml($contents, $filename);
             return $this->importComposedProject($snapshot, null, $author, $ownerId, $isAdmin);
         }
         $compiled = $this->yamlCompiler()->compile($contents, $filename);
@@ -366,7 +438,13 @@ final class LabService
 
         // A YAML import restores the authored binding verbatim. A binding that
         // has since left the agent allowlist imports cleanly and fails at start.
-        return $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source], $isAdmin, false);
+        $created = $this->create($payload, $effectiveAuthor, $ownerId, ['source' => $source], $isAdmin, false);
+        if ($compiled['warnings'] !== []) {
+            $existing = is_array($created['warnings'] ?? null) ? $created['warnings'] : [];
+            $created['warnings'] = array_merge($existing, $compiled['warnings']);
+        }
+
+        return $created;
     }
 
     /**
@@ -376,6 +454,34 @@ final class LabService
      * @return array<string, mixed>
      */
     public function importComposedProject(
+        ProjectSnapshot $snapshot,
+        ?string $root,
+        ?string $author,
+        ?string $ownerId,
+        bool $isAdmin,
+        ?string $uploadId = null,
+        ?string $uploadOwnerId = null,
+    ): array {
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->importComposedProjectLocked(
+                    $snapshot,
+                    $root,
+                    $author,
+                    $ownerId,
+                    $isAdmin,
+                    $uploadId,
+                    $uploadOwnerId,
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function importComposedProjectLocked(
         ProjectSnapshot $snapshot,
         ?string $root,
         ?string $author,
@@ -413,7 +519,9 @@ final class LabService
             false,
         );
         try {
-            $this->projectWorkingCopyStore()->create((string) $created['id'], $snapshot, $planRoot);
+            $this->withLabMutationLock((string) $created['id'], function () use ($created, $snapshot, $planRoot): void {
+                $this->projectWorkingCopyStore()->create((string) $created['id'], $snapshot, $planRoot);
+            });
         } catch (\Throwable $exception) {
             $labFile = $this->config->labsDir . '/' . (string) $created['path'];
             if (is_file($labFile)) {
@@ -446,8 +554,18 @@ final class LabService
         bool $isAdmin,
         string $uploadOwnerId,
     ): array {
-        $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
-        return $this->importComposedProject($snapshot, $root, $author, $ownerId, $isAdmin, $uploadId, $uploadOwnerId);
+        return $this->withImageUsageShared(function () use (
+            $uploadId,
+            $root,
+            $author,
+            $ownerId,
+            $isAdmin,
+            $uploadOwnerId,
+        ): array {
+            $snapshot = $this->projectUploads()->snapshot($uploadId, $uploadOwnerId);
+
+            return $this->importComposedProject($snapshot, $root, $author, $ownerId, $isAdmin, $uploadId, $uploadOwnerId);
+        });
     }
 
     /**
@@ -975,7 +1093,7 @@ final class LabService
         $synthetic = [
             'node_list' => $compiled['payload']['nodes'] ?? [],
             'network_list' => $compiled['payload']['networks'] ?? [],
-            'warnings' => [],
+            'warnings' => $compiled['warnings'],
         ];
 
         return [
@@ -1006,11 +1124,36 @@ final class LabService
         ?string $userId = null,
         bool $isAdmin = false,
     ): array {
+        $labId = RouteId::lab($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->applyYamlLocked($labId, $contents, $filename, $expectedRevision, $userId, $isAdmin),
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function applyYamlLocked(
+        string $id,
+        string $contents,
+        ?string $filename,
+        ?int $expectedRevision,
+        ?string $userId = null,
+        bool $isAdmin = false,
+    ): array {
         [$lab, $path] = $this->loadById($id);
         $oldNetworks = $this->labNetworks($lab);
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1021,7 +1164,7 @@ final class LabService
 
         $sourceName = $this->sourceName($lab, $filename);
         if (YamlEnvelopeDetector::isV2($contents)) {
-            $snapshot = ProjectSnapshot::fromSingleYaml($contents, $sourceName);
+            $snapshot = $this->projectSnapshotFromYaml($contents, $sourceName);
             return $this->applyComposedSnapshot(
                 $lab,
                 $path,
@@ -1105,7 +1248,7 @@ final class LabService
         if ($hadWorkingCopy) {
             $this->projectWorkingCopyStore()->deleteForLab((string) $lab['id']);
         }
-        $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns);
+        $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns, $lab);
         if (!$mappingPreserved && $oldRuns !== []) {
             $lab['warnings'][] = [
                 'type' => 'run_state_reset',
@@ -1117,6 +1260,10 @@ final class LabService
                 'type' => 'compose_metadata_cleared',
                 'message' => 'Applying schema 1 YAML cleared the composed lab metadata; the stable node identity mapping was removed.',
             ];
+        }
+        if ($compiled['warnings'] !== []) {
+            $existingWarnings = is_array($lab['warnings'] ?? null) ? $lab['warnings'] : [];
+            $lab['warnings'] = array_merge($existingWarnings, $compiled['warnings']);
         }
 
         return $this->metadata($lab, $path);
@@ -1285,11 +1432,20 @@ final class LabService
             foreach (array_keys($oldRuns) as $oldStoredId) {
                 $oldStoredId = (string) $oldStoredId;
                 if (!isset($surviving[$oldStoredId])) {
-                    $this->stopAndWipeRunState((string) $lab['id'], $oldStoredId);
+                    try {
+                        $this->stopAndWipeRunState((string) $lab['id'], $oldStoredId);
+                    } catch (\Throwable $exception) {
+                        throw $this->postWriteCleanupFailure(
+                            $lab,
+                            $oldStoredId,
+                            (string) ($oldRuns[$oldStoredId] ?? $oldStoredId),
+                            $exception,
+                        );
+                    }
                 }
             }
         } else {
-            $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns);
+            $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns, $lab);
             if (!$mappingPreserved && $oldRuns !== []) {
                 $lab['warnings'][] = [
                     'type' => 'run_state_reset',
@@ -1386,11 +1542,45 @@ final class LabService
         bool $isAdmin,
         string $uploadOwnerId,
     ): array {
+        $labId = RouteId::lab($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->applyProjectUploadLocked(
+                        $labId,
+                        $uploadId,
+                        $root,
+                        $expectedRevision,
+                        $userId,
+                        $isAdmin,
+                        $uploadOwnerId,
+                    ),
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function applyProjectUploadLocked(
+        string $id,
+        string $uploadId,
+        ?string $root,
+        ?int $expectedRevision,
+        ?string $userId,
+        bool $isAdmin,
+        string $uploadOwnerId,
+    ): array {
         [$lab, $path] = $this->loadById($id);
         $oldNetworks = $this->labNetworks($lab);
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1430,11 +1620,44 @@ final class LabService
         ?string $userId,
         bool $isAdmin,
     ): array {
+        $labId = RouteId::lab($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->applyProjectFilesLocked(
+                        $labId,
+                        $files,
+                        $root,
+                        $expectedRevision,
+                        $userId,
+                        $isAdmin,
+                    ),
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @param array<array-key, mixed> $files
+     * @return array<string, mixed>
+     */
+    private function applyProjectFilesLocked(
+        string $id,
+        array $files,
+        ?string $root,
+        ?int $expectedRevision,
+        ?string $userId,
+        bool $isAdmin,
+    ): array {
         [$lab, $path] = $this->loadById($id);
         $oldNetworks = $this->labNetworks($lab);
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1477,11 +1700,41 @@ final class LabService
         ?string $userId,
         bool $isAdmin,
     ): array {
+        $labId = RouteId::lab($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->applySavedProjectLocked(
+                        $labId,
+                        $expectedProjectRevision,
+                        $expectedRevision,
+                        $userId,
+                        $isAdmin,
+                    ),
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function applySavedProjectLocked(
+        string $id,
+        int $expectedProjectRevision,
+        ?int $expectedRevision,
+        ?string $userId,
+        bool $isAdmin,
+    ): array {
         [$lab, $path] = $this->loadById($id);
         $oldNetworks = $this->labNetworks($lab);
         if ($userId !== null) {
             $this->locks->assertEditable((string) $lab['id'], $userId, $isAdmin);
         }
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $revision = (int) $lab['revision'];
         if ($expectedRevision !== null && $expectedRevision !== $revision) {
             throw new HttpException(409, 'The lab was modified by another session.', [
@@ -1578,6 +1831,16 @@ final class LabService
      */
     public function createSnapshot(string $id, string $name, ?string $userId): array
     {
+        $labId = RouteId::lab($id);
+
+        return $this->withLabMutationLock($labId, fn (): array => $this->createSnapshotLocked($labId, $name, $userId));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function createSnapshotLocked(string $id, string $name, ?string $userId): array
+    {
         [$lab] = $this->loadById($id);
         $name = trim($name);
         if ($name === ''
@@ -1587,7 +1850,9 @@ final class LabService
         ) {
             throw new HttpException(422, 'Snapshot name is required.');
         }
-        // Snapshot XML is persisted too; it must not bake in a truncated RAM.
+        // Snapshot XML is persisted too; ambiguous node identity or a
+        // truncated RAM must not enter the snapshot store.
+        NodeIdentity::assertValid((string) $lab['id'], $lab);
         $this->validateEngineRam($lab);
 
         $repository = $this->snapshotRepository();
@@ -1626,6 +1891,24 @@ final class LabService
      */
     public function restoreSnapshot(string $id, string $snapshotID, ?string $userId = null, bool $isAdmin = false): array
     {
+        $labId = RouteId::lab($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $userId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->restoreSnapshotLocked($labId, $snapshotID, $userId, $isAdmin),
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function restoreSnapshotLocked(string $id, string $snapshotID, ?string $userId = null, bool $isAdmin = false): array
+    {
         $snapshotID = RouteId::snapshot($snapshotID);
         [$lab, $path] = $this->loadById($id);
         if ($userId !== null) {
@@ -1635,10 +1918,10 @@ final class LabService
         if ($snapshot === null) {
             throw new HttpException(404, 'Snapshot not found.');
         }
-        $restored = $this->parser->parseXml((string) $snapshot['xml']);
+        $restored = $this->parser->parseXml((string) $snapshot['xml'], true);
         $restoredNetworks = $this->labNetworks($restored);
         if (!$isAdmin) {
-            $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($restored));
+            $this->demoGuard?->assertCanAuthor($userId, $this->labNodes($restored), (string) $lab['id']);
         }
         $this->uplinkPolicy()->assertAdminOnly($restoredNetworks, $isAdmin, 'snapshot.restore');
         // Restoring a pre-host snapshot is a deletion of the binding for the
@@ -1651,10 +1934,20 @@ final class LabService
             $restoredNetworks,
         );
         $this->assertNodeTemplatePolicy($this->labNodes($restored), $isAdmin);
+        $this->assertApplyStopped($lab, 'Stop and wipe the lab before restoring a snapshot.');
+        $oldRuns = $this->engineRunMap($lab);
+        $newRuns = $this->engineRunMap($restored);
         $restored['id'] = $lab['id'];
         $restored['revision'] = (int) $lab['revision'] + 1;
         $restored['attributes']['updated_at'] = gmdate('c');
         $restored = $this->write($path, $restored, $userId, (string) $lab['id']);
+        $mappingPreserved = $this->cleanupRunState((string) $lab['id'], $oldRuns, $newRuns, $restored);
+        if (!$mappingPreserved && $oldRuns !== []) {
+            $restored['warnings'][] = [
+                'type' => 'run_state_reset',
+                'message' => 'Node ids no longer map to the same names; all previous node run state was wiped.',
+            ];
+        }
 
         return $this->metadata($restored, $path);
     }
@@ -1681,6 +1974,24 @@ final class LabService
      * @return array<string, mixed>
      */
     public function duplicate(string $id, ?string $ownerId = null, bool $isAdmin = false): array
+    {
+        $labId = RouteId::lab($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withGuestQuotaLock(
+                $ownerId,
+                fn (): array => $this->withLabMutationLock(
+                    $labId,
+                    fn (): array => $this->duplicateLocked($labId, $ownerId, $isAdmin),
+                ),
+            ),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function duplicateLocked(string $id, ?string $ownerId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
         $sourceLabId = (string) $lab['id'];
@@ -1725,6 +2036,19 @@ final class LabService
      */
     public function move(string $id, string $folder, ?string $ownerId = null): array
     {
+        $labId = RouteId::lab($id);
+
+        return $this->withGuestQuotaLock(
+            $ownerId,
+            fn (): array => $this->withLabMutationLock($labId, fn (): array => $this->moveLocked($labId, $folder, $ownerId)),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function moveLocked(string $id, string $folder, ?string $ownerId = null): array
+    {
         [$lab, $oldPath] = $this->loadById($id);
         $folder = trim($folder, '/');
         if ($folder !== '' && preg_match('#^[A-Za-z0-9][A-Za-z0-9_./-]{0,127}\z#', $folder) !== 1) {
@@ -1752,7 +2076,18 @@ final class LabService
 
     public function delete(string $id, ?string $userId = null): void
     {
+        $labId = RouteId::lab($id);
+        $this->withGuestQuotaLock($userId, function () use ($labId, $userId): void {
+            $this->withLabMutationLock($labId, function () use ($labId, $userId): void {
+                $this->deleteLocked($labId, $userId);
+            });
+        });
+    }
+
+    private function deleteLocked(string $id, ?string $userId = null): void
+    {
         [$lab, $path] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         // A running lab is never a delete candidate: stop retention is
         // deliberate and stopping alone must not release a runtime slot.
         $this->assertNoRunningNodes($lab);
@@ -1795,12 +2130,7 @@ final class LabService
         }
         $token = bin2hex(random_bytes(8));
         $target = $trash . '/' . $token . '.unl';
-        if (!rename($path, $target)) {
-            throw new RuntimeException('Cannot move the lab to trash.');
-        }
-        // Snapshots belong to the live lab; a trashed lab must not leave an
-        // orphaned copy behind if it is never restored.
-        $this->snapshots?->deleteForLab((string) $lab['id']);
+        $metadataPath = $trash . '/' . $token . '.json';
         $metadata = [
             'id' => (string) $lab['id'],
             'name' => (string) $lab['name'],
@@ -1808,10 +2138,33 @@ final class LabService
             'deleted_by' => $userId,
             'deleted_at' => time(),
         ];
-        file_put_contents(
-            $trash . '/' . $token . '.json',
-            json_encode($metadata, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)
-        );
+        // Publish the metadata before moving the lab: a metadata failure then
+        // leaves the original live rather than an invisible orphan in trash.
+        $metadataJson = json_encode($metadata, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT);
+        $temporaryMetadata = $trash . '/.metadata-' . $token . '.tmp';
+        if (@file_put_contents($temporaryMetadata, $metadataJson) === false
+            || !@rename($temporaryMetadata, $metadataPath)
+        ) {
+            @unlink($temporaryMetadata);
+            throw new RuntimeException('Cannot write the trash metadata.');
+        }
+        if (!@rename($path, $target)) {
+            @unlink($metadataPath);
+            throw new RuntimeException('Cannot move the lab to trash.');
+        }
+        // Snapshots belong to the live lab; a trashed lab must not leave an
+        // orphaned copy behind if it is never restored. If cleanup fails,
+        // recover the original when possible; otherwise keep the published
+        // metadata so the trash entry remains discoverable and restorable.
+        try {
+            $this->snapshots?->deleteForLab((string) $lab['id']);
+        } catch (\Throwable $exception) {
+            $rolledBack = !file_exists($path) && @rename($target, $path);
+            if ($rolledBack) {
+                @unlink($metadataPath);
+            }
+            throw $exception;
+        }
     }
 
     /**
@@ -1856,49 +2209,90 @@ final class LabService
     }
 
     /**
+     * Resolve one trash entry by canonical lab id first, then by a unique
+     * display name. Ambiguous names are refused instead of picking a token.
+     *
      * @return array<string, mixed>
      */
-    public function restore(string $id): array
+    public function resolveTrashEntry(string $reference): array
     {
-        $this->purgeExpiredTrash();
-        $directory = $this->trashDir();
-        if (!is_dir($directory)) {
-            throw new HttpException(404, 'Lab not found in trash.');
+        $entries = $this->trash();
+        $byId = [];
+        foreach ($entries as $entry) {
+            if ((string) ($entry['id'] ?? '') === $reference) {
+                $byId[] = $entry;
+            }
         }
-        foreach ($this->trash() as $entry) {
-            if ((string) $entry['id'] !== $id && (string) $entry['name'] !== $id) {
-                continue;
-            }
-            $token = (string) $entry['trash_token'];
-            $labFile = $directory . '/' . $token . '.unl';
-            $lab = $this->parser->parse($labFile);
-            // Trash restore moves the same lab back; it does not introduce a
-            // new binding, so editors stay allowed. Demo guests still may not
-            // get a host network back into their labs.
-            $networks = $this->labNetworks($lab);
-            $this->uplinkPolicy()->assertNetworks($networks);
-            $this->demoGuard?->assertNoHostNetworks($lab['attributes']['owner'] ?? null, $networks);
-            $folder = dirname((string) $entry['original_path']);
-            $folder = $folder === '.' ? '' : $folder;
-            $path = $this->targetPath($this->slug((string) $lab['name']), $folder === '' ? null : $folder);
-            if (!rename($labFile, $path)) {
-                throw new RuntimeException('Cannot restore the lab.');
-            }
-            @unlink($directory . '/' . $token . '.json');
+        if (count($byId) === 1) {
+            return $byId[0];
+        }
+        if (count($byId) > 1) {
+            throw new HttpException(409, 'Ambiguous trash lab id; use the trash entry list.');
+        }
 
-            return $this->metadata($lab, $path);
+        $byName = [];
+        foreach ($entries as $entry) {
+            if ((string) ($entry['name'] ?? '') === $reference) {
+                $byName[] = $entry;
+            }
+        }
+        if (count($byName) === 1) {
+            return $byName[0];
+        }
+        if (count($byName) > 1) {
+            throw new HttpException(409, 'Ambiguous lab name in trash; restore or purge by canonical lab id.');
         }
 
         throw new HttpException(404, 'Lab not found in trash.');
     }
 
-    public function purge(string $id): void
+    /**
+     * @return array<string, mixed>
+     */
+    public function restore(string $id): array
+    {
+        $entry = $this->resolveTrashEntry($id);
+
+        return $this->withImageUsageShared(
+            fn (): array => $this->withLabMutationLock(
+                (string) $entry['id'],
+                fn (): array => $this->restoreTrashEntry($entry),
+            ),
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $entry
+     * @return array<string, mixed>
+     */
+    private function restoreTrashEntry(array $entry): array
     {
         $directory = $this->trashDir();
-        foreach ($this->trash() as $entry) {
-            if ((string) $entry['id'] !== $id && (string) $entry['name'] !== $id) {
-                continue;
-            }
+        $token = (string) $entry['trash_token'];
+        $labFile = $directory . '/' . $token . '.unl';
+        $lab = $this->parser->parse($labFile);
+        // Trash restore moves the same lab back; it does not introduce a
+        // new binding, so editors stay allowed. Demo guests still may not
+        // get a host network back into their labs.
+        $networks = $this->labNetworks($lab);
+        $this->uplinkPolicy()->assertNetworks($networks);
+        $this->demoGuard?->assertNoHostNetworks($lab['attributes']['owner'] ?? null, $networks);
+        $folder = dirname((string) $entry['original_path']);
+        $folder = $folder === '.' ? '' : $folder;
+        $path = $this->targetPath($this->slug((string) $lab['name']), $folder === '' ? null : $folder);
+        if (!rename($labFile, $path)) {
+            throw new RuntimeException('Cannot restore the lab.');
+        }
+        @unlink($directory . '/' . $token . '.json');
+
+        return $this->metadata($lab, $path);
+    }
+
+    public function purge(string $id): void
+    {
+        $entry = $this->resolveTrashEntry($id);
+        $this->withLabMutationLock((string) $entry['id'], function () use ($entry): void {
+            $directory = $this->trashDir();
             $token = (string) $entry['trash_token'];
             $labFile = $directory . '/' . $token . '.unl';
             if (is_file($labFile)) {
@@ -1910,11 +2304,7 @@ final class LabService
             }
             @unlink($labFile);
             @unlink($directory . '/' . $token . '.json');
-
-            return;
-        }
-
-        throw new HttpException(404, 'Lab not found in trash.');
+        });
     }
 
     private function trashDir(): string
@@ -2053,7 +2443,18 @@ final class LabService
      */
     public function start(string $id, ?string $userId = null, bool $isAdmin = false): array
     {
+        return $this->withImageUsageShared(
+            fn (): array => $this->startWithImageUsageLock($id, $userId, $isAdmin),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function startWithImageUsageLock(string $id, ?string $userId, bool $isAdmin): array
+    {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         // Validate stored RAM before locks, bridges or any agent call so a
         // malformed file cannot reach the agent as a truncated value.
         $this->validateEngineRam($lab);
@@ -2072,10 +2473,16 @@ final class LabService
             throw new HttpException(422, 'The lab has no engine nodes.');
         }
 
+        $lease = null;
         if ($userId !== null) {
-            $this->locks->acquire((string) $lab['id'], $userId, $isAdmin);
+            $lease = $this->locks->acquireLease((string) $lab['id'], $userId, $isAdmin);
         }
-        $bridges = $this->ensureNetworks($lab);
+        try {
+            $bridges = $this->ensureNetworks($lab);
+        } catch (\Throwable $exception) {
+            $this->releaseFailedLease((string) $lab['id'], $userId, $isAdmin, $lease, true);
+            throw $exception;
+        }
 
         // Reconcile against the live runtime before starting anything: a lab
         // start repairs stopped nodes and must never restart a healthy one.
@@ -2087,9 +2494,7 @@ final class LabService
             // Nothing was started. Remove bridges only when every node is
             // definitively stopped: an untrusted state must keep live links.
             $this->cleanupLabIfStopped((string) $lab['id']);
-            if ($userId !== null) {
-                $this->locks->release((string) $lab['id'], $userId, $isAdmin);
-            }
+            $this->releaseFailedLease((string) $lab['id'], $userId, $isAdmin, $lease, true);
             throw $exception;
         }
 
@@ -2109,9 +2514,7 @@ final class LabService
                     $this->safeStop($this->stringValue($info, 'id'));
                 }
                 $this->cleanupLabIfStopped((string) $lab['id']);
-                if ($userId !== null) {
-                    $this->locks->release((string) $lab['id'], $userId, $isAdmin);
-                }
+                $this->releaseFailedLease((string) $lab['id'], $userId, $isAdmin, $lease, false);
                 throw new HttpException(
                     $exception->status,
                     'Node ' . $this->nodeLabel($node) . ': ' . $exception->getMessage(),
@@ -2230,6 +2633,8 @@ final class LabService
     public function stop(string $id, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
+        $lease = $userId !== null ? $this->locks->current((string) $lab['id']) : null;
         $stopped = [];
         foreach ($this->engineNodes($lab) as $node) {
             $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
@@ -2243,8 +2648,8 @@ final class LabService
             }
         }
         $this->safeCleanupLab((string) $lab['id']);
-        if ($userId !== null) {
-            $this->locks->release((string) $lab['id'], $userId, $isAdmin);
+        if ($userId !== null && $lease !== null) {
+            $this->locks->release((string) $lab['id'], $userId, $isAdmin, $lease);
         }
 
         return ['lab_id' => $lab['id'], 'stopped' => $stopped];
@@ -2256,11 +2661,13 @@ final class LabService
     public function wipe(string $id, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
+        $lease = $userId !== null ? $this->locks->current((string) $lab['id']) : null;
         $wiped = [];
         $this->stopAndWipeLabRuntime($lab, $wiped);
         $this->safeCleanupLab((string) $lab['id']);
-        if ($userId !== null) {
-            $this->locks->release((string) $lab['id'], $userId, $isAdmin);
+        if ($userId !== null && $lease !== null) {
+            $this->locks->release((string) $lab['id'], $userId, $isAdmin, $lease);
         }
 
         return ['lab_id' => $lab['id'], 'wiped' => $wiped];
@@ -2271,7 +2678,18 @@ final class LabService
      */
     public function startNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
     {
+        return $this->withImageUsageShared(
+            fn (): array => $this->startNodeWithImageUsageLock($id, $nodeID, $userId, $isAdmin),
+        );
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function startNodeWithImageUsageLock(string $id, string $nodeID, ?string $userId, bool $isAdmin): array
+    {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $this->validateEngineRam($lab);
         // A guest with an edit grant on a non-guest lab must not get L2 access
         // through an administrator's host binding. The check uses the actor and
@@ -2281,18 +2699,22 @@ final class LabService
         $this->demoGuard?->assertMemoryFloor($userId);
         $this->assertNodeTemplatePolicyForStart($this->labNodes($lab), $isAdmin);
         $node = $this->findNode($lab, $nodeID);
+        $lease = null;
         if ($userId !== null) {
-            $this->locks->acquire((string) $lab['id'], $userId, $isAdmin);
+            $lease = $this->locks->acquireLease((string) $lab['id'], $userId, $isAdmin);
         }
-        $bridges = $this->ensureNetworks($lab);
+        try {
+            $bridges = $this->ensureNetworks($lab);
+        } catch (\Throwable $exception) {
+            $this->releaseFailedLease((string) $lab['id'], $userId, $isAdmin, $lease, true);
+            throw $exception;
+        }
         try {
             return $this->agent->start($this->spec($lab, $node, $bridges, $isAdmin));
         } catch (HttpException $exception) {
             // A failed single-node start must not touch the lab's links: the node
             // may still be running and other nodes of the lab may be running too.
-            if ($userId !== null) {
-                $this->locks->release((string) $lab['id'], $userId, $isAdmin);
-            }
+            $this->releaseFailedLease((string) $lab['id'], $userId, $isAdmin, $lease, false);
             throw $exception;
         }
     }
@@ -2303,10 +2725,12 @@ final class LabService
     public function stopNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
+        $lease = $userId !== null ? $this->locks->current((string) $lab['id']) : null;
         $result = $this->agent->stop($this->agentNodeID((string) $lab['id'], (string) $node['id']));
-        if ($userId !== null) {
-            $this->locks->release((string) $lab['id'], $userId, $isAdmin);
+        if ($userId !== null && $lease !== null && !$this->runtimeStillNeedsLock($lab)) {
+            $this->locks->release((string) $lab['id'], $userId, $isAdmin, $lease);
         }
 
         return $result;
@@ -2318,7 +2742,9 @@ final class LabService
     public function wipeNode(string $id, string $nodeID, ?string $userId = null, bool $isAdmin = false): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
+        $lease = $userId !== null ? $this->locks->current((string) $lab['id']) : null;
         $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
         try {
             $this->agent->stop($agentID);
@@ -2329,8 +2755,8 @@ final class LabService
         }
 
         $result = $this->agent->wipe($agentID);
-        if ($userId !== null) {
-            $this->locks->release((string) $lab['id'], $userId, $isAdmin);
+        if ($userId !== null && $lease !== null && !$this->runtimeStillNeedsLock($lab)) {
+            $this->locks->release((string) $lab['id'], $userId, $isAdmin, $lease);
         }
 
         return $result;
@@ -2347,6 +2773,7 @@ final class LabService
     public function openConsole(string $id, string $nodeID, ?string $userId = null): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
 
         try {
@@ -2527,6 +2954,7 @@ final class LabService
         bool $requireConnected = true,
     ): array {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
         $interfaces = is_array($node['interfaces'] ?? null) ? array_values($node['interfaces']) : [];
         if ($requireConnected) {
@@ -2591,9 +3019,16 @@ final class LabService
     public function nodeStatus(string $id, string $nodeID): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $node = $this->findNode($lab, $nodeID);
+        $info = $this->agent->nodeStatus($this->agentNodeID((string) $lab['id'], (string) $node['id']));
+        // The versioned runtime image inventory is internal deletion data.
+        // Public lab-scoped node status never projects internal image paths.
+        foreach (['image', 'images', 'iso', 'kernel', 'initrd', 'disks', 'backing_file', 'image_inventory_version'] as $key) {
+            unset($info[$key]);
+        }
 
-        return $this->agent->nodeStatus($this->agentNodeID((string) $lab['id'], (string) $node['id']));
+        return $info;
     }
 
     /**
@@ -2602,6 +3037,7 @@ final class LabService
     public function nodes(string $id): array
     {
         [$lab] = $this->loadById($id);
+        NodeIdentity::assertRuntimeReady((string) $lab['id'], $lab);
         $result = [];
         foreach ($this->engineNodes($lab) as $node) {
             $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
@@ -2763,6 +3199,7 @@ final class LabService
         }
 
         $nodes = $this->labNodes($lab);
+        NodeIdentity::assertEngineNodeIds($lab);
         foreach ($nodes as $node) {
             $id = (string) ($node['id'] ?? '');
             if ($id !== '' && (strlen($id) > LabLimits::MAX_FIELD_BYTES
@@ -3282,12 +3719,135 @@ final class LabService
         return $this->images->resolve($image) ?? '';
     }
 
+    /**
+     * @param array<string, mixed> $lab
+     */
+    private function postWriteCleanupFailure(
+        array $lab,
+        string $nodeID,
+        string $nodeName,
+        \Throwable $exception,
+    ): HttpException {
+        return new HttpException(
+            500,
+            'New revision ' . $lab['revision'] . ' was saved, but runtime cleanup failed for node "'
+                . $nodeName . '" (id ' . $nodeID . '): '
+                . $exception->getMessage()
+                . ' The lab file was not rolled back; stop/wipe the node or reconcile run state.',
+            [
+                'saved' => true,
+                'revision' => $lab['revision'],
+                'node' => $nodeID,
+                'node_name' => $nodeName,
+                'runtime_cleanup_failed' => true,
+            ],
+        );
+    }
+
+    /**
+     * @param array{lock?: array<string, mixed>, created?: bool}|null $lease
+     */
+    private function releaseFailedLease(
+        string $labID,
+        ?string $userId,
+        bool $isAdmin,
+        ?array $lease,
+        bool $beforeAnyStart,
+    ): void {
+        if ($userId === null || $lease === null || ($lease['created'] ?? false) !== true) {
+            return;
+        }
+        $lock = is_array($lease['lock'] ?? null) ? $lease['lock'] : null;
+        if ($lock === null) {
+            return;
+        }
+        if (!$beforeAnyStart && $this->runtimeStillNeedsLock($this->loadById($labID)[0])) {
+            return;
+        }
+        $this->locks->release($labID, $userId, $isAdmin, $lock);
+    }
+
+    /**
+     * @param array<string, mixed> $lab
+     */
+    private function runtimeStillNeedsLock(array $lab): bool
+    {
+        foreach ($this->engineNodes($lab) as $node) {
+            $agentID = $this->agentNodeID((string) $lab['id'], (string) $node['id']);
+            try {
+                $info = $this->agent->nodeStatus($agentID);
+            } catch (HttpException $exception) {
+                if ($exception->status === 404) {
+                    continue;
+                }
+
+                return true;
+            }
+            $state = $this->stringValue($info, 'state');
+            if ($state !== 'stopped') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function withLabMutationLock(string $labId, callable $callback): mixed
+    {
+        return LabFileLocks::withLab($this->config->labsDir, $labId, $callback);
+    }
+
+    /**
+     * Hold the shared image-usage lock across mutations that can introduce a
+     * new image reference, so image deletion's final check cannot miss it.
+     *
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function withImageUsageShared(callable $callback): mixed
+    {
+        $lock = $this->imageUsageLock ??= new ImageUsageLock($this->config);
+
+        return $lock->withShared($callback);
+    }
+
+    /**
+     * @template T
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function withGuestQuotaLock(?string $userId, callable $callback): mixed
+    {
+        if ($this->demoGuard === null) {
+            return $callback();
+        }
+
+        return $this->demoGuard->withMutationLock($userId, $callback);
+    }
+
+    private function projectSnapshotFromYaml(string $contents, string $filename): ProjectSnapshot
+    {
+        try {
+            return ProjectSnapshot::fromSingleYaml($contents, $filename);
+        } catch (ComposeException $exception) {
+            throw new HttpException(422, $exception->getMessage(), [
+                'diagnostics' => array_map(
+                    static fn (Diagnostic $diagnostic): array => $diagnostic->toArray(),
+                    $exception->diagnostics,
+                ),
+            ]);
+        }
+    }
+
     private function agentNodeID(string $labID, string $nodeID): string
     {
-        $value = (string) preg_replace('/[^A-Za-z0-9_.-]/', '-', $labID . '-' . $nodeID);
-        $value = ltrim($value, '.-');
-
-        return substr($value, 0, 64);
+        return NodeIdentity::agentNodeID($labID, $nodeID);
     }
 
     /**
@@ -3296,10 +3856,37 @@ final class LabService
      */
     private function findNode(array $lab, string $nodeID): array
     {
-        $nodeID = RouteId::node($nodeID);
-        foreach ($this->labNodes($lab) as $node) {
-            if ((string) $node['id'] === $nodeID || (string) $node['name'] === $nodeID) {
-                return $node;
+        $reference = RouteId::node($nodeID);
+        $all = $this->labNodes($lab);
+        $engine = array_values(array_filter($all, static fn (array $node): bool => NodeIdentity::isEngineNode($node)));
+
+        // Prefer engine nodes so a display-only text/picture element cannot
+        // shadow a runtime node with its generic id or name namespace.
+        foreach ([$engine, $all] as $nodes) {
+            $byId = [];
+            foreach ($nodes as $node) {
+                if ((string) ($node['id'] ?? '') === $reference) {
+                    $byId[] = $node;
+                }
+            }
+            if (count($byId) === 1) {
+                return $byId[0];
+            }
+            if (count($byId) > 1) {
+                throw new HttpException(409, 'Ambiguous node reference; use a unique node id.');
+            }
+
+            $byName = [];
+            foreach ($nodes as $node) {
+                if ((string) ($node['name'] ?? '') === $reference) {
+                    $byName[] = $node;
+                }
+            }
+            if (count($byName) === 1) {
+                return $byName[0];
+            }
+            if (count($byName) > 1) {
+                throw new HttpException(409, 'Ambiguous node reference; use the node id.');
             }
         }
 
@@ -3321,13 +3908,27 @@ final class LabService
     /**
      * @param array<string, mixed> $lab
      */
-    private function assertApplyStopped(array $lab): void
+    private function assertApplyStopped(array $lab, string $message = 'Stop and wipe the lab before applying YAML.'): void
     {
         foreach ($this->nodes((string) $lab['id'])['nodes'] as $node) {
             if (($node['state'] ?? '') !== 'stopped') {
-                throw new HttpException(409, 'Stop and wipe the lab before applying YAML.');
+                throw new HttpException(409, $message);
             }
         }
+    }
+
+    /**
+     * @param array<string, mixed> $lab
+     * @return array<string, string>
+     */
+    private function engineRunMap(array $lab): array
+    {
+        $runs = [];
+        foreach ($this->engineNodes($lab) as $node) {
+            $runs[(string) $node['id']] = (string) ($node['name'] ?? $node['id']);
+        }
+
+        return $runs;
     }
 
     /**
@@ -3342,9 +3943,10 @@ final class LabService
      *
      * @param array<string, string> $oldNodes Old engine node id => name.
      * @param array<string, string> $newNodes New engine node id => name.
+     * @param array<string, mixed>|null $savedLab Persisted lab for saved-true failure details.
      * @return bool True when the id -> name mapping was preserved.
      */
-    private function cleanupRunState(string $labID, array $oldNodes, array $newNodes): bool
+    private function cleanupRunState(string $labID, array $oldNodes, array $newNodes, ?array $savedLab = null): bool
     {
         $mappingPreserved = true;
         foreach ($oldNodes as $nodeID => $name) {
@@ -3370,7 +3972,20 @@ final class LabService
         }
 
         foreach ($wipe as $nodeID) {
-            $this->stopAndWipeRunState($labID, (string) $nodeID);
+            $nodeID = (string) $nodeID;
+            try {
+                $this->stopAndWipeRunState($labID, $nodeID);
+            } catch (\Throwable $exception) {
+                if ($savedLab === null) {
+                    throw $exception;
+                }
+                throw $this->postWriteCleanupFailure(
+                    $savedLab,
+                    $nodeID,
+                    (string) ($oldNodes[$nodeID] ?? $nodeID),
+                    $exception,
+                );
+            }
         }
 
         return $mappingPreserved;
@@ -3667,6 +4282,9 @@ final class LabService
         ?string $quotaOwner = null,
         ?string $quotaExcludeLabId = null,
     ): array {
+        // Every persisted lab must have unambiguous engine node ids and derived
+        // agent ids before any writer output or file is produced.
+        NodeIdentity::assertValid((string) ($lab['id'] ?? ''), $lab);
         // Every persisted revision passes the same RAM gate before the writer
         // can cast an attribute to int. This also covers metadata-only saves,
         // duplicate/move and snapshot restores, which never normalize nodes.

@@ -170,22 +170,22 @@ final class CaptureController
         /** @var string $launchCode */
         /** @var string $verifier */
         $launchKey = 'capture:exchange:launch:' . substr(hash('sha256', $launchID), 0, 32);
-        $this->rateLimiter->assertCountBelow(
-            'capture:exchange:address',
-            $address,
-            self::EXCHANGE_MAX_PER_ADDRESS,
-            self::EXCHANGE_WINDOW_SECONDS,
-            self::RATE_LIMIT_FAILURE,
-        );
-        $this->rateLimiter->assertCountBelow(
-            $launchKey,
-            '*',
-            self::EXCHANGE_MAX_PER_LAUNCH,
-            self::EXCHANGE_WINDOW_SECONDS,
-            self::RATE_LIMIT_FAILURE,
-        );
-        $this->rateLimiter->consume('capture:exchange:address', $address);
-        $this->rateLimiter->consume($launchKey, '*');
+        $this->rateLimiter->reserveMany([
+            [
+                'key' => 'capture:exchange:address',
+                'ip' => $address,
+                'max' => self::EXCHANGE_MAX_PER_ADDRESS,
+                'windowSeconds' => self::EXCHANGE_WINDOW_SECONDS,
+                'message' => self::RATE_LIMIT_FAILURE,
+            ],
+            [
+                'key' => $launchKey,
+                'ip' => '*',
+                'max' => self::EXCHANGE_MAX_PER_LAUNCH,
+                'windowSeconds' => self::EXCHANGE_WINDOW_SECONDS,
+                'message' => self::RATE_LIMIT_FAILURE,
+            ],
+        ]);
 
         try {
             $result = $this->labs->exchangeCapture($launchID, $launchCode, $verifier);

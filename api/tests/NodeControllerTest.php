@@ -342,6 +342,69 @@ final class NodeControllerTest extends TestCase
         self::assertSame('the agent is unavailable', $this->json($response)['message']);
     }
 
+    public function testConsoleResolutionPrefersExactNodeIdAndRejectsAmbiguousNames(): void
+    {
+        [$app, $cookie, $csrf, $lab] = $this->appWithSession(null, null, [
+            ['id' => '1', 'name' => '2', 'type' => 'vpcs', 'interfaces' => []],
+            ['id' => '2', 'name' => 'B', 'type' => 'vpcs', 'interfaces' => []],
+        ]);
+
+        $response = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/2/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+        $opens = $this->consoleOpenCalls();
+        self::assertCount(1, $opens);
+        self::assertSame($lab['id'] . '-2', $opens[0]['payload']['node_id']);
+
+        $saved = $this->request(
+            $app,
+            'PUT',
+            '/api/v2/labs/' . $lab['id'],
+            [
+                'revision' => 1,
+                'nodes' => [
+                    ['id' => '1', 'name' => 'Same', 'type' => 'vpcs', 'interfaces' => []],
+                    ['id' => '2', 'name' => 'Same', 'type' => 'vpcs', 'interfaces' => []],
+                ],
+            ],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+        self::assertSame(200, $saved->getStatusCode(), (string) $saved->getBody());
+        $this->calls = [];
+
+        $ambiguous = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/Same/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+        self::assertSame(409, $ambiguous->getStatusCode(), (string) $ambiguous->getBody());
+        self::assertStringContainsString('ambiguous', strtolower((string) $this->json($ambiguous)['message']));
+        self::assertSame([], $this->calls);
+
+        $exact = $this->request(
+            $app,
+            'POST',
+            '/api/v2/labs/' . $lab['id'] . '/nodes/2/console',
+            [],
+            ['X-CSRF-Token' => $csrf],
+            $cookie,
+        );
+        self::assertSame(200, $exact->getStatusCode(), (string) $exact->getBody());
+        $opens = $this->consoleOpenCalls();
+        self::assertCount(1, $opens);
+        self::assertSame($lab['id'] . '-2', $opens[0]['payload']['node_id']);
+    }
+
     public function testLabNodesReportStateAndReady(): void
     {
         [$app, $cookie, , $lab] = $this->appWithSession();
@@ -470,11 +533,13 @@ PHP;
     }
 
     /**
+     * @param list<array<string, mixed>>|null $nodes
      * @return array{SlimApp<\DI\Container>, string, string, array<string, mixed>}
      */
     private function appWithSession(
         ?\Closure $consoleResponse = null,
         ?\Closure $consoleFailure = null,
+        ?array $nodes = null,
     ): array {
         $config = Config::forTests($this->root, $this->root . '/data');
         $client = new AgentClient($config, function (string $method, string $path, array $payload) use ($consoleResponse, $consoleFailure): array {
@@ -510,7 +575,7 @@ PHP;
 
         $created = $this->request($app, 'POST', '/api/v2/labs', [
             'name' => 'Console Lab',
-            'nodes' => [[
+            'nodes' => $nodes ?? [[
                 'id' => '1',
                 'name' => 'PC1',
                 'type' => 'vpcs',
@@ -521,6 +586,17 @@ PHP;
         $this->calls = [];
 
         return [$app, $cookie, $csrf, $this->json($created)['data']];
+    }
+
+    /**
+     * @return list<array{method: string, path: string, payload: array<string, mixed>}>
+     */
+    private function consoleOpenCalls(): array
+    {
+        return array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['path'] === '/v1/console.open',
+        ));
     }
 
     /**

@@ -226,6 +226,69 @@ func TestLaunchFakeGUIEndToEnd(t *testing.T) {
 	}
 }
 
+// TestLaunchReportsStreamCopyFailure pins that the background relay error is
+// retained on the handle instead of being reported as a successful stream.
+func TestLaunchReportsStreamCopyFailure(t *testing.T) {
+	t.Parallel()
+	const partial = "partial-pcapng"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case exchange.ExchangePath:
+			_, _ = io.WriteString(w, `{"id":"0123456789abcdef0123456789abcdef","token":"`+fakeToken+`",`+
+				`"expires_in":60,"format":"pcapng","stream_method":"POST",`+
+				`"stream_path":"/capture/stream","stream_header":"X-TeraLab-Capture-Token"}`)
+		case exchange.StreamPath:
+			w.Header().Set("Content-Type", "application/x-pcapng")
+			w.Header().Set("Content-Length", "100")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, partial)
+			w.(http.Flusher).Flush()
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	finder, _ := fakeDiscovery(t)
+	client := exchange.NewClient(server.Client(), fakeOrigins(t, server.URL))
+	client.StreamHTTP = exchange.NewStreamHTTPClient()
+	output := filepath.Join(t.TempDir(), "received.pcapng")
+	argvFile := filepath.Join(t.TempDir(), "argv.txt")
+	launchService := New(Config{
+		Discovery: finder,
+		Exchange:  client,
+		Relay:     relay.New(relay.Config{AcceptTimeout: 3 * time.Second}),
+		Exec: func(_ string, port int) (*exec.Cmd, error) {
+			args := discovery.Arguments(port)
+			command := exec.Command(os.Args[0], "-test.run=^TestFakeWiresharkHelperProcess$")
+			command.Env = append(os.Environ(),
+				"GO_WANT_FAKE_WIRESHARK=1",
+				"FAKE_WIRESHARK_PORT="+strconv.Itoa(port),
+				"FAKE_WIRESHARK_OUT="+output,
+				"FAKE_WIRESHARK_ARGV="+argvFile,
+				"FAKE_WIRESHARK_EXPECTED_ARGV="+strings.Join(args, " "),
+			)
+			return command, nil
+		},
+	})
+	sum := sha256.Sum256([]byte(fakeVerifier))
+	handle, err := launchService.Launch(context.Background(), Proof{
+		LaunchID: "launch-id-1234", LaunchCode: fakeCode, ServerBase: server.URL,
+		Verifier: fakeVerifier, Challenge: base64.RawURLEncoding.EncodeToString(sum[:]),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-handle.Done():
+		if !apierr.Is(handle.Err(), apierr.CodeRelayFailed) {
+			t.Fatalf("relay error = %v, want relay_failed", handle.Err())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("relay did not finish after stream copy failure")
+	}
+}
+
 func TestLaunchErrorMapping(t *testing.T) {
 	t.Parallel()
 	t.Run("wireshark-missing", func(t *testing.T) {

@@ -16,6 +16,7 @@ use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\Json;
 use TeraLab\Api\Http\RequestIp;
+use TeraLab\Api\Http\V1Session;
 use TeraLab\Api\System\SettingsService;
 
 final class AuthController
@@ -46,24 +47,24 @@ final class AuthController
             $token = is_string($bodyToken) ? $bodyToken : '';
         }
 
-        // Charge the attempt before comparing the token so an unauthenticated
-        // caller cannot brute-force the operator secret.
-        $this->rateLimiter->assertCountBelow(
-            'setup:' . $ip,
-            $ip,
-            RateLimiter::SETUP_MAX_PER_IP,
-            RateLimiter::SETUP_WINDOW_SECONDS,
-            RateLimiter::SETUP_LIMIT_MESSAGE,
-        );
-        $this->rateLimiter->assertCountBelow(
-            RateLimiter::SETUP_GLOBAL_KEY,
-            RateLimiter::SETUP_GLOBAL_IP,
-            RateLimiter::SETUP_MAX_GLOBAL,
-            RateLimiter::SETUP_WINDOW_SECONDS,
-            RateLimiter::SETUP_LIMIT_MESSAGE,
-        );
-        $this->rateLimiter->consume('setup:' . $ip, $ip);
-        $this->rateLimiter->consume(RateLimiter::SETUP_GLOBAL_KEY, RateLimiter::SETUP_GLOBAL_IP);
+        // Charge both attempts atomically before comparing the token so an
+        // unauthenticated caller cannot brute-force the operator secret.
+        $this->rateLimiter->reserveMany([
+            [
+                'key' => 'setup:' . $ip,
+                'ip' => $ip,
+                'max' => RateLimiter::SETUP_MAX_PER_IP,
+                'windowSeconds' => RateLimiter::SETUP_WINDOW_SECONDS,
+                'message' => RateLimiter::SETUP_LIMIT_MESSAGE,
+            ],
+            [
+                'key' => RateLimiter::SETUP_GLOBAL_KEY,
+                'ip' => RateLimiter::SETUP_GLOBAL_IP,
+                'max' => RateLimiter::SETUP_MAX_GLOBAL,
+                'windowSeconds' => RateLimiter::SETUP_WINDOW_SECONDS,
+                'message' => RateLimiter::SETUP_LIMIT_MESSAGE,
+            ],
+        ]);
 
         $this->setupToken->assertValid($token);
 
@@ -77,7 +78,13 @@ final class AuthController
         // A prior failed login attempt for this not-yet-existing username must
         // not make the setup response fail after the administrator was created.
         $this->rateLimiter->clear($username, $ip);
-        $session = $this->auth->login($username, $password, $ip, $userAgent);
+        $session = $this->auth->login(
+            $username,
+            $password,
+            $ip,
+            $userAgent,
+            V1Session::ids($request),
+        );
 
         return $this->withSessionCookie(
             Json::response($response, [
@@ -103,6 +110,7 @@ final class AuthController
             $password,
             $ip,
             $request->getHeaderLine('User-Agent'),
+            V1Session::ids($request),
         );
 
         return $this->withSessionCookie(
@@ -143,19 +151,22 @@ final class AuthController
         $data = Json::body($request);
         $this->requireCaptcha($request, $data, $ip, 'guest');
 
-        // Consume the guest budget before minting: provisioning failures must
-        // not refund a slot, and the budget itself bounds burst creation.
+        // Reserve the guest budget atomically before minting: provisioning
+        // failures must not refund a slot, and the budget bounds burst creation.
         $guestKey = 'guest:' . $ip;
-        $this->rateLimiter->assertCountBelow(
+        $this->rateLimiter->reserve(
             $guestKey,
             $ip,
             RateLimiter::GUEST_MAX_ENTRIES,
             RateLimiter::GUEST_WINDOW_SECONDS,
             RateLimiter::GUEST_LIMIT_MESSAGE,
         );
-        $this->rateLimiter->consume($guestKey, $ip);
 
-        $session = $this->auth->createGuest($ip, $request->getHeaderLine('User-Agent'));
+        $session = $this->auth->createGuest(
+            $ip,
+            $request->getHeaderLine('User-Agent'),
+            V1Session::ids($request),
+        );
 
         return $this->withSessionCookie(
             Json::response($response, [
@@ -171,15 +182,21 @@ final class AuthController
 
     public function logout(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
-        $sessionId = $request->getAttribute('session_id');
         $user = $request->getAttribute('user');
         $userId = is_array($user) && isset($user['id']) && is_string($user['id']) ? $user['id'] : null;
-
-        if (is_string($sessionId) && $sessionId !== '') {
-            $this->auth->logout($sessionId, $userId, $this->ip($request));
+        $sessionIds = V1Session::ids($request);
+        $active = $request->getAttribute('session_id');
+        if (is_string($active) && $active !== '' && !in_array($active, $sessionIds, true)) {
+            $sessionIds[] = $active;
+        }
+        if ($sessionIds !== []) {
+            $this->auth->logoutSessions($sessionIds, $userId, $this->ip($request));
         }
 
-        return $this->clearSessionCookie(Json::response($response, ['status' => 'success']));
+        return V1Session::clearCookies(
+            Json::response($response, ['status' => 'success']),
+            $this->config->cookieSecure,
+        );
     }
 
     public function changePassword(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
@@ -291,18 +308,17 @@ final class AuthController
             return;
         }
 
-        // Bound captcha egress per address. Charge the attempt before the
-        // 5-second outbound call so timeouts and failures cannot be used to
-        // drive unbounded verification requests.
+        // Bound captcha egress per address. Reserve the attempt atomically
+        // before the 5-second outbound call so timeouts and failures cannot be
+        // used to drive unbounded verification requests.
         $captchaKey = 'captcha:' . $ip;
-        $this->rateLimiter->assertCountBelow(
+        $this->rateLimiter->reserve(
             $captchaKey,
             $ip,
             RateLimiter::CAPTCHA_MAX_ATTEMPTS,
             RateLimiter::CAPTCHA_WINDOW_SECONDS,
             RateLimiter::CAPTCHA_LIMIT_MESSAGE,
         );
-        $this->rateLimiter->consume($captchaKey, $ip);
 
         $token = $data['cf-turnstile-response'] ?? null;
         if (!is_string($token) || $token === '') {
@@ -328,23 +344,6 @@ final class AuthController
 
     private function withSessionCookie(ResponseInterface $response, string $sessionId, int $ttl): ResponseInterface
     {
-        $cookie = Config::COOKIE_NAME . '=' . $sessionId
-            . '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' . $ttl;
-        if ($this->config->cookieSecure) {
-            $cookie .= '; Secure';
-        }
-
-        return $response->withAddedHeader('Set-Cookie', $cookie);
-    }
-
-    private function clearSessionCookie(ResponseInterface $response): ResponseInterface
-    {
-        $cookie = Config::COOKIE_NAME
-            . '=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
-        if ($this->config->cookieSecure) {
-            $cookie .= '; Secure';
-        }
-
-        return $response->withAddedHeader('Set-Cookie', $cookie);
+        return V1Session::withCookies($response, $sessionId, $ttl, $this->config->cookieSecure);
     }
 }

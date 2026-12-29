@@ -440,10 +440,12 @@ async function handleSingleFile(file) {
     return
   }
   reset()
+  const generation = uploadGeneration
   committing.value = true
   error.value = ''
   try {
     const text = isUnl ? '' : await readFileText(file)
+    if (generation !== uploadGeneration) return
     detectedFormat.value = singleLabFileFormatLabel(file, text)
     if (props.mode === 'apply') {
       if (isUnl) {
@@ -454,21 +456,24 @@ async function handleSingleFile(file) {
         filename: name,
         revision: Number(props.revision)
       })
+      if (generation !== uploadGeneration) return
       const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
       notify('success', warnings.length ? `Project applied with ${warnings.length} warning(s)` : 'Project applied')
       emit('applied', response?.data || null)
       emit('close')
     } else {
       const response = await api.importLab(file)
+      if (generation !== uploadGeneration) return
       const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
       notify('success', warnings.length ? `Lab imported with ${warnings.length} warning(s)` : 'Lab imported')
       emit('imported', response)
       emit('close')
     }
   } catch (exception) {
+    if (generation !== uploadGeneration) return
     error.value = exception.message
   } finally {
-    committing.value = false
+    if (generation === uploadGeneration) committing.value = false
   }
 }
 
@@ -476,8 +481,10 @@ async function onDrop(event) {
   dragging.value = false
   if (busy.value) return
   error.value = ''
+  const generation = uploadGeneration
   try {
     const dropped = await collectDroppedProjectEntries(event.dataTransfer)
+    if (generation !== uploadGeneration) return
     if (!dropped.length) {
       error.value = 'Drop a project folder or project files to upload them.'
       return
@@ -493,12 +500,14 @@ async function onDrop(event) {
     }
     await startEntries(dropped)
   } catch (exception) {
+    if (generation !== uploadGeneration) return
     error.value = exception.message || 'Could not read the dropped files.'
   }
 }
 
 async function startEntries(entries) {
   reset()
+  const generation = uploadGeneration
   const files = []
   for (const entry of entries) {
     const file = entry.file || entry
@@ -532,8 +541,6 @@ async function startEntries(entries) {
   detectedFormat.value = `Project folder (${files.length} files)`
   uploading.value = true
   error.value = ''
-  uploadGeneration += 1
-  const generation = uploadGeneration
   uploadController.value = typeof AbortController === 'function' ? new AbortController() : null
   try {
     const session = (await api.createProjectUpload())?.data || {}
@@ -557,6 +564,9 @@ async function startEntries(entries) {
 
 async function uploadEntries(entries, isRetry) {
   if (!sessionId.value) return
+  const generation = uploadGeneration
+  const activeSessionId = sessionId.value
+  const current = () => generation === uploadGeneration && activeSessionId === sessionId.value
   uploading.value = true
   error.value = ''
   if (!isRetry) {
@@ -575,42 +585,43 @@ async function uploadEntries(entries, isRetry) {
     uploadController.value = new AbortController()
   }
   const controller = uploadController.value
-  const generation = uploadGeneration
   const failures = await uploadProjectEntries({
     entries,
     concurrency: PROJECT_UPLOAD_CONCURRENCY,
     signal: controller?.signal,
-    isAborted: () => aborted || generation !== uploadGeneration,
+    isAborted: () => aborted || !current(),
     onState: (path, state) => {
-      if (aborted || generation !== uploadGeneration) return
+      if (aborted || !current()) return
       setFileState(path, state)
       refreshProgress()
     },
     uploadFile: (entry, onProgress) => api.uploadProjectFile(
-      sessionId.value,
+      activeSessionId,
       entry.path,
       entry.file,
       onProgress,
       controller?.signal
     )
   })
-  uploading.value = false
-  if (aborted || generation !== uploadGeneration) return
+  if (aborted || !current()) return
   failedFiles.value = failures.map(({ entry, error: failure }) => ({
     ...entry,
     error: failure?.message || 'Upload failed'
   }))
   refreshProgress()
   if (failedFiles.value.length) {
+    uploading.value = false
     error.value = `${failedFiles.value.length} file(s) failed to upload. Retry or abort.`
     return
   }
-  await completeUpload()
+  await completeUpload(generation, activeSessionId)
 }
 
-async function completeUpload() {
+async function completeUpload(generation, activeSessionId) {
+  const current = () => generation === uploadGeneration && activeSessionId === sessionId.value
   try {
-    const response = await api.completeProjectUpload(sessionId.value)
+    const response = await api.completeProjectUpload(activeSessionId)
+    if (!current()) return
     const data = response?.data || {}
     completed.value = true
     rootCandidates.value = Array.isArray(data.rootCandidates)
@@ -622,7 +633,9 @@ async function completeUpload() {
     progress.value.loadedBytes = totalBytes.value
     detectedFormat.value = `${COMPOSED_YAML_FORMAT_LABEL} project`
     validation.value = null
+    uploading.value = false
   } catch (exception) {
+    if (!current()) return
     uploading.value = false
     error.value = exception.message
   }
@@ -640,14 +653,18 @@ function onRootChange() {
 
 async function validateProject() {
   if (!canValidate.value) return
+  const generation = uploadGeneration
+  const activeSessionId = sessionId.value
+  const current = () => generation === uploadGeneration && activeSessionId === sessionId.value
   validating.value = true
   error.value = ''
   validation.value = null
   resolvedYaml.value = ''
   try {
-    const payload = { uploadId: sessionId.value }
+    const payload = { uploadId: activeSessionId }
     if (root.value) payload.root = root.value
     const response = await api.planProject(payload)
+    if (!current()) return
     const data = response?.data || {}
     validation.value = {
       valid: data.valid === true,
@@ -663,21 +680,26 @@ async function validateProject() {
         : `${COMPOSED_YAML_FORMAT_LABEL} project`
     }
   } catch (exception) {
+    if (!current()) return
     error.value = exception.message
     validation.value = null
   } finally {
-    validating.value = false
+    if (current()) validating.value = false
   }
 }
 
 async function previewResolved() {
   if (previewing.value || busy.value) return
+  const generation = uploadGeneration
+  const activeSessionId = sessionId.value
+  const current = () => generation === uploadGeneration && activeSessionId === sessionId.value
   previewing.value = true
   error.value = ''
   try {
-    const payload = { uploadId: sessionId.value, includeResolved: true }
+    const payload = { uploadId: activeSessionId, includeResolved: true }
     if (root.value) payload.root = root.value
     const response = await api.planProject(payload)
+    if (!current()) return
     const data = response?.data || {}
     resolvedYaml.value = typeof data?.resolved?.yaml === 'string' ? data.resolved.yaml : ''
     if (data.valid === false) {
@@ -688,9 +710,10 @@ async function previewResolved() {
       }
     }
   } catch (exception) {
+    if (!current()) return
     error.value = exception.message
   } finally {
-    previewing.value = false
+    if (current()) previewing.value = false
   }
 }
 
@@ -709,72 +732,70 @@ function downloadResolved() {
 
 async function commitProject() {
   if (!canCommit.value) return
+  const generation = uploadGeneration
+  const activeSessionId = sessionId.value
+  const current = () => generation === uploadGeneration && activeSessionId === sessionId.value
   committing.value = true
   error.value = ''
   try {
     if (props.mode === 'apply') {
       const payload = {
-        uploadId: sessionId.value,
+        uploadId: activeSessionId,
         revision: Number(props.revision)
       }
       if (root.value) payload.root = root.value
       const response = await api.applyLabProject(props.labId, payload)
+      if (!current()) return
       const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
       notify('success', warnings.length ? `Project applied with ${warnings.length} warning(s)` : 'Project applied')
       emit('applied', response?.data || null)
     } else if (props.mode === 'replace') {
       const payload = {
-        uploadId: sessionId.value,
+        uploadId: activeSessionId,
         projectRevision: Number(props.projectRevision)
       }
       if (root.value) payload.root = root.value
       const response = await api.replaceLabProject(props.labId, payload)
+      if (!current()) return
       notify('success', 'Project source replaced')
       emit('replaced', response?.data || null)
     } else {
-      const response = await api.importProjectUpload(sessionId.value, root.value || undefined)
+      const response = await api.importProjectUpload(activeSessionId, root.value || undefined)
+      if (!current()) return
       const warnings = Array.isArray(response?.meta?.warnings) ? response.meta.warnings : []
       notify('success', warnings.length ? `Project imported with ${warnings.length} warning(s)` : 'Project imported')
       emit('imported', response)
     }
     emit('close')
   } catch (exception) {
+    if (!current()) return
     error.value = exception.message
   } finally {
-    committing.value = false
+    if (current()) committing.value = false
   }
 }
 
 async function abort() {
   if (committing.value) return
-  aborted = true
-  uploadGeneration += 1
-  uploadController.value?.abort()
-  uploadController.value = null
-  uploading.value = false
   const id = sessionId.value
-  if (id) {
-    try {
-      await api.abortProjectUpload(id)
-    } catch {}
-  }
+  aborted = true
   reset()
   error.value = 'Project upload aborted.'
+  if (!id) return
+  try {
+    await api.abortProjectUpload(id)
+  } catch {}
 }
 
 async function close() {
   if (busy.value) return
-  uploadGeneration += 1
-  uploadController.value?.abort()
-  uploadController.value = null
   const id = sessionId.value
-  if (id) {
-    try {
-      await api.abortProjectUpload(id)
-    } catch {}
-  }
   reset()
   emit('close')
+  if (!id) return
+  try {
+    await api.abortProjectUpload(id)
+  } catch {}
 }
 
 function diagnosticLocation(diagnostic) {

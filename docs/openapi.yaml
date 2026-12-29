@@ -9,7 +9,18 @@ info:
     session cookie and the `X-CSRF-Token` header returned by setup, login,
     guest entry, or `/auth/me`. Login and guest entry are public. First-run
     setup is public only until an administrator exists and requires the
-    one-time operator token from `/etc/teralab/setup.token`.
+    one-time operator token from `/etc/teralab/setup.token`. Login, setup and
+    guest entry set `teralab_session` (`Path=/`) and the legacy-compatible
+    `unetlab_session` (`Path=/api/`) to the same new session id and revoke
+    presented superseded sessions; logout clears both paths and revokes every
+    presented session.
+
+    All responses (normal and JSON errors) carry `X-Request-Id`, `Cache-Control:
+    no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+    `Referrer-Policy: no-referrer`, `Permissions-Policy: geolocation=(),
+    camera=(), microphone=()`, and `Content-Security-Policy: default-src 'none';
+    frame-ancestors 'none'`. Errors use the `Error` envelope with
+    `Content-Type: application/json; charset=utf-8`.
 
     The legacy v1 adapter (`/api/auth`, `/api/status`, `/api/folders`,
     `/api/labs`) is registered only when `legacy_v1_enabled=1` (default `0`).
@@ -39,9 +50,21 @@ components:
       type: apiKey
       in: cookie
       name: teralab_session
+      description: |
+        Current session cookie (`Path=/`). The legacy-compatible
+        `unetlab_session` cookie (`Path=/api/`) is also accepted; the current
+        cookie takes precedence and an invalid current cookie never falls back
+        to a legacy session. Login/switch syncs both cookies to the new session
+        and revokes superseded presented sessions; logout clears both paths.
   schemas:
     Error:
       type: object
+      description: |
+        V2 JSON error envelope returned with Content-Type
+        `application/json; charset=utf-8` and the global security headers
+        (including no-store, nosniff, frame/sniff/referrer/permissions/CSP
+        headers and X-Request-Id). `request_id` matches X-Request-Id and is
+        non-empty on generated errors.
       required: [code, status, message]
       properties:
         code: { type: integer }
@@ -218,6 +241,14 @@ components:
           description: "Container reference (`repository:tag`) usable as a docker node image"
     ConsoleSession:
       type: object
+      description: |
+        Short-lived console capability and WebSocket transport. The console
+        gateway admits at most 32 concurrent connections globally, 8 per
+        authenticated user and 4 per node; excess handshakes answer 429
+        (`too many console WebSocket connections`). Inbound messages are capped
+        at 1 MiB, pings run every 30 seconds with a 90-second pong wait and a
+        10-second write deadline; capacity is released on failed handshakes,
+        close, liveness expiry and shutdown.
       required: [kind, token, expires_in, ws_path, subprotocol]
       properties:
         kind: { type: string, enum: [telnet, vnc] }
@@ -229,7 +260,12 @@ components:
         port: { type: integer, description: "TCP proxy port when the agent returns one" }
     NodeStatus:
       type: object
-      description: Agent-reported state and resource usage for one lab node.
+      description: |
+        Agent-reported state and resource usage for one lab node. Internal
+        agent image-inventory fields (`image`, `images`, `iso`, `kernel`,
+        `initrd`, `disks`, `backing_file`, `image_inventory_version`) are
+        stripped before this response; absolute host image paths are not
+        exposed in lab node status.
       additionalProperties: true
       properties:
         id: { type: string }
@@ -283,7 +319,16 @@ components:
       description: |
         Raw/browser capability. The token travels only in the raw stream header
         or the WebSocket subprotocol, never in a URL. `ws_path` is the public
-        same-origin proxy path, not the agent's loopback listener path.
+        same-origin proxy path, not the agent's loopback listener path. Capture
+        WebSocket inbound control frames are capped at 64 KiB; pings run every
+        30 seconds with a 90-second pong wait and a 10-second write deadline.
+        Each capture gateway admits at most 32 concurrent connections globally,
+        8 per authenticated user and 4 per node; excess upgrades answer 429
+        after finishing the session. Idle client disconnect cancels the stream,
+        and closing it stops the capture and waits for child reaping. If the
+        browser cannot construct the socket after creation, the UI removes the
+        failed tab, restores the previous selection and best-effort deletes the
+        server capture once.
       required: [id, token, expires_in, format, interface_index, stream_method, stream_path, stream_header, ws_path, subprotocol, limits]
       properties:
         id: { type: string, pattern: '^[a-f0-9]{32}$' }
@@ -367,7 +412,17 @@ components:
         networks: { type: integer }
         node_list: { type: array, items: { $ref: '#/components/schemas/Node' } }
         network_list: { type: array, items: { $ref: '#/components/schemas/Network' } }
-        lock: { type: object, nullable: true }
+        lock:
+          type: object
+          nullable: true
+          description: |
+            Active runtime lease for this lab, when present: owner user id and
+            username, created_at and expires_at (12-hour TTL). Same-user
+            renewal refreshes expiry without changing created_at; another
+            non-admin gets 409 with owner/expires_at and an administrator may
+            take over. Failed starts release only a newly created lease and
+            single-node stops keep the lease until no sibling is running or
+            unknown.
         running: { type: boolean }
         running_nodes: { type: integer }
         format: { type: string, enum: [legacy, eve-ng, teralab-2] }
@@ -403,15 +458,18 @@ components:
           type: string
           description: |
             For YAML labs: image_unmapped, image_missing, network_unsupported,
-            or node_unsupported. A `.unl` import by a demo guest adds
-            demo_limited when a node's RAM was clamped to the demo cap. A
+            node_unsupported, interface_normalized (a non-canonical slotted
+            alias such as e0/4 was resolved within the 0..255 physical range and
+            normalized to e1/0), and run_state_reset. A `.unl` import by a demo
+            guest adds demo_limited when a node's RAM was clamped to the demo
+            cap; legacy `.unl` slotted aliases add interface_normalized. A
             legacy picture node whose image is outside the current picture
             policy adds picture_blocked; the value is preserved and the lab
             remains readable.
         message: { type: string }
         node: { type: string, description: "Node name, when the warning is node-specific" }
         network: { type: string, description: "Network id, when the warning is network-specific" }
-        value: { type: string, description: "Offending image reference or network type" }
+        value: { type: string, description: "Offending image reference, network type or original interface spelling" }
     LabYamlCounts:
       type: object
       required: [nodes, networks, links]
@@ -465,7 +523,11 @@ components:
         working-copy `projectRevision`. Project input uses the same immutable
         snapshot validation, path/limit rules, policy checks and stopped-lab
         guards as import; valid applies update the `.unl` and working copy
-        transactionally.
+        transactionally. A JSON `files` map must be an object, not an array
+        (422); numeric-only paths such as `"0"` and sequential `"0"`..`"n"` are
+        preserved as text paths. Slotted interface aliases within 0..255
+        normalize with an interface_normalized warning; out-of-range physical
+        ports and duplicate alias/canonical attachments are rejected.
       properties:
         yaml:
           type: string
@@ -480,18 +542,18 @@ components:
         files:
           type: object
           additionalProperties: { type: string }
-          description: "Logical relative path -> UTF-8 content map for a flat teralab.io/v2 project"
+          description: "JSON object mapping logical relative path -> UTF-8 content for a flat teralab.io/v2 project; must not be an array; numeric-only keys (including 0 and sequential 0..n) stay string paths"
         root:
           type: string
-          description: "Optional explicit project root for uploadId or files"
+          description: "Optional explicit project root (text string, including numeric-only names such as 0) for uploadId or files"
         projectRevision:
           type: integer
           minimum: 1
           description: "Apply this exact saved working-copy revision; conflicts return 409"
         revision:
-          type: integer
+          type: [integer, 'null']
           minimum: 1
-          description: "Optional expected lab revision; a mismatch returns 409"
+          description: "Optional expected lab revision; omission or explicit null skips only the revision conflict check (authorization, stopped-lab, policy and lock checks still apply), any other non-integer returns 422, and a stale integer returns 409 with details.revision"
     LabYamlApplyResponse:
       type: object
       required: [status, data]
@@ -506,6 +568,16 @@ components:
               items: { $ref: '#/components/schemas/LabYamlWarning' }
     ComposeDiagnostic:
       type: object
+      description: |
+        Structured plan diagnostic. Warning codes include interface_normalized
+        (non-canonical slotted alias resolved within 0..255, fieldPath points at
+        links[n].endpoints[m].interface) and allocation_changed. Error codes
+        include invalid_interface (unparseable or >255 physical port),
+        duplicate_attachment (alias and canonical spelling of one physical
+        port), invalid_type (for example a numeric key under
+        metadata.annotations), invalid_rendered_value (XML non-characters or
+        unsafe rendered metadata names) and budget_exceeded (including the
+        1,048,576 address-overlap comparison budget).
       required: [severity, code, message, sourceFile, fieldPath, resourceId, line]
       properties:
         severity: { type: string, enum: [error, warning] }
@@ -522,15 +594,18 @@ components:
         (a logical path -> UTF-8 text map, optionally with `root`), a single
         `yaml` document, a completed staged `uploadId`, or a saved working
         copy reference `{labId, projectRevision}`. The plan is read-only: it
-        writes no lab and changes no project state.
+        writes no lab and changes no project state. `files` must be a JSON
+        object/mapping; a JSON array is rejected with 422 (`files must be a
+        mapping of relative paths to file contents.`). Numeric-only keys such
+        as `"0"` and sequential `"0"`..`"n"` are preserved as string paths.
       properties:
         files:
           type: object
           additionalProperties: { type: string }
-          description: "Logical relative path -> file content; max 256 files and 10 MB total"
+          description: "JSON object mapping logical relative path -> UTF-8 content; max 256 files and 10 MB total. Must be an object, not an array; numeric-only keys (including 0 and sequential 0..n) remain string paths."
         root:
           type: string
-          description: "Logical root path; optional when a staged project has one unique Lab header"
+          description: "Logical root path (a text string, including numeric-only names such as 0); optional when a staged project has one unique Lab header"
         yaml:
           type: string
           description: "Single YAML document alternative to files; schema 1 or flat v2 root Topology/Lab"
@@ -717,7 +792,9 @@ components:
       type: object
       required: [path, sha256, bytes]
       properties:
-        path: { type: string }
+        path:
+          type: string
+          description: "Logical text path; numeric-only names (including 0 and sequential 0..n) remain strings"
         sha256: { type: string }
         bytes: { type: integer }
         size: { type: integer }
@@ -735,7 +812,10 @@ components:
         schemaVersion: { type: integer, enum: [1] }
         version: { type: integer }
         labId: { type: string }
-        root: { type: string, nullable: true }
+        root:
+          type: string
+          nullable: true
+          description: "Logical root text path; numeric-only names such as 0 remain strings"
         projectRevision: { type: integer, minimum: 1 }
         projectHash: { type: string }
         hash: { type: string }
@@ -1026,7 +1106,9 @@ components:
         storage entries removed by this run; `trash_deleted` counts expired
         lab-trash entries, `project_uploads_deleted` counts expired staged
         project upload sessions removed, `project_orphans_deleted` counts
-        orphaned working-copy staging/old directories removed, and
+        stale orphaned working-copy staging/old directories removed (unknown or
+        ambiguous trees are preserved and a unique valid old tree is restored
+        when the live tree is missing instead of deleted), and
         `ai_proposals_deleted` counts expired active proposals plus
         imported/importing proposal rows past their seven-day bounded
         retention. Job reconciliation is separate and runs at bootstrap on its
@@ -1226,7 +1308,9 @@ components:
         lab_id: { type: string }
         revision: { type: integer }
         action: { type: string, enum: [explain_topology, suggest_improvements, troubleshoot_topology, followup] }
-        answer: { type: string }
+        answer:
+          type: string
+          description: "Model answer; over-cap prose answers are truncated on a UTF-8 character boundary with the ellipsis counted in the byte budget."
         model: { type: string }
         provider: { type: string }
         provider_label: { type: string }
@@ -1792,7 +1876,9 @@ paths:
         401 when no token was supplied); then input validation (422). The
         transactional re-check also refuses a previously completed setup
         (`setup_complete` marker) with 409. A successful call returns the
-        login session shape, writes `auth.setup`, and attempts to remove the
+        login session shape (sets both `teralab_session` Path=/ and
+        `unetlab_session` Path=/api/ to the new session and revokes presented
+        superseded sessions), writes `auth.setup`, and attempts to remove the
         token file.
       security: []
       parameters:
@@ -1833,6 +1919,23 @@ paths:
     post:
       tags: [auth]
       summary: Create a session and return the CSRF token
+      description: |
+        Public login. Sets both `teralab_session` (`Path=/`) and
+        `unetlab_session` (`Path=/api/`) to the same new session id (HttpOnly,
+        SameSite=Lax, Max-Age; Secure when applicable) and revokes any session
+        ids presented by the client before authentication. Username is bounded
+        before persistence (non-empty UTF-8, at most 128 bytes, no control
+        characters); invalid names answer 422 `Invalid username.` without
+        login-attempt rows, credential verification or failure audit. Valid
+        legacy-style names outside the registration pattern still authenticate.
+        Failure budgets are reserved atomically before lookup/verification:
+        5 per 15 minutes per username+resolved client address and 20 per 15
+        minutes per resolved client address across arbitrary usernames,
+        returning 429 `Too many login attempts. Try again later.` when either is
+        exhausted (a correct password is still refused while throttled). A
+        successful login clears prior per-name failures and only its own IP
+        reservation. Client address uses the trusted-proxy rules; untrusted
+        `X-Forwarded-For` is ignored.
       security: []
       requestBody:
         required: true
@@ -1842,7 +1945,9 @@ paths:
               type: object
               required: [username, password]
               properties:
-                username: { type: string }
+                username:
+                  type: string
+                  description: "Empty, >128 bytes, invalid UTF-8 or control characters answer 422; legacy-style names outside the registration pattern remain valid for login."
                 password: { type: string }
                 cf-turnstile-response:
                   type: string
@@ -1850,10 +1955,10 @@ paths:
                     Cloudflare Turnstile token, required when `turnstile_enabled`
                     is 1. The `CF-Turnstile-Response` header is also accepted.
       responses:
-        '200': { description: "Session cookie, user, CSRF token, and lifetime" }
+        '200': { description: "Both session cookies, user, CSRF token, and lifetime" }
         '401': { description: Invalid credentials }
-        '422': { description: "Captcha rejected or unavailable; the credential check is not attempted" }
-        '429': { description: "Captcha budget (20 per 15 minutes) or failed sign-ins (5 per 15 minutes for one username and address) exhausted" }
+        '422': { description: "Invalid username, captcha rejected/unavailable; invalid username or captcha failure does not attempt credential verification" }
+        '429': { description: "Captcha budget (20 per 15 minutes), per-username+address sign-in failures (5 per 15 minutes), or IP-wide failures (20 per 15 minutes) exhausted" }
   /api/v2/auth/guest:
     post:
       tags: [auth]
@@ -1861,7 +1966,9 @@ paths:
       description: |
         Public, like login: no session and no CSRF header. Creates a throwaway
         `editor` account (username `g-` plus 16 hex characters, no email, no
-        name, no usable password) and returns the login session shape.
+        name, no usable password) and returns the login session shape. Sets both
+        `teralab_session` (`Path=/`) and `unetlab_session` (`Path=/api/`) to the
+        new session id and revokes any session ids presented before entry.
 
         Gate order: 404 when `demo_enabled` is 0, 403 when `demo_max_guests`
         sessions are active, then, when Turnstile is enabled, 429 if the captcha
@@ -1947,8 +2054,13 @@ paths:
     post:
       tags: [auth]
       summary: Revoke the current session
+      description: |
+        Clears both `teralab_session` (`Path=/`) and `unetlab_session`
+        (`Path=/api/`) cookies and revokes every session id presented on the
+        request (current and legacy cookie values), recording one logout audit
+        event. Replaying a revoked session answers 401.
       responses:
-        '200': { description: Logged out }
+        '200': { description: Logged out; both cookie paths cleared }
   /api/v2/auth/password:
     post:
       tags: [auth]
@@ -1956,7 +2068,13 @@ paths:
       description: |
         Revokes every other session of the caller and every API token it owns;
         the calling session is kept. The change also clears any imported legacy
-        hash for the account.
+        hash for the account. Current-password verification reserves a failure
+        budget per account and resolved client address before checking: after 5
+        failures in 15 minutes the next attempt returns 429 `Too many password
+        change attempts. Try again later.` even with the correct current
+        password; other accounts and sources are independent. A correct current
+        password clears that account+source verification budget before policy
+        validation.
       requestBody:
         required: true
         content:
@@ -1972,6 +2090,7 @@ paths:
         '401': { description: Authentication required }
         '403': { description: Current password incorrect }
         '422': { description: "Missing fields or password does not meet the policy" }
+        '429': { description: "Current-password verification budget exhausted (5 failures per 15 minutes per account and resolved client address)" }
   /api/v2/auth/sessions/revoke:
     post:
       tags: [auth]
@@ -2063,8 +2182,11 @@ paths:
         read-scoped `list_labs` MCP call without contacting the model provider.
         `target: model` sends a tiny bounded probe to the selected
         administrator-approved OpenAI-compatible endpoint without using MCP.
-        Secrets are never returned or logged; connection failures answer 502
-        or 504 and MCP setup/token issues fail clearly with 409/422.
+        When the AI feature is disabled (or MCP is disabled for its target),
+        both targets fail with 409 before any outbound model or MCP call; the
+        failure audit records `http_409`. Secrets are never returned or logged;
+        connection failures answer 502 or 504 and setup/token issues fail
+        clearly with 409/422.
       requestBody:
         required: true
         content:
@@ -2083,7 +2205,7 @@ paths:
                   data: { $ref: '#/components/schemas/AiTestResult' }
         '401': { description: Authentication required }
         '403': { description: Invalid CSRF token or MCP access refused }
-        '409': { description: "MCP disabled, missing token, or invalid/revoked token" }
+        '409': { description: "AI or MCP disabled (no outbound call), missing token, or invalid/revoked token" }
         '422': { description: "Invalid target or token/read-scope validation failure" }
         '429': { description: MCP rate limit reached }
         '502': { description: Model/MCP provider rejected the connection or returned an invalid response }
@@ -2100,9 +2222,12 @@ paths:
         token. Node configurations and console output are never loaded
         automatically. The request revision must equal the current saved lab
         revision (stale revisions answer 409 before any model call). Evidence
-        is bounded and separated from system instructions as untrusted data;
-        model output is not authority for mutations and no write tool is
-        available. Secrets, prompts and answers are never logged or audited.
+        is bounded on UTF-8 character boundaries (the ellipsis/truncation marker
+        counts toward the byte budget) and separated from system instructions as
+        untrusted data; over-cap prose answers are truncated at a UTF-8 boundary
+        instead of failing. Model output is not authority for mutations and no
+        write tool is available. Secrets, prompts and answers are never logged
+        or audited.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -2138,7 +2263,10 @@ paths:
         and read-only MCP tools as the assistant, but never contacts the external
         model. Returns the bounded whitelisted context, evidence summaries,
         model target and explicit exclusions (node configs, console output,
-        API tokens, provider keys and other labs are false/excluded).
+        API tokens, provider keys and other labs are false/excluded). Context
+        string limits are applied on UTF-8 character boundaries with the
+        ellipsis suffix included in the byte budget, so the preview remains
+        valid UTF-8 JSON.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -2178,8 +2306,12 @@ paths:
         the server adapter. Returns either a clarification question (no
         proposal/upload/lab is created) or a proposal staged per-file through
         the MCP project workflow and validated with real MCP `project_validate`.
-        Diagnostics are preserved and no lab is created. Prompts, generated
-        files, tokens and keys are never logged or audited as content.
+        Diagnostics are preserved and no lab is created. The model must return
+        structured JSON within an explicit byte cap; a response over that cap
+        returns a controlled 502 (not truncated JSON and not a generic
+        invalid-JSON error) with a failure audit (`http_502`) and no proposal.
+        Prompts, generated files, tokens and keys are never logged or audited
+        as content.
       requestBody:
         required: true
         content:
@@ -2201,7 +2333,7 @@ paths:
         '409': { description: "AI/MCP disabled, provider/MCP token unavailable or required tools disabled" }
         '422': { description: "Invalid input, token scope failure or bounds exceeded; details preserve diagnostics" }
         '429': { description: MCP rate limit reached }
-        '502': { description: Model or MCP failure }
+        '502': { description: "Model or MCP failure, including an oversized structured model answer (controlled size-limit error)" }
         '504': { description: Model timeout }
   /api/v2/ai/generate/proposals/{id}:
     get:
@@ -2406,8 +2538,16 @@ paths:
         compatible target and writes bounded narrative/objective text. The
         server ignores extra model fields, rejects unknown/unsupported
         recipes/targets and applies fixed deterministic line transformations.
-        The transformed project is staged and validated through MCP; invalid
-        transformations are rejected with 422 diagnostics and no lab is created.
+        Config edits are scoped to the resolved owner's source range (standalone
+        config source or its inline block scalar); multiple matching lines in
+        that range or identical inline blocks in one YAML file make the owner
+        ambiguous and are refused with 409 without editing another device.
+        Wiring target discovery accepts a `links:` header with a trailing YAML
+        comment. Structured model suggestions are bounded; an oversized answer
+        returns a controlled 502 size-limit error with no proposal and a failure
+        audit (`http_502`). The transformed project is staged and validated
+        through MCP; invalid transformations are rejected with 422 diagnostics
+        and no lab is created.
         `review` mode returns exact recipe/target/diff; `surprise` mode hides
         those details (and model narrative/objective) until explicit reveal.
         Never mutates the source lab or its working copy, and never advertises
@@ -2433,10 +2573,10 @@ paths:
         '401': { description: Authentication required }
         '403': { description: "Invalid CSRF token or editor role required" }
         '404': { description: Lab not found }
-        '409': { description: "AI/MCP disabled, missing token, project source missing/stale or model suggestion mismatch" }
+        '409': { description: "AI/MCP disabled, missing token, project source missing/stale, ambiguous fault owner/edit or model suggestion mismatch" }
         '422': { description: "Invalid request fields, unsupported target/recipe/difficulty, schema failure or bounds exceeded" }
         '429': { description: MCP rate limit reached }
-        '502': { description: Model or MCP failure }
+        '502': { description: "Model or MCP failure, including an oversized structured suggestion (controlled size-limit error)" }
         '504': { description: Model or MCP timeout }
   /api/v2/ai/faults/proposals/{id}:
     get:
@@ -2791,6 +2931,10 @@ paths:
         Administrator status comes from the authenticated global user, never
         from a request or lab field. The same checks run on save, `.unl`/YAML
         import, YAML apply, duplicate and snapshot restore, and again at start.
+        Guest quota check-and-publish mutations are serialized per guest, with
+        the guest lock acquired before the lab lock, so concurrent creates or
+        byte-limited replacements are deterministic and failed replacements
+        reserve no quota.
 
         A network with `type: host` binds an L2 segment to an operator-owned
         Linux bridge named by `uplink`. Only authenticated global administrators
@@ -2828,6 +2972,10 @@ paths:
         sniffed (the first non-whitespace byte `<` means XML, otherwise YAML). A
         failing XML parse of a non-XML-looking file is retried as YAML; when both
         fail the 422 message contains both errors, prefixed `XML:` and `YAML:`.
+        Invalid `apiVersion: teralab.io/v2` documents (including archive
+        filenames, invalid UTF-8 and schema/path validation failures) return a
+        structured 422 whose `details.diagnostics` carries the plan diagnostic
+        objects instead of a 500; no lab file is created.
 
         Imported YAML labs are created through the normal create pipeline (new
         id, revision 1, uploader as owner, YAML `author` when present) and carry
@@ -2902,7 +3050,7 @@ paths:
                         items: { $ref: '#/components/schemas/LabYamlWarning' }
         '403': { description: "Editor role or CSRF required; a host network in the document requires an administrator" }
         '413': { description: Request body too large }
-        '422': { description: "Empty/oversized file, invalid engine RAM or uplink, YAML compile error, compiled .unl over 10 MB, or a guest demo violation (lab count, lab bytes, node count, or template); ambiguous XML+YAML failures include both messages" }
+        '422': { description: "Empty/oversized file, invalid engine RAM/uplink, YAML compile error or structured v2 project validation failure (details.diagnostics), invalid v2 UTF-8/archive filename, compiled .unl over 10 MB, or a guest demo violation (lab count, lab bytes, node count, or template); ambiguous XML+YAML failures include both messages" }
   /api/v2/labs/validate:
     post:
       tags: [labs]
@@ -3066,6 +3214,13 @@ paths:
         effective variables, instance tree and lock, and optionally the
         resolved representation. Plan may repeat against the same frozen upload and is
         never consumed; nothing is written and no lab or working copy changes.
+        `files` must be a JSON object map, not an array (422); numeric-only
+        paths such as `"0"` and sequential `"0"`..`"n"` remain string paths.
+        Non-canonical slotted interface aliases within physical index 0..255 are
+        accepted and emit an `interface_normalized` warning; indexes above 255
+        and duplicate alias/canonical physical ports are rejected
+        (`invalid_interface` / `duplicate_attachment`). Address-overlap
+        comparisons are capped at 1,048,576 per plan (`budget_exceeded`).
       requestBody:
         required: true
         content:
@@ -3079,7 +3234,7 @@ paths:
               schema: { $ref: '#/components/schemas/ComposePlanResponse' }
         '403': { description: Editor role or CSRF required }
         '413': { description: Request body too large }
-        '422': { description: "Missing/invalid request fields, invalid files map/path, or unsupported request shape" }
+        '422': { description: "Missing/invalid request fields, JSON array `files` instead of an object map, invalid files map/path, or unsupported request shape" }
   /api/v2/labs/{id}/project:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -3090,7 +3245,17 @@ paths:
         Viewer read access to the private stored working copy; never compiles
         or modifies the lab. Returns the root, saved projectRevision/hash, file
         list/tree, applied revision/hash and staleness. Non-editors receive
-        `canEdit: false`; the workspace UI is read-only for them.
+        `canEdit: false`; the workspace UI is read-only for them. Reads hold a
+        shared per-lab lock over manifest and file reads, while replacement
+        holds it exclusively, so a concurrent reader waits through the swap and
+        observes a complete old or new revision. Bootstrap/maintenance orphan
+        cleanup recognizes only `.staging-<labId>-<12hex>` and
+        `.old-<labId>-<12hex>` trees, skips active/locked trees, deletes stale
+        ones only after a 300-second grace period, and preserves unknown
+        names/ambiguous copies. If the live tree is missing and exactly one
+        valid `.old-<labId>-<12hex>` tree exists, cleanup restores it to the
+        live path; corrupt live trees or multiple valid old copies are left for
+        manual review.
       responses:
         '200':
           description: Stored project summary
@@ -3133,6 +3298,8 @@ paths:
         validates, compiles, or changes the `.unl`. Path, UTF-8 text, archive
         rejection, total-byte and file-count rules match staged uploads. A
         stale `projectRevision` returns 409 with `details.projectRevision`.
+        The audit row records the resolved trusted-proxy client address (an
+        untrusted peer's `X-Forwarded-For` is ignored).
         JSON body accepts only `content` and `projectRevision`; an
         `application/octet-stream` body may carry the file text instead.
       requestBody:
@@ -3188,7 +3355,10 @@ paths:
         advances `projectRevision` once. The completed staged upload is
         consumed only after success. It never validates or compiles the lab.
         A stale `projectRevision` returns 409 and leaves the upload available
-        for abort/retry.
+        for abort/retry. Concurrent readers are serialized with the swap by the
+        per-lab project lock and observe a complete old or new revision. The
+        audit row records the resolved trusted-proxy client address (an
+        untrusted peer's `X-Forwarded-For` is ignored).
       requestBody:
         required: true
         content:
@@ -3233,16 +3403,29 @@ paths:
     delete:
       tags: [labs]
       summary: Permanently delete a trashed lab
+      description: |
+        Resolves `{id}` by canonical lab id first, then by a unique display
+        name; an ambiguous id or name (for example same-name labs from different
+        owners) answers 409 and changes no entry. Authorization and deletion use
+        the resolved entry's canonical lab id.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Purged }
+        '403': { description: "Editor role, CSRF, or trash entry ownership denied" }
+        '404': { description: Lab not found in trash }
+        '409': { description: Ambiguous trash lab id or name; use the canonical lab id }
   /api/v2/labs/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
     get:
       tags: [labs]
       summary: Lab metadata and topology
+      description: |
+        Reads the stored lab. A pre-existing lab with ambiguous engine node
+        identities remains readable and exportable; runtime/mutation actions
+        refuse it with 409 without remapping ids or wiping state (see
+        docs/API.md).
       responses:
         '200': { description: Lab }
         '403': { description: Forbidden }
@@ -3255,6 +3438,10 @@ paths:
         only engine nodes that disappeared from the topology (changing an
         engine node to a text/picture object counts as removal). Surviving
         nodes, including renamed ones, are never stopped, wiped or started.
+        Engine node ids must be non-empty, unique and map to distinct derived
+        agent ids (422 before writing); an already-stored ambiguous lab is
+        refused with 409 before any agent call or rewrite, with no automatic
+        remapping.
         Declared networks and their remaining attachments are kept. If agent
         cleanup fails after the write, the response is a 500 whose message
         states that the new revision WAS saved and identifies the node;
@@ -3267,6 +3454,20 @@ paths:
         administrator-only (403). Only new or changed bindings trigger the
         agent allowlist check (422/503); unchanged bindings keep offline saves
         possible.
+
+        `revision` is optional for compatibility: omitting the key skips only
+        the revision conflict check; editor role/CSRF/lab access, the
+        running/runtime lease lock, mutation serialization and guest quota/
+        policy checks still apply. If present it must be a JSON integer;
+        explicit null, strings, floats, booleans and arrays answer 422
+        `revision must be an integer.` A supplied stale integer returns 409 with
+        the current revision in `details.revision`. Concurrent save/apply calls
+        with the same revision serialize per lab lock (guest quota lock first
+        for guarded guests) so one yields success and the other 409; snapshot
+        restore waits on the same lock and rejects running/unknown state with
+        409 before writing. A failed precondition never wipes runtime/disks.
+        Guest quota check-and-publish mutations are serialized per guest and
+        reserve nothing on failure.
       requestBody:
         required: true
         content:
@@ -3276,16 +3477,18 @@ paths:
                 - $ref: '#/components/schemas/Lab'
                 - type: object
                   properties:
-                    revision: { type: integer }
+                    revision:
+                      type: integer
+                      description: "Optional; when the key is present it must be a JSON integer (explicit null and other types return 422)"
                     networks:
                       type: array
                       items: { $ref: '#/components/schemas/Network' }
                       description: "Replaces network_list when present; standalone networks are kept"
       responses:
         '200': { description: Saved and reconciled (or nothing to clean up) }
-        '409': { description: Revision conflict or running-lab lock }
-        '500': { description: "New revision was saved but runtime cleanup failed; details identify the node and revision" }
-        '422': { description: "Validation error or a guest demo limit (lab bytes, node count, template, or RAM) when nodes are sent" }
+        '409': { description: "Revision conflict, running-lab lock/lease or ambiguous stored node identity" }
+        '500': { description: "New revision was saved but runtime cleanup failed; details carried saved:true, revision, node, node_name and runtime_cleanup_failed" }
+        '422': { description: "Validation error, non-integer supplied revision (including explicit null), ambiguous/blank node id or colliding derived agent id, or a guest demo limit (lab bytes, node count, template, or RAM) when nodes are sent" }
     delete:
       tags: [labs]
       summary: Wipe a stopped lab's runtime, then move it to trash
@@ -3296,13 +3499,22 @@ paths:
         renamed, snapshots are deleted or trash metadata is written; the
         response reports how many nodes were already wiped and makes no
         rollback claim. Running labs are refused with 409; delete never kills a
-        node and never invokes global reconcile. Restore returns topology and
+        node and never invokes global reconcile. Ambiguous stored node identity
+        is also refused with 409 and no agent call. Restore returns topology and
         configs only, with fresh runtime; snapshots deleted on trash are not
         restored.
+
+        Trash metadata is written atomically before the lab file is moved: a
+        metadata failure leaves the original lab live and a rename failure
+        removes the metadata. If snapshot cleanup fails after the move, delete
+        attempts to roll the lab back to its original path and remove metadata;
+        if rollback cannot complete, the metadata and trash entry stay
+        discoverable and restorable. Delete/restore/purge are serialized with
+        other lab mutations by the per-lab lock.
       responses:
         '200': { description: Trashed }
-        '409': { description: "The lab has a running node" }
-        '500': { description: "Runtime cleanup failed before the trash move; details include wiped_nodes and partial_runtime_cleanup" }
+        '409': { description: "The lab has a running node or ambiguous stored node identity" }
+        '500': { description: "Runtime cleanup failed before the trash move (details include wiped_nodes and partial_runtime_cleanup), or a post-move snapshot cleanup failure that left the original recovered or a discoverable trash entry" }
   /api/v2/labs/{id}/apply:
     post:
       tags: [labs]
@@ -3330,13 +3542,28 @@ paths:
         A supplied project upload/working copy is preserved only on success;
         saved-revision apply does not advance the working-copy revision; upload
         and JSON-file applies update `.unl` and working copy transactionally.
-        Pass `revision` to make the call conditional. A mismatch
-        returns 409 with `details.revision`; a stale saved project revision
-        returns 409 with `details.projectRevision`. Applying schema 1 over a
-        composed lab deletes the stored working copy, clears
-        `extensions.compose` and returns a `compose_metadata_cleared` warning.
-        Compile errors return 422 and leave the saved draft and compiled lab
-        untouched. See docs/LAB-YAML.md.
+        The JSON `files` value must be an object map, not an array (422), and
+        numeric-only paths including `"0"` and sequential `"0"`..`"n"` remain
+        string paths. Non-canonical slotted interface aliases within 0..255 are
+        normalized with an `interface_normalized` warning; out-of-range ports
+        and duplicate alias/canonical physical attachments are rejected.
+        `revision` keeps its optional semantics: omitted or explicit `null`
+        skips only the revision conflict check (authorization, stopped-lab,
+        policy and lock checks still apply), while any other supplied
+        non-integer returns 422 `revision must be an integer.` A supplied stale
+        integer returns 409 with `details.revision`; a stale saved project
+        revision returns 409 with `details.projectRevision`. Ambiguous stored node
+        identity is refused with 409 and no agent call; compiled/imported node
+        ids that are blank, duplicate or collide after agent-id derivation are
+        rejected with 422 before writing. Invalid `apiVersion: teralab.io/v2`
+        input returns structured 422 with `details.diagnostics` and no change.
+        Applying schema 1 over a composed lab deletes the stored working copy,
+        clears `extensions.compose` and returns a `compose_metadata_cleared`
+        warning. Compile errors return 422 and leave the saved draft and
+        compiled lab untouched. Post-write runtime cleanup failure returns 500
+        with `saved: true`, `revision`, `node`, `node_name` and
+        `runtime_cleanup_failed: true`; nothing is rolled back. See
+        docs/LAB-YAML.md.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:
@@ -3352,8 +3579,9 @@ paths:
               schema: { $ref: '#/components/schemas/LabYamlApplyResponse' }
         '403': { description: "Editor role, CSRF, or lab access denied; a host network in the YAML document requires an administrator" }
         '404': { description: Lab not found }
-        '409': { description: "A node is running, the lab revision is stale, the upload is incomplete, or the saved projectRevision is stale" }
-        '422': { description: "Missing/non-string yaml/files, bad filename/revision type, path conflict/invalid project snapshot, YAML compile error or invalid uplink, compiled .unl over 10 MB, invalid saved project, or a guest demo limit (lab bytes, node count, template, or RAM)" }
+        '409': { description: "A node is not confirmed stopped (running, unknown, or agent-status error), the lab revision is stale, the upload is incomplete, the saved projectRevision is stale, or stored node identity is ambiguous" }
+        '422': { description: "Missing/non-string yaml/files, JSON array files instead of an object map, bad filename or non-integer supplied revision (explicit null is allowed), path conflict/invalid project snapshot, structured v2 validation error (details.diagnostics), YAML compile error or invalid uplink, ambiguous/blank node id or colliding derived agent id, compiled .unl over 10 MB, invalid saved project, or a guest demo limit (lab bytes, node count, template, or RAM)" }
+        '500': { description: "New revision was saved but post-write runtime cleanup failed; details carry saved:true, revision, node, node_name and runtime_cleanup_failed" }
   /api/v2/labs/{id}/export:
     get:
       tags: [labs]
@@ -3386,7 +3614,16 @@ paths:
         starts are unaffected. Editors may start a lab containing an
         administrator-provided host network. If the uplink is no longer in the
         agent allowlist, start fails with 422 naming the network and asking an
-        administrator to re-bind or remove it.
+        administrator to re-bind or remove it. Start acquires or renews the
+        caller's per-lab runtime lease (12-hour expiry; another non-admin gets
+        409 with owner/expires_at; an admin may take over). A network-setup/
+        policy/start failure before any node starts releases only a lease newly
+        created by that failed attempt; a partially live lab keeps its lease.
+        Docker reuse checks normalized capabilities, CapDrop ALL, memory and CPU
+        limits; missing HostConfig or mismatch refuses start and preserves
+        stopped data until explicit wipe. IOL app/peer IDs are reserved per
+        per-uid socket namespace and VPCS MAC offsets per L2 scope; exhaustion
+        fails closed.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -3460,6 +3697,11 @@ paths:
     post:
       tags: [labs]
       summary: Stop all nodes and remove lab bridges
+      description: |
+        Stops all nodes and removes lab bridges. Releases the observed runtime
+        lease only after cleanup, guarded so a stale or expired lease cannot
+        delete a newer lease. Engine identifier reservations for IOL/VPCS are
+        released on stop/wipe.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -3468,6 +3710,11 @@ paths:
     post:
       tags: [labs]
       summary: Stop, wipe node state, and remove bridges
+      description: |
+        Stops and wipes the lab runtime and removes bridges. Releases the
+        observed runtime lease only after cleanup, guarded so a stale or expired
+        lease cannot delete a newer lease. Engine identifier reservations for
+        IOL/VPCS are released on stop/wipe.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -3533,7 +3780,10 @@ paths:
         last console read or write, or null when the agent has no value (for
         example when the node was never registered); it is in memory and is
         reset at an agent restart. The demo sweeper treats a null value as
-        unknown, never as idle. See docs/API.md.
+        unknown, never as idle. A stored lab with ambiguous engine node
+        identities (blank/duplicate ids or colliding derived agent ids) is
+        refused with 409 before any agent call and is never remapped or wiped.
+        See docs/API.md.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
@@ -3577,14 +3827,27 @@ paths:
                               type: integer
                               nullable: true
                               description: "Unix seconds of the last console read or write; null when unknown"
+        '403': { description: "Lab read role required" }
+        '404': { description: Lab not found }
+        '409': { description: Ambiguous stored node identity; no agent call was made }
   /api/v2/labs/{id}/restore:
     post:
       tags: [labs]
       summary: Restore a trashed lab
+      description: |
+        Resolves `{id}` by canonical lab id first, then by a unique display
+        name; an ambiguous id or name (for example same-name labs from different
+        owners) answers 409 and changes no entry. Authorization and restore use
+        the resolved entry's canonical lab id. Restoring returns topology and
+        startup configs with fresh runtime; snapshots deleted at trash time are
+        not restored.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Restored }
+        '403': { description: "Editor role, CSRF, or trash entry ownership denied" }
+        '404': { description: Lab not found in trash }
+        '409': { description: Ambiguous trash lab id or name; use the canonical lab id }
   /api/v2/labs/{id}/permissions:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -3840,6 +4103,10 @@ paths:
     get:
       tags: [images]
       summary: List stored images
+      description: |
+        Any authenticated user. Non-admin rows omit `path` and `backing_file`
+        and never contain store-root host paths; administrators retain both for
+        diagnostics.
       responses:
         '200':
           description: Images
@@ -3857,7 +4124,15 @@ paths:
       description: |
         Administrator only. The optional `name` is a display name: it is
         trimmed, limited to 128 bytes, and must not contain control characters
-        (422 otherwise).
+        (422 otherwise). QCOW2 uploads are inspected by the agent with the
+        unprivileged engine credential and configured image group
+        (`TERALAB_IMAGE_GID`, deduplicated, omitting unset ids and the primary
+        gid). Group-readable images are inspected in place without a copy. When
+        the inspecting identity cannot read the file, a private `0700`
+        directory/`0600` copy owned by that identity is used, bounded to 4 GiB,
+        cancellation-aware and cleaned up on every exit; a larger file that
+        needs fallback fails inspection instead of being copied. The live
+        image-store file and mode are unchanged.
       requestBody:
         required: true
         content:
@@ -3920,6 +4195,10 @@ paths:
     get:
       tags: [images]
       summary: Image metadata
+      description: |
+        Any authenticated user. Non-admin responses omit `path` and
+        `backing_file` and never contain store-root host paths; administrators
+        retain both for diagnostics.
       responses:
         '200':
           description: Image
@@ -3943,10 +4222,36 @@ paths:
     delete:
       tags: [images]
       summary: Delete an unreferenced image (admin)
+      description: |
+        Administrator only. Takes the image-usage exclusive lock across the final
+        reference check and store removal (shared by lab/template persistence,
+        start/apply, snapshot/trash restore, backup restore and pending-restore
+        apply). Refuses with 409 when the image is referenced by a lab node
+        (`image`, `iso`, `kernel`, `initrd`), a template `options.qemu_disks`
+        image (including templates not attached to a lab), or an active running
+        node image from the versioned agent inventory (primary, ISO, kernel,
+        initrd and extra-disk images; stopped nodes do not pin; a stopped node
+        with unavailable recorded paths reports no active paths, while an
+        unresolved running-node path omits the inventory version marker). Lab/
+        template refusals name the object; no response exposes an internal image
+        path. Refuses with 503 and deletes nothing when the agent status is
+        unavailable, the agent image inventory is missing, mixed-version
+        (requires `image_inventory_version: 1` with complete per-node `images`
+        lists), incomplete/malformed or reports an unknown runtime state, or
+        when the lab/template inventory is unreadable, incomplete or
+        unavailable. A lock timeout answers 409 `The image store is busy; retry
+        the image deletion.` Store removal is canonical-path limited: a
+        validated managed per-image directory may be removed recursively without
+        following symlinks; flat-layout rows remove only their own store file;
+        adopted external rows remove only the store-side link/file and never the
+        external target; siblings and unmanaged directories are preserved (an
+        unmanaged directory answers 409).
       responses:
         '200': { description: Deleted }
         '403': { description: "Administrator role or CSRF required; editors, users, and demo guests are read-only" }
-        '409': { description: "Image is referenced by a lab or a running node" }
+        '404': { description: Image not found }
+        '409': { description: "Image is referenced by a lab/template/running node, the image store is busy, or the path is an unmanaged directory" }
+        '503': { description: "Agent status/image inventory is unavailable, mixed-version, incomplete or malformed, or the lab/template inventory is incomplete/unavailable; nothing was deleted" }
   /api/v2/images/{id}/template:
     put:
       tags: [images]
@@ -3978,13 +4283,22 @@ paths:
     post:
       tags: [jobs]
       summary: Cancel a queued job
-      description: Admins may cancel any job; other users only their own.
+      description: |
+        Admins may cancel any job; other users only their own. Only a job in
+        `queued` state can be cancelled; a running job or any non-queued job
+        answers 409 `Only queued jobs can be cancelled; running synchronous
+        operations cannot be aborted.` Current lab start/stop/wipe producers
+        create synchronous `running` jobs, so queued-only cancellation is
+        reserved for queued rows and cannot abort those operations. Terminal
+        states (`succeeded`, `failed`, `cancelled`) are never overwritten by
+        late completion, failure or cancel transitions.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
-        '200': { description: Cancelled }
+        '200': { description: Queued job cancelled }
         '403': { description: Job belongs to another user or CSRF is missing }
-        '409': { description: Job cannot be cancelled safely }
+        '404': { description: Job not found }
+        '409': { description: "Job is not queued (including running synchronous operations) or changed state before cancellation" }
   /api/v2/labs/{id}/snapshots:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -3999,28 +4313,50 @@ paths:
       description: |
         Enforces `demo_max_snapshots_per_lab` and the per-lab snapshot byte
         budget (`demo_max_lab_bytes_per_guest` when creating the snapshot).
-        These caps apply to every account. Exceeding either answers 422 before
+        These caps apply to every account. Stored node identities must be
+        unambiguous; a blank/duplicate/colliding engine node id answers 422
+        before the snapshot is written. Exceeding any check answers 422 before
         the snapshot is written.
       responses:
         '201': { description: Snapshot created }
-        '422': { description: "Missing name, snapshot count cap, or snapshot byte budget" }
+        '422': { description: "Missing name, ambiguous node identity, snapshot count cap, or snapshot byte budget" }
   /api/v2/labs/{id}/snapshots/{snapshot}/restore:
     post:
       tags: [labs]
       summary: Restore a lab snapshot
       description: |
-        For a demo guest the snapshot's topology is checked against the demo
-        caps before it is written back; an over-cap snapshot returns 422 and
-        the lab is unchanged. A snapshot containing a host network is
-        administrator-only (403 for editors); restoring a trashed lab is
-        different and stays allowed because it reuses the same binding.
+        Requires every engine node to be confirmed stopped before writing.
+        The precondition performs read-only agent node-status lookups; an agent
+        404 (no runtime record) counts as stopped, while a running state,
+        unknown state, or agent status error (treated as unknown) returns 409
+        `Stop and wipe the lab before restoring a snapshot.` without
+        stop/wipe/start/runtime-cleanup calls or lab file/snapshot replacement
+        mutations. A stored lab with ambiguous node identity returns 409 before
+        those node-status lookups.
+        Restore is serialized with save/apply/snapshot operations under the
+        per-lab mutation lock. After writing the new revision, removed or
+        changed stopped node runtime is stopped and wiped while surviving node
+        run directories are kept; a reorder/rename breaking the id-to-name
+        mapping wipes all old run directories and returns a `run_state_reset`
+        warning. Post-write cleanup failure returns 500 with `saved: true`,
+        `revision`, `node`, `node_name` and `runtime_cleanup_failed: true`; the
+        lab file is not rolled back. For a demo guest the snapshot's topology is
+        checked against the demo caps before it is written back; an over-cap
+        snapshot returns 422 and the lab is unchanged. Snapshot node identities
+        are validated strictly (non-empty, unique engine node ids and distinct
+        derived agent ids) before writing; a snapshot with ambiguous identity
+        returns 422 without changing the lab. A snapshot containing a host
+        network is administrator-only (403 for editors); restoring a trashed lab
+        is different and stays allowed because it reuses the same binding.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: snapshot, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Restored }
         '403': { description: "A host network in the snapshot requires an administrator" }
-        '422': { description: "Guest demo limit on the snapshot's topology" }
+        '409': { description: "A node is running/unknown or agent status cannot confirm stopped, the lab is locked under another user, or stored node identity is ambiguous" }
+        '422': { description: "Ambiguous snapshot node identity, guest demo limit on the snapshot's topology, or validation error" }
+        '500': { description: "New revision was saved but post-write runtime cleanup failed; details carry saved:true, revision, node, node_name and runtime_cleanup_failed" }
   /api/v2/labs/{id}/snapshots/{snapshot}:
     delete:
       tags: [labs]
@@ -4035,39 +4371,66 @@ paths:
       tags: [nodes]
       summary: Start one lab node
       description: |
-        Re-checks the lab's current topology against the demo caps for a guest
-        before starting the node. Runs a due demo sweep first, then refuses with
-        409 when host memory is below `demo_memory_floor_mb`.
+        Resolves `{node}` as an exact engine node id first, then a unique node
+        name (engine nodes preferred over display-only elements); ambiguous
+        references and already-stored ambiguous node identities answer 409
+        before any agent call, with no remapping or disk wipe. Acquires or
+        renews the per-lab runtime lease; a failed network-setup/policy/start
+        releases only a newly created lease when no sibling is running or
+        unknown. Re-checks the lab's current topology against the demo caps for
+        a guest before starting the node. Runs a due demo sweep first, then
+        refuses with 409 when host memory is below `demo_memory_floor_mb`.
+        Engine allocation failures fail start closed: IOL reserves a disjoint
+        app/peer socket pair per actual per-uid namespace and VPCS reserves a
+        MAC offset 0..255 per L2 bridge scope, with deterministic probing and
+        exhaustion errors. An existing Docker container is reused only when
+        normalized capabilities, CapDrop ALL, memory and CPU limits match the
+        spec; missing HostConfig or any mismatch refuses start with a
+        wipe-to-recreate recovery message and preserves stopped data until
+        explicit wipe.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Running }
-        '409': { description: "Guest start at capacity: The demo is at capacity right now; try again shortly." }
+        '409': { description: "Guest start at capacity, ambiguous node reference, or ambiguous stored node identity" }
         '422': { description: "Guest demo limit: node count, template, or RAM" }
   /api/v2/labs/{id}/nodes/{node}/stop:
     post:
       tags: [nodes]
       summary: Stop one lab node
+      description: |
+        Requires the effective `edit` role on the canonical lab and CSRF. The
+        node reference resolves by exact engine id then unique name; ambiguous
+        references or stored node identities answer 409 before any agent call.
+        Keeps the runtime lease while another sibling node is still running or
+        in an unknown state, and releases only the observed lease when this was
+        the last running/known-stopped node.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Stopped }
+        '409': { description: Ambiguous node reference or stored node identity }
   /api/v2/labs/{id}/nodes/{node}/wipe:
     post:
       tags: [nodes]
       summary: Wipe one lab node
       description: |
         Requires the effective `edit` role on the canonical lab and
-        `X-CSRF-Token`. The agent node id is derived from the authorized
-        lab+node pair.
+        `X-CSRF-Token`. The node reference resolves by exact engine id then
+        unique name; the agent node id is derived from the authorized lab+node
+        pair. Ambiguous references or stored node identities answer 409 before
+        any agent call. Keeps the runtime lease while another sibling node is
+        still running or in an unknown state, and releases only the observed
+        lease when this was the last running/known-stopped node.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }
       responses:
         '200': { description: Wiped }
         '403': { description: "Lab edit role or CSRF required" }
+        '409': { description: Ambiguous node reference or stored node identity }
   /api/v2/labs/{id}/nodes/{node}/console:
     post:
       tags: [nodes]
@@ -4075,7 +4438,11 @@ paths:
       description: |
         Requires the effective `edit` role on the canonical lab and
         `X-CSRF-Token`. The client sends no agent node id: the server resolves
-        the node inside the authorized lab and derives the agent id.
+        the node inside the authorized lab by exact engine node id then unique
+        name (display-only elements separate) and derives the agent id.
+        Ambiguous references or stored node identities answer 409 before any
+        agent call. Console WebSocket admission/read-limit/liveness limits are
+        described on `ConsoleSession`.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }
@@ -4091,7 +4458,7 @@ paths:
                   data: { $ref: '#/components/schemas/ConsoleSession' }
         '403': { description: "Lab edit role or CSRF required" }
         '404': { description: Lab or node not found }
-        '409': { description: "Declared lab node not running: Node is not running; start the lab before opening the console." }
+        '409': { description: "Declared lab node not running, ambiguous node reference, or ambiguous stored node identity" }
         '502': { description: The agent did not return a console token }
   /api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures:
     post:
@@ -4103,7 +4470,11 @@ paths:
         scope. `index` is the zero-based position in the stored interface
         array, never a host ifname, tap name, bridge or agent node id. With
         `delivery: "desktop"` the response carries only a PKCE-bound launch
-        code and no raw or WebSocket capability.
+        code and no raw or WebSocket capability. The node resolves by exact
+        engine id then unique name; ambiguous references or stored node
+        identities answer 409 before any agent call. Capture WebSocket
+        read-frame, liveness and connection admission limits are described on
+        `CaptureSession`.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }
@@ -4132,9 +4503,9 @@ paths:
         '401': { description: Authentication required }
         '403': { description: "Lab editor role, CSRF token or bearer write scope required" }
         '404': { description: Lab or node not found }
-        '409': { description: "Node not running, interface disconnected, or capture already active" }
+        '409': { description: "Node not running, interface disconnected, capture already active, ambiguous node reference, or ambiguous stored node identity" }
         '422': { description: "Invalid index, option or unknown field" }
-        '429': { description: User or global capture capacity reached }
+        '429': { description: "User or global capture capacity reached, or WebSocket connection admission exhausted" }
         '502': { description: The capture request failed }
         '503': { description: Capture program or agent unavailable }
   /api/v2/labs/{id}/nodes/{node}/interfaces/{index}/captures/{capture}:
@@ -4142,7 +4513,9 @@ paths:
       tags: [captures]
       summary: Explicitly stop one capture
       description: |
-        Same lab-editor, CSRF and bearer-write rule as creation. The agent
+        Same lab-editor, CSRF and bearer-write rule as creation. The node
+        resolves by exact engine id then unique name; ambiguous references or
+        stored node identities answer 409 before any agent call. The agent
         checks the capture id, node, interface and owning user; an ended or
         foreign capture answers 404.
       parameters:
@@ -4164,6 +4537,7 @@ paths:
         '401': { description: Authentication required }
         '403': { description: "Lab editor role, CSRF token or bearer write scope required" }
         '404': { description: "Lab, node or capture not found" }
+        '409': { description: Ambiguous node reference or stored node identity }
         '422': { description: Invalid capture id or interface index }
   /api/v2/capture/desktop/exchange:
     post:
@@ -4227,9 +4601,15 @@ paths:
       tags: [nodes]
       summary: Agent state and resource usage for one lab node
       description: |
-        Requires the effective `read` role on the canonical lab. The agent
-        node id is derived from the authorized lab+node pair. Prefer
-        `GET /api/v2/labs/{id}/nodes` when the whole lab is needed.
+        Requires the effective `read` role on the canonical lab. The node
+        resolves by exact engine id then unique name; the agent node id is
+        derived from the authorized lab+node pair. Ambiguous references or
+        stored node identities answer 409 before any agent call. Prefer
+        `GET /api/v2/labs/{id}/nodes` when the whole lab is needed. Internal
+        agent image-inventory fields (`image`, `images`, `iso`, `kernel`,
+        `initrd`, `disks`, `backing_file`, `image_inventory_version`) are
+        stripped from the response; absolute host image paths are not exposed
+        in lab node status.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
         - { name: node, in: path, required: true, schema: { type: string } }
@@ -4245,6 +4625,7 @@ paths:
                   data: { $ref: '#/components/schemas/NodeStatus' }
         '403': { description: "Lab read role required" }
         '404': { description: Lab or node not found }
+        '409': { description: Ambiguous node reference or stored node identity }
   /api/v2/system/mcp/metrics:
     get:
       tags: [system]
@@ -4548,11 +4929,15 @@ paths:
         excluded) to the agent as the keep-set, so the agent reclaims
         orphaned processes, taps/links, bridges, cgroups, containers and the
         run directories of labs that no longer exist, while never removing a
-        directory that still holds a live node. Refuses with 500 without the
-        live lab list rather than freeing every lab directory. The agent
-        result is returned in `data` (`killed_processes`, `removed_links`,
-        `removed_dirs`, `removed_cgroups`, `removed_containers`,
-        `quarantined_state`; each present only when non-empty).
+        directory that still holds a live node. The lab inventory scan is
+        fail-closed: an unreadable lab directory, unreadable/unparseable `.unl`,
+        missing lab id, symlinked lab file or outside-root resolution refuses
+        with 500 and sends no agent cleanup call instead of treating a partial
+        inventory as an empty keep-set. Only a genuinely readable lab store
+        with no lab files sends an empty keep-set. The agent result is returned
+        in `data` (`killed_processes`, `removed_links`, `removed_dirs`,
+        `removed_cgroups`, `removed_containers`, `quarantined_state`; each
+        present only when non-empty).
       responses:
         '200':
           description: Reconcile result in `data`
@@ -4587,17 +4972,24 @@ paths:
                         items: { type: string }
         '401': { description: Authentication required }
         '403': { description: Administrator role or invalid CSRF token }
-        '500': { description: "Live lab list unreadable; refusing to reconcile without the keep-set" }
+        '500': { description: "Live lab list unreadable or incomplete (including unreadable/unparseable lab files, missing ids or symlinked labs); refusing to reconcile without the complete keep-set" }
         '502': { description: Agent reconcile failed }
   /api/v2/system/backup:
     get:
       tags: [system]
       summary: Download a backup archive (admin)
       description: |
-        Administrator only. Returns a zip containing `database.sdb`,
-        `labs/*.unl`, `templates/*.yaml`, `settings.json`, and `images.json`.
-        The response is `Cache-Control: no-store`; the archive contains
-        settings and image metadata, so it must not be cached.
+        Administrator only. Streams a zip (with `Content-Length` when known)
+        containing `database.sdb` when a consistent SQLite snapshot can be
+        created, `labs/*.unl`, `templates/*.yaml`,
+        `projects/<labId>/manifest.json` and `projects/<labId>/files/...`,
+        `settings.json`, and `images.json`. Project-store lock/staging/old
+        entries are excluded. `images.json` includes each row's portable
+        `reference` and `notes` plus the other metadata. The archive is
+        owner-only (`0600` in a `0700` directory); a failed entry write/close
+        removes the partial archive. The response is `Cache-Control: no-store`;
+        the archive contains settings and image metadata, so it must not be
+        cached.
       responses:
         '200':
           description: Zip backup
@@ -4616,12 +5008,44 @@ paths:
       summary: Restore labs, templates, settings, and image metadata (admin)
       description: |
         Administrator only, with CSRF. The response is `Cache-Control:
-        no-store`. Before extracting anything, the uploaded zip is validated
-        against `backup_max_archive_bytes`, `backup_max_entries`,
-        `backup_max_uncompressed_bytes`, and `backup_max_database_bytes`; an
-        entry above its cap answers 413, and an unsafe path or nested archive
-        answers 422. A rejected archive writes no labs, templates, settings, or
-        staged database.
+        no-store`. The upload and every archive entry are streamed/read in
+        bounded chunks and staged in an owner-only (`0700`/`0600`) per-operation
+        directory under `<data_dir>/restore`. Before any live write the zip is
+        validated against `backup_max_archive_bytes`, `backup_max_entries`,
+        `backup_max_uncompressed_bytes` and `backup_max_database_bytes`
+        (413), duplicate/unsafe paths, nested archives, unsupported entries,
+        malformed JSON metadata (each metadata entry capped at 4 MiB, 413),
+        invalid project trees/manifests and image rows (422). Project-store
+        lock/staging entries are rejected. A rejected archive writes no labs,
+        templates, project files, settings, or staged database.
+
+        `database.sdb` is validated and migrated on a private copy: SQLite
+        integrity and TeraLab base tables are checked, corrupt/unrelated/newer
+        migration histories are rejected with 422 before live changes, and a
+        supported older TeraLab database is migrated before installation.
+        Settings and image rows are reconciled in the staged database
+        transaction (or the live database transaction for a metadata-only
+        restore). Older image metadata missing optional fields is accepted and
+        `external` (`0`/`1`/boolean) is preserved; missing external image
+        targets are skipped and counted in `images_skipped`.
+
+        Filesystem publication is journaled with reversible backups and atomic
+        renames; only successful writes are counted, and rejection/partial
+        failure restores previous files/settings while preserving an earlier
+        valid pending operation. A staged database plus pending descriptor is
+        applied once on the next API request under serialized database/restore
+        locks, after waiting for active request handles to drain (a process
+        holding a shared guard defers to a later request). The installed
+        database replaces the live file by same-filesystem rename after a
+        WAL-consistent distinct pre-restore snapshot (`<db>.pre-restore-*`),
+        clears old sidecars exclusively, verifies the schema, and refreshes the
+        bootstrap marker only on success. Failure restores the previous
+        database and keeps the snapshot for manual recovery; invalid pending
+        work is quarantined under `<data_dir>/restore/quarantine/`. Interrupted
+        publications are recovered from their journals on the next request;
+        legacy pending marker pairs remain accepted. ({labs, templates,
+        projects, images, images_skipped, settings, database} result counts
+        report successful restores.)
       requestBody:
         required: true
         content:
@@ -4637,11 +5061,13 @@ paths:
           headers:
             Cache-Control:
               schema: { type: string, enum: [no-store] }
-        '400': { description: The upload did not complete }
+        '400': { description: The upload did not complete or could not be read }
         '401': { description: Authentication required }
         '403': { description: Administrator role or invalid CSRF token }
-        '413': { description: "Archive, entry count, uncompressed size, or database entry exceeds its configured limit" }
-        '422': { description: "Invalid zip, unsafe path, nested archive, or missing file field" }
+        '409': { description: "Another restore is already pending" }
+        '413': { description: "Archive, entry count, uncompressed size, metadata entry, or database entry exceeds its configured limit" }
+        '422': { description: "Invalid zip, unsafe/duplicate/unsupported/nested entry, invalid project tree/manifest, invalid settings/image metadata, corrupt/unrelated/newer database, or missing file field" }
+        '500': { description: "Restore staging, publication, or recovery I/O failed" }
   /api/v2/system/tokens:
     get:
       tags: [system]

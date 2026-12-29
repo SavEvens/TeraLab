@@ -1817,9 +1817,31 @@ try {
   await page.waitForFunction(() => /changed in another session/i.test(document.querySelector('[data-test="project-workspace-error"]')?.textContent || ''), null, { timeout: 10000 })
   const composedConflictError = (await page.locator('[data-test="project-workspace-error"]').innerText()).trim()
   const composedConflictDraftKept = (await page.locator('[data-test="project-file-content"]').inputValue()) === 'conflicting local draft\n'
-  await page.getByRole('button', { name: 'Reload project' }).click()
+  // Reloading with an unsaved draft asks for confirmation. Cancelling keeps
+  // the draft and inline error; accepting discards it and restores the saved file.
+  let composedReloadPrompt = ''
+  const cancelReloadDialog = (dialog) => { composedReloadPrompt = dialog.message(); dialog.dismiss() }
+  page.on('dialog', cancelReloadDialog)
+  try {
+    await page.getByRole('button', { name: 'Reload project' }).click()
+  } finally {
+    page.off('dialog', cancelReloadDialog)
+  }
+  await page.waitForFunction(() => /changed in another session/i.test(
+    document.querySelector('[data-test="project-workspace-error"]')?.textContent || ''
+  ) && document.querySelector('[data-test="project-file-content"]')?.value === 'conflicting local draft\n')
+  const composedReloadCancelledError = (await page.locator('[data-test="project-workspace-error"]').innerText()).trim()
+  const composedReloadCancelledDraft = (await page.locator('[data-test="project-file-content"]').inputValue()) === 'conflicting local draft\n'
+  const acceptReloadDialog = (dialog) => dialog.accept()
+  page.on('dialog', acceptReloadDialog)
+  try {
+    await page.getByRole('button', { name: 'Reload project' }).click()
+  } finally {
+    page.off('dialog', acceptReloadDialog)
+  }
   await page.waitForFunction(() => !document.querySelector('[data-test="project-workspace-error"]'))
   await page.waitForFunction((expected) => document.querySelector('[data-test="project-file-content"]')?.value === expected, composedDraftContent)
+  const composedReloadAcceptedContent = await page.locator('[data-test="project-file-content"]').inputValue()
 
   await page.locator('[data-test="project-validate-saved"]').click()
   await page.waitForSelector('.project-workspace-validation .ok', { timeout: 10000 })
@@ -2208,6 +2230,115 @@ try {
     throw new Error(`session recovery page errors: ${recoveryErrors.join('; ')}`)
   }
 
+  // B4 dirty same-record navigation regression in its own session. A synthetic
+  // popstate navigates between two lab ids without unmounting EditorView, so
+  // the dirty guard and per-load generation must protect the draft and ensure
+  // lab2 never receives lab1's graph, revision or autosave.
+  const dirtyNavigation = { cancelled: null, accepted: null }
+  const dirtyContext = await browser.newContext()
+  const dirtyErrors = []
+  try {
+    const dirtyPage = await dirtyContext.newPage()
+    dirtyPage.on('pageerror', (error) => dirtyErrors.push(error.message))
+    dirtyPage.on('console', (message) => {
+      if (message.type() === 'error' && !message.text().includes('Failed to load resource')) {
+        dirtyErrors.push(`console: ${message.text()}`)
+      }
+    })
+    await dirtyPage.goto(`http://127.0.0.1:${uiPort}/ui/login`)
+    await dirtyPage.getByLabel('Username').waitFor({ timeout: 15000 })
+    await dirtyPage.getByLabel('Username').fill('admin')
+    await dirtyPage.getByLabel('Password').fill('Teralab-Admin-2026!')
+    await dirtyPage.getByRole('button', { name: 'Sign in' }).click()
+    await dirtyPage.waitForURL('**/ui/labs')
+    await dirtyPage.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await dirtyPage.waitForSelector('.lab-node', { timeout: 15000 })
+    await dirtyPage.locator('input.lab-name').fill('Browser Draft A')
+    const dirtyState = async () => (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json())
+    const dirtyBefore = await dirtyState()
+    const pushLabRoute = async (labId) => {
+      await dirtyPage.evaluate((id) => {
+        const current = window.history.state || {}
+        const next = {
+          ...current,
+          back: current.current ?? null,
+          current: `/labs/${id}`,
+          forward: null,
+          replaced: false,
+          position: Number(current.position || 0) + 1,
+          scroll: null
+        }
+        window.history.pushState(next, '', `/ui/labs/${id}`)
+        window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+      }, labId)
+    }
+
+    const cancelDialog = dirtyPage.waitForEvent('dialog', { timeout: 3000 }).catch(() => null)
+    const cancelNavigation = pushLabRoute('lab2')
+    const cancelPrompt = await cancelDialog
+    if (cancelPrompt) {
+      dirtyNavigation.cancelMessage = cancelPrompt.message()
+      await cancelPrompt.dismiss()
+    }
+    await cancelNavigation.catch(() => {})
+    await dirtyPage.waitForFunction(
+      () => location.pathname.endsWith('/ui/labs/lab1'), null, { timeout: 3000 }
+    ).catch(() => {})
+    const cancelState = await dirtyState()
+    dirtyNavigation.cancelled = {
+      prompted: !!cancelPrompt,
+      path: new URL(dirtyPage.url()).pathname,
+      draft: await dirtyPage.locator('input.lab-name').inputValue().catch(() => ''),
+      lab2Gets: cancelState.lab2GetCount - dirtyBefore.lab2GetCount
+    }
+
+    const acceptDialog = dirtyPage.waitForEvent('dialog', { timeout: 3000 }).catch(() => null)
+    const acceptNavigation = pushLabRoute('lab2')
+    const acceptPrompt = await acceptDialog
+    if (acceptPrompt) await acceptPrompt.accept()
+    await acceptNavigation.catch(() => {})
+    let dirtyLoadedB = true
+    await dirtyPage.waitForFunction(
+      () => document.querySelector('input.lab-name')?.value === 'Other Lab', null, { timeout: 4000 }
+    ).catch(() => { dirtyLoadedB = false })
+    await sleep(1600)
+    const afterLoad = await dirtyState()
+    const loadedName = await dirtyPage.locator('input.lab-name').inputValue().catch(() => '')
+    const loadedNodes = await dirtyPage.locator('.lab-node').allTextContents().catch(() => [])
+    const loadedSaveState = await dirtyPage.locator('.save-state').innerText().catch(() => '')
+    const putsAfterLoad = afterLoad.lab2PutCount - dirtyBefore.lab2PutCount
+    if (dirtyLoadedB) {
+      await dirtyPage.locator('input.lab-name').fill('Other Lab Edited')
+      await dirtyPage.waitForFunction(
+        () => /Unsaved changes/i.test(document.querySelector('.save-state')?.textContent || ''),
+        null,
+        { timeout: 3000 }
+      ).catch(() => {})
+      await dirtyPage.waitForFunction(
+        () => /^Saved/i.test(document.querySelector('.save-state')?.textContent || ''),
+        null,
+        { timeout: 6000 }
+      ).catch(() => {})
+    }
+    const afterEdit = await dirtyState()
+    dirtyNavigation.accepted = {
+      prompted: !!acceptPrompt,
+      path: new URL(dirtyPage.url()).pathname,
+      loadedB: dirtyLoadedB,
+      name: loadedName,
+      nodes: loadedNodes,
+      saveState: loadedSaveState,
+      putsAfterLoad,
+      putsTotal: afterEdit.lab2PutCount - dirtyBefore.lab2PutCount,
+      lastPut: (afterEdit.lab2Puts || []).at(-1) || null
+    }
+  } finally {
+    await dirtyContext.close()
+  }
+  if (dirtyErrors.length) {
+    throw new Error(`dirty navigation page errors: ${dirtyErrors.join('; ')}`)
+  }
+
   // A first-run health state shows the setup link in a signed-out browser;
   // a configured state (checked at initial login) hides it.
   await fetch(`http://127.0.0.1:${mockPort}/__setup-required`, {
@@ -2568,6 +2699,10 @@ try {
     composedLabRevisionAfterSave,
     composedConflictError,
     composedConflictDraftKept,
+    composedReloadPrompt,
+    composedReloadCancelledError,
+    composedReloadCancelledDraft,
+    composedReloadAcceptedContent,
     composedValidationText,
     composedResolvedPreview,
     composedDownloadResolved,
@@ -2739,6 +2874,7 @@ try {
     expiredDraftWarning,
     expiredDraftKept,
     expiredSessionNext,
+    dirtyNavigation,
     pageErrors: errors
   }
   if (configuredSetupLinkCount !== 0 || firstRunSetupLink !== 1) {
@@ -2896,6 +3032,15 @@ try {
   if (composedLabRevisionAfterSave !== 2) throw new Error(`draft save changed the compiled lab revision: ${composedLabRevisionAfterSave}`)
   if (!/changed in another session/.test(composedConflictError) || !composedConflictDraftKept) {
     throw new Error(`project conflict handling is wrong: ${composedConflictError}/${composedConflictDraftKept}`)
+  }
+  if (!/unsaved/i.test(composedReloadPrompt) || !/devices\/r1\.yaml/.test(composedReloadPrompt)) {
+    throw new Error(`project reload confirmation prompt is wrong: ${composedReloadPrompt}`)
+  }
+  if (!/changed in another session/.test(composedReloadCancelledError) || !composedReloadCancelledDraft) {
+    throw new Error(`cancelled project reload lost the draft: ${composedReloadCancelledError}/${composedReloadCancelledDraft}`)
+  }
+  if (composedReloadAcceptedContent !== composedDraftContent) {
+    throw new Error(`accepted project reload did not restore saved content: ${composedReloadAcceptedContent}`)
   }
   if (!/Saved revision is valid/.test(composedValidationText) || !/ResolvedPlan/.test(composedResolvedPreview)) {
     throw new Error(`saved validation/resolved preview is wrong: ${composedValidationText} / ${composedResolvedPreview}`)
@@ -3359,6 +3504,23 @@ try {
   if (!expiredDraftKept) throw new Error('cancelling the leave warning discarded the in-memory draft')
   if (expiredSessionNext !== '/labs/lab1') {
     throw new Error(`login recovery did not preserve next: ${expiredSessionNext}`)
+  }
+  if (!dirtyNavigation.cancelled?.prompted || !/unsaved changes/i.test(dirtyNavigation.cancelMessage || '')
+    || dirtyNavigation.cancelled.path !== '/ui/labs/lab1'
+    || dirtyNavigation.cancelled.draft !== 'Browser Draft A'
+    || dirtyNavigation.cancelled.lab2Gets !== 0) {
+    throw new Error(`cancelled dirty lab switch was not preserved: ${JSON.stringify(dirtyNavigation.cancelled)}`)
+  }
+  if (!dirtyNavigation.accepted?.prompted || dirtyNavigation.accepted.path !== '/ui/labs/lab2'
+    || !dirtyNavigation.accepted.loadedB || dirtyNavigation.accepted.name !== 'Other Lab'
+    || !dirtyNavigation.accepted.saveState || /unsaved|saving/i.test(dirtyNavigation.accepted.saveState)
+    || dirtyNavigation.accepted.putsAfterLoad !== 0
+    || !dirtyNavigation.accepted.nodes.some((text) => text.includes('Other Router'))
+    || dirtyNavigation.accepted.lastPut?.name !== 'Other Lab Edited'
+    || dirtyNavigation.accepted.lastPut?.revision !== 4
+    || JSON.stringify(dirtyNavigation.accepted.lastPut?.node_ids) !== JSON.stringify(['7'])
+    || JSON.stringify(dirtyNavigation.accepted.lastPut?.node_names) !== JSON.stringify(['Other Router'])) {
+    throw new Error(`accepted dirty lab switch sent stale lab1 data: ${JSON.stringify(dirtyNavigation.accepted)}`)
   }
   const host = hostEvidence
   if (!host.hostTypeOptions.includes('host')) throw new Error(`admin picker hidden the host type: ${JSON.stringify(host.hostTypeOptions)}`)

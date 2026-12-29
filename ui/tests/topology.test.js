@@ -2,6 +2,7 @@
 // Copyright (C) 2026 TeraLab contributors
 
 import { describe, expect, it } from 'vitest'
+import { apacheNode } from '../e2e/lib/apache-fixture.mjs'
 import {
   attachmentIndex,
   buildEdges,
@@ -587,5 +588,97 @@ describe('RAM serialization', () => {
 
     const imported = nodeFromLab({ id: '7', name: 'R1', type: 'qemu', ram: 0 }, 0)
     expect(imported.data.ram).toBe(0)
+  })
+})
+
+describe('Apache E2E fixture node placement', () => {
+  // Mirrors LabService::normalizeNodes(): missing coordinates become explicit 0.
+  const apiNormalizedNode = (raw) => ({
+    ...raw,
+    left: Math.max(0, Math.min(1000000, Math.trunc(Number(raw.left ?? 0)))),
+    top: Math.max(0, Math.min(1000000, Math.trunc(Number(raw.top ?? 0))))
+  })
+
+  it('keeps two console nodes distinct and clickable after API zero normalization and topology mapping', () => {
+    const stored = [
+      apacheNode(1, 'PC1', 'vpcs'),
+      apacheNode(2, 'PC2', 'vpcs')
+    ].map(apiNormalizedNode)
+    const graph = stored.map((node, index) => nodeFromLab(node, index))
+    const [first, second] = graph.map((node) => node.position)
+
+    expect(first).not.toEqual(second)
+    // Lab nodes are 96x86 CSS pixels. Require at least one full node width or
+    // height of separation so neither target can intercept the other's click.
+    const horizontalClearance = Math.abs(first.x - second.x) >= 96
+    const verticalClearance = Math.abs(first.y - second.y) >= 86
+    expect(horizontalClearance || verticalClearance).toBe(true)
+    expect(graph.map((node) => node.data.name)).toEqual(['PC1', 'PC2'])
+  })
+
+  it('preserves explicit position overrides and other fixture extras', () => {
+    const raw = apacheNode(1, 'VNC1', 'qemu', {
+      left: 415,
+      top: 265,
+      template: 'linux',
+      console: 'vnc',
+      iso: 'fixture.iso'
+    })
+    expect(raw.left).toBe(415)
+    expect(raw.top).toBe(265)
+    expect(raw.template).toBe('linux')
+    expect(raw.console).toBe('vnc')
+    expect(raw.iso).toBe('fixture.iso')
+    expect(raw.cpu).toBe(1)
+    expect(raw.ram).toBe(512)
+    expect(raw.interfaces).toEqual([{ id: 0, network_id: '0' }])
+
+    const mapped = nodeFromLab(apiNormalizedNode(raw), 0)
+    expect(mapped.position).toEqual({ x: 415, y: 265 })
+    expect(mapped.data.kind).toBe('qemu')
+  })
+})
+
+describe('D2 MED-17/18 zero coordinates and zero network semantics', () => {
+  it('MED-17 preserves numeric zero coordinates on either axis and defaults only absent values', () => {
+    expect(nodeFromLab({ id: '1', left: 0, top: 120 }, 0).position).toEqual({ x: 0, y: 120 })
+    expect(nodeFromLab({ id: '2', left: 120, top: 0 }, 1).position).toEqual({ x: 120, y: 0 })
+    expect(nodeFromLab({ id: '3', left: 0, top: 0 }, 2).position).toEqual({ x: 0, y: 0 })
+    expect(nodeFromLab({ id: '4' }, 0).position).toEqual({ x: 80, y: 80 })
+    expect(nodeFromLab({ id: '5', top: 40 }, 2).position).toEqual({ x: 520, y: 40 })
+    expect(nodeFromLab({ id: '6', left: 40 }, 0).position).toEqual({ x: 40, y: 80 })
+  })
+
+  it('MED-17/18 keeps zero coordinates and declared zero network links through sanitize and payload serialization', () => {
+    const zeroNode = nodeFromLab({
+      id: '1',
+      name: 'Zero Node',
+      left: 0,
+      top: 0,
+      interfaces: [{ id: 0, name: 'eth0', network_id: 0 }]
+    }, 0)
+    expect(zeroNode.position).toEqual({ x: 0, y: 0 })
+    expect(zeroNode.data.interfaces[0].network_id).toBe('0')
+
+    const zeroNetwork = networkNodeFromLab({ id: '0', name: 'Zero-LAN', left: 10, top: 20 }, 0, [zeroNode])
+    const declared = sanitizeLinks([zeroNode, zeroNetwork])
+    expect(declared.nodes[0].data.interfaces[0].network_id).toBe('0')
+    const declaredPayload = toPayload('Zero Lab', 1, declared.nodes)
+    expect(declaredPayload.nodes[0]).toMatchObject({ left: 0, top: 0 })
+    expect(declaredPayload.nodes[0].interfaces[0].network_id).toBe('0')
+    expect(declaredPayload.networks[0]).toMatchObject({ id: '0', left: 10, top: 20 })
+
+    const sentinelNode = nodeFromLab({
+      id: '2',
+      left: 5,
+      top: 0,
+      interfaces: [{ id: 0, name: 'eth0', network_id: '0' }]
+    }, 0)
+    const sentinel = sanitizeLinks([sentinelNode])
+    expect(sentinel.nodes[0].data.interfaces[0].network_id).toBe('0')
+    const sentinelPayload = toPayload('Sentinel Lab', 1, sentinel.nodes)
+    expect(sentinelPayload.nodes[0]).toMatchObject({ left: 5, top: 0 })
+    expect(sentinelPayload.networks).toEqual([])
+    expect(sentinelPayload.nodes[0].interfaces[0].network_id).toBe('0')
   })
 })

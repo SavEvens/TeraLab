@@ -86,14 +86,21 @@ func (m *Manager) writeStateFile(path string, state nodeState) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	dirFile, err := openPinnedDirPath(dir)
+	if err != nil {
+		return fmt.Errorf("secure state directory: %w", err)
+	}
+	if err := setPinnedMode(int(dirFile.Fd()), dir, 0o700); err != nil {
+		_ = dirFile.Close()
 		return fmt.Errorf("secure state directory: %w", err)
 	}
 	if os.Geteuid() == 0 {
-		if err := os.Chown(dir, 0, 0); err != nil {
+		if err := setPinnedOwner(int(dirFile.Fd()), dir, 0, 0); err != nil {
+			_ = dirFile.Close()
 			return fmt.Errorf("own state directory: %w", err)
 		}
 	}
+	_ = dirFile.Close()
 	data, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encode node state: %w", err)
@@ -114,16 +121,17 @@ func (m *Manager) writeStateFile(path string, state nodeState) error {
 		_ = temporary.Close()
 		return fmt.Errorf("secure node state: %w", err)
 	}
+	if os.Geteuid() == 0 {
+		if err := temporary.Chown(0, 0); err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("own node state: %w", err)
+		}
+	}
 	if err := temporary.Close(); err != nil {
 		return fmt.Errorf("close node state: %w", err)
 	}
 	if err := os.Rename(temporaryPath, path); err != nil {
 		return fmt.Errorf("publish node state: %w", err)
-	}
-	if os.Geteuid() == 0 {
-		if err := os.Chown(path, 0, 0); err != nil {
-			return fmt.Errorf("own node state: %w", err)
-		}
 	}
 
 	return nil
@@ -132,11 +140,7 @@ func (m *Manager) writeStateFile(path string, state nodeState) error {
 // stateFileTrusted rejects anything an engine user could have planted: a
 // symlink, a file with group/other permissions, a file not owned by the agent
 // identity, or a file in a group/world-writable directory.
-func stateFileTrusted(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
+func validateTrustedStateFile(path string, info os.FileInfo) error {
 	if !info.Mode().IsRegular() {
 		return errors.New("state file is not a regular file")
 	}
@@ -164,6 +168,36 @@ func stateFileTrusted(path string) error {
 	if parent.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("state directory mode %04o is not private", parent.Mode().Perm())
 	}
+
+	return nil
+}
+
+// openTrustedStateFile opens, validates and returns the same file descriptor
+// so callers read the exact inode they checked without a path reopen.
+func openTrustedStateFile(path string) (*os.File, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if err := validateTrustedStateFile(path, info); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+
+	return file, nil
+}
+
+func stateFileTrusted(path string) error {
+	file, err := openTrustedStateFile(path)
+	if err != nil {
+		return err
+	}
+	_ = file.Close()
 
 	return nil
 }

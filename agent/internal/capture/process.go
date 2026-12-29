@@ -117,7 +117,7 @@ func minimalEnv(workDir string, extra ...string) []string {
 // captureTempRoot is the agent's private temp root. The systemd unit sets
 // PrivateTmp=yes, so it is agent-private and inherited by its children.
 func captureTempRoot() string {
-	return filepath.Join(os.TempDir(), "teralab-capture")
+	return filepath.Join(os.TempDir(), captureRootName)
 }
 
 // workDirFor derives the per-capture empty context. The lab's PrivateDir is
@@ -197,12 +197,15 @@ func buildTSharkSpec(binary string, target engine.CaptureTarget, options Options
 	}
 }
 
-// managedProcess owns one started child and its pipes. Cleanup is idempotent.
+// managedProcess owns one started child and its pipes. Wait() has a single
+// owner via waitOnce, while reaped() reflects actual child completion so
+// cleanup can still signal a running child.
 type managedProcess struct {
 	cmd *exec.Cmd
 
 	mu       sync.Mutex
-	waited   bool
+	waitOnce sync.Once
+	waitDone chan struct{}
 	waitErr  error
 	finished bool
 }
@@ -324,7 +327,7 @@ func applyExecLimit(resource int, key string, convert func(uint64) uint64) error
 }
 
 func (p *managedProcess) signal(signal syscall.Signal) {
-	if p == nil || p.cmd == nil || p.cmd.Process == nil {
+	if p == nil || p.cmd == nil || p.cmd.Process == nil || p.reaped() {
 		return
 	}
 	pid := p.cmd.Process.Pid
@@ -335,37 +338,52 @@ func (p *managedProcess) signal(signal syscall.Signal) {
 	_ = syscall.Kill(pid, signal)
 }
 
-// alreadyWaited reports whether the child has been reaped. A reaped process
+// reaped reports whether Wait has returned for the child. A reaped process
 // must not be signalled again: its PID may already have been reused.
-func (p *managedProcess) alreadyWaited() bool {
+func (p *managedProcess) reaped() bool {
 	if p == nil {
 		return true
 	}
+	if p.cmd == nil {
+		return true
+	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.waited
+	done := p.waitDone
+	p.mu.Unlock()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
 
+// wait owns the single real Wait call and lets every caller observe completion
+// only after the child has actually exited and been reaped.
 func (p *managedProcess) wait() error {
-	if p == nil {
+	if p == nil || p.cmd == nil {
 		return nil
 	}
 	p.mu.Lock()
-	if p.waited {
-		err := p.waitErr
+	if p.waitDone == nil {
+		p.waitDone = make(chan struct{})
+	}
+	done := p.waitDone
+	p.mu.Unlock()
+	p.waitOnce.Do(func() {
+		err := p.cmd.Wait()
+		p.mu.Lock()
+		p.waitErr = err
 		p.mu.Unlock()
-		return err
-	}
-	p.waited = true
-	p.mu.Unlock()
-	if p.cmd == nil {
-		return nil
-	}
-	err := p.cmd.Wait()
+		close(done)
+	})
+	<-done
 	p.mu.Lock()
-	p.waitErr = err
-	p.mu.Unlock()
-	return err
+	defer p.mu.Unlock()
+	return p.waitErr
 }
 
 // cleanup stops the owned process group and reaps it. It can be called from
@@ -375,23 +393,26 @@ func (p *managedProcess) cleanup() {
 		return
 	}
 	p.mu.Lock()
-	if p.finished {
-		p.mu.Unlock()
-		return
-	}
+	first := !p.finished
 	p.finished = true
 	p.mu.Unlock()
-	p.signal(syscall.SIGKILL)
+	if first {
+		p.signal(syscall.SIGKILL)
+	}
 	_ = p.wait()
 }
 
 // cappedBuffer keeps stderr bounded and never exposes its contents in logs.
+// Dumpcap and TShark can both write to it concurrently.
 type cappedBuffer struct {
+	mu     sync.Mutex
 	buffer bytes.Buffer
 	limit  int
 }
 
 func (b *cappedBuffer) Write(data []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	remaining := b.limit - b.buffer.Len()
 	if remaining > 0 {
 		if len(data) > remaining {

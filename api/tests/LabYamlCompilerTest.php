@@ -543,6 +543,45 @@ final class LabYamlCompilerTest extends TestCase
         self::assertSame('1', (string) $interfaces[16]['network_id']);
     }
 
+    public function testNoncanonicalSlottedAliasesResolveCanonicallyAndOutOfRangePortsAreRejected(): void
+    {
+        foreach (['e0/4', 'e1/4', 'e0/255', 'e1/2'] as $port) {
+            $compiled = $this->compiler->compile(
+                "schema: 1\nname: Alias slotted port\ndefaults: {template: iol}\nnetworks: {lan: {}}\n"
+                    . "nodes:\n  A:\n    links:\n      \"" . $port . "\": lan\n"
+            );
+            $nodes = $this->nodes($compiled['payload']);
+            $interfaces = $this->interfaces($nodes[0]);
+            $index = (new \TeraLab\Api\Labs\Compose\InterfaceGrammar())->portIndex($port);
+            self::assertIsInt($index, $port);
+            self::assertSame('1', (string) $interfaces[$index]['network_id'], $port);
+            self::assertSame(
+                (new \TeraLab\Api\Labs\Compose\InterfaceGrammar())->interfaceName('iol', $index),
+                $interfaces[$index]['name'],
+                $port,
+            );
+        }
+
+        foreach (['e64/0', 'e63/4', 'e255/255'] as $port) {
+            $error = $this->compileError(
+                "schema: 1\nname: Bad slotted port\ndefaults: {template: iol}\nnetworks: {lan: {}}\n"
+                    . "nodes:\n  A:\n    links:\n      \"" . $port . "\": lan\n"
+            );
+            self::assertStringContainsString('Node "A"', $error, $port);
+            self::assertStringContainsString('cannot be parsed', $error, $port);
+        }
+    }
+
+    public function testAliasAndCanonicalSpellingForSamePhysicalPortAreRejectedAsDuplicate(): void
+    {
+        $error = $this->compileError(
+            "schema: 1\nname: Duplicate physical port\ndefaults: {template: iol}\nnetworks:\n  lan: {}\n  wan: {}\n"
+                . "nodes:\n  A:\n    links:\n      e0/4: lan\n      e1/0: wan\n"
+        );
+        self::assertStringContainsString('Node "A"', $error);
+        self::assertStringContainsString('linked more than once', $error);
+    }
+
     public function testXmlUnsafeTextIsRejected(): void
     {
         $nonCharacter = "\xEF\xBF\xBE"; // U+FFFE
@@ -684,6 +723,121 @@ final class LabYamlCompilerTest extends TestCase
         // A=(80,80), B=(280,80), C=(480,80): the centroid is B's position.
         self::assertSame([280, 80], [$networks[0]['left'], $networks[0]['top']]);
         self::assertSame([10, 20], [$networks[1]['left'], $networks[1]['top']]);
+    }
+
+    public function testAliasNormalizationReturnsWarningsForNodeAndP2pLinks(): void
+    {
+        $nodeLinks = $this->compiler->compile(
+            "schema: 1\nname: Alias Node Links\ndefaults: {template: iol}\nnetworks: {lan: {}}\n"
+                . "nodes:\n  A:\n    links:\n      e0/4: lan\n"
+        );
+        $warnings = $nodeLinks['warnings'];
+        self::assertNotEmpty($warnings);
+        self::assertSame('interface_normalized', $warnings[0]['type']);
+        self::assertSame('A', $warnings[0]['node']);
+        self::assertSame('e0/4', $warnings[0]['value']);
+        self::assertStringContainsString('e1/0', $warnings[0]['message']);
+        $nodeInterfaces = $this->interfaces($this->nodes($nodeLinks['payload'])[0]);
+        self::assertCount(5, $nodeInterfaces);
+        self::assertSame('e1/0', $nodeInterfaces[4]['name']);
+        self::assertSame('1', (string) $nodeInterfaces[4]['network_id']);
+
+        $p2pLinks = $this->compiler->compile(
+            "schema: 1\nname: Alias P2P Links\ndefaults: {template: iol}\n"
+                . "nodes: {A: {}, B: {}}\nlinks:\n  - [A.e0/4, B.e0/0]\n"
+        );
+        $p2pWarnings = $p2pLinks['warnings'];
+        self::assertNotEmpty($p2pWarnings);
+        self::assertSame('interface_normalized', $p2pWarnings[0]['type']);
+        self::assertSame('A', $p2pWarnings[0]['node']);
+        self::assertSame('e0/4', $p2pWarnings[0]['value']);
+        $aInterfaces = $this->interfaces($this->nodes($p2pLinks['payload'])[0]);
+        self::assertSame('e1/0', $aInterfaces[4]['name']);
+    }
+
+    public function testAliasNormalizationWarningsReachValidateImportApplyAndDuplicateRefusal(): void
+    {
+        $yaml = <<<'YAML'
+        schema: 1
+        name: Alias Feedback
+        defaults: {template: iol, image: missing-image.bin}
+        networks:
+          lan: {}
+        nodes:
+          A:
+            links: {e0/4: lan}
+        YAML;
+        $duplicateYaml = <<<'YAML'
+        schema: 1
+        name: Duplicate Alias Feedback
+        defaults: {template: iol}
+        networks:
+          lan: {}
+          wan: {}
+        nodes:
+          A:
+            links: {e0/4: lan, e1/0: wan}
+        YAML;
+
+        $pdo = (new Database($this->config))->pdo();
+        (new Migrator($pdo, $this->config->migrationsDir()))->migrate();
+        $agent = new AgentClient(
+            $this->config,
+            static function (string $method, string $path, array $payload): array {
+                if (str_starts_with($path, '/v1/node.status')) {
+                    return [200, '{"ok":true,"result":{"state":"stopped","ready":false}}'];
+                }
+
+                return [200, '{"ok":true,"result":{}}'];
+            },
+        );
+        $service = new LabService(
+            $this->config,
+            new UnlParser(),
+            new UnlWriter(),
+            $agent,
+            new LabLocks($pdo),
+            new ImageReferences($pdo, $this->config),
+            null,
+            new TemplateRepository($this->config),
+            $this->compiler,
+        );
+
+        $validated = $service->validateYaml($yaml, 'alias.yaml');
+        self::assertTrue($validated['valid']);
+        $normalized = array_values(array_filter(
+            $validated['warnings'],
+            static fn (array $warning): bool => ($warning['type'] ?? '') === 'interface_normalized',
+        ));
+        self::assertNotEmpty($normalized);
+        self::assertSame('A', $normalized[0]['node'] ?? null);
+        self::assertSame('e0/4', $normalized[0]['value'] ?? null);
+        self::assertStringContainsString('e1/0', (string) ($normalized[0]['message'] ?? ''));
+
+        $duplicateValidation = $service->validateYaml($duplicateYaml, 'duplicate.yaml');
+        self::assertFalse($duplicateValidation['valid']);
+        self::assertNotEmpty($duplicateValidation['errors']);
+        self::assertStringContainsString('linked more than once', implode(' ', $duplicateValidation['errors']));
+
+        $imported = $service->importYaml($yaml, 'alias.yaml', 'TeraLab', null, true);
+        $importWarnings = array_values(array_filter(
+            $imported['warnings'] ?? [],
+            static fn (array $warning): bool => ($warning['type'] ?? '') === 'interface_normalized',
+        ));
+        self::assertNotEmpty($importWarnings);
+        self::assertSame('A', $importWarnings[0]['node'] ?? null);
+        self::assertSame('e0/4', $importWarnings[0]['value'] ?? null);
+        self::assertSame('e1/0', $imported['node_list'][0]['interfaces'][4]['name'] ?? null);
+
+        $applied = $service->applyYaml((string) $imported['id'], $yaml, 'alias.yaml', 1, null, true);
+        $applyWarnings = array_values(array_filter(
+            $applied['warnings'] ?? [],
+            static fn (array $warning): bool => ($warning['type'] ?? '') === 'interface_normalized',
+        ));
+        self::assertNotEmpty($applyWarnings);
+        self::assertSame('A', $applyWarnings[0]['node'] ?? null);
+        self::assertSame('e0/4', $applyWarnings[0]['value'] ?? null);
+        self::assertSame('e1/0', $applied['node_list'][0]['interfaces'][4]['name'] ?? null);
     }
 
     public function testValidateYamlReusesImportWarnings(): void

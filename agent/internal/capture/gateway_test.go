@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -93,11 +95,35 @@ func (s *scriptedStarter) snapshot() []ProcessSpec {
 	return append([]ProcessSpec(nil), s.specs...)
 }
 
-func newGatewayServer(t *testing.T, manager *Manager, logger *slog.Logger) *httptest.Server {
+func newGatewayServerWithGateway(t *testing.T, manager *Manager, logger *slog.Logger) (*Gateway, *httptest.Server) {
 	t.Helper()
 	gateway := NewGateway(manager, allowedCaptureOrigin, nil, logger)
 	server := httptest.NewServer(gateway.Handler())
 	t.Cleanup(server.Close)
+	// Close upgraded connections, cancel any remaining sessions, and wait for
+	// handlers to release their leases before closing httptest and before the
+	// next test can mutate package configuration.
+	t.Cleanup(func() {
+		gateway.connections.closeAll()
+		deadline := time.Now().Add(time.Second)
+		for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		manager.Shutdown()
+		deadline = time.Now().Add(time.Second)
+		for gateway.connections.activeCount() != 0 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if remaining := gateway.connections.activeCount(); remaining != 0 {
+			t.Errorf("capture gateway still has %d active WebSocket handlers at cleanup", remaining)
+		}
+	})
+	return gateway, server
+}
+
+func newGatewayServer(t *testing.T, manager *Manager, logger *slog.Logger) *httptest.Server {
+	t.Helper()
+	_, server := newGatewayServerWithGateway(t, manager, logger)
 	return server
 }
 
@@ -199,12 +225,11 @@ func TestRawStreamIgnoresIntIsKilledAfterGrace(t *testing.T) {
 		env: []string{"HEADER=HEADER!", "MARKER=" + marker},
 	}
 	manager.starter = starter.start
-	server := newGatewayServer(t, manager, nil)
-	opened, stop := openRawToken(t, manager)
-
 	previous := gracefulStopTimeout
 	gracefulStopTimeout = 200 * time.Millisecond
 	t.Cleanup(func() { gracefulStopTimeout = previous })
+	server := newGatewayServer(t, manager, nil)
+	opened, stop := openRawToken(t, manager)
 
 	request, _ := http.NewRequest(http.MethodPost, server.URL+StreamPath, nil)
 	request.Header.Set(StreamHeader, opened.Token)
@@ -233,6 +258,174 @@ func TestRawStreamIgnoresIntIsKilledAfterGrace(t *testing.T) {
 		defer manager.mu.Unlock()
 		return len(manager.sessions) == 0
 	})
+}
+
+// blockingChildStarter launches a real unprivileged shell child that ignores
+// graceful stop signals and emits no stdout, recording its process group PID.
+type blockingChildStarter struct {
+	dumpcap string
+	started chan int
+}
+
+func (s *blockingChildStarter) start(spec ProcessSpec) (*managedProcess, error) {
+	if spec.Path != s.dumpcap {
+		return &managedProcess{}, nil
+	}
+	command := exec.Command("/bin/sh", "-c", "trap '' INT TERM; while :; do sleep 0.05; done")
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	command.Stdout = spec.Stdout
+	command.Stderr = spec.Stderr
+	if err := command.Start(); err != nil {
+		return nil, err
+	}
+	s.started <- command.Process.Pid
+	return &managedProcess{cmd: command}, nil
+}
+
+func waitForConditionWithin(t *testing.T, timeout time.Duration, condition func() bool, message string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if condition() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal(message)
+}
+
+// Regression HIGH-10: a capture child that ignores graceful signals must still
+// be escalated, killed and reaped after a stop instead of surviving as a
+// background goroutine's already-waited flag suggests.
+func TestRawStreamStopKillsAndReapsChildIgnoringSignals(t *testing.T) {
+	manager, _ := newTestManager(t)
+	previous := gracefulStopTimeout
+	gracefulStopTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { gracefulStopTimeout = previous })
+
+	starter := &blockingChildStarter{dumpcap: manager.cfg.Dumpcap, started: make(chan int, 1)}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, stop := openRawToken(t, manager)
+
+	result := make(chan error, 1)
+	go func() {
+		request, err := http.NewRequest(http.MethodPost, server.URL+StreamPath, nil)
+		if err != nil {
+			result <- err
+			return
+		}
+		request.Header.Set(StreamHeader, opened.Token)
+		response, err := http.DefaultClient.Do(request)
+		if err == nil {
+			_, _ = io.Copy(io.Discard, response.Body)
+			_ = response.Body.Close()
+		}
+		result <- err
+	}()
+
+	var pid int
+	select {
+	case pid = <-starter.started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fake capture child did not start")
+	}
+	t.Cleanup(func() {
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+
+	time.Sleep(50 * time.Millisecond)
+	if err := manager.Stop(stop); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("stream request: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("raw stream did not finish after stop")
+	}
+	waitForConditionWithin(t, time.Second, func() bool {
+		err := syscall.Kill(pid, 0)
+		return errors.Is(err, syscall.ESRCH)
+	}, fmt.Sprintf("capture child %d survived stop without being reaped", pid))
+	waitForConditionWithin(t, 2*time.Second, func() bool {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.sessions) == 0
+	}, "capture session remained registered after stop")
+}
+
+// Regression MED-30: an idle raw capture request whose client disconnects must
+// cancel the session promptly instead of waiting for traffic or max_seconds.
+func TestRawStreamIdleDisconnectStopsSession(t *testing.T) {
+	manager, _ := newTestManager(t)
+	starter := &scriptedStarter{
+		dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark,
+		pcapng: syntheticPCAPNG, keepOpen: true,
+	}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, _ := openRawToken(t, manager)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+StreamPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set(StreamHeader, opened.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	if response.StatusCode != http.StatusOK {
+		_ = response.Body.Close()
+		t.Fatalf("status = %d, want 200", response.StatusCode)
+	}
+	header := make([]byte, len(syntheticPCAPNG))
+	if _, err := io.ReadFull(response.Body, header); err != nil {
+		_ = response.Body.Close()
+		t.Fatalf("read initial capture bytes: %v", err)
+	}
+	cancel()
+	_ = response.Body.Close()
+	waitForConditionWithin(t, 1500*time.Millisecond, func() bool {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.sessions) == 0
+	}, "idle disconnected raw capture session remained active")
+}
+
+// Regression MED-31: capture analyzer sockets bound inbound frames and close a
+// connection that sends an oversized message, releasing its session.
+func TestCaptureWebSocketOversizedFrameStopsSession(t *testing.T) {
+	manager, _ := newTestManager(t)
+	starter := &scriptedStarter{
+		dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark,
+		pcapng: syntheticPCAPNG, keepOpen: true,
+	}
+	manager.starter = starter.start
+	server := newGatewayServer(t, manager, nil)
+	opened, err := manager.Open(validOpenRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection := dialCaptureWS(t, server, opened.Token)
+	defer connection.Close()
+	_ = connection.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := connection.WriteMessage(websocket.BinaryMessage, make([]byte, (64<<10)+1)); err != nil {
+		t.Fatalf("write oversized frame: %v", err)
+	}
+	waitForConditionWithin(t, 1500*time.Millisecond, func() bool {
+		manager.mu.Lock()
+		defer manager.mu.Unlock()
+		return len(manager.sessions) == 0
+	}, "capture session survived an oversized WebSocket frame")
 }
 
 func TestRawStreamExactBytesAndHeaders(t *testing.T) {
@@ -646,15 +839,339 @@ func TestWebSocketBackpressureOnBlockedTShark(t *testing.T) {
 	}
 }
 
-func dialCaptureWS(t *testing.T, server *httptest.Server, capability string) *websocket.Conn {
-	t.Helper()
+func dialCaptureWSStatus(server *httptest.Server, capability string) (*websocket.Conn, *http.Response, error) {
 	dialer := websocket.Dialer{Subprotocols: []string{SubprotocolPrefix + capability}}
 	headers := http.Header{"Origin": []string{allowedCaptureOrigin[0]}}
-	connection, _, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+WSPath, headers)
+	return dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+WSPath, headers)
+}
+
+func dialCaptureWS(t *testing.T, server *httptest.Server, capability string) *websocket.Conn {
+	t.Helper()
+	connection, _, err := dialCaptureWSStatus(server, capability)
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
 	return connection
+}
+
+func mustOpenCapture(t *testing.T, manager *Manager, user, node string, index int) OpenResult {
+	t.Helper()
+	opened, err := manager.Open(OpenRequest{
+		LabID: "lab-1", NodeID: node, UserID: user, InterfaceIndex: index,
+	})
+	if err != nil {
+		t.Fatalf("Open(%s/%s/%d): %v", user, node, index, err)
+	}
+	return opened
+}
+
+func newCaptureLimitTest(t *testing.T, limits wsLimits) (*Manager, *Gateway, *httptest.Server) {
+	t.Helper()
+	manager, _ := newTestManager(t)
+	starter := &scriptedStarter{
+		dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark,
+		pcapng: syntheticPCAPNG, keepOpen: true,
+	}
+	manager.starter = starter.start
+	gateway, server := newGatewayServerWithGateway(t, manager, nil)
+	gateway.connections.limits = limits
+	return manager, gateway, server
+}
+
+// MED-31: capture WebSocket admissions are bounded per node, per user and
+// globally, reject excess handshakes, and release capacity on close.
+func TestCaptureWebSocketConnectionLimits(t *testing.T) {
+	t.Run("per node", func(t *testing.T) {
+		manager, gateway, server := newCaptureLimitTest(t, wsLimits{global: 4, perUser: 4, perNode: 1})
+		first := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-1", 0).Token)
+		waitForConditionWithin(t, time.Second, func() bool {
+			return gateway.connections.activeCount() == 1
+		}, "first capture WebSocket was not tracked")
+		secondToken := mustOpenCapture(t, manager, "user-2", "node-1", 1).Token
+		connection, response, err := dialCaptureWSStatus(server, secondToken)
+		if err == nil {
+			_ = connection.Close()
+			t.Fatal("second capture connection on the same node was admitted")
+		}
+		if response == nil || response.StatusCode != http.StatusTooManyRequests {
+			if response != nil {
+				_ = response.Body.Close()
+				t.Fatalf("per-node rejection status = %d, want 429", response.StatusCode)
+			}
+			t.Fatalf("per-node rejection error: %v", err)
+		}
+		_ = response.Body.Close()
+		_ = first.Close()
+		waitForConditionWithin(t, time.Second, func() bool {
+			return gateway.connections.activeCount() == 0
+		}, "capture capacity was not released after close")
+		recovered := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-2", "node-1", 1).Token)
+		_ = recovered.Close()
+	})
+
+	t.Run("per user", func(t *testing.T) {
+		manager, gateway, server := newCaptureLimitTest(t, wsLimits{global: 4, perUser: 1, perNode: 4})
+		first := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-1", 0).Token)
+		secondToken := mustOpenCapture(t, manager, "user-1", "node-2", 0).Token
+		connection, response, err := dialCaptureWSStatus(server, secondToken)
+		if err == nil {
+			_ = connection.Close()
+			t.Fatal("second capture connection for the same user was admitted")
+		}
+		if response == nil || response.StatusCode != http.StatusTooManyRequests {
+			if response != nil {
+				_ = response.Body.Close()
+				t.Fatalf("per-user rejection status = %d, want 429", response.StatusCode)
+			}
+			t.Fatalf("per-user rejection error: %v", err)
+		}
+		_ = response.Body.Close()
+		_ = first.Close()
+		waitForConditionWithin(t, time.Second, func() bool {
+			return gateway.connections.activeCount() == 0
+		}, "capture user capacity was not released")
+		recovered := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-2", 0).Token)
+		_ = recovered.Close()
+	})
+
+	t.Run("global", func(t *testing.T) {
+		manager, gateway, server := newCaptureLimitTest(t, wsLimits{global: 2, perUser: 4, perNode: 4})
+		first := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-1", 0).Token)
+		second := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-2", "node-2", 0).Token)
+		thirdToken := mustOpenCapture(t, manager, "user-3", "node-3", 0).Token
+		connection, response, err := dialCaptureWSStatus(server, thirdToken)
+		if err == nil {
+			_ = connection.Close()
+			t.Fatal("third capture connection exceeded the global limit")
+		}
+		if response == nil || response.StatusCode != http.StatusTooManyRequests {
+			if response != nil {
+				_ = response.Body.Close()
+				t.Fatalf("global rejection status = %d, want 429", response.StatusCode)
+			}
+			t.Fatalf("global rejection error: %v", err)
+		}
+		_ = response.Body.Close()
+		_ = second.Close()
+		waitForConditionWithin(t, time.Second, func() bool {
+			return gateway.connections.activeCount() == 1
+		}, "capture global capacity was not released")
+		recovered := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-3", "node-3", 0).Token)
+		_ = recovered.Close()
+		_ = first.Close()
+	})
+}
+
+// MED-31: a failed WebSocket upgrade releases admissions and consumes no
+// ongoing capacity.
+func TestCaptureWebSocketUpgradeFailureReleasesCapacity(t *testing.T) {
+	manager, gateway, server := newCaptureLimitTest(t, wsLimits{global: 1, perUser: 1, perNode: 1})
+	token := mustOpenCapture(t, manager, "user-1", "node-1", 0).Token
+	request, err := http.NewRequest(http.MethodGet, server.URL+WSPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Origin", allowedCaptureOrigin[0])
+	request.Header.Set("Sec-WebSocket-Protocol", SubprotocolPrefix+token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode < 400 {
+		t.Fatalf("non-WebSocket upgrade status = %d, want error", response.StatusCode)
+	}
+	waitForConditionWithin(t, time.Second, func() bool {
+		return gateway.connections.activeCount() == 0
+	}, "failed upgrade leaked capture connection capacity")
+	connection := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-1", 0).Token)
+	_ = connection.Close()
+}
+
+// MED-31: capture WebSocket liveness releases a peer that stops answering
+// pings, allowing a new connection to use the freed capacity.
+func TestCaptureWebSocketLivenessReleasesCapacity(t *testing.T) {
+	manager, gateway, server := newCaptureLimitTest(t, wsLimits{global: 1, perUser: 1, perNode: 1})
+	gateway.pongWait = 120 * time.Millisecond
+	gateway.pingInterval = 30 * time.Millisecond
+	connection := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-1", 0).Token)
+	defer connection.Close()
+	// Do not read from the client socket, so Gorilla cannot process pings or
+	// send pongs. The server's read deadline must expire and release capacity.
+	waitForConditionWithin(t, 2*time.Second, func() bool {
+		return gateway.connections.activeCount() == 0
+	}, "unresponsive capture WebSocket was not released by liveness timeout")
+	recovered := dialCaptureWS(t, server, mustOpenCapture(t, manager, "user-1", "node-1", 0).Token)
+	_ = recovered.Close()
+}
+
+// Regression: the watchdog grace period is snapshotted when the gateway is
+// constructed instead of reading mutable global configuration from a live
+// handler. Changing the package default after construction must not alter an
+// existing gateway's graceful-stop escalation deadline.
+func TestGatewayWatchdogUsesCreationGraceSnapshot(t *testing.T) {
+	manager, _ := newTestManager(t)
+	previous := gracefulStopTimeout
+	t.Cleanup(func() { gracefulStopTimeout = previous })
+
+	gracefulStopTimeout = 100 * time.Millisecond
+	gateway := NewGateway(manager, allowedCaptureOrigin, nil, nil)
+	gracefulStopTimeout = 5 * time.Second
+
+	ctx, cancel := context.WithCancel(context.Background())
+	session := &Session{
+		Binding: Binding{Options: Options{MaxSeconds: 3600}},
+		ctx:     ctx,
+		cancel:  cancel,
+		done:    make(chan struct{}),
+	}
+	read, write := io.Pipe()
+	stream := &captureStream{dumpcapOut: read, dumpcapOutW: write}
+	stopWatchdog := gateway.watchdog(session, stream)
+	defer stopWatchdog()
+
+	readResult := make(chan error, 1)
+	go func() {
+		buffer := make([]byte, 1)
+		_, err := read.Read(buffer)
+		readResult <- err
+	}()
+	session.stop(EndUser)
+
+	select {
+	case <-readResult:
+	case <-time.After(time.Second):
+		abortStreamPipes(stream)
+		closeStream(stream)
+		<-readResult
+		t.Fatal("watchdog did not use the grace timeout snapshotted at gateway creation")
+	}
+}
+
+// MED-32/HIGH-10: shutdown cancels active capture, preserves a final event
+// when possible, removes the work directory, and is idempotent.
+func TestCaptureGatewayShutdownPreservesFinalEventAndIsIdempotent(t *testing.T) {
+	manager, _ := newTestManager(t)
+	previous := gracefulStopTimeout
+	gracefulStopTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { gracefulStopTimeout = previous })
+	starter := &scriptedStarter{
+		dumpcap: manager.cfg.Dumpcap, tshark: manager.cfg.TShark,
+		pcapng: syntheticPCAPNG, keepOpen: true,
+	}
+	manager.starter = starter.start
+	gateway, server := newGatewayServerWithGateway(t, manager, nil)
+	opened := mustOpenCapture(t, manager, "user-1", "node-1", 0)
+	connection := dialCaptureWS(t, server, opened.Token)
+	defer connection.Close()
+	waitForConditionWithin(t, time.Second, func() bool {
+		return gateway.connections.activeCount() == 1
+	}, "capture WebSocket was not active before shutdown")
+	// Consume the initial ready/binary output so the stream is fully running.
+	_ = connection.SetReadDeadline(time.Now().Add(time.Second))
+	for {
+		messageType, _, err := connection.ReadMessage()
+		if err != nil {
+			t.Fatalf("read initial capture frame: %v", err)
+		}
+		if messageType == websocket.BinaryMessage {
+			break
+		}
+	}
+
+	manager.Shutdown()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	if err := gateway.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("gateway shutdown: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("gateway shutdown took %s", elapsed)
+	}
+
+	var end EndData
+	_ = connection.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for {
+		_, data, err := connection.ReadMessage()
+		if err != nil {
+			t.Fatalf("read final events: %v (end=%#v)", err, end)
+		}
+		if len(data) == 0 || data[0] != '{' {
+			continue
+		}
+		var event Event
+		if err := json.Unmarshal(data, &event); err != nil {
+			continue
+		}
+		if event.Type != EventEnd {
+			continue
+		}
+		body, _ := json.Marshal(event.Data)
+		if err := json.Unmarshal(body, &end); err != nil {
+			t.Fatal(err)
+		}
+		break
+	}
+	if end.Reason != EndAgentShutdown {
+		t.Fatalf("final shutdown reason = %q, want %q", end.Reason, EndAgentShutdown)
+	}
+	workdir := filepath.Join(captureTempRoot(), "capture-"+opened.ID)
+	if _, err := os.Lstat(workdir); !os.IsNotExist(err) {
+		t.Fatalf("capture workdir survived shutdown: %v", err)
+	}
+	if err := manager.Stop(StopRequest{ID: opened.ID, NodeID: "node-1", InterfaceIndex: 0, UserID: "user-1"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("session still registered after shutdown: %v", err)
+	}
+	if err := gateway.Shutdown(context.Background()); err != nil {
+		t.Fatalf("second gateway Shutdown: %v", err)
+	}
+}
+
+// HIGH-10: closeStream kills and reaps a started child exactly once and is safe
+// to invoke repeatedly and concurrently.
+func TestCloseStreamKillsAndReapsChildRepeatedly(t *testing.T) {
+	manager, _ := newTestManager(t)
+	starter := &blockingChildStarter{dumpcap: manager.cfg.Dumpcap, started: make(chan int, 1)}
+	manager.starter = starter.start
+	opened, _ := openRawToken(t, manager)
+	session, err := manager.StartSession(opened.Token, ModeRaw)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer manager.Finish(session, EndUser)
+	stream, err := manager.startStream(session)
+	if err != nil {
+		t.Fatalf("startStream: %v", err)
+	}
+	var pid int
+	select {
+	case pid = <-starter.started:
+	case <-time.After(3 * time.Second):
+		closeStream(stream)
+		t.Fatal("fake child did not start")
+	}
+	t.Cleanup(func() {
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		cleanupWorkDir(session.WorkDir)
+	})
+
+	var wait sync.WaitGroup
+	for range 2 {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			closeStream(stream)
+		}()
+	}
+	wait.Wait()
+	closeStream(stream)
+	waitForConditionWithin(t, time.Second, func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	}, fmt.Sprintf("child %d was not reaped by closeStream", pid))
 }
 
 func finalEvent(t *testing.T, connection *websocket.Conn) (EndData, []string) {

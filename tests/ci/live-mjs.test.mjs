@@ -29,6 +29,7 @@ import {
   createLiveClient,
   createLiveLab,
   deleteLab,
+  sessionCookie,
   waitForNodeUp
 } from '../../ui/e2e/lib/live-api.mjs'
 import {
@@ -311,6 +312,64 @@ test('P5-API-024 Secure session cookie over plain HTTP fails', async (t) => {
 test('P5-API-025 login without a session cookie fails', async (t) => {
   const { client } = await apiClient(t, { modes: { login: 'no-cookie' } })
   await assert.rejects(checkLogin(client), /did not set a session cookie/)
+})
+
+function cookieHeaders(cookies) {
+  return { headers: { getSetCookie: () => cookies } }
+}
+
+test('P5-API-060 sessionCookie selects teralab_session in either header order', () => {
+  const legacy = 'unetlab_session=legacy-synthetic; Path=/api/; HttpOnly; SameSite=Lax'
+  const current = 'teralab_session=current-synthetic; Path=/; HttpOnly; SameSite=Lax'
+  assert.deepEqual(sessionCookie(cookieHeaders([legacy, current])), {
+    cookie: 'teralab_session=current-synthetic',
+    secure: false
+  })
+  assert.deepEqual(sessionCookie(cookieHeaders([current, legacy])), {
+    cookie: 'teralab_session=current-synthetic',
+    secure: false
+  })
+})
+
+test('P5-API-061 sessionCookie takes Secure from the selected header only', () => {
+  const legacySecure = 'unetlab_session=legacy-synthetic; Path=/api/; Secure; HttpOnly'
+  const currentPlain = 'teralab_session=current-synthetic; Path=/; HttpOnly'
+  const legacyPlain = 'unetlab_session=legacy-synthetic; Path=/api/; HttpOnly'
+  const currentSecure = 'teralab_session=current-synthetic; Path=/; Secure; HttpOnly'
+  assert.deepEqual(sessionCookie(cookieHeaders([legacySecure, currentPlain])), {
+    cookie: 'teralab_session=current-synthetic',
+    secure: false
+  })
+  assert.deepEqual(sessionCookie(cookieHeaders([legacyPlain, currentSecure])), {
+    cookie: 'teralab_session=current-synthetic',
+    secure: true
+  })
+})
+
+test('P5-API-062 sessionCookie fails closed without a current cookie', () => {
+  const legacy = 'unetlab_session=legacy-synthetic; Path=/api/; Secure; HttpOnly'
+  assert.deepEqual(sessionCookie(cookieHeaders([legacy])), { cookie: '', secure: false })
+  assert.deepEqual(sessionCookie(cookieHeaders([])), { cookie: '', secure: false })
+  assert.deepEqual(sessionCookie(cookieHeaders(['teralab_session=; Path=/'])), {
+    cookie: '',
+    secure: false
+  })
+})
+
+test('P5-API-063 live login accepts dual-cookie responses in both header orders', async (t) => {
+  for (const login of ['dual-legacy-first', 'dual-current-first']) {
+    const { client } = await apiClient(t, { modes: { login } })
+    const detail = await checkLogin(client)
+    assert.deepEqual(detail, { user: ADMIN, cookieSecure: false })
+    assert.match(client.session.cookie, /^teralab_session=mock-session-\d+$/)
+    const me = await checkAuthMe(client)
+    assert.deepEqual(me, { user: ADMIN, role: 'admin' })
+  }
+})
+
+test('P5-API-064 live login rejects a legacy-only cookie response', async (t) => {
+  const { client } = await apiClient(t, { modes: { login: 'legacy-only' } })
+  await assert.rejects(checkLogin(client), /teralab_session/)
 })
 
 test('P5-API-026 auth/me rotates the CSRF token used by later mutations', async (t) => {

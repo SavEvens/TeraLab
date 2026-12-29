@@ -5,7 +5,10 @@
 
 TeraLab stores every lab in a portable XML format that is a superset of the
 modern EVE-NG `.unl` format. The reader stays tolerant: it opens TeraLab v1.x
-and v2 files as well as legacy UNetLab and modern EVE-NG labs.
+and v2 files as well as legacy UNetLab and modern EVE-NG labs. Import, snapshot
+validation and new writes still reject ambiguous engine node identities (see the
+rules below); an already-stored ambiguous file stays readable and exportable but
+is refused at runtime until repaired.
 
 To author a lab as YAML instead of XML, see [`LAB-YAML.md`](LAB-YAML.md).
 YAML is compiled into this format on import and apply; `.unl` remains the only
@@ -60,8 +63,33 @@ Import accepts all three. Save always writes v2.
 
 ### Rules
 
-- **Networks are numbered from 1.** `network_id="0"` means “not connected”.
-  (A legacy file that defines a real network with id `0` keeps that meaning.)
+- **Networks are numbered from 1.** `network_id="0"` means “not connected”
+  only when the lab declares no network with id `0`. (A legacy file that defines
+  a real network with id `0` keeps that meaning.) The editor likewise treats
+  `"0"` as a free interface only while network 0 is absent; with a declared
+  network 0 it is an attachment like any other.
+- **Zero coordinates are valid.** Numeric `left`/`top` values of `0` are
+  preserved by authoring, save and the editor; only absent coordinates receive
+  layout defaults.
+- **Engine node identity.** Every engine node must have a non-empty id that is
+  unique within the lab and maps to a distinct derived agent id after
+  unsafe-character replacement and 64-character truncation. Invalid, duplicate
+  or colliding engine ids on import, save/create or snapshot restore answer
+  `422` before any file is written. Display-only text and picture elements stay
+  in their own namespace and are exempt. Stored labs with pre-existing
+  ambiguous ids remain readable and exportable, but runtime and mutation actions
+  refuse them without remapping or wiping state (see
+  [`API.md`](API.md#nodes-and-consoles)).
+- **Root attributes round-trip.** Known root attributes (`scripttimeout`,
+  `countdown`, `linkwidth`, `lock`, `grid`, `sat`) and unknown root attributes
+  such as legacy/custom flags are preserved on a TeraLab parse/write round-trip
+  (including export). An external EVE-NG re-save may drop attributes it does
+  not understand.
+- **Display-only IDs.** Valid unique text-object and picture display IDs are
+  preserved through a TeraLab round-trip. Colliding or invalid display IDs
+  (including collisions with engine node IDs or between display elements) are
+  deterministically reallocated to unused valid IDs, without changing engine
+  node-ID semantics or B3 identity rules.
 - **Network objects are standalone.** A declared `<network>` may have zero, one
   or many attached interfaces and stays in the file until it is explicitly
   deleted. Deleting a node detaches that node's interfaces but does not delete
@@ -90,8 +118,16 @@ Import accepts all three. Save always writes v2.
   `/images/cloud.png` paths.
 - **`ethernet`**: for IOL it is the number of four-port adapters
   (`ceil(ports / 4)`); for other engines it is the number of interfaces.
-- **Interface ids**: IOL uses Cisco's encoding `slot | port << 4`
-  (`e0/0` = 0, `e0/1` = 16, `e1/0` = 1); other engines use the port index.
+- **Interface ids and names**: IOL `id` uses Cisco's encoding
+  `slot | port << 4` (`e0/0` = 0, `e0/1` = 16, `e1/0` = 1); other engines use
+  the port index. YAML/v2 physical interface indexes are bounded to **0–255**
+  (`slot * 4 + port`), so accepted slotted aliases such as `e0/4` resolve to
+  index 4 and are written canonically as `e1/0`; out-of-range indexes above 255
+  are rejected. A legacy stored `.unl` slotted alias within 0–255 is accepted,
+  reported as `interface_normalized`, and written canonically; a legacy stored
+  slotted name whose index exceeds 255 falls back to its ordinal interface slot
+  rather than creating an out-of-range index. YAML/v2 duplicate physical ports
+  (alias plus canonical spelling) are refused.
 - **Startup configs** live in `<objects><configs>` as base64, keyed by node id.
   `config="1"` marks a node that has one. On a `kind: docker` node the decoded
   config is copied into the container at the template's `config_path` before
@@ -103,7 +139,10 @@ Import accepts all three. Save always writes v2.
   `quay.io/frrouting/frr:10.7.1`) and is stored verbatim; it is not an
   image-store reference.
 - **Text and picture nodes** are not written as `<node>` entries: text becomes
-  an EVE-NG `<textobject>`; pictures live in `<extensions>`.
+  an EVE-NG `<textobject>`; pictures live in `<extensions>`. Their valid unique
+  display IDs are preserved; invalid or colliding display IDs are
+  deterministically reallocated to unused valid IDs without changing engine
+  node IDs.
 - **`<extensions>`** is TeraLab-only, versioned JSON. EVE-NG ignores it. It is
   where future TeraLab features will live. Labs imported or applied from YAML
   also carry a provenance marker here:
@@ -178,9 +217,11 @@ What is preserved but not emulated:
 Limits:
 
 - There is no per-node interface cap; imported nodes keep every declared
-  interface.
+  interface. Legacy slotted interface names outside the 0–255 physical range
+  keep an ordinal slot and are written canonically.
 - Text objects import as plain text with a best-effort position; original
-  HTML styling is not preserved.
+  HTML styling is not preserved. Valid unique display IDs survive; invalid or
+  colliding display IDs are deterministically reallocated.
 
 ## Import warnings
 
@@ -193,6 +234,7 @@ Limits:
 | `network_unsupported` | Cloud/NAT/OVS network; it will run as an isolated bridge |
 | `node_unsupported` | Ethernet-switch or cloud node (a type the agent cannot run); it will not start |
 | `interface_gap` | Unconnected EVE-NG ports were reconstructed from the port layout |
+| `interface_normalized` | A legacy stored non-canonical slotted interface alias (for example `e0/4`) was resolved to its physical index and written canonically (`e1/0`); `value` holds the original spelling |
 | `extensions_invalid` | A malformed TeraLab extension block was ignored |
 
 ## Migration

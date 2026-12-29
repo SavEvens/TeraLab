@@ -272,6 +272,9 @@ final class AssistantService
     ): array {
         $started = hrtime(true);
         try {
+            if (!$this->config->aiEnabled) {
+                throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
+            }
             if ($target === 'mcp') {
                 $userSettings = $this->settings->settings($userId);
                 $server = $this->settings->resolveMcpServer($userSettings);
@@ -692,11 +695,7 @@ final class AssistantService
     private function limitValue(mixed $value, int $maxString, int $maxItems, int $depth): mixed
     {
         if (is_string($value)) {
-            if (strlen($value) <= $maxString) {
-                return $value;
-            }
-
-            return substr($value, 0, $maxString) . '…';
+            return TextTruncator::truncate($value, $maxString);
         }
         if (!is_array($value)) {
             return $value;

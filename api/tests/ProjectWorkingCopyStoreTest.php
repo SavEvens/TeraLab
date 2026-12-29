@@ -127,6 +127,38 @@ final class ProjectWorkingCopyStoreTest extends TestCase
         self::assertNotNull($this->store->manifest('lab-b'));
     }
 
+    public function testSequentialNumericPathsRoundTripThroughWorkingCopyStore(): void
+    {
+        $snapshot = ProjectSnapshot::fromMap([
+            '0' => "lab root\n",
+            '1' => "first file\n",
+        ], '0');
+        $manifest = $this->store->create('lab-zero', $snapshot);
+        self::assertSame('0', $manifest['root']);
+        self::assertSame(['0', '1'], array_column($manifest['files'], 'path'));
+        $loaded = $this->store->load('lab-zero');
+        self::assertSame(['0', '1'], $loaded['snapshot']->paths());
+        self::assertSame('0', $loaded['snapshot']->root());
+        self::assertSame("first file\n", $loaded['snapshot']->content('1'));
+
+        $saved = $this->store->saveFile('lab-zero', '2', "second file\n", 1);
+        self::assertSame(2, $saved['projectRevision']);
+        self::assertSame(['0', '1', '2'], array_column($saved['files'], 'path'));
+        $reloaded = $this->store->load('lab-zero', 2);
+        self::assertSame(['0', '1', '2'], $reloaded['snapshot']->paths());
+        self::assertSame("second file\n", $reloaded['snapshot']->content('2'));
+
+        $deleted = $this->store->deleteFile('lab-zero', '0', 2);
+        self::assertSame(3, $deleted['projectRevision']);
+        self::assertSame(['1', '2'], array_column($deleted['files'], 'path'));
+        self::assertNull($this->store->load('lab-zero', 3)['snapshot']->content('0'));
+
+        $this->store->copy('lab-zero', 'lab-zero-copy');
+        $copy = $this->store->load('lab-zero-copy');
+        self::assertSame(['1', '2'], $copy['snapshot']->paths());
+        self::assertSame("first file\n", $copy['snapshot']->content('1'));
+    }
+
     public function testOrphanCleanupAndPrivatePermissions(): void
     {
         $snapshot = ProjectSnapshot::fromMap(['lab.yaml' => "x\n"], 'lab.yaml');
@@ -137,11 +169,24 @@ final class ProjectWorkingCopyStoreTest extends TestCase
         self::assertSame(0600, fileperms($this->config->projectStoreDir . '/lab-p/files/lab.yaml') & 0777);
         self::assertSame(0600, fileperms($this->config->projectStoreDir . '/lab-p/manifest.json') & 0777);
 
-        mkdir($this->config->projectStoreDir . '/.staging-orphan/files', 0700, true);
-        mkdir($this->config->projectStoreDir . '/.old-orphan/files', 0700, true);
+        $dated = time() - 7200;
+        $staging = $this->config->projectStoreDir . '/.staging-lab-p-aaaaaaaaaaaa';
+        $old = $this->config->projectStoreDir . '/.old-lab-p-bbbbbbbbbbbb';
+        $preserved = [
+            $this->config->projectStoreDir . '/.staging-orphan',
+            $this->config->projectStoreDir . '/.old-orphan',
+            $this->config->projectStoreDir . '/.staging-not-a-lab-orphan',
+        ];
+        foreach (array_merge([$staging, $old], $preserved) as $directory) {
+            mkdir($directory . '/files', 0700, true);
+            touch($directory, $dated);
+        }
         self::assertSame(2, $this->store->cleanupOrphans());
-        self::assertDirectoryDoesNotExist($this->config->projectStoreDir . '/.staging-orphan');
-        self::assertDirectoryDoesNotExist($this->config->projectStoreDir . '/.old-orphan');
+        self::assertDirectoryDoesNotExist($staging);
+        self::assertDirectoryDoesNotExist($old);
+        foreach ($preserved as $directory) {
+            self::assertDirectoryExists($directory);
+        }
         self::assertNotNull($this->store->manifest('lab-p'));
 
         try {

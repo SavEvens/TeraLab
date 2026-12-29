@@ -26,11 +26,12 @@ final class InterfaceGrammar
         if (preg_match('/^(?:ethernet|e)(\d+)\/(\d+)$/i', $name, $match) === 1) {
             $slot = (int) $match[1];
             $port = (int) $match[2];
-            if ($slot > 255 || $port > 255) {
+            $index = $slot * 4 + $port;
+            if ($index > 255) {
                 return null;
             }
 
-            return $slot * 4 + $port;
+            return $index;
         }
         if (preg_match('/^(?:eth|ethernet|e)(\d+)$/i', $name, $match) === 1) {
             $index = (int) $match[1];
@@ -57,6 +58,26 @@ final class InterfaceGrammar
         }
 
         return $index;
+    }
+
+    /**
+     * Return the resolved physical index when a slotted spelling uses a
+     * non-canonical port (>3) within the supported 0..255 index range.
+     */
+    public function normalizedSlottedAliasIndex(string $name): ?int
+    {
+        $name = trim($name);
+        if (preg_match('/^(?:ethernet|e)(\d+)\/(\d+)$/i', $name, $match) !== 1) {
+            return null;
+        }
+        $slot = (int) $match[1];
+        $port = (int) $match[2];
+        if ($port <= 3) {
+            return null;
+        }
+        $index = $slot * 4 + $port;
+
+        return $index <= 255 ? $index : null;
     }
 
     public function interfaceName(string $kind, int $index): string

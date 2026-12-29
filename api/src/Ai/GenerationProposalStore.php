@@ -27,6 +27,7 @@ final class GenerationProposalStore
      */
     public const IMPORTED_RETENTION_SECONDS = 604800;
     public const IMPORTING_RETENTION_SECONDS = 604800;
+    public const LOCK_POOL_SIZE = 64;
 
     private const JSON_COLUMNS = [
         'files_json',
@@ -259,17 +260,13 @@ final class GenerationProposalStore
         if ($candidates === []) {
             return 0;
         }
-        $directory = rtrim($this->config->dataDir, '/') . '/ai-generation-locks';
-        if (!is_dir($directory) && !mkdir($directory, 0750, true) && !is_dir($directory)) {
-            throw new HttpException(500, 'Cannot create the AI generation lock directory.');
-        }
-        @chmod($directory, 0750);
+        $this->ensureLockDirectory();
         $deleted = 0;
         foreach ($candidates as $id) {
             if (!is_string($id) || preg_match(self::ID_PATTERN, $id) !== 1) {
                 continue;
             }
-            $path = $directory . '/' . $id . '.lock';
+            $path = self::lockPath($this->config, $id);
             $handle = @fopen($path, 'c');
             if ($handle === false) {
                 continue;
@@ -330,12 +327,8 @@ final class GenerationProposalStore
     public function withLock(string $id, callable $operation): mixed
     {
         $this->assertId($id);
-        $directory = rtrim($this->config->dataDir, '/') . '/ai-generation-locks';
-        if (!is_dir($directory) && !mkdir($directory, 0750, true) && !is_dir($directory)) {
-            throw new HttpException(500, 'Cannot create the AI generation lock directory.');
-        }
-        @chmod($directory, 0750);
-        $path = $directory . '/' . $id . '.lock';
+        $this->ensureLockDirectory();
+        $path = self::lockPath($this->config, $id);
         $handle = @fopen($path, 'c');
         if ($handle === false) {
             throw new HttpException(500, 'Cannot open the AI generation lock.');
@@ -383,5 +376,26 @@ final class GenerationProposalStore
         if (preg_match(self::ID_PATTERN, $id) !== 1) {
             throw new HttpException(422, 'Invalid proposal id.');
         }
+    }
+
+    private function ensureLockDirectory(): void
+    {
+        $directory = rtrim($this->config->dataDir, '/') . '/ai-generation-locks';
+        if (!is_dir($directory) && !mkdir($directory, 0750, true) && !is_dir($directory)) {
+            throw new HttpException(500, 'Cannot create the AI generation lock directory.');
+        }
+        @chmod($directory, 0750);
+    }
+
+    /**
+     * Proposal locks use a fixed pool of files so repeated expiry and discard
+     * cannot grow the lock directory indefinitely, and no path is ever unlinked
+     * while another worker may hold or await its inode.
+     */
+    public static function lockPath(Config $config, string $id): string
+    {
+        $slot = (int) (hexdec(substr(hash('sha256', $id), 0, 8)) % self::LOCK_POOL_SIZE);
+
+        return sprintf('%s/ai-generation-locks/lock-%02d.lock', rtrim($config->dataDir, '/'), $slot);
     }
 }

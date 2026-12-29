@@ -685,10 +685,11 @@ final class AuthorizationApiTest extends TestCase
 
     private function v1Login(string $username): string
     {
+        // Independent client session: do not present the admin cookie.
         $response = $this->request('POST', '/api/auth/login', [
             'username' => $username,
             'password' => $username === 'admin' ? self::PASSWORD : self::USER_PASSWORD,
-        ]);
+        ], [], '', '');
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return $this->cookieNamed($response, V1Session::LEGACY_COOKIE);
@@ -699,10 +700,11 @@ final class AuthorizationApiTest extends TestCase
      */
     private function login(string $username, string $password): array
     {
+        // Independent client session: do not present the admin cookie.
         $response = $this->request('POST', '/api/v2/auth/login', [
             'username' => $username,
             'password' => $password,
-        ]);
+        ], [], '', '');
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return [$this->cookie($response), (string) $this->json($response)['csrf_token']];

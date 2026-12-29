@@ -24,7 +24,6 @@ final class UnlWriter
 {
     private const ROOT_MANAGED = [
         'name', 'id', 'version', 'format', 'revision', 'author',
-        'scripttimeout', 'countdown', 'linkwidth', 'lock', 'grid', 'sat',
     ];
     private const NODE_MANAGED = [
         'id', 'name', 'type', 'template', 'image', 'iso', 'kernel', 'initrd', 'append',
@@ -61,17 +60,50 @@ final class UnlWriter
         $topology->appendChild($nodes);
         $configs = [];
         $textObjects = [];
-        $nextTextId = $this->nextNodeId($lab);
-        foreach (($lab['node_list'] ?? []) as $node) {
+        $nodeList = is_array($lab['node_list'] ?? null) ? $lab['node_list'] : [];
+        $usedIds = [];
+        $nextId = 1;
+        foreach ($nodeList as $node) {
+            if (!is_array($node) || in_array($node['type'] ?? '', ['text', 'picture'], true)) {
+                continue;
+            }
+            $id = (string) ($node['id'] ?? '');
+            if ($id !== '') {
+                $usedIds[$id] = true;
+            }
+            if (is_numeric($id)) {
+                $nextId = max($nextId, (int) $id + 1);
+            }
+        }
+        $allocateDisplayId = static function (mixed $preferred) use (&$usedIds, &$nextId): string {
+            if (is_string($preferred) || is_int($preferred)) {
+                $candidate = trim((string) $preferred);
+                if (preg_match(LabLimits::ID_PATTERN, $candidate) === 1 && !isset($usedIds[$candidate])) {
+                    $usedIds[$candidate] = true;
+
+                    return $candidate;
+                }
+            }
+            do {
+                $id = (string) $nextId++;
+            } while (isset($usedIds[$id]));
+            $usedIds[$id] = true;
+
+            return $id;
+        };
+        foreach ($nodeList as $index => $node) {
             if (!is_array($node)) {
                 continue;
             }
             $type = (string) ($node['type'] ?? 'qemu');
             if ($type === 'text') {
-                $textObjects[] = ['id' => (string) ($nextTextId++), 'node' => $node];
+                $displayId = $allocateDisplayId($node['id'] ?? null);
+                $nodeList[$index]['id'] = $displayId;
+                $textObjects[] = ['id' => $displayId, 'node' => $node];
                 continue;
             }
             if ($type === 'picture') {
+                $nodeList[$index]['id'] = $allocateDisplayId($node['id'] ?? null);
                 continue;
             }
             $element = $this->nodeElement($document, $node);
@@ -81,6 +113,7 @@ final class UnlWriter
                 $configs[] = ['id' => (string) ($node['id'] ?? ''), 'config' => $config];
             }
         }
+        $lab['node_list'] = $nodeList;
 
         $networks = $document->createElement('networks');
         $topology->appendChild($networks);
@@ -334,24 +367,6 @@ final class UnlWriter
         $element->appendChild($document->createTextNode($json));
 
         return $element;
-    }
-
-    /**
-     * @param array<string, mixed> $lab
-     */
-    private function nextNodeId(array $lab): int
-    {
-        $max = 0;
-        foreach (($lab['node_list'] ?? []) as $node) {
-            if (!is_array($node) || in_array($node['type'] ?? '', ['text', 'picture'], true)) {
-                continue;
-            }
-            if (is_numeric($node['id'] ?? null)) {
-                $max = max($max, (int) $node['id']);
-            }
-        }
-
-        return $max + 1;
     }
 
     private function appendFragment(DOMElement $parent, mixed $xml): void

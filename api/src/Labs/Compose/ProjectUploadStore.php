@@ -451,7 +451,7 @@ final class ProjectUploadStore
         ksort($files);
         $canonical = [];
         foreach ($files as $path => $entry) {
-            $canonical[] = [$path, (string) ($entry['sha256'] ?? ''), (int) ($entry['bytes'] ?? 0)];
+            $canonical[] = [(string) $path, (string) ($entry['sha256'] ?? ''), (int) ($entry['bytes'] ?? 0)];
         }
 
         return hash('sha256', json_encode($canonical, JSON_THROW_ON_ERROR));

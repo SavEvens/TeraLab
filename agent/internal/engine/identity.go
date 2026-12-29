@@ -6,7 +6,6 @@ package engine
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // errStateRegistryUnavailable marks a state-validation failure caused by the
@@ -268,18 +269,33 @@ func (m *Manager) labStartLock(spec Spec) *sync.Mutex {
 	return lock
 }
 
-// rollbackFailedStart reclaims a node identity after a failed start. cause is
-// non-nil for a post-allocation prepare failure, where only this node's own
-// directory may be removed; engine-start failures already ran their
-// engine-appropriate cleanup in Start. In both cases the run root is released
-// only when no run state remains and no live process holds the uid (the final
-// guard inside releaseLabSlot).
+// rollbackFailedStart reclaims a node identity after a failed start. It is the
+// compatibility wrapper for callers without a tracked start attempt.
 func (m *Manager) rollbackFailedStart(spec Spec, runDir string, cause error) {
+	m.rollbackFailedStartAttempt(spec, runDir, nil, cause)
+}
+
+// rollbackFailedStartAttempt reclaims a node identity after a failed start.
+// Only files recorded as created by this attempt are removed, through a pinned
+// run-directory descriptor; pre-existing generated disks, other run state and
+// state records are retained, which keeps their uid reservation. A fresh
+// attempt whose created files are removed leaves no partial run directory and
+// releases its slot. Unsafe run state still fails closed and keeps the slot.
+func (m *Manager) rollbackFailedStartAttempt(spec Spec, runDir string, attempt *startAttempt, cause error) {
+	if attempt != nil {
+		if err := m.removeCreatedFiles(spec, runDir, attempt); err != nil {
+			m.warnRollback(spec, "cannot remove files created by the failed start; keeping the slot", err)
+			return
+		}
+	}
 	if unsafeStartFailure(cause) {
 		m.warnRollback(spec, "run state is unsafe; keeping the slot", cause)
 		return
 	}
-	if cause != nil {
+	if attempt != nil && !attempt.stateExisted {
+		m.removeStatePath(m.statePathFor(spec.ID, spec.LabID))
+	}
+	if attempt == nil || !attempt.stateExisted {
 		if err := m.removeFailedNodeDir(spec, runDir); err != nil {
 			m.warnRollback(spec, "cannot remove the failed node directory; keeping the slot", err)
 			return
@@ -308,12 +324,17 @@ func (m *Manager) warnRollback(spec Spec, message string, cause error) {
 	m.logger.Warn("failed start rollback", "id", spec.ID, "lab", spec.LabID, "reason", message, "error", cause)
 }
 
-// removeFailedNodeDir removes only the failed node's own real directory. It
-// uses Lstat and resolved-path containment at every level, so a planted
-// symlink, a foreign directory or an I/O error stops cleanup instead of
-// deleting through the link or into a sibling lab.
+// removeFailedNodeDir removes only the failed node's own empty real directory.
+// It uses Lstat and resolved-path containment at every level, so a planted
+// symlink, a foreign directory, preserved run state or an I/O error stops
+// directory removal instead of deleting through the link or into a sibling
+// lab. A non-empty directory is retained and keeps the uid reservation.
 func (m *Manager) removeFailedNodeDir(spec Spec, runDir string) error {
 	root := filepath.Clean(m.runRoot())
+	rootPrefix := root + string(os.PathSeparator)
+	if root == string(os.PathSeparator) {
+		rootPrefix = root
+	}
 	resolvedRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return fmt.Errorf("%w: resolve run root %q: %v", errRunStateUnsafe, root, err)
@@ -345,6 +366,9 @@ func (m *Manager) removeFailedNodeDir(spec Spec, runDir string) error {
 		node = m.runDirFor(spec.ID, spec.LabID)
 	}
 	node = filepath.Clean(node)
+	if !strings.HasPrefix(node, rootPrefix) {
+		return fmt.Errorf("%w: node run directory %q is outside %q", errRunStateUnsafe, node, root)
+	}
 	if !pathWithinRoot(labRoot, node) {
 		return fmt.Errorf("%w: node run directory %q is outside %q", errRunStateUnsafe, node, labRoot)
 	}
@@ -366,7 +390,12 @@ func (m *Manager) removeFailedNodeDir(spec Spec, runDir string) error {
 		return fmt.Errorf("%w: node run directory %q resolves outside %q", errRunStateUnsafe, node, labRoot)
 	}
 
-	return os.RemoveAll(node)
+	removeErr := os.Remove(node)
+	if errors.Is(removeErr, os.ErrNotExist) || errors.Is(removeErr, syscall.ENOTEMPTY) || errors.Is(removeErr, syscall.EEXIST) {
+		return nil
+	}
+
+	return removeErr
 }
 
 // failedStartRunStateClear reports whether a failed start left no run state
@@ -517,22 +546,37 @@ func (m *Manager) createLabTap(spec Spec, identity labIdentity, tap, bridge stri
 	return m.net.CreateTapAs(tap, bridge, m.tapOwner(identity))
 }
 
-// chownAs applies the identity to one path. Errors are ignored because the
-// agent may run unprivileged in tests; the startup path re-applies ownership
-// and reports a root-owned failure.
+// chownAs applies the identity to one path through a pinned descriptor. A
+// symlink is never followed or chowned. Errors are ignored because the agent
+// may run unprivileged in tests; production paths report root failures through
+// ownLabRunTree and the secure run-file writers.
 func (m *Manager) chownAs(identity labIdentity, path string) {
 	if identity.UID == 0 && identity.GID == 0 {
 		return
 	}
-	_ = lchownFile(path, int(identity.UID), int(identity.GID))
+	fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return
+	}
+	if stat.Mode&unix.S_IFMT == unix.S_IFLNK {
+		return
+	}
+	_ = ownPinnedDescriptor(fd, path, identity)
 }
 
 // ownLabRunTree applies the ownership matrix to the lab's own run subtree only.
 // Rollback mode keeps the stage-1 behaviour (lab and node directories); per-lab
-// mode walks the whole subtree so files the engine created as root (logs,
-// NETMAP, overlay before the first chown) are lab-owned before the engine runs.
+// mode walks the whole subtree through directory-relative descriptors without
+// following symlinks. Every mode and ownership change goes through the pinned
+// inode descriptor, never a reopened path, so a racing lab uid cannot redirect
+// it to another file or directory.
 func (m *Manager) ownLabRunTree(spec Spec, identity labIdentity) error {
-	runRoot := m.runRoot()
+	runRoot := filepath.Clean(m.runRoot())
 	labRoot := filepath.Clean(m.labRunRoot(spec))
 	if labRoot == runRoot || !pathWithinRoot(runRoot, labRoot) {
 		return fmt.Errorf("%w: refusing to own a path outside the lab run subtree: %s", errRunStateUnsafe, labRoot)
@@ -541,62 +585,162 @@ func (m *Manager) ownLabRunTree(spec Spec, identity labIdentity) error {
 	if !identity.PerLab {
 		nodeDir := filepath.Clean(m.runDirFor(spec.ID, spec.LabID))
 		if parent := filepath.Dir(nodeDir); parent != runRoot {
-			m.chownAs(identity, parent)
+			if err := ownRunDirPath(runRoot, parent, identity); err != nil {
+				return err
+			}
 		}
-		m.chownAs(identity, nodeDir)
-
-		return nil
+		return ownRunDirPath(runRoot, nodeDir, identity)
 	}
 
 	tmpDir := filepath.Clean(m.privateTmpDir(spec))
-	return filepath.WalkDir(labRoot, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			// Never follow an engine-planted symlink out of the lab subtree.
-			return nil
-		}
-		mode := os.FileMode(0o640)
-		switch {
-		case info.IsDir() && filepath.Clean(path) == tmpDir:
-			mode = 0o700
-		case info.IsDir():
-			mode = 0o750
-		case info.Mode()&os.ModeSocket != 0:
-			mode = 0o660
-		}
-		if info.Mode().Perm() != mode {
-			if err := chmodFile(path, mode); err != nil {
-				return fmt.Errorf("set mode on %s: %w", path, err)
-			}
-		}
-		if stat, ok := info.Sys().(*syscall.Stat_t); ok {
-			if stat.Uid != identity.UID || stat.Gid != identity.GID {
-				if err := lchownFile(path, int(identity.UID), int(identity.GID)); err != nil {
-					if os.Geteuid() == 0 {
-						return fmt.Errorf("own %s: %w", path, err)
-					}
-					// An unprivileged caller (tests, dev) cannot apply a numeric
-					// identity; production runs the agent as root.
-				}
-			}
-		}
+	labDescriptor, err := openDirRelative(runRoot, labRoot)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = labDescriptor.Close() }()
 
-		return nil
-	})
+	return ownRunDirDescriptor(labDescriptor, labRoot, tmpDir, identity)
 }
 
-// lchownFile and chmodFile are replaceable in tests so ownership containment
-// can be asserted without root. Ownership uses Lchown on purpose: the walk
-// skips symlinks, but a lab uid can still swap an entry for a link between the
-// Info and the Chown. Lchown never follows the final component, so such a race
-// can only change the link itself, not a target outside the run tree. The mode
-// change remains path-based (see the "Residual risks" section in README.md).
+func ownRunDirPath(runRoot, target string, identity labIdentity) error {
+	descriptor, err := openDirRelative(runRoot, target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer func() { _ = descriptor.Close() }()
+	if err := ownTreeInode(int(descriptor.Fd()), target, 0, identity); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func ownRunDirDescriptor(dirDescriptor *os.File, logical, tmpDir string, identity labIdentity) error {
+	mode := os.FileMode(0o750)
+	if filepath.Clean(logical) == filepath.Clean(tmpDir) {
+		mode = 0o700
+	}
+	if err := ownTreeInode(int(dirDescriptor.Fd()), logical, mode, identity); err != nil {
+		return err
+	}
+	names, err := dirDescriptor.Readdirnames(-1)
+	if err != nil {
+		return err
+	}
+	parentFD := int(dirDescriptor.Fd())
+	for _, name := range names {
+		if err := ownRunTreeChild(parentFD, name, filepath.Join(logical, name), tmpDir, identity); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func ownRunTreeChild(parentFD int, name, logical, tmpDir string, identity labIdentity) error {
+	if err := validRunChildName(name); err != nil {
+		return err
+	}
+	fd, err := unix.Openat(parentFD, name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			return fmt.Errorf("%w: run tree entry %q is not a real directory", errRunStateUnsafe, logical)
+		}
+
+		return fmt.Errorf("open run tree entry %q: %w", logical, err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		_ = unix.Close(fd)
+
+		return fmt.Errorf("stat run tree entry %q: %w", logical, err)
+	}
+	kind := stat.Mode & unix.S_IFMT
+	if kind == unix.S_IFLNK {
+		// Never follow or change an engine-planted symlink.
+		_ = unix.Close(fd)
+
+		return nil
+	}
+	isDir := kind == unix.S_IFDIR
+	mode := os.FileMode(0o640)
+	switch {
+	case isDir && filepath.Clean(logical) == filepath.Clean(tmpDir):
+		mode = 0o700
+	case isDir:
+		mode = 0o750
+	case kind == unix.S_IFSOCK:
+		mode = 0o660
+	}
+	if err := ownTreeInode(fd, logical, mode, identity); err != nil {
+		_ = unix.Close(fd)
+
+		return err
+	}
+	if !isDir {
+		_ = unix.Close(fd)
+
+		return nil
+	}
+	childFD, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	_ = unix.Close(fd)
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+			return fmt.Errorf("%w: run directory %q is not a real directory", errRunStateUnsafe, logical)
+		}
+		if errors.Is(err, unix.ENOENT) {
+			return nil
+		}
+
+		return fmt.Errorf("open run directory %q: %w", logical, err)
+	}
+	logical = filepath.Clean(logical)
+	if !strings.HasPrefix(logical, string(os.PathSeparator)) {
+		_ = unix.Close(childFD)
+		return fmt.Errorf("%w: run tree entry %q is not absolute", errRunStateUnsafe, logical)
+	}
+	child := os.NewFile(uintptr(childFD), logical)
+	defer func() { _ = child.Close() }()
+
+	return ownRunDirDescriptor(child, logical, tmpDir, identity)
+}
+
+func ownTreeInode(fd int, logical string, mode os.FileMode, identity labIdentity) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil {
+		return fmt.Errorf("stat %s: %w", logical, err)
+	}
+	if mode != 0 && os.FileMode(stat.Mode&0o777) != mode {
+		if err := setPinnedMode(fd, logical, mode); err != nil {
+			return fmt.Errorf("set mode on %s: %w", logical, err)
+		}
+	}
+	if identity.UID == 0 && identity.GID == 0 {
+		return nil
+	}
+	if uint32(stat.Uid) != identity.UID || uint32(stat.Gid) != identity.GID {
+		if err := setPinnedOwner(fd, logical, int(identity.UID), int(identity.GID)); err != nil {
+			if os.Geteuid() == 0 {
+				return fmt.Errorf("own %s: %w", logical, err)
+			}
+			if !errors.Is(err, syscall.EPERM) && !errors.Is(err, syscall.EACCES) {
+				return fmt.Errorf("own %s: %w", logical, err)
+			}
+		}
+	}
+
+	return nil
+}
+
+// lchownFile and chmodFile remain replaceable in tests so ownership containment
+// and failure injection can be asserted without root. The default production
+// path uses descriptor-pinned /proc/self/fd operations (see runfiles.go).
 var (
 	lchownFile = os.Lchown
 	chmodFile  = os.Chmod
@@ -638,9 +782,24 @@ func (m *Manager) dropEmptyLabRunDir(labID string) {
 	if labID == "" {
 		return
 	}
-	runRoot := m.runRoot()
+	runRoot := filepath.Clean(m.runRoot())
+	runRootPrefix := runRoot + string(os.PathSeparator)
+	if runRoot == string(os.PathSeparator) {
+		runRootPrefix = runRoot
+	}
 	labDir := filepath.Join(runRoot, shortPathComponent(labID))
-	if !pathWithinRoot(runRoot, labDir) || labDir == runRoot {
+	if labDir == runRoot || !pathWithinRoot(runRoot, labDir) {
+		return
+	}
+	if !strings.HasPrefix(labDir, runRootPrefix) {
+		return
+	}
+	if _, err := os.Lstat(labDir); errors.Is(err, os.ErrNotExist) {
+		// A failed preparation before the lab directory existed leaves no run
+		// state, so the slot must not leak.
+		m.releaseLab(labID)
+		return
+	} else if err != nil {
 		return
 	}
 	if !labDirIsEmptyExceptTmp(labDir) {

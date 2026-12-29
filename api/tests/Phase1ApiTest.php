@@ -18,11 +18,13 @@ use TeraLab\Api\App;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
 use TeraLab\Api\Tests\Support\PasswordHash;
+use TeraLab\Api\Tests\Support\RestoreFixture;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class Phase1ApiTest extends TestCase
 {
     use SetupToken;
+    use RestoreFixture;
 
     private const PASSWORD = 'Teralab-Admin-2026!';
     private const EDITOR_PASSWORD = 'Teralab-Editor-2026!';
@@ -49,24 +51,38 @@ final class Phase1ApiTest extends TestCase
         );
         $config = Config::forTests($this->root, $this->root . '/data');
         $this->installSetupToken($config);
-        $agent = new AgentClient($config, static function (string $method, string $path, array $payload): array {
+        $nodeState = new class {
+            /** @var array<string, bool> */
+            public array $running = [];
+        };
+        $agent = new AgentClient($config, static function (string $method, string $path, array $payload) use ($nodeState): array {
             if ($path === '/v1/lab.ensure') {
                 return [200, '{"ok":true,"result":{"bridges":{"0":"tl-test-bridge-0"}}}'];
             }
             if ($path === '/v1/node.start') {
-                if (str_ends_with((string) ($payload['id'] ?? ''), '-boom')) {
+                $id = (string) ($payload['id'] ?? '');
+                if (str_ends_with($id, '-boom')) {
                     return [400, '{"ok":false,"error":{"code":"start_failed","message":"node is already running"}}'];
                 }
+                $nodeState->running[$id] = true;
 
                 return [200, json_encode([
                     'ok' => true,
-                    'result' => ['id' => $payload['id'] ?? '', 'state' => 'running'],
+                    'result' => ['id' => $id, 'state' => 'running'],
                 ], JSON_THROW_ON_ERROR)];
             }
             if (str_starts_with($path, '/v1/node.status')) {
+                parse_str((string) parse_url($path, PHP_URL_QUERY), $query);
+                $id = (string) ($query['id'] ?? '');
+                if (!isset($nodeState->running[$id])) {
+                    return [404, '{"ok":false,"error":{"code":"not_found","message":"node not found"}}'];
+                }
+
                 return [200, '{"ok":true,"result":{"id":"n","state":"running","memory_bytes":123,"cpu_usage_usec":456,"uptime_seconds":7}}'];
             }
             if ($path === '/v1/node.stop' || $path === '/v1/node.wipe') {
+                unset($nodeState->running[(string) ($payload['id'] ?? '')]);
+
                 return [200, '{"ok":true,"result":{"state":"ok"}}'];
             }
             if ($path === '/v1/system/status') {
@@ -269,7 +285,8 @@ final class Phase1ApiTest extends TestCase
         self::assertSame(600, $this->json($updated)['data']['session_ttl']);
         $invalid = $this->request('PUT', '/api/v2/system/settings', ['session_ttl' => 10], [], $this->adminCookie, $this->adminCsrf);
         self::assertSame(422, $invalid->getStatusCode());
-        $login = $this->request('POST', '/api/v2/auth/login', ['username' => 'admin', 'password' => self::PASSWORD]);
+        // Independent login check: do not revoke the admin session in use.
+        $login = $this->request('POST', '/api/v2/auth/login', ['username' => 'admin', 'password' => self::PASSWORD], [], '', '');
         self::assertSame(600, $this->json($login)['expires_in']);
 
         if (!is_dir($this->root . '/data/logs')) {
@@ -299,6 +316,40 @@ final class Phase1ApiTest extends TestCase
         $backup = $this->request('GET', '/api/v2/system/backup', [], [], $this->adminCookie);
         self::assertSame(200, $backup->getStatusCode());
         self::assertStringStartsWith('PK', (string) $backup->getBody());
+    }
+
+    public function testRestoreRejectsInvalidArchiveWithoutLeavingStagedState(): void
+    {
+        $config = Config::forTests($this->root, $this->root . '/data');
+        $cases = [
+            'late invalid settings' => [
+                'database.sdb' => $this->fixtureDatabaseBytes($config),
+                'labs/RestoreRejected.unl' => '<lab/>',
+                'settings.json' => json_encode(['timezone' => 'Mars/Olympus'], JSON_THROW_ON_ERROR),
+            ],
+            'corrupt database' => [
+                'database.sdb' => 'broken',
+                'labs/RestoreRejected.unl' => '<lab/>',
+            ],
+        ];
+        foreach ($cases as $label => $entries) {
+            $upload = $this->uploadArchiveBytes($this->zipBytes($entries));
+            $response = $this->request(
+                'POST',
+                '/api/v2/system/restore',
+                [],
+                [],
+                $this->adminCookie,
+                $this->adminCsrf,
+                $upload,
+            );
+            self::assertSame(422, $response->getStatusCode(), $label . ': ' . (string) $response->getBody());
+            self::assertFileDoesNotExist($this->root . '/labs/RestoreRejected.unl', $label);
+            self::assertFileDoesNotExist($this->root . '/data/restore/database.sdb', $label);
+            self::assertFileDoesNotExist($this->root . '/data/restore/pending', $label);
+            $health = $this->request('GET', '/api/v2/health', [], [], $this->adminCookie);
+            self::assertSame(200, $health->getStatusCode(), $label);
+        }
     }
 
     public function testTokenNamesAreBoundedAndControlFree(): void
@@ -353,7 +404,7 @@ final class Phase1ApiTest extends TestCase
         $newLogin = $this->request('POST', '/api/v2/auth/login', [
             'username' => 'editor',
             'password' => 'Teralab-Editor-New-2026!',
-        ]);
+        ], [], '', '');
         self::assertSame(200, $newLogin->getStatusCode());
     }
 
@@ -475,10 +526,11 @@ final class Phase1ApiTest extends TestCase
      */
     private function login(string $username, string $password): array
     {
+        // Independent client session: do not present the admin cookie.
         $response = $this->request('POST', '/api/v2/auth/login', [
             'username' => $username,
             'password' => $password,
-        ]);
+        ], [], '', '');
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return [$this->cookie($response), (string) $this->json($response)['csrf_token']];

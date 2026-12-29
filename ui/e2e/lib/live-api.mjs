@@ -10,7 +10,9 @@
 // monolithic `ui/e2e/live.mjs`.
 
 import WebSocket from 'ws'
-import { missingSecurityHeaders, nodeIsUp, redact } from '../live-utils.mjs'
+import { missingSecurityHeaders, nodeIsUp, redact, sessionCookie } from '../live-utils.mjs'
+
+export { sessionCookie }
 
 /** Default network budgets for the live host. */
 export const DEFAULT_TIMEOUTS = Object.freeze({
@@ -243,22 +245,6 @@ export async function checkMcp(client, { timeout = client.limits.request } = {})
   }
 }
 
-/**
- * Parse the session cookie out of a login response.
- *
- * @param {Response} response
- * @returns {{ cookie: string, secure: boolean }}
- */
-export function sessionCookie(response) {
-  const cookies = response.headers.getSetCookie?.() || []
-  const raw = cookies.find((value) => value.startsWith('teralab_session=')) || cookies[0] || ''
-  const match = /^([^=]+)=([^;]*)/.exec(raw)
-  return {
-    cookie: match ? `${match[1]}=${match[2]}` : '',
-    secure: /;\s*Secure(?:;|$)/i.test(raw)
-  }
-}
-
 /** Seconds between the health timestamp and the local clock. Throws when bad. */
 export function healthSkew(health, nowMs = Date.now()) {
   const time = Number(health?.time)
@@ -326,7 +312,7 @@ export async function checkLogin(client) {
     throw new Error(`login failed: ${login.status} ${client.safe(login.text.slice(0, 200))}`)
   }
   const cookie = sessionCookie(login.response)
-  if (!cookie.cookie) throw new Error('login response did not set a session cookie')
+  if (!cookie.cookie) throw new Error('login response did not set a session cookie (teralab_session)')
   const csrf = login.data?.csrf_token
   if (typeof csrf !== 'string' || csrf === '') throw new Error('login response is missing csrf_token')
   if (client.base.startsWith('http:') && cookie.secure) {

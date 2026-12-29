@@ -2722,3 +2722,65 @@ describe('PasswordChangeDialog', () => {
     wrapper.unmount()
   })
 })
+
+describe('D2 MED-18 AddLinkDialog zero network semantics', () => {
+  const portNode = (id, name, networkIds) => ({
+    id: String(id),
+    type: 'lab',
+    position: { x: 0, y: 0 },
+    data: {
+      id: String(id),
+      name,
+      kind: 'qemu',
+      interfaces: networkIds.map((networkId, index) => ({
+        id: index,
+        name: `eth${index}`,
+        type: 'ethernet',
+        network_id: networkId
+      }))
+    }
+  })
+
+  it('treats "0" as free when network 0 is absent and allows creating the link', async () => {
+    const nodes = [
+      portNode(1, 'R1', ['0', '']),
+      portNode(2, 'R2', ['0', ''])
+    ]
+    const wrapper = mount(AddLinkDialog, {
+      props: { nodes, networks: [{ id: '1', name: 'Net-1' }] }
+    })
+    const source = wrapper.find('select[aria-label="Interface A"]')
+    expect(source.element.value).toBe('0')
+    expect(source.findAll('option').map((option) => option.text())).toEqual(['eth0 · free', 'eth1 · free'])
+    expect(wrapper.find('select[aria-label="Interface B"]').element.value).toBe('0')
+    expect(wrapper.find('.link-summary').classes()).not.toContain('error')
+    expect(wrapper.find('.link-summary').text()).toContain('creates a new link')
+    const create = wrapper.findAll('button').find((button) => button.text() === 'Create link')
+    expect(create.element.disabled).toBe(false)
+    await create.trigger('click')
+    expect(wrapper.emitted('create')[0][0]).toEqual({
+      sourceId: '1', sourceIndex: 0, targetId: '2', targetIndex: 0
+    })
+  })
+
+  it('treats a declared network 0 as attached and blocks joining the same link', async () => {
+    const nodes = [
+      portNode(1, 'R1', ['0', '']),
+      portNode(2, 'R2', ['0', ''])
+    ]
+    const wrapper = mount(AddLinkDialog, {
+      props: { nodes, networks: [{ id: '0', name: 'Zero-LAN' }, { id: '1', name: 'Net-1' }] }
+    })
+    const source = wrapper.find('select[aria-label="Interface A"]')
+    expect(source.element.value).toBe('1')
+    expect(source.findAll('option')[0].text()).toBe('eth0 · Zero-LAN (1)')
+    expect(source.findAll('option')[1].text()).toBe('eth1 · free')
+
+    await source.setValue('0')
+    await wrapper.find('select[aria-label="Interface B"]').setValue('0')
+    expect(wrapper.find('.link-summary').classes()).toContain('error')
+    expect(wrapper.find('.link-summary').text()).toContain('already on the same link')
+    const create = wrapper.findAll('button').find((button) => button.text() === 'Create link')
+    expect(create.element.disabled).toBe(true)
+  })
+})

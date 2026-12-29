@@ -14,17 +14,31 @@ final class V1Session
     public const LEGACY_COOKIE = 'unetlab_session';
     public const COOKIE = 'teralab_session';
 
-    public static function id(ServerRequestInterface $request): ?string
+    /**
+     * Non-empty cookie session ids in preference order: the current cookie
+     * first, then the legacy cookie. A present-but-invalid current cookie
+     * must never fall back to a stale legacy account, so callers authenticate
+     * only id(); login/logout use all ids to revoke superseded sessions.
+     *
+     * @return list<string>
+     */
+    public static function ids(ServerRequestInterface $request): array
     {
         $cookies = $request->getCookieParams();
-        foreach ([self::LEGACY_COOKIE, self::COOKIE] as $name) {
+        $ids = [];
+        foreach ([self::COOKIE, self::LEGACY_COOKIE] as $name) {
             $value = $cookies[$name] ?? null;
-            if (is_string($value) && $value !== '') {
-                return $value;
+            if (is_string($value) && $value !== '' && !in_array($value, $ids, true)) {
+                $ids[] = $value;
             }
         }
 
-        return null;
+        return $ids;
+    }
+
+    public static function id(ServerRequestInterface $request): ?string
+    {
+        return self::ids($request)[0] ?? null;
     }
 
     public static function withCookies(

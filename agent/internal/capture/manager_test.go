@@ -362,6 +362,23 @@ func TestInvalidateNodeAndShutdownStopSessions(t *testing.T) {
 	}
 }
 
+// MED-32: shutdown stops capture admissions immediately and is idempotent.
+func TestManagerShutdownStopsAdmissionsAndIsIdempotent(t *testing.T) {
+	manager, _ := newTestManager(t)
+	opened, err := manager.Open(validOpenRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.Shutdown()
+	manager.Shutdown()
+	if _, err := manager.Open(validOpenRequest()); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Open after shutdown = %v, want ErrUnavailable", err)
+	}
+	if _, err := manager.StartSession(opened.Token, ModeRaw); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("StartSession after shutdown = %v, want ErrUnavailable", err)
+	}
+}
+
 func TestStartSessionAcceptsEitherModeOnce(t *testing.T) {
 	manager, _ := newTestManager(t)
 	opened, err := manager.Open(validOpenRequest())

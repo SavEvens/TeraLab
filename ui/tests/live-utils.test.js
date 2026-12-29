@@ -10,7 +10,8 @@ import {
   expectedVersion,
   missingSecurityHeaders,
   nodeIsUp,
-  redact
+  redact,
+  sessionCookie
 } from '../e2e/live-utils.mjs'
 
 const temporaryDirectories = []
@@ -83,6 +84,45 @@ describe('expectedVersion', () => {
     const file = temporaryFile('\n')
     expect(() => expectedVersion({}, file)).toThrow(/is empty/)
     expect(() => expectedVersion({}, path.join(file, 'missing'))).toThrow(/cannot read/)
+  })
+})
+
+describe('sessionCookie', () => {
+  const response = (cookies) => ({ headers: { getSetCookie: () => cookies } })
+  const legacy = 'unetlab_session=legacy-synthetic; Path=/api/; HttpOnly; SameSite=Lax'
+  const current = 'teralab_session=current-synthetic; Path=/; HttpOnly; SameSite=Lax'
+
+  it('selects teralab_session regardless of Set-Cookie order', () => {
+    expect(sessionCookie(response([legacy, current]))).toEqual({
+      cookie: 'teralab_session=current-synthetic',
+      secure: false
+    })
+    expect(sessionCookie(response([current, legacy]))).toEqual({
+      cookie: 'teralab_session=current-synthetic',
+      secure: false
+    })
+  })
+
+  it('takes Secure from the selected current cookie header only', () => {
+    expect(sessionCookie(response([
+      'unetlab_session=legacy-synthetic; Path=/api/; Secure; HttpOnly',
+      current
+    ]))).toEqual({ cookie: 'teralab_session=current-synthetic', secure: false })
+    expect(sessionCookie(response([
+      legacy,
+      'teralab_session=current-synthetic; Path=/; Secure; HttpOnly'
+    ]))).toEqual({ cookie: 'teralab_session=current-synthetic', secure: true })
+  })
+
+  it('fails closed without a non-empty current cookie', () => {
+    expect(sessionCookie(response([
+      'unetlab_session=legacy-synthetic; Path=/api/; Secure; HttpOnly'
+    ]))).toEqual({ cookie: '', secure: false })
+    expect(sessionCookie(response([]))).toEqual({ cookie: '', secure: false })
+    expect(sessionCookie(response(['teralab_session=; Path=/']))).toEqual({
+      cookie: '',
+      secure: false
+    })
   })
 })
 

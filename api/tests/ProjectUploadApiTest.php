@@ -79,6 +79,165 @@ final class ProjectUploadApiTest extends TestCase
         $this->remove($this->root);
     }
 
+    public function testNumericOnlyProjectPathsPlanFromFilesMapAndUpload(): void
+    {
+        $lab = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: numeric-path, name: Numeric Path}\n"
+            . "topology: {source: ./root.yaml}\n";
+        $root = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: numeric-root}\n"
+            . "devices:\n  - id: D\n    template: vpcs\n    config:\n      startup:\n"
+            . "        - source: ./123\n";
+        $files = ['lab.yaml' => $lab, 'root.yaml' => $root, 123 => "hostname numeric\n"];
+
+        $direct = $this->request('POST', '/api/v2/projects/plan', [
+            'files' => $files,
+            'root' => 'lab.yaml',
+            'includeResolved' => true,
+        ]);
+        self::assertSame(200, $direct->getStatusCode(), (string) $direct->getBody());
+        self::assertTrue($this->json($direct)['data']['valid']);
+        self::assertStringContainsString('hostname numeric', (string) $this->json($direct)['data']['resolved']['payload']['nodes'][0]['config']);
+
+        $session = $this->json($this->request('POST', '/api/v2/project-uploads'))['data'];
+        $id = (string) $session['id'];
+        foreach ($files as $path => $contents) {
+            $response = $this->putFile($id, (string) $path, (string) $contents);
+            self::assertSame(200, $response->getStatusCode(), (string) $path . ' ' . (string) $response->getBody());
+        }
+        $complete = $this->request('POST', '/api/v2/project-uploads/' . $id . '/complete');
+        self::assertSame(200, $complete->getStatusCode(), (string) $complete->getBody());
+        self::assertSame(['lab.yaml'], $this->json($complete)['data']['rootCandidates']);
+        $plan = $this->request('POST', '/api/v2/projects/plan', [
+            'uploadId' => $id,
+            'root' => 'lab.yaml',
+            'includeResolved' => true,
+        ]);
+        self::assertSame(200, $plan->getStatusCode(), (string) $plan->getBody());
+        self::assertTrue($this->json($plan)['data']['valid']);
+        self::assertStringContainsString('hostname numeric', (string) $this->json($plan)['data']['resolved']['payload']['nodes'][0]['config']);
+    }
+
+    public function testSequentialNumericProjectFilesObjectPlansAndRejectsListInput(): void
+    {
+        $lab = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: zero-project, name: Zero Project}\n"
+            . "topology: {source: ./1}\n";
+        $topology = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: zero-root}\n"
+            . "devices:\n  - id: D\n    template: vpcs\n    config:\n      startup:\n"
+            . "        - source: ./2\n";
+        $config = "hostname zero\n";
+        $rawObject = json_encode([
+            'files' => (object) [0 => $lab, 1 => $topology, 2 => $config],
+            'root' => '0',
+            'includeResolved' => true,
+        ], JSON_THROW_ON_ERROR);
+        $planResponse = $this->rawJsonRequest('POST', '/api/v2/projects/plan', $rawObject);
+        self::assertSame(200, $planResponse->getStatusCode(), (string) $planResponse->getBody());
+        $plan = $this->json($planResponse);
+        self::assertTrue($plan['data']['valid']);
+        self::assertStringContainsString('hostname zero', (string) $plan['data']['resolved']['payload']['nodes'][0]['config']);
+        self::assertSame(['0', '1', '2'], array_column($plan['data']['manifest'], 'path'));
+
+        $rawList = json_encode([
+            'files' => [$lab, $topology, $config],
+            'root' => '0',
+        ], JSON_THROW_ON_ERROR);
+        $listResponse = $this->rawJsonRequest('POST', '/api/v2/projects/plan', $rawList);
+        self::assertSame(422, $listResponse->getStatusCode(), (string) $listResponse->getBody());
+        self::assertStringContainsString('mapping', strtolower((string) $this->json($listResponse)['message']));
+
+        $plain = $this->request('POST', '/api/v2/labs', ['name' => 'Apply List Guard']);
+        self::assertSame(201, $plain->getStatusCode(), (string) $plain->getBody());
+        $plainId = (string) $this->json($plain)['data']['id'];
+        $applyList = $this->rawJsonRequest(
+            'POST',
+            '/api/v2/labs/' . $plainId . '/apply',
+            json_encode(['files' => [$lab, $topology, $config], 'root' => '0'], JSON_THROW_ON_ERROR),
+        );
+        self::assertSame(422, $applyList->getStatusCode(), (string) $applyList->getBody());
+        self::assertStringContainsString('mapping', strtolower((string) $this->json($applyList)['message']));
+
+        $applyObject = $this->rawJsonRequest(
+            'POST',
+            '/api/v2/labs/' . $plainId . '/apply',
+            json_encode([
+                'files' => (object) [0 => $lab, 1 => $topology, 2 => $config],
+                'root' => '0',
+            ], JSON_THROW_ON_ERROR),
+        );
+        self::assertSame(200, $applyObject->getStatusCode(), (string) $applyObject->getBody());
+        $project = $this->request('GET', '/api/v2/labs/' . $plainId . '/project');
+        self::assertSame(200, $project->getStatusCode(), (string) $project->getBody());
+        self::assertSame('0', $this->json($project)['data']['root']);
+        self::assertSame(['0', '1', '2'], array_column($this->json($project)['data']['files'], 'path'));
+    }
+
+    public function testSequentialNumericProjectPathsUploadImportProjectSaveApplyAndReload(): void
+    {
+        $lab = "apiVersion: teralab.io/v2\nkind: Lab\nmetadata: {id: zero-project, name: Zero Project}\n"
+            . "topology: {source: ./1}\n";
+        $topology = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: zero-root}\n"
+            . "devices:\n  - id: D\n    template: vpcs\n    config:\n      startup:\n"
+            . "        - source: ./2\n";
+        $config = "hostname zero\n";
+
+        $id = (string) $this->json($this->request('POST', '/api/v2/project-uploads'))['data']['id'];
+        self::assertSame(200, $this->putFile($id, '0', $lab)->getStatusCode());
+        self::assertSame(200, $this->putFile($id, '1', $topology)->getStatusCode());
+        self::assertSame(200, $this->putFile($id, '2', $config)->getStatusCode());
+        self::assertSame(200, $this->request('POST', '/api/v2/project-uploads/' . $id . '/complete')->getStatusCode());
+
+        $plan = $this->request('POST', '/api/v2/projects/plan', [
+            'uploadId' => $id,
+            'root' => '0',
+            'includeResolved' => true,
+        ]);
+        self::assertSame(200, $plan->getStatusCode(), (string) $plan->getBody());
+        self::assertTrue($this->json($plan)['data']['valid']);
+        self::assertStringContainsString('hostname zero', (string) $this->json($plan)['data']['resolved']['payload']['nodes'][0]['config']);
+
+        $import = $this->request('POST', '/api/v2/labs/import', ['uploadId' => $id, 'root' => '0']);
+        self::assertSame(201, $import->getStatusCode(), (string) $import->getBody());
+        $labId = (string) $this->json($import)['data']['id'];
+
+        $summary = $this->request('GET', '/api/v2/labs/' . $labId . '/project');
+        self::assertSame(200, $summary->getStatusCode(), (string) $summary->getBody());
+        $project = $this->json($summary)['data'];
+        self::assertSame('0', $project['root']);
+        self::assertSame(['0', '1', '2'], array_column($project['files'], 'path'));
+
+        $file0 = $this->request('GET', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('0'));
+        self::assertSame(200, $file0->getStatusCode(), (string) $file0->getBody());
+        self::assertSame($lab, $this->json($file0)['data']['content']);
+
+        $editedRoot = $lab . "# numeric root edit\n";
+        $saveZero = $this->request('PUT', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('0'), [
+            'content' => $editedRoot,
+            'projectRevision' => 1,
+        ]);
+        self::assertSame(200, $saveZero->getStatusCode(), (string) $saveZero->getBody());
+        self::assertSame(2, $this->json($saveZero)['data']['projectRevision']);
+
+        $addThree = $this->request('PUT', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('3'), [
+            'content' => "extra\n",
+            'projectRevision' => 2,
+        ]);
+        self::assertSame(200, $addThree->getStatusCode(), (string) $addThree->getBody());
+        self::assertSame(['0', '1', '2', '3'], array_column($this->json($addThree)['data']['files'], 'path'));
+
+        $apply = $this->request('POST', '/api/v2/labs/' . $labId . '/apply', [
+            'projectRevision' => 3,
+            'revision' => 1,
+        ]);
+        self::assertSame(200, $apply->getStatusCode(), (string) $apply->getBody());
+        $applied = $this->json($apply)['data'];
+        self::assertSame(2, $applied['revision']);
+
+        $after = $this->request('GET', '/api/v2/labs/' . $labId . '/project');
+        self::assertSame(200, $after->getStatusCode(), (string) $after->getBody());
+        self::assertSame(['0', '1', '2', '3'], array_column($this->json($after)['data']['files'], 'path'));
+        $savedRoot = $this->request('GET', '/api/v2/labs/' . $labId . '/project/files?path=' . rawurlencode('0'));
+        self::assertSame($editedRoot, $this->json($savedRoot)['data']['content']);
+    }
+
     public function testUploadSessionLifecycleAndInspectionWaitsForComplete(): void
     {
         $create = $this->request('POST', '/api/v2/project-uploads');
@@ -1156,6 +1315,37 @@ final class ProjectUploadApiTest extends TestCase
                 ->withHeader('Content-Type', 'application/json')
                 ->withBody((new StreamFactory())->createStream(json_encode($body, JSON_THROW_ON_ERROR)));
         }
+
+        return $this->app->handle($request);
+    }
+
+    /**
+     * @param array<string, string> $headers
+     */
+    private function rawJsonRequest(
+        string $method,
+        string $path,
+        string $rawBody,
+        array $headers = [],
+        ?string $cookie = null,
+        ?string $csrf = null,
+    ): ResponseInterface {
+        $request = (new ServerRequestFactory())->createServerRequest($method, $path, ['REMOTE_ADDR' => '127.0.0.1']);
+        $effectiveCookie = $cookie ?? $this->cookie;
+        $effectiveCsrf = $csrf ?? $this->csrf;
+        if ($effectiveCookie !== '') {
+            $request = $request->withCookieParams([Config::COOKIE_NAME => $effectiveCookie]);
+        }
+        if ($effectiveCsrf !== '') {
+            $request = $request->withHeader('X-CSRF-Token', $effectiveCsrf);
+        }
+        foreach ($headers as $name => $value) {
+            $request = $request->withHeader($name, $value);
+        }
+
+        $request = $request
+            ->withHeader('Content-Type', 'application/json')
+            ->withBody((new StreamFactory())->createStream($rawBody));
 
         return $this->app->handle($request);
     }

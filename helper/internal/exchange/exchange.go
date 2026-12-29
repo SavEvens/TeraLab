@@ -52,25 +52,37 @@ type Capability struct {
 	StreamHeader string
 }
 
-// Client performs the narrow code+PKCE exchange.
+// Client performs the narrow code+PKCE exchange and supplies the HTTP client
+// used for the raw capture stream.
 type Client struct {
-	HTTP    Doer
-	Origins origin.Set
+	HTTP       Doer
+	StreamHTTP Doer
+	Origins    origin.Set
 }
 
 // NewClient binds an HTTP client to the enrolled origins. Any *http.Client is
-// wrapped so redirects are refused even when a test or caller injects it.
+// wrapped so redirects are refused even when a test or caller injects it. The
+// same client is used for the stream until a caller with a dedicated streaming
+// client overrides StreamHTTP.
 func NewClient(httpClient Doer, origins origin.Set) *Client {
 	if client, ok := httpClient.(*http.Client); ok {
 		httpClient = httpclient.RefuseRedirects(client)
 	}
-	return &Client{HTTP: httpClient, Origins: origins}
+	return &Client{HTTP: httpClient, StreamHTTP: httpClient, Origins: origins}
 }
 
-// NewHTTPClient builds the production client. There is no option to skip TLS
-// verification: the system root pool is always used and TLS 1.2 is required.
-// Redirects are refused so the exchange proof cannot reach another host.
+// NewHTTPClient builds the production exchange client with a bounded request
+// timeout. There is no option to skip TLS verification: the system root pool
+// is always used and TLS 1.2 is required. Redirects are refused so the
+// exchange proof cannot reach another host.
 func NewHTTPClient() *http.Client {
+	return httpclient.NewExchange()
+}
+
+// NewStreamHTTPClient builds the production streaming client. It keeps bounded
+// connection and response-header waits but has no whole-body timeout, so a
+// long capture stream is not cut off by a fixed request deadline.
+func NewStreamHTTPClient() *http.Client {
 	return httpclient.New()
 }
 

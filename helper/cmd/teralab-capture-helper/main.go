@@ -49,6 +49,7 @@ func run() error {
 
 	finder := discovery.New(discovery.Config{Override: settings.WiresharkPath})
 	client := exchange.NewClient(exchange.NewHTTPClient(), settings.Origins)
+	client.StreamHTTP = exchange.NewStreamHTTPClient()
 	relayService := relay.New(relay.Config{AcceptTimeout: settings.AcceptTimeout})
 	launchService := launcher.New(launcher.Config{
 		Discovery: finder,

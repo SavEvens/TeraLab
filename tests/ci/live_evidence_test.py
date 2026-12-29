@@ -307,6 +307,51 @@ class ContractTests(PairCase):
         self.assertEqual({"b": 2}, json.loads(path.read_text(encoding="utf-8")))
         self.assertFalse(any(item.name.startswith(".") for item in self.dir.iterdir()))
 
+        # The failure-record CLI uses the same strict write path: a failed
+        # deploy must never follow a symlink or write through a symlinked dir.
+        record = self.dir / "deploy-failed.json"
+        result = subprocess.run(
+            [sys.executable, str(MODULE_PATH), "write-failure",
+             "--path", str(record), "--stage", "preflight",
+             "--error", "refused before any host change", "--commit", COMMIT],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        document = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual([], live_evidence.assert_schema(document, "failure"))
+        self.assertFalse(document["pass"])
+        self.assertEqual("preflight", document["stage"])
+        self.assertEqual(COMMIT, document["commit"])
+        self.assertEqual(0o644, stat.S_IMODE(record.stat().st_mode))
+
+        target = self.dir / "failure-target.json"
+        target.write_text("{}\n", encoding="utf-8")
+        record_link = self.dir / "failure-link.json"
+        record_link.symlink_to(target)
+        result = subprocess.run(
+            [sys.executable, str(MODULE_PATH), "write-failure",
+             "--path", str(record_link), "--stage", "preflight",
+             "--error", "untrusted helper", "--commit", COMMIT],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("cannot write the failure record", result.stderr)
+        self.assertEqual("{}\n", target.read_text(encoding="utf-8"))
+
+        real_dir = self.dir / "failure-dir"
+        real_dir.mkdir()
+        dir_link = self.dir / "failure-dir-link"
+        dir_link.symlink_to(real_dir)
+        result = subprocess.run(
+            [sys.executable, str(MODULE_PATH), "write-failure",
+             "--path", str(dir_link / "record.json"), "--stage", "preflight",
+             "--error", "untrusted helper", "--commit", COMMIT],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("cannot write the failure record", result.stderr)
+        self.assertEqual([], sorted(item.name for item in real_dir.iterdir()))
+
 
 class FixtureShapeTests(unittest.TestCase):
     """The committed fixtures must stay parseable and match their schema."""

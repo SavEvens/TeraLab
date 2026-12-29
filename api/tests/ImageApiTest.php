@@ -7,6 +7,7 @@ declare(strict_types=1);
 namespace TeraLab\Api\Tests;
 
 use PDO;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Slim\App as SlimApp;
@@ -34,6 +35,11 @@ final class ImageApiTest extends TestCase
     private string $csrf = '';
     /** @var list<array<string, mixed>> */
     private array $agentNodes = [];
+    /** @var array<string, mixed>|null */
+    private ?array $agentStatusResult = null;
+    private ?int $agentStatusFailure = null;
+    /** @var array<string, mixed>|null */
+    private ?array $agentNodeStatusResult = null;
 
     protected function setUp(): void
     {
@@ -61,10 +67,23 @@ final class ImageApiTest extends TestCase
                     ],
                 ], JSON_THROW_ON_ERROR)];
             }
-            if ($path === '/v1/system/status') {
+            if (str_starts_with($path, '/v1/node.status')) {
                 return [200, json_encode([
                     'ok' => true,
-                    'result' => ['nodes' => $this->agentNodes],
+                    'result' => $this->agentNodeStatusResult
+                        ?? ['id' => 'node', 'state' => 'stopped', 'ready' => false],
+                ], JSON_THROW_ON_ERROR)];
+            }
+            if ($path === '/v1/system/status') {
+                if ($this->agentStatusFailure !== null) {
+                    return [$this->agentStatusFailure, json_encode([
+                        'ok' => false,
+                        'error' => ['code' => 'unavailable', 'message' => 'agent unavailable'],
+                    ], JSON_THROW_ON_ERROR)];
+                }
+                return [200, json_encode([
+                    'ok' => true,
+                    'result' => $this->agentStatusResult ?? $this->defaultAgentStatus(),
                 ], JSON_THROW_ON_ERROR)];
             }
 
@@ -434,6 +453,261 @@ final class ImageApiTest extends TestCase
         self::assertSame(200, $delete->getStatusCode(), (string) $delete->getBody());
     }
 
+    public function testDeleteBlocksTemplateExtraDiskReference(): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('t', 180), 'extra-disk.qcow2');
+        file_put_contents(
+            $this->root . '/data/templates/disk-template.yaml',
+            "schema: 1\nid: disk-template\nname: Disk Template\nkind: qemu\noptions:\n"
+            . "  qemu_disks:\n    - slot: virtiob\n      image: extra-disk.qcow2\n",
+        );
+        $this->lab(
+            'disk-template-lab',
+            'Disk Template Lab',
+            '<node id="1" name="R1" type="qemu" template="disk-template" image=""/>',
+        );
+
+        $response = $this->request('DELETE', '/api/v2/images/' . $image['id']);
+
+        self::assertSame(409, $response->getStatusCode(), (string) $response->getBody());
+        self::assertSame(200, $this->request('GET', '/api/v2/images/' . $image['id'])->getStatusCode());
+        self::assertFileExists((string) $image['path']);
+    }
+
+    /**
+     * @return iterable<string, array{0: string}>
+     */
+    public static function labReferenceFields(): iterable
+    {
+        yield 'image' => ['image'];
+        yield 'iso' => ['iso'];
+        yield 'kernel' => ['kernel'];
+        yield 'initrd' => ['initrd'];
+    }
+
+    #[DataProvider('labReferenceFields')]
+    public function testDeleteBlocksLabNodeImageReference(string $field): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('f', 180), 'node-' . $field . '.qcow2');
+        $this->lab(
+            'node-ref-lab',
+            'Node Reference Lab',
+            '<node id="1" name="R1" type="qemu" template="csr1000v" ' . $field . '="' . $image['reference'] . '"/>',
+        );
+
+        $response = $this->request('DELETE', '/api/v2/images/' . $image['id']);
+
+        self::assertSame(409, $response->getStatusCode(), (string) $response->getBody());
+        self::assertFileExists((string) $image['path']);
+    }
+
+    public function testDeleteBlocksRunningSupplementaryImagePaths(): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('s', 180), 'supplementary.qcow2');
+        $this->agentNodes = [[
+            'id' => 'node-extra',
+            'name' => 'extra',
+            'state' => 'running',
+            'image' => '',
+            'images' => [$image['path']],
+        ]];
+
+        $response = $this->request('DELETE', '/api/v2/images/' . $image['id']);
+
+        self::assertSame(409, $response->getStatusCode(), (string) $response->getBody());
+        self::assertFileExists((string) $image['path']);
+    }
+
+    public function testDeleteRefusesWhenAgentStatusFails(): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('e', 180), 'status-fail.qcow2');
+        $this->agentStatusFailure = 503;
+
+        $response = $this->request('DELETE', '/api/v2/images/' . $image['id']);
+
+        self::assertSame(503, $response->getStatusCode(), (string) $response->getBody());
+        self::assertFileExists((string) $image['path']);
+        self::assertNotNull($this->pdo->query("SELECT id FROM images WHERE id = '" . $image['id'] . "'")->fetchColumn());
+    }
+
+    /**
+     * @return iterable<string, array{0: array<string, mixed>}>
+     */
+    public static function incompleteAgentInventories(): iterable
+    {
+        yield 'missing version marker' => [['nodes' => []]];
+        yield 'wrong version marker' => [['image_inventory_version' => 2, 'nodes' => []]];
+        yield 'running node without inventory images' => [[
+            'image_inventory_version' => 1,
+            'nodes' => [['id' => 'n1', 'state' => 'running', 'image' => '']],
+        ]];
+        yield 'node with unknown runtime state' => [[
+            'image_inventory_version' => 1,
+            'nodes' => [['id' => 'n1', 'state' => 'paused', 'images' => []]],
+        ]];
+        yield 'non-list images field' => [[
+            'image_inventory_version' => 1,
+            'nodes' => [['id' => 'n1', 'state' => 'running', 'images' => '/tmp/a.qcow2']],
+        ]];
+    }
+
+    /**
+     * @param array<string, mixed> $status
+     */
+    #[DataProvider('incompleteAgentInventories')]
+    public function testDeleteRefusesIncompleteOrMixedVersionAgentInventory(array $status): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('m', 180), 'mixed.qcow2');
+        $this->agentStatusResult = $status;
+
+        $response = $this->request('DELETE', '/api/v2/images/' . $image['id']);
+
+        self::assertSame(503, $response->getStatusCode(), (string) $response->getBody());
+        self::assertFileExists((string) $image['path']);
+    }
+
+    public function testDeleteRefusesIncompleteLabInventory(): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('l', 180), 'lab-partial.qcow2');
+        $this->lab(
+            'healthy-lab',
+            'Healthy Lab',
+            '<node id="1" name="R1" type="qemu" template="csr1000v" image=""/>',
+        );
+        file_put_contents($this->root . '/labs/broken.unl', '<lab name="broken"><topology>');
+
+        $response = $this->request('DELETE', '/api/v2/images/' . $image['id']);
+
+        self::assertSame(503, $response->getStatusCode(), (string) $response->getBody());
+        self::assertFileExists((string) $image['path']);
+    }
+
+    public function testInternalImagePathsAreNotExposedToUnauthorizedRoles(): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('p', 180), 'private-path.qcow2');
+        $imagePath = (string) $image['path'];
+        $this->agentNodes = [[
+            'id' => 'node-private-path',
+            'name' => 'private-path',
+            'state' => 'running',
+            'image' => $imagePath,
+            'images' => [$imagePath],
+        ]];
+
+        [$editorCookie, $editorCsrf] = $this->editorSession();
+        $savedCookie = $this->cookie;
+        $savedCsrf = $this->csrf;
+        $this->cookie = $editorCookie;
+        $this->csrf = $editorCsrf;
+        try {
+            $list = $this->request('GET', '/api/v2/images');
+            self::assertSame(200, $list->getStatusCode());
+            $listBody = (string) $list->getBody();
+            self::assertStringNotContainsString($this->root, $listBody);
+            self::assertStringNotContainsString($imagePath, $listBody);
+            $rows = $this->json($list)['data'];
+            self::assertIsArray($rows);
+            self::assertArrayNotHasKey('path', $rows[0]);
+            self::assertArrayNotHasKey('backing_file', $rows[0]);
+
+            $show = $this->request('GET', '/api/v2/images/' . $image['id']);
+            self::assertSame(200, $show->getStatusCode());
+            $showBody = (string) $show->getBody();
+            self::assertStringNotContainsString($this->root, $showBody);
+            self::assertStringNotContainsString($imagePath, $showBody);
+            $row = $this->json($show)['data'];
+            self::assertIsArray($row);
+            self::assertArrayNotHasKey('path', $row);
+            self::assertArrayNotHasKey('backing_file', $row);
+
+            $host = $this->request('GET', '/api/v2/system/host');
+            self::assertSame(403, $host->getStatusCode(), (string) $host->getBody());
+            self::assertStringNotContainsString($imagePath, (string) $host->getBody());
+            self::assertStringNotContainsString($this->root, (string) $host->getBody());
+        } finally {
+            $this->cookie = $savedCookie;
+            $this->csrf = $savedCsrf;
+        }
+    }
+
+    public function testNodeStatusProjectionDropsInternalImageInventory(): void
+    {
+        $imagePath = $this->root . '/data/images/qemu/internal/base.qcow2';
+        $this->agentNodeStatusResult = [
+            'id' => 'projection-lab-1',
+            'state' => 'running',
+            'ready' => true,
+            'image' => $imagePath,
+            'images' => [$imagePath, '/var/lib/teralab/images/iso/boot.iso'],
+            'iso' => '/var/lib/teralab/images/iso/boot.iso',
+            'kernel' => '/var/lib/teralab/images/iso/vmlinuz',
+            'initrd' => '/var/lib/teralab/images/iso/initrd',
+            'disks' => [['slot' => 'virtiob', 'image' => '/var/lib/teralab/images/qemu/extra.qcow2']],
+        ];
+        $this->lab(
+            'projection-lab',
+            'Projection Lab',
+            '<node id="1" name="PC1" type="vpcs" template="csr1000v" image=""/>',
+        );
+
+        $response = $this->request('GET', '/api/v2/labs/projection-lab/nodes/1/status');
+
+        self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
+        $data = $this->json($response)['data'];
+        self::assertIsArray($data);
+        foreach (['images', 'iso', 'kernel', 'initrd', 'disks'] as $key) {
+            self::assertArrayNotHasKey($key, $data, 'node status must not project internal image inventory key ' . $key);
+        }
+        $body = (string) $response->getBody();
+        self::assertStringNotContainsString($imagePath, $body);
+        self::assertStringNotContainsString('/var/lib/teralab/images/', $body);
+    }
+
+    public function testDeleteRefusesUnavailableTemplateInventory(): void
+    {
+        $image = $this->uploadImage("QFI\xfb" . str_repeat('u', 180), 'template-missing.qcow2');
+        $this->lab(
+            'missing-template-lab',
+            'Missing Template Lab',
+            '<node id="1" name="R1" type="qemu" template="missing-template" image=""/>',
+        );
+
+        $response = $this->request('DELETE', '/api/v2/images/' . $image['id']);
+
+        self::assertSame(503, $response->getStatusCode(), (string) $response->getBody());
+        self::assertFileExists((string) $image['path']);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function defaultAgentStatus(): array
+    {
+        $nodes = [];
+        foreach ($this->agentNodes as $node) {
+            if (!array_key_exists('images', $node)) {
+                $node['images'] = is_string($node['image'] ?? null) && $node['image'] !== ''
+                    ? [$node['image']]
+                    : [];
+            }
+            $nodes[] = $node;
+        }
+
+        return [
+            'image_inventory_version' => 1,
+            'nodes' => $nodes,
+        ];
+    }
+
+    private function lab(string $id, string $name, string $nodesXml): void
+    {
+        file_put_contents(
+            $this->root . '/labs/' . $id . '.unl',
+            '<?xml version="1.0" encoding="UTF-8"?><lab name="' . $name . '" id="' . $id . '" version="1">'
+            . '<topology><nodes>' . $nodesXml . '</nodes><networks/></topology></lab>',
+        );
+    }
+
     private function addons(): string
     {
         return $this->root . '/addons';
@@ -456,10 +730,16 @@ final class ImageApiTest extends TestCase
             ':role' => 'editor',
             ':now' => time(),
         ]);
+        $savedCookie = $this->cookie;
+        $savedCsrf = $this->csrf;
+        $this->cookie = '';
+        $this->csrf = '';
         $response = $this->request('POST', '/api/v2/auth/login', [
             'username' => 'editor',
             'password' => $password,
         ]);
+        $this->cookie = $savedCookie;
+        $this->csrf = $savedCsrf;
         self::assertSame(200, $response->getStatusCode(), (string) $response->getBody());
 
         return [$this->cookie($response), (string) $this->json($response)['csrf_token']];

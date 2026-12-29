@@ -300,3 +300,41 @@ describe('browser capture lifecycle', () => {
     expect(socket.readyState).toBe(1)
   })
 })
+
+describe('D2 MED-15 capture socket construction rollback', () => {
+  const deleteCalls = () => fetch.mock.calls.filter(([, init]) => init?.method === 'DELETE')
+
+  it('rolls back a throwing socket constructor, preserves prior selection and deletes the server capture once', async () => {
+    const first = await start()
+    expect(FakeSocket.instances).toHaveLength(1)
+    expect(captures.captureState.active).toBe(first.id)
+    const tabIds = captures.captureState.tabs.map((tab) => tab.id)
+    fetch.mockClear()
+
+    captures.setCaptureSocketFactory(() => { throw new Error('socket construction failed') })
+    await expect(start()).rejects.toThrow('socket construction failed')
+
+    expect(captures.captureState.tabs.map((tab) => tab.id)).toEqual(tabIds)
+    expect(captures.captureState.active).toBe(first.id)
+    expect(FakeSocket.instances).toHaveLength(1)
+    const deletes = deleteCalls()
+    expect(deletes).toHaveLength(1)
+    expect(deletes[0][0]).toBe('/api/v2/labs/lab%201/nodes/2/interfaces/1/captures/capture-1')
+  })
+
+  it('keeps no tab or active selection when socket creation fails and treats cleanup failure as best-effort', async () => {
+    fetch.mockImplementation(async (url, init) => {
+      if (init?.method === 'DELETE') throw new Error('cleanup unavailable')
+      return createResponse()
+    })
+    captures.setCaptureSocketFactory(() => { throw new Error('blocked by browser') })
+
+    await expect(start()).rejects.toThrow('blocked by browser')
+
+    expect(captures.captureState.tabs).toEqual([])
+    expect(captures.captureState.active).toBe(null)
+    const deletes = deleteCalls()
+    expect(deletes).toHaveLength(1)
+    expect(deletes[0][0]).toBe('/api/v2/labs/lab%201/nodes/2/interfaces/1/captures/capture-1')
+  })
+})

@@ -219,15 +219,38 @@ func TestResolveUnderStaysSingleRoot(t *testing.T) {
 }
 
 func TestInspectRunsQEMUImgAsVMUserAndStagesUnreadableFiles(t *testing.T) {
-	path := writeQCOW2(t, t.TempDir())
-	qemuImg := filepath.Join(t.TempDir(), "qemu-img")
+	base := t.TempDir()
+	sourceDir := filepath.Join(base, "src")
+	stagingRoot := filepath.Join(base, "tmp")
+	for _, dir := range []string{sourceDir, stagingRoot} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("TMPDIR", stagingRoot)
+	path := writeQCOW2(t, sourceDir)
+	qemuImg := filepath.Join(sourceDir, "qemu-img")
 	if err := os.WriteFile(qemuImg, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
+	type ownership struct {
+		path string
+		uid  int
+		gid  int
+	}
+	var owned []ownership
+	originalChown := chownStaged
+	chownStaged = func(name string, uid, gid int) error {
+		owned = append(owned, ownership{path: name, uid: uid, gid: gid})
+		return nil
+	}
+	t.Cleanup(func() { chownStaged = originalChown })
+
 	var inspected string
+	var stagedDir string
 	var executedCredential *syscall.Credential
-	var stagedMode os.FileMode
+	var stagedMode, stagedDirMode os.FileMode
 	var stagedData []byte
 	command := Command{
 		Credential: &syscall.Credential{Uid: 997, Gid: 989, Groups: []uint32{993}},
@@ -235,11 +258,17 @@ func TestInspectRunsQEMUImgAsVMUserAndStagesUnreadableFiles(t *testing.T) {
 		Run: func(cmd *exec.Cmd) ([]byte, error) {
 			executedCredential = cmd.SysProcAttr.Credential
 			inspected = cmd.Args[len(cmd.Args)-1]
+			stagedDir = filepath.Dir(inspected)
 			info, err := os.Stat(inspected)
 			if err != nil {
 				return nil, err
 			}
 			stagedMode = info.Mode().Perm()
+			dirInfo, err := os.Stat(stagedDir)
+			if err != nil {
+				return nil, err
+			}
+			stagedDirMode = dirInfo.Mode().Perm()
 			stagedData, _ = os.ReadFile(inspected)
 
 			return []byte(`{"format":"qcow2","virtual-size":1024}`), nil
@@ -255,14 +284,38 @@ func TestInspectRunsQEMUImgAsVMUserAndStagesUnreadableFiles(t *testing.T) {
 	if inspected == path {
 		t.Fatal("a 0600 upload must be staged for the VM user")
 	}
-	if stagedMode != 0o644 {
-		t.Fatalf("staging copy mode = %04o, want 0644", stagedMode)
+	if stagedDir == stagingRoot {
+		t.Fatalf("staging copy was placed directly in the shared temp root %q", stagingRoot)
+	}
+	if stagedDirMode != 0o700 {
+		t.Fatalf("staging directory mode = %04o, want 0700", stagedDirMode)
+	}
+	if stagedMode != 0o600 {
+		t.Fatalf("staging copy mode = %04o, want 0600", stagedMode)
 	}
 	if len(stagedData) == 0 {
 		t.Fatal("staging copy is empty")
 	}
+	if len(owned) != 2 {
+		t.Fatalf("ownership changes = %v, want copy and directory", owned)
+	}
+	for _, entry := range owned {
+		if entry.uid != 997 || entry.gid != 989 {
+			t.Fatalf("staging ownership = %d:%d, want 997:989", entry.uid, entry.gid)
+		}
+	}
 	if _, err := os.Stat(inspected); !os.IsNotExist(err) {
 		t.Fatalf("staging copy was not removed: %v", err)
+	}
+	if _, err := os.Stat(stagedDir); !os.IsNotExist(err) {
+		t.Fatalf("staging directory was not removed: %v", err)
+	}
+	entries, err := os.ReadDir(stagingRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("staging temp root not empty after inspect: %v", entries)
 	}
 	info, err := os.Stat(path)
 	if err != nil {

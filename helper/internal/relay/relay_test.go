@@ -6,6 +6,7 @@ package relay
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -533,6 +534,133 @@ func TestStreamWiresharkExitCancelsRemoteRequest(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("relay did not finish after Wireshark exit")
+	}
+}
+
+type failingBody struct {
+	sent bool
+}
+
+func (b *failingBody) Read(p []byte) (int, error) {
+	if !b.sent {
+		b.sent = true
+		const partial = "partial-pcapng"
+		copy(p, partial)
+		return len(partial), nil
+	}
+	return 0, errors.New("body read failed after headers")
+}
+
+func (b *failingBody) Close() error { return nil }
+
+// TestStreamReportsPostHeaderCopyErrors pins that a failure after the HTTP
+// status and headers have been accepted is reported as relay_failed rather
+// than masked by the relay's own cancellation.
+func TestStreamReportsPostHeaderCopyErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("http-body-error", func(t *testing.T) {
+		t.Parallel()
+		doer := &captureDoer{response: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/x-pcapng"}},
+			Body:       &failingBody{},
+		}}
+		serverConn, clientConn := loopbackPipe(t, loopbackAddr(12345))
+		received := make(chan []byte, 1)
+		go func() {
+			data, _ := io.ReadAll(clientConn)
+			received <- data
+		}()
+		err := New(Config{}).Stream(context.Background(), serverConn,
+			"http://127.0.0.1:1"+streamPath, streamHeader, testToken, doer)
+		if !apierr.Is(err, apierr.CodeRelayFailed) {
+			t.Fatalf("post-header body error = %v, want relay_failed", err)
+		}
+		if data := <-received; string(data) != "partial-pcapng" {
+			t.Fatalf("partial stream bytes = %q", data)
+		}
+	})
+
+	t.Run("http-connection-truncated", func(t *testing.T) {
+		t.Parallel()
+		handlerErr := make(chan error, 1)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hijacker, ok := w.(http.Hijacker)
+			if !ok {
+				handlerErr <- errors.New("response writer cannot hijack")
+				return
+			}
+			conn, buffered, err := hijacker.Hijack()
+			if err != nil {
+				handlerErr <- err
+				return
+			}
+			_, writeErr := buffered.WriteString(
+				"HTTP/1.1 200 OK\r\nContent-Type: application/x-pcapng\r\nContent-Length: 100\r\n\r\npartial")
+			if writeErr == nil {
+				writeErr = buffered.Flush()
+			}
+			_ = conn.Close()
+			handlerErr <- writeErr
+		}))
+		defer server.Close()
+		serverConn, clientConn := loopbackPipe(t, loopbackAddr(12345))
+		received := make(chan []byte, 1)
+		go func() {
+			data, _ := io.ReadAll(clientConn)
+			received <- data
+		}()
+		err := New(Config{}).Stream(context.Background(), serverConn,
+			server.URL+streamPath, streamHeader, testToken, httpclient.New())
+		if handlerError := <-handlerErr; handlerError != nil {
+			t.Fatal(handlerError)
+		}
+		if !apierr.Is(err, apierr.CodeRelayFailed) {
+			t.Fatalf("truncated HTTP body error = %v, want relay_failed", err)
+		}
+		if data := <-received; string(data) != "partial" {
+			t.Fatalf("partial stream bytes = %q", data)
+		}
+	})
+}
+
+// TestStreamIntentionalCancellationStillSucceeds ensures local Wireshark exit
+// remains a normal completion with the production streaming client.
+func TestStreamIntentionalCancellationStillSucceeds(t *testing.T) {
+	t.Parallel()
+	cancelled := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "pcapng")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+		cancelled <- struct{}{}
+	}))
+	defer server.Close()
+	serverConn, clientConn := loopbackPipe(t, loopbackAddr(12345))
+	finished := make(chan error, 1)
+	go func() {
+		finished <- New(Config{}).Stream(context.Background(), serverConn,
+			server.URL+streamPath, streamHeader, testToken, httpclient.New())
+	}()
+	buffer := make([]byte, 16)
+	if _, err := clientConn.Read(buffer); err != nil {
+		t.Fatal(err)
+	}
+	_ = clientConn.Close()
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("production stream request was not cancelled when Wireshark closed")
+	}
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatalf("intentional cancellation returned %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not finish after intentional cancellation")
 	}
 }
 

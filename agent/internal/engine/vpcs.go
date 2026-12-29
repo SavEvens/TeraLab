@@ -11,7 +11,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 
 	"github.com/creack/pty"
@@ -142,6 +141,10 @@ func vpcsMACOffset(spec Spec) int {
 }
 
 func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startVPCSAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startVPCSAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
 	if _, err := os.Stat(m.cfg.VPCSBinary); err != nil {
 		return NodeInfo{}, fmt.Errorf("%w: vpcs binary not found at %s", ErrEngineUnavailable, m.cfg.VPCSBinary)
 	}
@@ -149,6 +152,23 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 	if err != nil {
 		return NodeInfo{}, err
 	}
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
+
+	macOffset, vpcsReservation, err := m.reserveVPCSMACOffset(spec)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	registered := false
+	defer func() {
+		if !registered {
+			m.releaseVPCSMACReservation(vpcsReservation)
+		}
+	}()
 
 	tap := spec.TapName(0)
 	bridge := spec.Networks[0]
@@ -173,7 +193,7 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 		m.cleanupTaps([]string{tap})
 		return NodeInfo{}, fmt.Errorf("open vpcs pty: %w", err)
 	}
-	logFile, err := os.OpenFile(filepath.Join(runDir, "engine.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	logFile, err := handle.openLog("engine.log", 0o640, identity, attempt)
 	if err != nil {
 		_ = ptmx.Close()
 		_ = tty.Close()
@@ -188,7 +208,7 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 		"-s", fmt.Sprint(listenPort),
 		"-c", fmt.Sprint(sendPort),
 		"-t", "127.0.0.1",
-		"-m", fmt.Sprint(vpcsMACOffset(spec)),
+		"-m", fmt.Sprint(macOffset),
 	)
 	command.Dir = runDir
 	command.Env = engineEnvironment([]string{
@@ -220,6 +240,15 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 	_ = tty.Close()
 	_ = logFile.Close()
 
+	if err := waitForUDPOwned(listenPort, command.Process.Pid, 5*time.Second); err != nil {
+		_ = command.Process.Kill()
+		_ = command.Wait()
+		_ = ptmx.Close()
+		_ = relay.Close()
+		m.cleanupTaps([]string{tap})
+		return NodeInfo{}, fmt.Errorf("vpcs udp console did not start: %w", err)
+	}
+
 	cgroupPath, err := m.applyCgroup(command.Process.Pid, spec)
 	if err != nil {
 		_ = command.Process.Kill()
@@ -231,20 +260,21 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 	}
 
 	node := &Node{
-		Spec:        spec,
-		Cmd:         command,
-		PTY:         ptmx,
-		Relays:      []io.Closer{relay},
-		RunDir:      runDir,
-		Taps:        []string{tap},
-		CgroupPath:  cgroupPath,
-		LabUID:      identity.UID,
-		LabGID:      identity.GID,
-		State:       "running",
-		Started:     time.Now(),
-		Done:        make(chan struct{}),
-		consoleDone: make(chan struct{}),
-		subscribers: map[chan []byte]struct{}{},
+		Spec:            spec,
+		Cmd:             command,
+		PTY:             ptmx,
+		Relays:          []io.Closer{relay},
+		RunDir:          runDir,
+		Taps:            []string{tap},
+		CgroupPath:      cgroupPath,
+		LabUID:          identity.UID,
+		LabGID:          identity.GID,
+		State:           "running",
+		Started:         time.Now(),
+		vpcsReservation: vpcsReservation,
+		Done:            make(chan struct{}),
+		consoleDone:     make(chan struct{}),
+		subscribers:     map[chan []byte]struct{}{},
 	}
 	go m.pumpPTY(node)
 
@@ -252,6 +282,7 @@ func (m *Manager) startVPCS(spec Spec, runDir string) (NodeInfo, error) {
 	if err != nil {
 		return info, err
 	}
+	registered = true
 	// VPCS is ready once its prompt answers on the console.
 	m.startConsoleProbe(node, nil)
 

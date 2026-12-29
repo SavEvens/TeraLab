@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/SavEvens/TeraLab/agent/internal/engine"
@@ -24,7 +25,13 @@ import (
 
 // cleanupInterval is how often the gateway sweeps expired console tokens even
 // when no handshake arrives.
-const cleanupInterval = 30 * time.Second
+const (
+	cleanupInterval        = 30 * time.Second
+	maxConsoleMessageBytes = 1 << 20 // large enough for terminal paste/VNC clipboard
+	consolePingInterval    = 30 * time.Second
+	consolePongWait        = 90 * time.Second
+	consoleWriteTimeout    = 10 * time.Second
+)
 
 // Options carries the gateway's browser-facing policy. The zero value keeps
 // the same-origin default and discards log records.
@@ -47,6 +54,14 @@ type Gateway struct {
 	allowedOrigins []string
 	logger         *slog.Logger
 	cleanupStop    chan struct{}
+
+	readLimit    int64
+	pingInterval time.Duration
+	pongWait     time.Duration
+	writeTimeout time.Duration
+	connections  *wsTracker
+	shutdownOnce sync.Once
+	shutdownErr  error
 }
 
 func New(addr string, manager *engine.Manager, tokens *token.Store, options Options) *Gateway {
@@ -60,6 +75,11 @@ func New(addr string, manager *engine.Manager, tokens *token.Store, options Opti
 		tokens:         tokens,
 		allowedOrigins: append([]string(nil), options.AllowedOrigins...),
 		logger:         logger,
+		readLimit:      maxConsoleMessageBytes,
+		pingInterval:   consolePingInterval,
+		pongWait:       consolePongWait,
+		writeTimeout:   consoleWriteTimeout,
+		connections:    newWSTracker(defaultWSLimits()),
 	}
 	gateway.upgrader = websocket.Upgrader{
 		ReadBufferSize:  4096,
@@ -130,16 +150,25 @@ func (g *Gateway) startCleanup() {
 	}()
 }
 
-func (g *Gateway) Shutdown(ctx context.Context) error {
-	if g.cleanupStop != nil {
-		close(g.cleanupStop)
-		g.cleanupStop = nil
-	}
-	if g.server == nil {
-		return nil
-	}
+// StopAdmissions rejects new console WebSocket connections immediately.
+func (g *Gateway) StopAdmissions() {
+	g.connections.stopAdmissions()
+}
 
-	return g.server.Shutdown(ctx)
+func (g *Gateway) Shutdown(ctx context.Context) error {
+	g.shutdownOnce.Do(func() {
+		if g.cleanupStop != nil {
+			close(g.cleanupStop)
+			g.cleanupStop = nil
+		}
+		g.connections.stopAdmissions()
+		g.connections.closeAll()
+		if g.server != nil {
+			g.shutdownErr = g.server.Shutdown(ctx)
+		}
+		g.connections.waitEmpty(ctx)
+	})
+	return g.shutdownErr
 }
 
 // authorizeConsole validates the browser origin and extracts the capability
@@ -224,11 +253,29 @@ func validTokenValue(value string) bool {
 	return true
 }
 
+func (g *Gateway) acquireBridgeLease(user, node string) (*wsLease, bool) {
+	lease, ok := g.connections.acquire(user, node)
+	if !ok {
+		return nil, false
+	}
+	return lease, true
+}
+
+func writeConnectionLimit(writer http.ResponseWriter) {
+	http.Error(writer, "too many console WebSocket connections", http.StatusTooManyRequests)
+}
+
 func (g *Gateway) handleSerial(writer http.ResponseWriter, request *http.Request) {
 	entry, protocol, ok := g.authorizeConsole(writer, request)
 	if !ok {
 		return
 	}
+	lease, ok := g.acquireBridgeLease(entry.UserID, entry.NodeID)
+	if !ok {
+		writeConnectionLimit(writer)
+		return
+	}
+	defer lease.release()
 	session, ok := g.manager.AttachPTY(entry.NodeID)
 	if !ok {
 		http.Error(writer, "node is not running", http.StatusNotFound)
@@ -236,9 +283,9 @@ func (g *Gateway) handleSerial(writer http.ResponseWriter, request *http.Request
 	}
 	defer session.Close()
 
-	g.bridgeProtocol(writer, request, session, func(data []byte) bool {
+	g.bridgeWithLease(writer, request, session, func(data []byte) bool {
 		return consumeResizeFrame(session, data)
-	}, protocol)
+	}, protocol, lease)
 }
 
 func (g *Gateway) handleVNC(writer http.ResponseWriter, request *http.Request) {
@@ -246,6 +293,12 @@ func (g *Gateway) handleVNC(writer http.ResponseWriter, request *http.Request) {
 	if !ok {
 		return
 	}
+	lease, ok := g.acquireBridgeLease(entry.UserID, entry.NodeID)
+	if !ok {
+		writeConnectionLimit(writer)
+		return
+	}
+	defer lease.release()
 	port, _, ok := g.manager.VNC(entry.NodeID)
 	if !ok {
 		http.Error(writer, "node has no vnc console", http.StatusNotFound)
@@ -259,7 +312,7 @@ func (g *Gateway) handleVNC(writer http.ResponseWriter, request *http.Request) {
 	}
 	defer stream.Close()
 
-	g.bridgeProtocol(writer, request, stream, nil, protocol)
+	g.bridgeWithLease(writer, request, stream, nil, protocol, lease)
 }
 
 func (g *Gateway) handleTCP(writer http.ResponseWriter, request *http.Request) {
@@ -267,6 +320,12 @@ func (g *Gateway) handleTCP(writer http.ResponseWriter, request *http.Request) {
 	if !ok {
 		return
 	}
+	lease, ok := g.acquireBridgeLease(entry.UserID, entry.NodeID)
+	if !ok {
+		writeConnectionLimit(writer)
+		return
+	}
+	defer lease.release()
 	port, ok := g.manager.TCPConsole(entry.NodeID)
 	if !ok {
 		http.Error(writer, "node has no tcp console", http.StatusNotFound)
@@ -280,7 +339,7 @@ func (g *Gateway) handleTCP(writer http.ResponseWriter, request *http.Request) {
 	}
 	defer stream.Close()
 
-	g.bridgeProtocol(writer, request, stream, nil, protocol)
+	g.bridgeWithLease(writer, request, stream, nil, protocol, lease)
 }
 
 // resizeTarget is the part of a serial console session the gateway drives.
@@ -316,6 +375,23 @@ func (g *Gateway) bridgeProtocol(
 	consume func([]byte) bool,
 	subprotocol string,
 ) {
+	lease, ok := g.acquireBridgeLease("", "")
+	if !ok {
+		writeConnectionLimit(writer)
+		return
+	}
+	defer lease.release()
+	g.bridgeWithLease(writer, request, stream, consume, subprotocol, lease)
+}
+
+func (g *Gateway) bridgeWithLease(
+	writer http.ResponseWriter,
+	request *http.Request,
+	stream io.ReadWriteCloser,
+	consume func([]byte) bool,
+	subprotocol string,
+	lease *wsLease,
+) {
 	upgrader := g.upgrader
 	if subprotocol != "" {
 		upgrader.Subprotocols = []string{subprotocol}
@@ -324,11 +400,26 @@ func (g *Gateway) bridgeProtocol(
 	if err != nil {
 		return
 	}
+	if !g.connections.track(lease, connection) {
+		return
+	}
 	defer connection.Close()
+	if g.readLimit > 0 {
+		connection.SetReadLimit(g.readLimit)
+	}
+	pongWait := g.pongWait
+	pingInterval := g.pingInterval
+	writeTimeout := g.writeTimeout
+	if pongWait > 0 {
+		_ = connection.SetReadDeadline(time.Now().Add(pongWait))
+		connection.SetPongHandler(func(string) error {
+			return connection.SetReadDeadline(time.Now().Add(pongWait))
+		})
+	}
 
 	done := make(chan struct{})
+	defer close(done)
 	go func() {
-		defer close(done)
 		defer func() { _ = connection.Close() }()
 		buffer := make([]byte, 8192)
 		for {
@@ -336,16 +427,40 @@ func (g *Gateway) bridgeProtocol(
 			if readErr != nil {
 				return
 			}
+			if writeTimeout > 0 {
+				_ = connection.SetWriteDeadline(time.Now().Add(writeTimeout))
+			}
 			if writeErr := connection.WriteMessage(websocket.BinaryMessage, buffer[:count]); writeErr != nil {
 				return
 			}
 		}
 	}()
+	if pingInterval > 0 && pongWait > 0 {
+		go func() {
+			ticker := time.NewTicker(pingInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-done:
+					return
+				case <-ticker.C:
+					deadline := time.Now().Add(writeTimeout)
+					if writeTimeout <= 0 {
+						deadline = time.Now().Add(consoleWriteTimeout)
+					}
+					_ = connection.WriteControl(websocket.PingMessage, nil, deadline)
+				}
+			}
+		}()
+	}
 
 	for {
 		_, data, readErr := connection.ReadMessage()
 		if readErr != nil {
 			return
+		}
+		if pongWait > 0 {
+			_ = connection.SetReadDeadline(time.Now().Add(pongWait))
 		}
 		if consume != nil && consume(data) {
 			continue

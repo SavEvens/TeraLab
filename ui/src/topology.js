@@ -11,8 +11,8 @@ export function nodeFromLab(raw, index) {
     id: String(raw.id),
     type: 'lab',
     position: {
-      x: raw.left || 80 + (index % 4) * 220,
-      y: raw.top || 80 + Math.floor(index / 4) * 140
+      x: raw.left ?? 80 + (index % 4) * 220,
+      y: raw.top ?? 80 + Math.floor(index / 4) * 140
     },
     data: {
       id: String(raw.id),
@@ -42,7 +42,9 @@ export function nodeFromLab(raw, index) {
         id: Number(iface.id ?? port),
         name: iface.name || defaultPortName(raw.type || 'qemu', port),
         type: iface.type || 'ethernet',
-        network_id: String(iface.network_id || ''),
+        network_id: iface.network_id === null || iface.network_id === undefined
+          ? ''
+          : String(iface.network_id),
         attributes: iface.attributes && typeof iface.attributes === 'object' ? iface.attributes : {}
       }))
     }

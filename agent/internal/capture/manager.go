@@ -182,14 +182,16 @@ func (s *Session) Reason() string {
 // Manager owns pending capabilities and active sessions. It never persists a
 // session and never writes a capture file.
 type Manager struct {
-	cfg      Config
-	store    *Store
-	resolver Resolver
-	logger   *slog.Logger
-	starter  processStarter
+	cfg        Config
+	store      *Store
+	resolver   Resolver
+	logger     *slog.Logger
+	starter    processStarter
+	workDirOps workDirOwnershipOps
 
-	mu       sync.Mutex
-	sessions map[string]*Session
+	mu           sync.Mutex
+	sessions     map[string]*Session
+	shuttingDown bool
 
 	lifecycleMu  sync.Mutex
 	shutdownOnce sync.Once
@@ -202,12 +204,13 @@ func NewManager(cfg Config) *Manager {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	manager := &Manager{
-		cfg:      cfg,
-		store:    NewStore(),
-		resolver: cfg.Resolver,
-		logger:   logger,
-		starter:  defaultProcessStarter,
-		sessions: map[string]*Session{},
+		cfg:        cfg,
+		store:      NewStore(),
+		resolver:   cfg.Resolver,
+		logger:     logger,
+		starter:    defaultProcessStarter,
+		workDirOps: defaultWorkDirOwnershipOps(),
+		sessions:   map[string]*Session{},
 	}
 	if cfg.Now != nil {
 		manager.store = newStoreAt(cfg.Now)
@@ -308,6 +311,10 @@ func (m *Manager) Open(request OpenRequest) (OpenResult, error) {
 	}
 
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return OpenResult{}, ErrUnavailable
+	}
 	if err := m.checkCapacityLocked(request.UserID, request.NodeID, request.InterfaceIndex); err != nil {
 		m.mu.Unlock()
 		return OpenResult{}, err
@@ -430,6 +437,12 @@ func (m *Manager) Stop(request StopRequest) error {
 // StartSession consumes a capability and registers the session. It deliberately
 // does not spawn processes: the gateway does that only after authorization.
 func (m *Manager) StartSession(capability string, mode Mode) (*Session, error) {
+	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return nil, ErrUnavailable
+	}
+	m.mu.Unlock()
 	pending, ok := m.store.ConsumeRaw(capability)
 	if !ok {
 		return nil, ErrInvalidCapability
@@ -452,6 +465,11 @@ func (m *Manager) StartSession(capability string, mode Mode) (*Session, error) {
 		return nil, ErrUnavailable
 	}
 	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		m.store.RevokeCapture(pending.ID)
+		return nil, ErrUnavailable
+	}
 	if _, exists := m.sessions[pending.ID]; exists {
 		m.mu.Unlock()
 		m.store.RevokeCapture(pending.ID)
@@ -558,6 +576,7 @@ func (m *Manager) InvalidateNode(nodeID string) {
 func (m *Manager) Shutdown() {
 	m.shutdownOnce.Do(func() {
 		m.mu.Lock()
+		m.shuttingDown = true
 		var sessions []*Session
 		for _, session := range m.sessions {
 			sessions = append(sessions, session)
@@ -588,6 +607,7 @@ type captureStream struct {
 	tsharkOut   *io.PipeReader
 	tsharkOutW  *io.PipeWriter
 	stderr      *cappedBuffer
+	closeOnce   sync.Once
 }
 
 func (m *Manager) startStream(session *Session) (*captureStream, error) {
@@ -599,7 +619,7 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 	if session.Mode == ModeAnalyzer && (session.Target.LabUID == 0 || session.Target.LabGID == 0) {
 		return nil, ErrUnavailable
 	}
-	if err := prepareWorkDir(session.WorkDir, session.Target); err != nil {
+	if err := prepareWorkDirWithOps(session.WorkDir, session.Target, m.workDirOps); err != nil {
 		return nil, err
 	}
 	stream := &captureStream{stderr: &cappedBuffer{limit: maxProgramStderr}}
@@ -633,12 +653,7 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 		tsharkSpec := buildTSharkSpec(m.cfg.TShark, session.Target, session.Binding.Options, session.WorkDir, inRead, ekWrite, stream.stderr)
 		process, err := m.starter(tsharkSpec)
 		if err != nil {
-			_ = read.Close()
-			_ = write.Close()
-			_ = inRead.Close()
-			_ = inWrite.Close()
-			_ = ekRead.Close()
-			_ = ekWrite.Close()
+			closeStream(stream)
 			return nil, err
 		}
 		stream.tshark = process
@@ -650,30 +665,6 @@ func (m *Manager) startStream(session *Session) (*captureStream, error) {
 		}
 	}
 	return stream, nil
-}
-
-func prepareWorkDir(path string, target engine.CaptureTarget) error {
-	// Root-owned and traversable (0711): the unprivileged lab uid must be able
-	// to walk through it to reach its own private per-capture directory, with
-	// no teralab/api supplementary group.
-	if err := os.MkdirAll(captureTempRoot(), 0o711); err != nil {
-		return fmt.Errorf("create capture temp root: %w", err)
-	}
-	if err := os.Chmod(captureTempRoot(), 0o711); err != nil {
-		return fmt.Errorf("set capture temp root mode: %w", err)
-	}
-	if err := os.MkdirAll(path, captureWorkMode); err != nil {
-		return fmt.Errorf("create capture work directory: %w", err)
-	}
-	if err := os.Chmod(path, captureWorkMode); err != nil {
-		return fmt.Errorf("set capture work directory mode: %w", err)
-	}
-	// Ownership is best effort in tests; production runs as root and the lab
-	// identity must own its empty HOME/TMPDIR.
-	if target.LabUID > 0 {
-		_ = os.Chown(path, int(target.LabUID), int(target.LabGID))
-	}
-	return nil
 }
 
 // abortStreamPipes unblocks readers/writers on an immediate abort. It is only
@@ -693,58 +684,47 @@ func abortStreamPipes(stream *captureStream) {
 	}
 }
 
-// closeStream stops owned processes and closes pipes. It is idempotent so a
-// concurrent disconnect and stop cannot double-close or leak a child.
+// closeStream stops owned processes and closes pipes. It is idempotent and
+// waits for every started child to be reaped before returning, so callers can
+// safely clean the work directory afterwards.
 func closeStream(stream *captureStream) {
 	if stream == nil {
 		return
 	}
-	if stream.dumpcap != nil && !stream.dumpcap.alreadyWaited() {
-		stream.dumpcap.signal(syscall.SIGKILL)
-	}
-	if stream.tshark != nil && !stream.tshark.alreadyWaited() {
-		stream.tshark.signal(syscall.SIGKILL)
-	}
-	// Do not build an []io.Closer here: a nil *io.PipeWriter stored in an
-	// interface is non-nil and would panic on Close.
-	if stream.tsharkIn != nil {
-		_ = stream.tsharkIn.Close()
-	}
-	if stream.tsharkInR != nil {
-		_ = stream.tsharkInR.Close()
-	}
-	if stream.tsharkOut != nil {
-		_ = stream.tsharkOut.Close()
-	}
-	if stream.tsharkOutW != nil {
-		_ = stream.tsharkOutW.Close()
-	}
-	if stream.dumpcapOut != nil {
-		_ = stream.dumpcapOut.Close()
-	}
-	if stream.dumpcapOutW != nil {
-		_ = stream.dumpcapOutW.Close()
-	}
-	go func() {
+	stream.closeOnce.Do(func() {
+		if stream.dumpcap != nil && !stream.dumpcap.reaped() {
+			stream.dumpcap.signal(syscall.SIGKILL)
+		}
+		if stream.tshark != nil && !stream.tshark.reaped() {
+			stream.tshark.signal(syscall.SIGKILL)
+		}
+		// Do not build an []io.Closer here: a nil *io.PipeWriter stored in an
+		// interface is non-nil and would panic on Close.
+		if stream.tsharkIn != nil {
+			_ = stream.tsharkIn.Close()
+		}
+		if stream.tsharkInR != nil {
+			_ = stream.tsharkInR.Close()
+		}
+		if stream.tsharkOut != nil {
+			_ = stream.tsharkOut.Close()
+		}
+		if stream.tsharkOutW != nil {
+			_ = stream.tsharkOutW.Close()
+		}
+		if stream.dumpcapOut != nil {
+			_ = stream.dumpcapOut.Close()
+		}
+		if stream.dumpcapOutW != nil {
+			_ = stream.dumpcapOutW.Close()
+		}
 		if stream.dumpcap != nil {
 			_ = stream.dumpcap.wait()
 		}
 		if stream.tshark != nil {
 			_ = stream.tshark.wait()
 		}
-	}()
-}
-
-// cleanupWorkDir removes one per-capture context. It never removes the agent's
-// temp root or any other capture's directory; no capture files are written
-// there in the first place.
-func cleanupWorkDir(path string) {
-	if path == "" {
-		return
-	}
-	_ = os.RemoveAll(path)
-	// Optional tidy-up: only succeeds when no other session is using the base.
-	_ = os.Remove(captureTempRoot())
+	})
 }
 
 func normalizeOptions(request OpenRequest) (Options, error) {

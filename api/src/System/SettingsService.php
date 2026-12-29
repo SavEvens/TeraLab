@@ -176,6 +176,30 @@ final class SettingsService
      */
     public function update(array $values): array
     {
+        $clean = $this->validateUpdate($values);
+
+        $now = time();
+        $statement = $this->pdo->prepare(
+            'INSERT INTO settings (key, value, updated_at) VALUES (:key, :value, :updated_at) '
+            . 'ON CONFLICT(key) DO UPDATE SET value = :value, updated_at = :updated_at'
+        );
+        foreach ($clean as $key => $value) {
+            $statement->execute([':key' => $key, ':value' => (string) $value, ':updated_at' => $now]);
+        }
+
+        return $this->all();
+    }
+
+    /**
+     * Validate a settings update and return the normalized values without
+     * writing anything. Used to reject a restore before touching live files
+     * or databases.
+     *
+     * @param array<string, mixed> $values
+     * @return array<string, string|int>
+     */
+    public function validateUpdate(array $values): array
+    {
         $clean = [];
         foreach ($values as $key => $value) {
             if (!array_key_exists($key, self::DEFAULTS)) {
@@ -190,16 +214,7 @@ final class SettingsService
             $this->assertTurnstileIsUsable(array_merge($this->all(), $clean));
         }
 
-        $now = time();
-        $statement = $this->pdo->prepare(
-            'INSERT INTO settings (key, value, updated_at) VALUES (:key, :value, :updated_at) '
-            . 'ON CONFLICT(key) DO UPDATE SET value = :value, updated_at = :updated_at'
-        );
-        foreach ($clean as $key => $value) {
-            $statement->execute([':key' => $key, ':value' => (string) $value, ':updated_at' => $now]);
-        }
-
-        return $this->all();
+        return $clean;
     }
 
     private function cast(string $key, string $value): string|int

@@ -679,6 +679,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 		packaging/dynamips/build.sh \
 		packaging/teralab/apply-state.sh \
 		packaging/teralab/build-deb.sh \
+		packaging/teralab/path-guard.sh \
 		packaging/teralab/install.sh \
 		packaging/teralab/postinst.sh \
 		packaging/teralab/prerm.sh \

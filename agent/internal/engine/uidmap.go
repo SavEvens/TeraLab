@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
@@ -253,7 +254,7 @@ func (a *uidAllocator) withLock(fn func(*uidMapFile) (bool, error)) error {
 	if err := os.MkdirAll(a.dir, 0o700); err != nil {
 		return fmt.Errorf("create per-lab uid state directory: %w", err)
 	}
-	lock, err := os.OpenFile(a.lockPath(), os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := os.OpenFile(a.lockPath(), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return fmt.Errorf("open per-lab uid lock: %w", err)
 	}
@@ -287,10 +288,18 @@ func (a *uidAllocator) withLock(fn func(*uidMapFile) (bool, error)) error {
 // anything else that does not validate stops engine starts.
 func (a *uidAllocator) load() (*uidMapFile, error) {
 	path := a.path()
-	info, err := os.Lstat(path)
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return &uidMapFile{Version: uidMapVersion, Labs: map[string]uidMapEntry{}}, nil
 	}
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, fmt.Errorf("%w: per-lab uid registry is not a regular file", ErrEngineUnavailable)
+		}
+		return nil, fmt.Errorf("open per-lab uid registry: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("stat per-lab uid registry: %w", err)
 	}
@@ -310,7 +319,7 @@ func (a *uidAllocator) load() (*uidMapFile, error) {
 			return nil, fmt.Errorf("%w: per-lab uid registry is not owned by root", ErrEngineUnavailable)
 		}
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read per-lab uid registry: %w", err)
 	}
@@ -375,6 +384,12 @@ func (a *uidAllocator) save(registry *uidMapFile) error {
 		_ = temporary.Close()
 		return fmt.Errorf("secure per-lab uid registry: %w", err)
 	}
+	if os.Geteuid() == 0 {
+		if err := temporary.Chown(0, 0); err != nil {
+			_ = temporary.Close()
+			return fmt.Errorf("own per-lab uid registry: %w", err)
+		}
+	}
 	if err := temporary.Sync(); err != nil {
 		_ = temporary.Close()
 		return fmt.Errorf("sync per-lab uid registry: %w", err)
@@ -384,11 +399,6 @@ func (a *uidAllocator) save(registry *uidMapFile) error {
 	}
 	if err := os.Rename(temporaryPath, a.path()); err != nil {
 		return fmt.Errorf("publish per-lab uid registry: %w", err)
-	}
-	if os.Geteuid() == 0 {
-		if err := os.Chown(a.path(), 0, 0); err != nil {
-			return fmt.Errorf("own per-lab uid registry: %w", err)
-		}
 	}
 
 	return nil

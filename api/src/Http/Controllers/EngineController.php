@@ -13,14 +13,14 @@ use TeraLab\Api\Auth\AccessService;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
 use TeraLab\Api\Http\Json;
-use TeraLab\Api\Labs\LabRepository;
+use TeraLab\Api\Labs\LabInventory;
 
 final class EngineController
 {
     public function __construct(
         private readonly AgentClient $agent,
         private readonly AccessService $access,
-        private readonly LabRepository $labs,
+        private readonly LabInventory $labs,
         private readonly Config $config,
     ) {
     }
@@ -93,7 +93,8 @@ final class EngineController
      * The keep-set for run-directory reconciliation: every lab that still
      * exists, excluding trash (soft-deleted labs). Never return an empty list
      * for a non-empty or unreadable lab store: an empty keep-set tells the
-     * agent to free every lab run directory.
+     * agent to free every lab run directory. Only a readable store with no
+     * lab files at all is a genuine empty inventory.
      *
      * @return list<string>
      */
@@ -107,15 +108,28 @@ final class EngineController
             );
         }
 
-        $labs = $this->labs->all();
+        $scan = $this->labs->scan(false);
+        if (!$scan->rootReadable) {
+            throw new HttpException(
+                500,
+                'The lab directory is not readable; refusing to reconcile without the live lab list.',
+            );
+        }
+        if (!$scan->complete()) {
+            throw new HttpException(
+                500,
+                'The lab inventory is incomplete; refusing to reconcile without the complete live lab list.',
+            );
+        }
+
         $ids = [];
-        foreach ($labs as $lab) {
+        foreach ($scan->labs as $lab) {
             $id = $lab['id'] ?? null;
             if (is_string($id) && $id !== '') {
                 $ids[] = $id;
             }
         }
-        if ($labs !== [] && $ids === []) {
+        if ($scan->labs !== [] && $ids === []) {
             throw new HttpException(
                 500,
                 'No live lab id could be read; refusing to reconcile without the live lab list.',

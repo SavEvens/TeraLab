@@ -122,11 +122,17 @@ final class LabController
         $authorized = $this->access->assertLabAccessWithRole($user, $args['id'] ?? '', 'editor');
         $labID = (string) $authorized['id'];
         $body = Json::body($request);
-        $revision = $body['revision'] ?? null;
+        $revision = null;
+        if (array_key_exists('revision', $body)) {
+            if (!is_int($body['revision'])) {
+                throw new HttpException(422, 'revision must be an integer.');
+            }
+            $revision = $body['revision'];
+        }
         $lab = $this->service->save(
             $labID,
             $body,
-            is_int($revision) ? $revision : null,
+            $revision,
             (string) $user['id'],
             $this->access->isAdmin($user),
         );
@@ -297,7 +303,7 @@ final class LabController
     {
         $user = $this->access->user($request);
         $this->access->requireRole($user, 'editor');
-        $body = Json::body($request, self::YAML_BODY_BYTES);
+        $body = $this->projectBody($request, self::YAML_BODY_BYTES);
         $allowed = [
             'yaml', 'filename', 'files', 'uploadId', 'labId', 'projectRevision',
             'root', 'includeResolved',
@@ -403,7 +409,7 @@ final class LabController
     {
         $user = $this->access->user($request);
         $lab = $this->access->assertLabAccessWithRole($user, $args['id'] ?? '', 'editor');
-        $body = Json::body($request, self::YAML_BODY_BYTES);
+        $body = $this->projectBody($request, self::YAML_BODY_BYTES);
         $revision = $body['revision'] ?? null;
         if ($revision !== null && !is_int($revision)) {
             throw new HttpException(422, 'revision must be an integer.');
@@ -530,6 +536,42 @@ final class LabController
         ], 201);
     }
 
+    /**
+     * Parse a YAML/project request body while distinguishing a JSON object
+     * `files` map (including numeric keys such as "0") from a JSON array.
+     *
+     * @return array<string, mixed>
+     */
+    private function projectBody(ServerRequestInterface $request, int $maxBytes): array
+    {
+        $contentType = strtolower($request->getHeaderLine('Content-Type'));
+        if ($contentType !== '' && !str_contains($contentType, 'application/json')) {
+            throw new HttpException(415, 'Expected an application/json body.');
+        }
+        $raw = (string) $request->getBody();
+        if (strlen($raw) > $maxBytes) {
+            throw new HttpException(413, 'Request body is too large.');
+        }
+        if ($raw === '') {
+            return [];
+        }
+        try {
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            $shape = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            throw new HttpException(400, 'Malformed JSON body.');
+        }
+        if (!is_array($decoded)) {
+            throw new HttpException(400, 'JSON body must be an object.');
+        }
+        if (is_object($shape) && property_exists($shape, 'files') && !is_object($shape->files)) {
+            throw new HttpException(422, 'files must be a mapping of relative paths to file contents.');
+        }
+
+        /** @var array<string, mixed> $decoded */
+        return $decoded;
+    }
+
     private function uploadContents(\Psr\Http\Message\UploadedFileInterface $file): string
     {
         if ($file->getError() !== UPLOAD_ERR_OK) {
@@ -636,8 +678,8 @@ final class LabController
     {
         $user = $this->access->user($request);
         $this->access->requireRole($user, 'editor');
-        $this->assertTrashEntry($user, $args['id'] ?? '');
-        $lab = $this->service->restore($args['id'] ?? '');
+        $entry = $this->assertTrashEntry($user, $args['id'] ?? '');
+        $lab = $this->service->restore((string) $entry['id']);
         $this->audit->log(
             (string) $user['id'],
             $this->ip($request),
@@ -657,30 +699,25 @@ final class LabController
     {
         $user = $this->access->user($request);
         $this->access->requireRole($user, 'editor');
-        $this->assertTrashEntry($user, $args['id'] ?? '');
-        $this->service->purge($args['id'] ?? '');
-        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.purge', (string) ($args['id'] ?? ''), 'success');
+        $entry = $this->assertTrashEntry($user, $args['id'] ?? '');
+        $this->service->purge((string) $entry['id']);
+        $this->audit->log((string) $user['id'], $this->ip($request), 'lab.purge', (string) $entry['id'], 'success');
 
         return Json::response($response, ['status' => 'success']);
     }
 
     /**
      * @param array<string, mixed> $user
+     * @return array<string, mixed>
      */
-    private function assertTrashEntry(array $user, string $id): void
+    private function assertTrashEntry(array $user, string $id): array
     {
-        foreach ($this->service->trash() as $entry) {
-            if ((string) $entry['id'] !== $id && (string) $entry['name'] !== $id) {
-                continue;
-            }
-            if (!$this->access->isAdmin($user) && (string) ($entry['deleted_by'] ?? '') !== (string) $user['id']) {
-                throw new HttpException(403, 'You cannot restore a lab deleted by another user.');
-            }
-
-            return;
+        $entry = $this->service->resolveTrashEntry($id);
+        if (!$this->access->isAdmin($user) && (string) ($entry['deleted_by'] ?? '') !== (string) $user['id']) {
+            throw new HttpException(403, 'You cannot restore a lab deleted by another user.');
         }
 
-        throw new HttpException(404, 'Lab not found in trash.');
+        return $entry;
     }
 
     /**

@@ -696,13 +696,14 @@ func TestUIDMismatchPreventsKill(t *testing.T) {
 	})
 
 	spec := Spec{ID: "node1", LabID: "lab1"}
+	victimTicks := requireProcessExecutable(t, victim.Process.Pid, sleepPath)
 	if _, err := writeTrustedState(t, manager, nodeState{
 		ID:         "node1",
 		LabID:      "lab1",
 		Engine:     "qemu",
 		Exe:        sleepPath,
 		PID:        victim.Process.Pid,
-		StartTicks: processStartTicks(victim.Process.Pid),
+		StartTicks: victimTicks,
 		UID:        identity.UID,
 		GID:        identity.GID,
 		Taps:       []string{spec.TapName(0)},

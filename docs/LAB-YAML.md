@@ -317,9 +317,14 @@ by file path on the current expansion stack and reported with the path chain;
 sibling reuse of one source is legal. Maximum topology nesting depth is 16.
 Plan-level budgets derived from the existing input limits bound object counts,
 topology and device instances, generated interfaces, rendered config bytes,
-variable operations and allocation requests; exceeding a budget fails
-before materialization. Duplicate definition IDs across files, missing files,
-wrong kinds and path escapes are errors.
+variable operations, allocation requests and address-overlap comparisons.
+Every pairwise CIDR overlap check — pool overlap, ledger/lock validation,
+explicit pins and first-fit free-subnet search — is charged against a budget of
+**1,048,576 checks per plan** (`256 files × 4096`); exceeding it fails before
+materialization with diagnostic code `budget_exceeded` and message
+`Plan budget exceeded: maximum address overlap checks (1048576) reached.`.
+Duplicate definition IDs across files, missing files, wrong kinds, numeric
+annotation keys (structured `invalid_type`) and path escapes are errors.
 
 Links are owned by the declaring topology instance. Device endpoints are
 relative to that instance and may descend through child instances using dotted
@@ -418,7 +423,9 @@ take a removed identity's range. Failed plan/validation/write leaves the lab
 and ledger untouched.
 
 The plan response includes a generated `lock` object with `path`, `content`,
-`sha256` and canonical `records`. The canonical lock file is
+`sha256` and canonical `records`. Lock scalar values are quoted as needed, so
+reserved-looking names (`true`, `false`, `null`, `off`) and numeric instance
+paths/names round-trip parse/emit/re-plan unchanged. The canonical lock file is
 `teralab.lock.yaml` in the project root directory (the same directory as the
 root Lab/Topology YAML) and uses this structure:
 
@@ -456,9 +463,12 @@ Structured link endpoints use `{device, interface}` or `{network}`; the
 paths such as `"T1.SP1:Ethernet0/0"` in M4. Device + device links create one
 isolated bridge segment (named `link-N` unless `name` is given), while
 device + network attaches the interface to a network declared in the same
-topology instance. Duplicate attachments, self-links, network-to-network links,
-upward/sibling references, parent references to child networks, unknown
-references and invalid interface names are errors.
+topology instance. Duplicate attachments — including alias and canonical
+spellings of one physical port such as `e0/4` and `e1/0` — self-links,
+network-to-network links, upward/sibling references, parent references to child
+networks, unknown references and invalid/out-of-range interface names are
+errors (`duplicate_attachment`/`invalid_interface` diagnostics). A normalized
+slotted alias is accepted and emits an `interface_normalized` warning.
 
 ### Project snapshots, staged uploads and planning
 
@@ -468,6 +478,15 @@ path → UTF-8 text map. Inputs are a completed staged upload, JSON
 are not accepted by any input and are never extracted; archive extensions and
 magic bytes are rejected. Limits are 256 files, 10 MB per file and 10 MB total
 source bytes.
+
+`files` at a JSON request boundary (`POST /api/v2/projects/plan`, and
+`POST /api/v2/labs/{id}/apply` with the JSON project input) must be a JSON
+**object** mapping relative paths to text; a JSON array/list is rejected with
+`422` (`files must be a mapping of relative paths to file contents.`). Logical
+paths are always text strings: numeric-only names such as `"0"`, `"123"` and a
+sequential `"0"`..`"n"` set remain string paths and round-trip unchanged through
+upload, snapshot, manifest/hash, plan, import, apply, working-copy load/copy/
+save/delete and backup restore (never coerced to a list or lost).
 
 Staged upload endpoints (editor role, CSRF, owner-bound):
 
@@ -514,7 +533,14 @@ includeResolved?}`. It returns `valid`, structured `diagnostics` with a stable
 shape (`severity`, `code`, `message`, `sourceFile`, `fieldPath`, `resourceId`,
 `line`), counts, summary, composition/manifest, effective `variables`,
 `instance_tree` and optionally the resolved payload/nodes/networks/links.
-Planning writes nothing.
+Planning writes nothing. Diagnostics include warnings for normalized slotted
+interface aliases (`interface_normalized`, with `sourceFile`, `fieldPath`
+`links[n].endpoints[m].interface` and the canonical message) and errors such as
+`invalid_interface` (unparseable/out-of-range port), `duplicate_attachment`
+(alias and canonical spelling of one physical port), `invalid_type` (for
+example numeric annotation keys under `metadata.annotations`),
+`invalid_rendered_value` (XML non-characters U+FFFE/U+FFFF or unsafe rendered
+metadata names) and `budget_exceeded` (see the address-overlap budget below).
 
 `POST /api/v2/labs/import` accepts multipart single-file `.unl`/YAML or JSON
 `{uploadId, root?}`; `POST /api/v2/labs/{id}/apply` accepts `{yaml, filename?,
@@ -555,8 +581,18 @@ manifest in a private per-lab store outside `labsDir` and the `.unl`
 records monotonically increasing `projectRevision`, root, file list with
 SHA-256/bytes and a deterministic snapshot hash. There is no source history:
 replacement is atomic and deletes superseded trees; startup/maintenance cleanup
-removes crash orphans. Failed validation/apply leaves the saved draft and
+removes stale crash orphans. Failed validation/apply leaves the saved draft and
 compiled lab untouched.
+
+Working-copy readers hold a shared per-lab lock and replacements hold it
+exclusively, so a reader waits through the swap gap and sees a complete old or
+new revision rather than a partial tree. Cleanup recognizes only
+`.staging-<labId>-<12hex>` and `.old-<labId>-<12hex>` trees (plus per-lab lock
+files), skips active or locked trees, deletes stale orphans only after a
+300-second grace period, and preserves unknown/suffixless names. If the live
+tree is absent and exactly one valid `.old-<labId>-<12hex>` copy (valid manifest
+and file hashes) exists, cleanup restores it to the live path; a corrupt
+live tree or multiple valid old copies are preserved for manual review.
 
 Composed labs store `extensions.compose` in the `.unl` instead of raw source.
 It records the v2 kind/definition id, root and topology source, applied source
@@ -613,7 +649,8 @@ working-copy manifests are validated on load and backup restore: every entry
 path is normalized, non-adjacent prefix conflicts are rejected, the recorded
 manifest hash is recomputed and compared with the canonical file list, and
 resolved result files must remain under `<labDir>/files/` (symlink escapes
-fail safely). There is no
+fail safely). Restore and restart recovery honor the same per-lab locks and
+reject lock/staging entries from archives. There is no
 project-archive download endpoint: read files individually through the
 API/workspace, or export the ordinary topology-only `.unl`. No source history
 is retained; each save or replace atomically deletes the superseded tree.
@@ -634,7 +671,10 @@ saved/applied revision and SHA-256 hashes, staleness, instance tree, resource
 counts and allocation ledger. Editors can open and edit files, save drafts,
 add or delete files, validate the saved revision, replace the working copy
 from a folder upload, preview/download resolved YAML, and apply the saved
-revision when stopped. Viewers get a read-only file view and individual file
+revision when stopped. Switching files, reloading or closing with an unsaved
+draft prompts for confirmation; Cancel keeps the draft and current file, and
+confirming discards it; add/delete/replace also ask before discarding an
+unsaved draft. Viewers get a read-only file view and individual file
 access. Schema 1 labs keep the existing YAML button/panel and flow unchanged.
 
 The project store retains raw source/config assets and is **not encrypted**;
@@ -655,7 +695,10 @@ Composed from the document envelope (`schema: 1` versus
 `apiVersion: teralab.io/v2`) while leaving server dispatch unchanged. Folder
 files upload with bounded concurrency (at most three at once), per-file
 progress plus aggregate counts, failed-file retry and abort; Validate stays
-disabled until every file uploads and the session is frozen. Ambiguous/no-Lab
+disabled until every file uploads and the session is frozen. Aborting a stalled
+upload and starting a new one isolates the new session from late completion or
+validation responses, which cannot clear or render into it, and the dialog stays
+busy through the completion request until it settles. Ambiguous/no-Lab
 roots show a root chooser before Validate; structured diagnostics show
 file/field details. The apply flow keeps the same staged session, can preview
 the resolved plan, and links the normal `.unl` export. There is no
@@ -944,19 +987,22 @@ Node links use the same interface grammar as `.unl` import:
 
 | Form | Example | Port index |
 |---|---|---|
-| Slash form | `e0/0`, `ethernet1/2` | `slot * 4 + port` |
-| Prefixed index | `eth0`, `e3`, `ethernet12` | the number |
-| Plain integer | `0`, `12` | the number |
+| Slash form | `e0/0`, `ethernet1/2`, `e0/4` | `slot * 4 + port` (must resolve to 0–255) |
+| Prefixed index | `eth0`, `e3`, `ethernet12` | the number (0–255) |
+| Plain integer | `0`, `12`, `255` | the number (0–255) |
 
 The slash form reflects IOL's four-port adapter layout. `e0/0` is index 0,
 `e0/3` is index 3, and `e1/0` is index 4 — the first interface on the second
-adapter. Parsing is positional (`slot * 4 + port`), so `e0/4` also resolves to
-index 4; the writer then normalizes the stored name to `e1/0`. The writer
-materializes names in the same order:
+adapter. Parsing is positional (`slot * 4 + port`), so non-canonical slotted
+aliases remain accepted when their resolved physical index is within **0–255**:
+`e0/4` resolves to index 4 (`e1/0`), `e1/4` to index 8 (`e2/0`), and `e0/255`
+or `e63/3` to index 255. The writer normalizes stored names to the canonical
+forms below and emits an `interface_normalized` warning for a non-canonical
+slotted alias. The writer materializes names in the same order:
 
-- IOL: `e0/0`, `e0/1`, `e0/2`, `e0/3`, `e1/0`, …
-- VPCS: `eth0`, `eth1`, …
-- Other engines: `e0`, `e1`, …
+- IOL: `e0/0`, `e0/1`, `e0/2`, `e0/3`, `e1/0`, … through `e63/3` (index 255).
+- VPCS: `eth0`, `eth1`, … (`eth255` at index 255).
+- Other engines: `e0`, `e1`, … (`e255` at index 255).
 
 The materialized interface list runs from 0 to `max(ports, highest linked
 index + 1) - 1`. For example, `ports: 1` with a link on `e0/3` produces four
@@ -965,14 +1011,23 @@ are not linked remain present and unconnected (`network_id="0"` in the `.unl`).
 
 Limits and rules:
 
-- There is no per-node interface cap; the highest index is bounded only by
-  the `ports` count and the linked indices.
+- There is no per-node interface cap; the highest index is bounded by the
+  **physical port range 0–255** and the `ports` count/linked indices.
 - Ports are interfaces, not adapters. Do not pre-divide by four for IOL; write
   the interface count you want.
-- Different spellings that resolve to the same index (for example `e0` and
-  `eth0`, or `e0/1` and `1`) cannot both be linked on the same node; that is a
-  "linked more than once" error.
+- Indexes above 255 are rejected: `e63/4`, `e64/0`, `e255/255`, `e256/0`,
+  `e0/256`, `ethernet64/0`, `e256`, `ethernet256` and `256` are unparseable
+  (`422` in schema 1; `invalid_interface` diagnostic in v2).
+- Different spellings that resolve to the same physical index cannot both be
+  linked on the same node. This includes alias/canonical pairs such as
+  `e0/4` + `e1/0`, `e0` + `eth0`, or `e0/1` + `1`; schema 1 reports
+  `linked more than once` and v2 reports `duplicate_attachment`.
 - An unparseable interface name is an error naming the node and interface.
+- `.unl` compatibility: a legacy stored non-canonical slotted alias is accepted
+  as its physical index and reported with an `interface_normalized` warning;
+  the writer emits the canonical name. A legacy stored slotted name whose
+  computed index exceeds 255 is kept as an ordinal interface at parse time
+  instead of creating an out-of-range index.
 - Serial interfaces are not supported by this format.
 
 ## Networks and links: standalone network objects
@@ -1019,7 +1074,8 @@ and type are unchanged. Demo guest labs reject host networks for every role.
 | Nodes | No fixed cap | Subject to the 10 MB caps above. |
 | Declared networks | No fixed cap | Subject to the 10 MB caps above. |
 | Declared + generated networks | No fixed cap | Subject to the 10 MB caps above. |
-| Interfaces per node | No fixed cap | Integer-generated counts (from `ports` or a linked index) must stay within the lab-total input-size-derived generation bound; hard error above it. Explicit entries are bounded by the input caps. |
+| Interfaces per node | No fixed cap | Physical interface/port index range is 0–255 (slotted `slot*4+port`, prefixed index or integer); indexes above 255 are errors. Integer-generated counts (from `ports` or a linked index) must stay within the lab-total input-size-derived generation bound; hard error above it. Explicit entries are bounded by the input caps. |
+| Address-overlap comparisons | 1,048,576 | Plan fails with `budget_exceeded` before writing. |
 | Inline config | 64 KiB | Hard error; must be UTF-8. |
 | Node/network key | 64 bytes | Hard error. |
 | Lab name | 128 bytes | Hard error. |
@@ -1073,8 +1129,8 @@ network, link, or port wherever one is involved.
 | Bad config | `Node "A": config is larger than 64 KiB.` / `Node "A": config must be UTF-8 text.` |
 | Malformed node links | `Node "A": links must map interface names to network keys.` |
 | Unknown network reference | `Node "A": network "missing" is not declared.` |
-| Unparseable interface | `Node "A": interface "foo" cannot be parsed.` |
-| Interface linked twice | `Node "A": interface "e0" is linked more than once.` |
+| Unparseable/out-of-range interface | `Node "A": interface "foo" cannot be parsed.` / `Node "A": interface "e64/0" cannot be parsed.` |
+| Interface linked twice | `Node "A": interface "e0" is linked more than once.` (also alias + canonical, e.g. `e0/4` + `e1/0`) |
 | Bad p2p list length | `Link 1: a point-to-point link needs exactly two endpoints.` |
 | Bad p2p endpoint string | `Link 1: endpoint "R1" must be written as "node.interface".` |
 | Unknown p2p node | `Link 1: node "Z" is not declared.` |
@@ -1087,6 +1143,12 @@ HTTP status summary:
 | `POST /api/v2/labs/validate` | `200` with `valid: false` | `422` for a missing/non-string `yaml` or bad `filename` |
 | `POST /api/v2/labs/import` | `422` | `413` body too large; `422` empty/oversized upload or compiled `.unl` over 10 MB; `403` role/CSRF |
 | `POST /api/v2/labs/{id}/apply` | `422` | `409` running or stale revision; `422` compiled `.unl` over 10 MB; `404` unknown lab; `403` no access, role, or CSRF |
+| `POST /api/v2/projects/plan` with JSON `{files}` | n/a (returns `valid:false` diagnostics) | `422` when `files` is a JSON array instead of an object map |
+
+`POST /api/v2/projects/plan` and `POST /api/v2/labs/{id}/apply` JSON bodies must
+use `application/json` (`415` otherwise), be a JSON object (malformed JSON or a
+non-object top-level body is `400`), keep `files` as a mapping when present
+(array/non-object `files` is `422`), and stay within the body cap (`413`).
 
 ## Warnings
 
@@ -1100,6 +1162,7 @@ Warnings never block import or apply. YAML uses the same warning objects as
 | `image_missing` | A docker node has no container reference in the node or template; it will not start. Normal docker templates require a reference, so this is a defensive/shared case. |
 | `network_unsupported` | The network uses a non-bridge `type`; TeraLab runs it as an isolated bridge and never changes host networking. |
 | `node_unsupported` | The node type has no engine. Every template kind in current releases has an engine, so a template-derived YAML lab does not normally produce this; it is shared with `.unl` import for forward compatibility. |
+| `interface_normalized` | A non-canonical slotted interface alias (for example `e0/4`) was resolved within the 0–255 range and normalized to its canonical stored name (`e1/0`). Schema-1 warnings carry `node`/`value`; v2 plans emit the same code as a warning diagnostic with `fieldPath`; legacy `.unl` aliases emit a warning too. |
 | `run_state_reset` | Apply changed the node order or names so a surviving id would map to a different node; all previous node run directories were wiped to prevent cross-inheritance. |
 
 Example warning:
@@ -1167,7 +1230,10 @@ as owner, and the YAML `author` when it is present. The top-level `name`
 becomes the lab name. An empty or oversized upload (over 10 MB) is rejected
 with `422`. A YAML document within the input cap can still compile to a `.unl`
 over the separate 10 MB compiled-lab cap; that is also rejected with `422`,
-before a lab is created.
+before a lab is created. Invalid `apiVersion: teralab.io/v2` documents
+(including archive filenames, invalid UTF-8 and schema/path validation
+failures) return a structured `422` whose `details.diagnostics` carries the
+plan diagnostic objects; they never become a `500` and create no lab.
 
 The import response has the usual shape, with warnings in `meta.warnings`:
 
@@ -1197,7 +1263,10 @@ to the lab. The body is:
 
 Only `yaml` is required. `filename` is optional; when omitted, the existing
 provenance file name is kept (or `lab.yaml` when the lab has no marker).
-`revision` is optional; when supplied it must equal the lab's current revision.
+`revision` is optional: omitting it or sending explicit `null` skips only the
+revision conflict check (authorization, stopped-lab, policy and lock checks
+still apply), while any other supplied non-integer value answers `422`; a
+supplied integer must equal the lab's current revision.
 
 Apply compiles the document and replaces the lab **wholesale**:
 
@@ -1219,8 +1288,9 @@ Guards and errors:
 | Condition | Response |
 |---|---|
 | Any node is not `stopped` | `409` — `Stop and wipe the lab before applying YAML.` |
+| `revision` is supplied as a non-integer (other than `null`) | `422` — `revision must be an integer.` |
 | `revision` is supplied and does not match | `409` — `The lab was modified by another session.`, with `details.revision` set to the current revision |
-| Compile error | `422` with the compiler message |
+| Compile error or invalid v2 project source | `422` with the compiler message; v2 validation carries structured `details.diagnostics` |
 | Compiled lab would exceed 10 MB | `422`; nothing is written, and the lab file and revision are unchanged |
 | Unknown lab | `404` |
 | No access, wrong role, or missing CSRF | `403` |

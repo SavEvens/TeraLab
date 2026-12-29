@@ -327,13 +327,17 @@ final class V2Document
         }
         $annotations = [];
         if ($kind === 'Device' && array_key_exists('annotations', $metadata) && $metadata['annotations'] !== null) {
-            $annotationMap = self::requireMapping(
-                $metadata['annotations'],
-                'metadata.annotations must be a mapping of strings.',
-                $sourceFile,
-                'metadata.annotations',
-                $resourceId,
-            );
+            $annotationValue = $metadata['annotations'];
+            if (!is_array($annotationValue) || ($annotationValue !== [] && array_is_list($annotationValue))) {
+                throw ComposeException::error(
+                    'invalid_type',
+                    'metadata.annotations must be a mapping of strings.',
+                    $sourceFile,
+                    'metadata.annotations',
+                    $resourceId,
+                );
+            }
+            $annotationMap = $annotationValue;
             if (count($annotationMap) > 64) {
                 throw ComposeException::error(
                     'invalid_value',
@@ -344,7 +348,7 @@ final class V2Document
                 );
             }
             foreach ($annotationMap as $key => $value) {
-                if (trim($key) === '' || !is_string($value)) {
+                if (!is_string($key) || trim($key) === '' || !is_string($value)) {
                     throw ComposeException::error(
                         'invalid_type',
                         'metadata.annotations must map text keys to text values.',

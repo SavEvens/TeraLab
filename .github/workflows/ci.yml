@@ -227,6 +227,7 @@ jobs:
             packaging/dynamips/build.sh \
             packaging/teralab/apply-state.sh \
             packaging/teralab/build-deb.sh \
+            packaging/teralab/path-guard.sh \
             packaging/teralab/install.sh \
             packaging/teralab/postinst.sh \
             packaging/teralab/prerm.sh \
@@ -239,6 +240,7 @@ jobs:
             scripts/deploy-local.sh \
             scripts/live-diagnostics.sh \
             tests/ci/workflow-tools.sh \
+            tests/ci/swarm-install-safety.sh \
             packaging/teralab/fpm-socket-acl \
             scripts/teralab-project-init.sh
 

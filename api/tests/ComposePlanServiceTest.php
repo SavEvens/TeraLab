@@ -476,6 +476,33 @@ final class ComposePlanServiceTest extends TestCase
         self::assertGreaterThan(0, $diagnostic->line);
     }
 
+    public function testNumericAnnotationKeysProduceStructuredErrors(): void
+    {
+        $loader = new DeviceLoader(new NodeSpecResolver(new TemplateRepository($this->config)));
+        $deviceYaml = <<<'YAML'
+        apiVersion: teralab.io/v2
+        kind: Device
+        metadata:
+          id: core-r1
+          annotations:
+            123: numeric-key
+        template: vpcs
+        YAML;
+        $error = $this->deviceError($loader, $deviceYaml);
+        self::assertSame('invalid_type', $error->code);
+        self::assertSame('metadata.annotations', $error->fieldPath);
+        self::assertSame('devices/core-r1.yaml', $error->sourceFile);
+
+        $plan = $this->planner->plan(ProjectSnapshot::fromMap([
+            'root.yaml' => "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: numeric-annotations}\n"
+                . "devices:\n  - {id: R1, source: ./devices/core-r1.yaml}\n",
+            'devices/core-r1.yaml' => $deviceYaml,
+        ]), 'root.yaml');
+        self::assertFalse($plan->valid);
+        self::assertSame('invalid_type', $plan->diagnostics[0]->code);
+        self::assertSame('devices/core-r1.yaml', $plan->diagnostics[0]->sourceFile);
+    }
+
     public function testDeviceDocumentCannotBePlannedAsRoot(): void
     {
         $yaml = "apiVersion: teralab.io/v2\nkind: Device\nmetadata: {id: d}\ntemplate: vpcs\n";

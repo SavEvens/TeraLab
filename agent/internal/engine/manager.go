@@ -27,6 +27,7 @@ import (
 	"github.com/SavEvens/TeraLab/agent/internal/config"
 	"github.com/SavEvens/TeraLab/agent/internal/network"
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
 
 // ErrEngineUnavailable marks a start failure caused by a missing engine binary
@@ -86,6 +87,13 @@ type NodeInfo struct {
 	// Ready reports that the engine console can be driven: a prompt was
 	// seen for IOL and VPCS, or a QEMU guest produced console output.
 	Ready bool `json:"ready"`
+	// Images is the canonical absolute host image inventory attached to this
+	// node. It is never serialised on the ordinary node status route; only the
+	// versioned /v1/system/status image inventory publishes it.
+	Images []string `json:"-"`
+	// ImageInventoryComplete is true when every attached image path resolved
+	// and Images is trustworthy for the versioned status inventory.
+	ImageInventoryComplete bool `json:"-"`
 }
 
 type Node struct {
@@ -114,8 +122,12 @@ type Node struct {
 	// stay zero in rollback mode.
 	LabUID uint32
 	LabGID uint32
-	Done   chan struct{}
-	Ready  atomic.Bool
+	// iolReservation/vpcsReservation are held while this node owns the
+	// corresponding per-uid socket IDs or L2 MAC offset.
+	iolReservation  *iolIDReservation
+	vpcsReservation *vpcsMACReservation
+	Done            chan struct{}
+	Ready           atomic.Bool
 
 	historyMu   sync.Mutex
 	history     []byte
@@ -149,12 +161,27 @@ type Manager struct {
 	// production (the agent scans /proc) and replaceable in tests.
 	uidProbe func(uint32) bool
 
-	// startLocks serialise run-directory preparation and engine creation for
-	// one lab. The uid registry flock only guards the registry file; it does
-	// not cover the run-directory lifecycle, so a failing start must not race
-	// a sibling's allocation and process creation.
+	// startLocks serialise run-directory preparation, engine creation and
+	// cleanup for one lab (or one lab-less node). The uid registry flock only
+	// guards the registry file; it does not cover the run-directory lifecycle.
 	startLocksMu sync.Mutex
 	startLocks   map[string]*sync.Mutex
+
+	// gate coordinates global reconciliation against all in-flight lifecycle
+	// operations. starting reserves node IDs before allocation/spawn.
+	gate     lifecycleGate
+	starting map[string]*startReservation
+
+	// activeNetworks holds the network definitions successfully ensured for
+	// each lab, so cleanup/reconcile keeps their bridges and host-uplink veth
+	// pairs until the owning network is cleaned or no longer running.
+	activeNetworks map[string]map[string]network.Network
+
+	// idMu protects collision-free IOL socket identifiers and VPCS MAC
+	// offsets while nodes are starting or running.
+	idMu     sync.Mutex
+	iolIDs   map[string]map[int]*iolIDReservation
+	vpcsMACs map[string]map[int]*vpcsMACReservation
 
 	// captureHook is the composition-root cleanup hook. The engine stays
 	// unaware of the concrete capture package; see capture.go.
@@ -210,55 +237,50 @@ func (m *Manager) Start(spec Spec) (NodeInfo, error) {
 		return NodeInfo{}, errors.New("teralab-vm user is missing; refusing to run engines as root")
 	}
 
-	m.mu.Lock()
-	if existing, ok := m.nodes[spec.ID]; ok && existing.State == "running" {
-		m.mu.Unlock()
-		return NodeInfo{}, errors.New("node is already running")
-	}
-	m.mu.Unlock()
-
-	// Hold the lab's preparation lock through process creation and cleanup: a
-	// failed start must not release the shared identity while a sibling start
-	// has allocated it but has not created its engine yet.
+	// Hold the reconciliation barrier and the lab/node ownership lock through
+	// preparation, process creation, registration and failed-start cleanup.
+	// Revalidate the running state and reserve the node ID after acquiring
+	// ownership so two Starts cannot both pass the check and spawn engines.
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
 	startLock := m.labStartLock(spec)
 	startLock.Lock()
-	defer startLock.Unlock()
-
-	runDir, err := m.prepareRunDir(spec)
+	reservation, err := m.reserveStart(spec)
 	if err != nil {
+		startLock.Unlock()
+		return NodeInfo{}, err
+	}
+	defer func() {
+		m.releaseStartReservation(spec.ID, reservation)
+		startLock.Unlock()
+	}()
+
+	attempt := newStartAttempt(m, spec)
+	runDir, err := m.prepareRunDirAttempt(spec, attempt)
+	if err != nil {
+		m.rollbackFailedStartAttempt(spec, runDir, attempt, err)
 		return NodeInfo{}, err
 	}
 
 	var info NodeInfo
 	switch spec.Engine {
 	case "qemu", "":
-		info, err = m.startQEMU(spec, runDir)
+		info, err = m.startQEMUAttempt(spec, runDir, attempt)
 	case "vpcs":
-		info, err = m.startVPCS(spec, runDir)
+		info, err = m.startVPCSAttempt(spec, runDir, attempt)
 	case "dynamips":
-		info, err = m.startDynamips(spec, runDir)
+		info, err = m.startDynamipsAttempt(spec, runDir, attempt)
 	case "iol":
-		info, err = m.startIOL(spec, runDir)
+		info, err = m.startIOLAttempt(spec, runDir, attempt)
 	case "docker":
-		info, err = m.startDocker(spec, runDir)
+		info, err = m.startDockerAttempt(spec, runDir, attempt)
 	default:
 		err = fmt.Errorf("unsupported engine %q", spec.Engine)
 	}
 	if err != nil {
-		// A docker stop/start cycle reuses the preserved container. Removing
-		// its run directory here would also delete the state file that keeps
-		// the container associated with the node; leave a pre-existing state
-		// file for the next reconcile instead.
-		if spec.Engine != "docker" {
-			_ = os.RemoveAll(runDir)
-			m.removeStatePath(m.statePathFor(spec.ID, spec.LabID))
-		} else if _, statErr := os.Stat(m.statePathFor(spec.ID, spec.LabID)); statErr != nil {
-			_ = os.RemoveAll(runDir)
-		}
-		// The engine-specific cleanup above intentionally preserves a Docker
-		// state association. Reclaim the run root only when no run state is
-		// left, never as a substitute for that cleanup.
-		m.rollbackFailedStart(spec, runDir, nil)
+		// Remove only what this attempt created; retain pre-existing generated
+		// disks, other run state and state records with their uid reservation.
+		m.rollbackFailedStartAttempt(spec, runDir, attempt, err)
 
 		return NodeInfo{}, err
 	}
@@ -267,18 +289,25 @@ func (m *Manager) Start(spec Spec) (NodeInfo, error) {
 }
 
 func (m *Manager) prepareRunDir(spec Spec) (string, error) {
+	attempt := newStartAttempt(m, spec)
+	runDir, err := m.prepareRunDirAttempt(spec, attempt)
+	if err != nil {
+		// Every failure here happens after allocation. Reclaim the node's own
+		// run directory and slot only when the run state is verifiably safe.
+		m.rollbackFailedStartAttempt(spec, runDir, attempt, err)
+	}
+
+	return runDir, err
+}
+
+func (m *Manager) prepareRunDirAttempt(spec Spec, attempt *startAttempt) (string, error) {
+	_ = attempt
 	identity, err := m.labIdentityFor(spec)
 	if err != nil {
 		return "", err
 	}
-	runDir, err := m.prepareRunDirAs(spec, identity)
-	if err != nil {
-		// Every failure here happens after allocation. Reclaim the node's own
-		// run directory and slot only when the run state is verifiably safe.
-		m.rollbackFailedStart(spec, runDir, err)
-	}
 
-	return runDir, err
+	return m.prepareRunDirAs(spec, identity)
 }
 
 // prepareRunDirAs builds the run tree with an already allocated identity. It
@@ -357,6 +386,16 @@ func (m *Manager) ensureRealRunDir(root, path string) error {
 }
 
 func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
+	return m.startQEMUAttempt(spec, runDir, nil)
+}
+
+func (m *Manager) startQEMUAttempt(spec Spec, runDir string, attempt *startAttempt) (NodeInfo, error) {
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return NodeInfo{}, err
+	}
+	defer handle.close()
+	runDir = handle.path
 	identity, err := m.labIdentityFor(spec)
 	if err != nil {
 		return NodeInfo{}, err
@@ -364,14 +403,14 @@ func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
 	overlay := ""
 	if spec.Image != "" {
 		overlay = filepath.Join(runDir, "overlay.qcow2")
-		if err := m.createOverlay(identity, spec.Image, overlay); err != nil {
+		if err := m.createOverlayIn(handle, "overlay.qcow2", spec.Image, identity, attempt); err != nil {
 			return NodeInfo{}, err
 		}
 	}
 	// Prepare every extra disk before touching the network so a failed overlay
-	// or create aborts the start and the caller's run-dir cleanup removes the
-	// partial files.
-	disks, err := m.prepareExtraDisks(spec, runDir)
+	// or create aborts the start and the caller's rollback removes only the
+	// files this attempt created, retaining pre-existing generated disks.
+	disks, err := m.prepareExtraDisksIn(spec, handle, attempt)
 	if err != nil {
 		return NodeInfo{}, err
 	}
@@ -416,7 +455,7 @@ func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
 			return NodeInfo{}, fmt.Errorf("open pty: %w", err)
 		}
 	}
-	logFile, err := os.OpenFile(filepath.Join(runDir, "qemu.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o640)
+	logFile, err := handle.openLog("qemu.log", 0o640, identity, attempt)
 	if err != nil {
 		_ = ptmx.Close()
 		_ = tty.Close()
@@ -481,13 +520,20 @@ func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
 	_ = logFile.Close()
 
 	if vnc != nil {
-		m.ownLabSocket(identity, vnc.MonitorPath)
+		m.ownRunSocket(handle, "monitor.sock", identity)
 		if err := m.setVNCPassword(vnc.MonitorPath, vncPassword); err != nil {
 			_ = command.Process.Kill()
 			_ = command.Wait()
 			_ = ptmx.Close()
 			m.cleanupTaps(taps)
 			return NodeInfo{}, err
+		}
+		if err := waitForTCPOwned(vncPort, command.Process.Pid, 5*time.Second); err != nil {
+			_ = command.Process.Kill()
+			_ = command.Wait()
+			_ = ptmx.Close()
+			m.cleanupTaps(taps)
+			return NodeInfo{}, fmt.Errorf("qemu vnc console did not become ready: %w", err)
 		}
 	}
 
@@ -526,12 +572,43 @@ func (m *Manager) startQEMU(spec Spec, runDir string) (NodeInfo, error) {
 }
 
 func (m *Manager) Stop(id string) error {
-	m.mu.Lock()
-	node, ok := m.nodes[id]
-	if !ok {
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	for {
+		m.mu.Lock()
+		node, ok := m.nodes[id]
+		var spec Spec
+		if ok {
+			spec = node.Spec
+		}
 		m.mu.Unlock()
-		return errors.New("node not found")
+		if !ok {
+			return errors.New("node not found")
+		}
+		lock := m.labStartLock(spec)
+		lock.Lock()
+		m.mu.Lock()
+		current, currentOK := m.nodes[id]
+		m.mu.Unlock()
+		if !currentOK {
+			lock.Unlock()
+			return errors.New("node not found")
+		}
+		if current != node {
+			lock.Unlock()
+			continue
+		}
+		err := m.stopNodeLocked(id, current)
+		lock.Unlock()
+		return err
 	}
+}
+
+// stopNodeLocked signals and reaps one node while the caller owns the
+// reconciliation barrier and the lab/node lock. It never holds the manager map
+// lock across the process wait.
+func (m *Manager) stopNodeLocked(id string, node *Node) error {
+	m.mu.Lock()
 	if node.State != "running" {
 		m.mu.Unlock()
 		return nil
@@ -567,36 +644,81 @@ func (m *Manager) Stop(id string) error {
 	// still be attributed to this node.
 	m.notifyCaptureInvalidated(id)
 	m.mu.Lock()
-	m.cleanupTaps(node.Taps)
-	node.Taps = nil
-	node.State = "stopped"
-	node.Ready.Store(false)
+	current, ok := m.nodes[id]
+	var taps []string
+	if ok && current == node {
+		taps = append([]string(nil), node.Taps...)
+		node.Taps = nil
+		node.State = "stopped"
+		node.Ready.Store(false)
+	}
 	m.mu.Unlock()
+	m.cleanupTaps(taps)
 	m.logger.Info("node stopped", "id", id)
 
 	return nil
 }
 
 func (m *Manager) Wipe(id string) error {
-	m.mu.Lock()
-	node, tracked := m.nodes[id]
-	m.mu.Unlock()
-	if tracked && node.Spec.Engine == "docker" {
-		return m.wipeDocker(id, node)
-	}
-
-	if err := m.Stop(id); err != nil && !strings.Contains(err.Error(), "not found") {
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	for {
+		m.mu.Lock()
+		snapshot, ok := m.nodes[id]
+		var spec Spec
+		if ok {
+			spec = snapshot.Spec
+		}
+		m.mu.Unlock()
+		if !ok {
+			return nil
+		}
+		lock := m.labStartLock(spec)
+		lock.Lock()
+		m.mu.Lock()
+		current, currentOK := m.nodes[id]
+		m.mu.Unlock()
+		if !currentOK {
+			lock.Unlock()
+			return nil
+		}
+		if current != snapshot {
+			// A new Start replaced the node while this Wipe waited for
+			// ownership. Do not remove the newly started run state.
+			lock.Unlock()
+			return nil
+		}
+		var err error
+		if current.Spec.Engine == "docker" {
+			err = m.wipeDocker(id, current)
+			lock.Unlock()
+			return err
+		}
+		if stopErr := m.stopNodeLocked(id, current); stopErr != nil && !strings.Contains(stopErr.Error(), "not found") {
+			lock.Unlock()
+			return stopErr
+		}
+		err = m.wipeNodeLocked(id, current)
+		lock.Unlock()
 		return err
 	}
+}
 
+func (m *Manager) wipeNodeLocked(id string, node *Node) error {
 	m.mu.Lock()
-	node, ok := m.nodes[id]
-	if !ok {
+	current, ok := m.nodes[id]
+	if !ok || current != node {
 		m.mu.Unlock()
 		return nil
 	}
 	delete(m.nodes, id)
+	iolReservation := node.iolReservation
+	node.iolReservation = nil
+	vpcsReservation := node.vpcsReservation
+	node.vpcsReservation = nil
 	m.mu.Unlock()
+	m.releaseIOLReservation(iolReservation)
+	m.releaseVPCSMACReservation(vpcsReservation)
 
 	m.removeStatePath(node.StatePath)
 	if !pathWithinRoot(m.runRoot(), filepath.Clean(node.RunDir)) {
@@ -696,17 +818,36 @@ func (m *Manager) TCPConsole(id string) (int, bool) {
 }
 
 // EnsureLab creates the bridges for a lab's networks and attaches host
-// network uplink veth pairs when configured.
+// network uplink veth pairs when configured. Successful ensures record the
+// active network definitions under the lab ownership lock so cleanup and
+// reconcile retain their bridges and host-uplink pairs.
 func (m *Manager) EnsureLab(labID string, networks []network.Network) (map[string]string, error) {
-	return m.net.EnsureLab(labID, networks)
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	lock := m.labStartLock(Spec{LabID: labID})
+	lock.Lock()
+	defer lock.Unlock()
+	bridges, err := m.net.EnsureLab(labID, networks)
+	if err != nil {
+		return bridges, err
+	}
+	m.recordEnsuredNetworks(labID, networks)
+
+	return bridges, nil
 }
 
 // liveLinks returns every tap and bridge that running nodes currently use,
+// plus the bridges and both host-uplink veth ends of active networks,
 // restricted to one lab when labID is not empty.
 func (m *Manager) liveLinks(labID string) map[string]bool {
-	keep := map[string]bool{}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	return m.liveLinksLocked(labID)
+}
+
+func (m *Manager) liveLinksLocked(labID string) map[string]bool {
+	keep := map[string]bool{}
 	for _, node := range m.nodes {
 		if node.State != "running" {
 			continue
@@ -725,13 +866,24 @@ func (m *Manager) liveLinks(labID string) map[string]bool {
 			}
 		}
 	}
+	m.activeNetworkLinksLocked(labID, keep)
 
 	return keep
 }
 
 // CleanupLab removes the bridges and taps owned by one lab, sparing links
-// that running nodes still use, and reports what was removed.
+// that running nodes still use, and reports what was removed. Active networks
+// not referenced by a running node are released so a stopped lab still tears
+// down its bridges and uplink pairs.
 func (m *Manager) CleanupLab(labID string) ([]string, error) {
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	lock := m.labStartLock(Spec{LabID: labID})
+	lock.Lock()
+	defer lock.Unlock()
+	m.mu.Lock()
+	m.pruneActiveNetworksForCleanupLocked(labID)
+	m.mu.Unlock()
 	removed, err := m.net.CleanupLab(labID, m.liveLinks(labID))
 	if len(removed) > 0 {
 		m.logger.Warn("removed lab links", "lab", labID, "links", removed)
@@ -781,31 +933,65 @@ func binaryVersion(ctx context.Context, binary string) string {
 func (m *Manager) wait(node *Node) {
 	_ = node.Cmd.Wait()
 
+	m.gate.enterOperation()
+	defer m.gate.leaveOperation()
+	m.mu.Lock()
+	current, ok := m.nodes[node.Spec.ID]
+	if !ok || current != node {
+		m.mu.Unlock()
+		return
+	}
+	pty := node.PTY
+	relays := node.Relays
+	node.Relays = nil
+	taps := append([]string(nil), node.Taps...)
+	node.Taps = nil
+	cgroup := node.CgroupPath
+	node.CgroupPath = ""
+	statePath := node.StatePath
+	node.StatePath = ""
+	iolReservation := node.iolReservation
+	node.iolReservation = nil
+	vpcsReservation := node.vpcsReservation
+	node.vpcsReservation = nil
+	m.mu.Unlock()
+	m.releaseIOLReservation(iolReservation)
+	m.releaseVPCSMACReservation(vpcsReservation)
+
+	if pty != nil {
+		_ = pty.Close()
+		// Let the console pump observe the close before clearing the field it
+		// reads without the manager lock.
+		select {
+		case <-node.consoleDone:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	for _, relay := range relays {
+		_ = relay.Close()
+	}
+	m.cleanupTaps(taps)
+	m.removeCgroup(cgroup)
+	m.removeStatePath(statePath)
+
+	cleaned := false
 	m.mu.Lock()
 	if current, ok := m.nodes[node.Spec.ID]; ok && current == node {
-		node.State = "stopped"
-		node.Ready.Store(false)
-		if node.PTY != nil {
-			_ = node.PTY.Close()
+		if pty != nil {
 			node.PTY = nil
 		}
-		for _, relay := range node.Relays {
-			_ = relay.Close()
-		}
-		node.Relays = nil
-		m.cleanupTaps(node.Taps)
-		node.Taps = nil
-		m.removeCgroup(node.CgroupPath)
-		node.CgroupPath = ""
-		m.removeStatePath(node.StatePath)
-		node.StatePath = ""
+		node.State = "stopped"
+		node.Ready.Store(false)
 		close(node.Done)
+		cleaned = true
 	}
 	m.mu.Unlock()
-	// An engine exit invalidates the node even when no explicit Stop ran.
-	// Notify outside the lock: the capture manager calls back into the engine
-	// to touch activity while it tears sessions down.
-	m.notifyCaptureInvalidated(node.Spec.ID)
+	if cleaned {
+		// An engine exit invalidates the node even when no explicit Stop ran.
+		// Notify outside the lock: the capture manager calls back into the
+		// engine to touch activity while it tears sessions down.
+		m.notifyCaptureInvalidated(node.Spec.ID)
+	}
 }
 
 func (m *Manager) info(node *Node) NodeInfo {
@@ -826,6 +1012,9 @@ func (m *Manager) info(node *Node) NodeInfo {
 		VNCPort:      node.VNCPort,
 		Ready:        node.State == "running" && node.Ready.Load(),
 	}
+	images, complete := nodeImageInventory(node.Spec, node.State)
+	info.Images = images
+	info.ImageInventoryComplete = complete
 	if node.Cmd != nil && node.Cmd.Process != nil {
 		info.PID = node.Cmd.Process.Pid
 	} else if node.ContainerPID > 0 {
@@ -976,14 +1165,33 @@ const qemuImgTimeout = 2 * time.Minute
 const maxQEMUImgOutput = 64 << 10
 
 // ownLabSocket applies the socket mode/ownership for a socket the engine
-// creates during startup. A missing path is not an error.
+// creates during startup through a pinned child descriptor. A missing or
+// non-socket entry is not an error and is never followed.
 func (m *Manager) ownLabSocket(identity labIdentity, path string) {
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
+	parent, err := openPinnedDirPath(filepath.Dir(filepath.Clean(path)))
+	if err != nil {
 		return
 	}
-	_ = chmodFile(path, 0o660)
-	m.chownAs(identity, path)
+	defer func() { _ = parent.Close() }()
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(filepath.Clean(path))}
+	m.ownRunSocket(handle, filepath.Base(path), identity)
+}
+
+func (m *Manager) ownRunSocket(handle *runDirHandle, name string, identity labIdentity) {
+	if err := validRunChildName(name); err != nil {
+		return
+	}
+	fd, err := unix.Openat(handle.fd(), name, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFSOCK {
+		return
+	}
+	_ = setPinnedMode(fd, filepath.Join(handle.path, name), 0o660)
+	_ = ownPinnedDescriptor(fd, filepath.Join(handle.path, name), identity)
 }
 
 // qemu-img runners and engine launchers are replaceable in tests. qemuImgRunner
@@ -1046,11 +1254,41 @@ func (m *Manager) qemuImg(identity labIdentity, home string, args ...string) ([]
 }
 
 func (m *Manager) createOverlay(identity labIdentity, image, overlay string) error {
-	output, err := m.qemuImg(identity, filepath.Dir(overlay), "create", "-f", "qcow2", "-F", "qcow2", "-b", image, overlay)
+	parent, err := openPinnedDirPath(filepath.Dir(filepath.Clean(overlay)))
 	if err != nil {
+		return err
+	}
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(filepath.Clean(overlay))}
+	defer handle.close()
+
+	return m.createOverlayIn(handle, filepath.Base(filepath.Clean(overlay)), image, identity, nil)
+}
+
+func (m *Manager) createOverlayIn(
+	handle *runDirHandle,
+	name string,
+	image string,
+	identity labIdentity,
+	attempt *startAttempt,
+) error {
+	existed, err := handle.validateTarget(name)
+	if err != nil {
+		return err
+	}
+	if !existed {
+		attempt.trackCreated(name)
+	}
+	overlay := filepath.Join(handle.path, name)
+	output, err := m.qemuImg(identity, handle.path, "create", "-f", "qcow2", "-F", "qcow2", "-b", image, overlay)
+	if err != nil {
+		if !existed {
+			_ = unix.Unlinkat(handle.fd(), name, 0)
+		}
 		return fmt.Errorf("create overlay: %s: %w", strings.TrimSpace(string(output)), err)
 	}
-	m.chownAs(identity, overlay)
+	if err := handle.ownExistingRunFile(name, identity); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -1061,6 +1299,16 @@ func (m *Manager) createOverlay(identity labIdentity, image, overlay string) err
 // and reused across stop and start. Both live in the run dir, so Wipe removes
 // them with the rest of the node state.
 func (m *Manager) prepareExtraDisks(spec Spec, runDir string) ([]string, error) {
+	handle, err := m.openRunDirHandle(spec, runDir)
+	if err != nil {
+		return nil, err
+	}
+	defer handle.close()
+
+	return m.prepareExtraDisksIn(spec, handle, nil)
+}
+
+func (m *Manager) prepareExtraDisksIn(spec Spec, handle *runDirHandle, attempt *startAttempt) ([]string, error) {
 	if len(spec.Disks) == 0 {
 		return nil, nil
 	}
@@ -1076,12 +1324,13 @@ func (m *Manager) prepareExtraDisks(spec Spec, runDir string) ([]string, error) 
 	disks := orderedDisks(spec.Disks)
 	paths := make([]string, 0, len(disks))
 	for _, disk := range disks {
-		path := filepath.Join(runDir, "disk-"+disk.Slot+".qcow2")
+		name := "disk-" + disk.Slot + ".qcow2"
+		path := filepath.Join(handle.path, name)
 		if disk.Image != "" {
-			if err := m.createOverlay(identity, disk.Image, path); err != nil {
+			if err := m.createOverlayIn(handle, name, disk.Image, identity, attempt); err != nil {
 				return nil, err
 			}
-		} else if err := m.createGeneratedDisk(identity, path, disk.SizeGB); err != nil {
+		} else if err := m.createGeneratedDiskIn(handle, name, disk.SizeGB, identity, attempt); err != nil {
 			return nil, err
 		}
 		paths = append(paths, path)
@@ -1094,16 +1343,40 @@ func (m *Manager) prepareExtraDisks(spec Spec, runDir string) ([]string, error) 
 // stop/start cycle keeps the guest's data. Validation bounds the size before
 // this runs; qemu-img still owns the actual sparse allocation.
 func (m *Manager) createGeneratedDisk(identity labIdentity, path string, sizeGB int) error {
-	if _, err := os.Stat(path); err == nil {
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("stat generated disk: %w", err)
-	}
-	output, err := m.qemuImg(identity, filepath.Dir(path), "create", "-f", "qcow2", path, strconv.Itoa(sizeGB)+"G")
+	parent, err := openPinnedDirPath(filepath.Dir(filepath.Clean(path)))
 	if err != nil {
-		return fmt.Errorf("create disk %s: %s: %w", filepath.Base(path), strings.TrimSpace(string(output)), err)
+		return err
 	}
-	m.chownAs(identity, path)
+	handle := &runDirHandle{dir: parent, path: filepath.Dir(filepath.Clean(path))}
+	defer handle.close()
+
+	return m.createGeneratedDiskIn(handle, filepath.Base(filepath.Clean(path)), sizeGB, identity, nil)
+}
+
+func (m *Manager) createGeneratedDiskIn(
+	handle *runDirHandle,
+	name string,
+	sizeGB int,
+	identity labIdentity,
+	attempt *startAttempt,
+) error {
+	existed, err := handle.validateTarget(name)
+	if err != nil {
+		return err
+	}
+	if existed {
+		return nil
+	}
+	attempt.trackCreated(name)
+	path := filepath.Join(handle.path, name)
+	output, err := m.qemuImg(identity, handle.path, "create", "-f", "qcow2", path, strconv.Itoa(sizeGB)+"G")
+	if err != nil {
+		_ = unix.Unlinkat(handle.fd(), name, 0)
+		return fmt.Errorf("create disk %s: %s: %w", name, strings.TrimSpace(string(output)), err)
+	}
+	if err := handle.ownExistingRunFile(name, identity); err != nil {
+		return err
+	}
 
 	return nil
 }

@@ -55,6 +55,7 @@ final class V1Controller
                 $password,
                 $ip,
                 $request->getHeaderLine('User-Agent'),
+                V1Session::ids($request),
             );
         } catch (HttpException $exception) {
             return LegacyJson::error(
@@ -91,11 +92,11 @@ final class V1Controller
 
     public function logout(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
-        $sessionId = V1Session::id($request);
-        if ($sessionId !== null) {
+        $sessionIds = V1Session::ids($request);
+        if ($sessionIds !== []) {
             $user = $request->getAttribute('user');
             $userId = is_array($user) && isset($user['id']) && is_string($user['id']) ? $user['id'] : null;
-            $this->auth->logout($sessionId, $userId, $this->ip($request));
+            $this->auth->logoutSessions($sessionIds, $userId, $this->ip($request));
         }
 
         return V1Session::clearCookies(
@@ -336,14 +337,13 @@ final class V1Controller
         // Share the address budget with the v2 surface so the legacy adapter
         // cannot add unbounded captcha egress.
         $captchaKey = 'captcha:' . $ip;
-        $this->rateLimiter->assertCountBelow(
+        $this->rateLimiter->reserve(
             $captchaKey,
             $ip,
             RateLimiter::CAPTCHA_MAX_ATTEMPTS,
             RateLimiter::CAPTCHA_WINDOW_SECONDS,
             RateLimiter::CAPTCHA_LIMIT_MESSAGE,
         );
-        $this->rateLimiter->consume($captchaKey, $ip);
 
         $token = $data['cf-turnstile-response'] ?? null;
         if (!is_string($token) || $token === '') {

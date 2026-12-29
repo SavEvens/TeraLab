@@ -641,6 +641,93 @@ final class ComposeIpamPlanTest extends TestCase
         self::assertSame('lock_conflict', $pinConflict->diagnostics[0]->code);
     }
 
+    public function testEmittedLockRoundTripsReservedNamesAndNumericPaths(): void
+    {
+        $records = [
+            [
+                'scope_segments' => ['123', 'true'],
+                'name' => 'true',
+                'pool_scope_segments' => ['123'],
+                'pool_name' => 'null',
+                'prefix' => 28,
+                'cidr' => '10.30.0.0/28',
+            ],
+            [
+                'scope_segments' => ['0x10', '2020-01-01'],
+                'name' => 'false',
+                'pool_scope_segments' => [],
+                'pool_name' => 'off',
+                'prefix' => 64,
+                'cidr' => '2001:db8:0:1::/64',
+            ],
+        ];
+        $content = AllocationLock::emit($records);
+        self::assertSame($records, AllocationLock::parse($content, 'teralab.lock.yaml'));
+
+        $files = [
+            'root.yaml' => <<<'YAML'
+            apiVersion: teralab.io/v2
+            kind: Topology
+            metadata: {id: lock-round-trip}
+            address_pools:
+              lan: {cidr: 10.31.0.0/24, default_prefix: 28}
+            topologies:
+              - {id: "123", source: ./leaf.yaml}
+            YAML,
+            'leaf.yaml' => <<<'YAML'
+            apiVersion: teralab.io/v2
+            kind: Topology
+            metadata: {id: lock-leaf}
+            address_allocations:
+              "true": {pool: lan}
+            devices:
+              - {id: D, template: vpcs}
+            YAML,
+        ];
+        $plan = $this->planner->plan(ProjectSnapshot::fromMap($files), 'root.yaml');
+        self::assertTrue($plan->valid, $this->diagnostics($plan));
+        self::assertSame(['123'], $plan->allocations[0]['scope_segments']);
+        self::assertSame('true', $plan->allocations[0]['name']);
+        $lockContent = (string) $plan->lock['content'];
+        self::assertSame($plan->composition['allocations'], AllocationLock::parse($lockContent, 'teralab.lock.yaml'));
+
+        $withLock = $files;
+        $withLock['teralab.lock.yaml'] = $lockContent;
+        $replanned = $this->planner->plan(ProjectSnapshot::fromMap($withLock), 'root.yaml');
+        self::assertTrue($replanned->valid, $this->diagnostics($replanned));
+        self::assertSame('10.31.0.0/28', $this->allocationsByIdentity($replanned)['123.true']['cidr']);
+
+        $retained = $this->planner->plan(
+            ProjectSnapshot::fromMap($withLock),
+            'root.yaml',
+            null,
+            false,
+            $plan->composition['allocations'],
+        );
+        self::assertTrue($retained->valid, $this->diagnostics($retained));
+        self::assertSame('10.31.0.0/28', $this->allocationsByIdentity($retained)['123.true']['cidr']);
+    }
+
+    public function testAddressPoolOverlapChecksAreBudgeted(): void
+    {
+        // 1449 pools require 1449*1448/2 = 1,049,076 pairwise checks,
+        // crossing the 1,048,576 address-overlap budget.
+        $count = 1449;
+        $pools = "address_pools:\n";
+        for ($i = 0; $i < $count; $i++) {
+            $pools .= '  p' . $i . ': {cidr: 10.'
+                . intdiv($i, 65536) . '.'
+                . intdiv($i % 65536, 256) . '.'
+                . ($i % 256) . "/32}\n";
+        }
+        $yaml = "apiVersion: teralab.io/v2\nkind: Topology\nmetadata: {id: pool-budget}\n"
+            . $pools . "devices:\n  - {id: D, template: vpcs}\n";
+        $plan = $this->planner->plan(ProjectSnapshot::fromMap(['root.yaml' => $yaml]), 'root.yaml');
+        self::assertFalse($plan->valid);
+        self::assertSame('budget_exceeded', $plan->diagnostics[0]->code);
+        self::assertStringContainsString('overlap', strtolower($plan->diagnostics[0]->message));
+    }
+
     public function testLabDeclaredPoolAndDuplicatePoolIdentity(): void
     {
         $labFiles = [
