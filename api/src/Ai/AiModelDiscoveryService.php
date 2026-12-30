@@ -101,6 +101,8 @@ final class AiModelDiscoveryService
                     self::MAX_RESPONSE_BYTES,
                     $provider['source'] === AiProviderRegistry::SOURCE_DATABASE,
                     $this->config->aiProviderLanOrigins,
+                    $provider['id'],
+                    $this->registry->approvedLanOrigin($provider['id']),
                 );
             } catch (\Throwable $exception) {
                 throw $this->mapTransportFailure($exception);

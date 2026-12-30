@@ -23,90 +23,6 @@
         </p>
       </div>
 
-      <section
-        v-if="canAdmin"
-        class="ai-provider-manager"
-        data-test="ai-provider-manager"
-        aria-labelledby="ai-provider-manager-title"
-      >
-        <h3 id="ai-provider-manager-title">Shared model providers</h3>
-        <p class="hint">
-          Administrator-created providers are shared by every user. HTTP and HTTPS are accepted for public destinations;
-          private LAN IP literals require an exact server-approved origin allowlist (scheme, literal and port). DNS and
-          destination policy are enforced on each discovery and model request; HTTP is unencrypted. Entries from
-          config/environment are read-only here. Removing a provider revokes new calls immediately and never retargets
-          saved selections or stored keys.
-        </p>
-        <ul class="ai-provider-list" aria-label="Configured model providers">
-          <li v-for="provider in state.providers" :key="provider.id" class="ai-provider-item">
-            <div class="ai-provider-item-main">
-              <strong>{{ provider.label }}</strong>
-              <code>{{ provider.url }}</code>
-              <span v-if="isReadOnlyProvider(provider)" class="badge">config/env · read-only</span>
-              <span v-if="providerUsesHttp(provider)" class="badge insecure-badge">HTTP · unencrypted</span>
-            </div>
-            <div v-if="!isReadOnlyProvider(provider)" class="row ai-provider-item-actions">
-              <template v-if="removingProviderId === provider.id">
-                <button
-                  type="button"
-                  class="danger"
-                  data-test="confirm-remove-provider"
-                  :disabled="removing"
-                  @click="removeProvider(provider)"
-                >{{ removing ? 'Removing…' : 'Confirm remove' }}</button>
-                <button
-                  type="button"
-                  class="ghost"
-                  data-test="cancel-remove-provider"
-                  :disabled="removing"
-                  @click="cancelRemoveProvider"
-                >Cancel</button>
-              </template>
-              <button
-                v-else
-                type="button"
-                class="ghost"
-                data-test="remove-provider"
-                :aria-label="`Remove provider ${provider.label}`"
-                @click="askRemoveProvider(provider)"
-              >Remove</button>
-            </div>
-          </li>
-        </ul>
-        <p v-if="removalError" class="error" role="alert">{{ removalError }}</p>
-        <form class="ai-provider-add" data-test="add-provider-form" @submit.prevent="addProvider">
-          <label>
-            Provider URL
-            <input
-              v-model="addProviderForm.url"
-              aria-label="New provider URL"
-              maxlength="512"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="https://api.example.com/v1 or http://192.168.10.5:8000/v1"
-            />
-          </label>
-          <label>
-            Display label (optional)
-            <input
-              v-model="addProviderForm.label"
-              aria-label="New provider label"
-              maxlength="120"
-              autocomplete="off"
-              placeholder="Defaults to the hostname"
-            />
-          </label>
-          <button type="submit" :disabled="addingProvider">{{ addingProvider ? 'Adding…' : 'Add provider' }}</button>
-        </form>
-        <p v-if="addProviderUsesHttp" class="warn ai-http-warning" role="alert" data-test="add-http-warning">
-          Unencrypted HTTP provider: model provider API keys and lab context would be sent without transport
-          encryption. Use HTTP only for a trusted public endpoint or an exact LAN origin approved by the server
-          operator.
-        </p>
-        <p v-if="providerError" class="error" role="alert">{{ providerError }}</p>
-        <p v-if="providerMessage" class="ok" role="status" data-test="provider-message">{{ providerMessage }}</p>
-      </section>
-
       <form class="ai-settings-form" @submit.prevent="save">
         <fieldset>
           <legend>MCP server</legend>
@@ -157,6 +73,16 @@
 
         <fieldset>
           <legend>Model provider</legend>
+          <div v-if="canAdmin && providerManagement" class="row ai-provider-manage-row">
+            <button
+              ref="providerManagerTrigger"
+              type="button"
+              class="ghost"
+              data-test="open-provider-manager"
+              @click="openProviderManager"
+            >Manage providers</button>
+            <span class="hint">Add or remove shared model endpoints in a dedicated dialog.</span>
+          </div>
           <label>
             Approved provider endpoint
             <select v-model="form.provider" aria-label="Model provider" @change="onProviderChange">
@@ -307,17 +233,30 @@
           <li>Model answers cannot change the lab; this release exposes read-only MCP tools only.</li>
         </ul>
       </section>
+
+      <AiProviderManager
+        v-if="providerManagerOpen"
+        :initial-providers="state.providers"
+        @close="closeProviderManager"
+        @synced="onProviderManagerSynced"
+        @created="onProviderCreated"
+        @removed="onProviderRemoved"
+      />
     </template>
     <button v-if="loadError" type="button" class="ghost" @click="load">Retry</button>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { api } from '../api'
 import { session } from '../stores/session'
+import AiProviderManager from './AiProviderManager.vue'
 
-defineProps({ embedded: { type: Boolean, default: false } })
+defineProps({
+  embedded: { type: Boolean, default: false },
+  providerManagement: { type: Boolean, default: false }
+})
 
 const tokenSettingsUrl = '/ui/system?tab=Tokens'
 
@@ -336,13 +275,8 @@ const testing = reactive({ mcp: false, model: false })
 const testResults = reactive({ mcp: null, model: null })
 
 const canAdmin = computed(() => session.user?.role === 'admin')
-const addProviderForm = reactive({ url: '', label: '' })
-const addingProvider = ref(false)
-const providerError = ref('')
-const providerMessage = ref('')
-const removingProviderId = ref('')
-const removing = ref(false)
-const removalError = ref('')
+const providerManagerOpen = ref(false)
+const providerManagerTrigger = ref(null)
 
 const discoveredModels = ref({})
 const discoveryLoading = ref(false)
@@ -361,7 +295,6 @@ const selectedMcpServer = computed(() => (
 const selectedProvider = computed(() => (
   state.value?.providers?.find((provider) => provider.id === form.provider) || null
 ))
-const addProviderUsesHttp = computed(() => /^http:\/\//i.test(addProviderForm.url.trim()))
 const selectedEndpointUsesHttp = computed(() => {
   const endpoint = selectedProvider.value?.url || form.endpoint || ''
   return /^http:\/\//i.test(endpoint)
@@ -390,18 +323,6 @@ const activeModelOptionId = computed(() => (
     ? `ai-model-option-${Math.min(activeModelIndex.value, modelOptions.value.length - 1)}`
     : undefined
 ))
-
-function providerUsesHttp(provider) {
-  return typeof provider?.url === 'string' && /^http:\/\//i.test(provider.url)
-}
-
-function isReadOnlyProvider(provider) {
-  if (!provider || typeof provider !== 'object') return true
-  if (provider.read_only === true || provider.source === 'config') return true
-  if (provider.read_only === false || provider.source === 'database') return false
-  // Older payloads/fixtures without provenance are configuration entries.
-  return true
-}
 
 function resetDiscoveryState() {
   discoverySequence += 1
@@ -510,67 +431,67 @@ async function load() {
   }
 }
 
-async function addProvider() {
-  if (addingProvider.value) return
-  providerError.value = ''
-  providerMessage.value = ''
-  const url = addProviderForm.url.trim()
-  if (url === '') {
-    providerError.value = 'Provider URL is required.'
-    return
-  }
-  const payload = { url }
-  const label = addProviderForm.label.trim()
-  if (label !== '') payload.label = label
-  addingProvider.value = true
-  try {
-    const provider = (await api.createAiProvider(payload)).data?.provider
-    if (!provider || typeof provider.id !== 'string' || typeof provider.url !== 'string') {
-      throw new Error('The provider response was invalid.')
-    }
-    const providers = Array.isArray(state.value?.providers) ? [...state.value.providers, provider] : [provider]
-    state.value = { ...(state.value || {}), providers }
-    addProviderForm.url = ''
-    addProviderForm.label = ''
-    form.provider = provider.id
-    onProviderChange()
-    providerMessage.value = `Added "${provider.label}". It is now selected; load models or enter a model name.`
-  } catch (exception) {
-    providerError.value = exception?.message || 'Could not add provider.'
-  } finally {
-    addingProvider.value = false
+function openProviderManager() {
+  providerManagerOpen.value = true
+}
+
+function closeProviderManager() {
+  providerManagerOpen.value = false
+  nextTick(() => providerManagerTrigger.value?.focus())
+}
+
+function onProviderManagerSynced(providers) {
+  if (!state.value) return
+  const nextProviders = Array.isArray(providers) ? providers.map((provider) => ({ ...provider })) : []
+  const savedProvider = state.value.settings?.provider || ''
+  const savedMissing = savedProvider !== '' && !nextProviders.some((provider) => provider.id === savedProvider)
+  const nextSettings = savedMissing
+    ? { ...state.value.settings, provider_endpoint_approved: false }
+    : state.value.settings
+  const nextConfigured = savedMissing
+    ? { ...state.value.configured, provider_api_key: false }
+    : state.value.configured
+  state.value = { ...state.value, providers: nextProviders, settings: nextSettings, configured: nextConfigured }
+  if (form.provider && !nextProviders.some((provider) => provider.id === form.provider)) {
+    form.provider = ''
+    form.endpoint = ''
+    providerApiKey.value = ''
+    clearProviderApiKey.value = false
+    resetDiscoveryState()
   }
 }
 
-function askRemoveProvider(provider) {
-  removalError.value = ''
-  removingProviderId.value = provider?.id || ''
+function onProviderCreated(provider) {
+  if (!provider || typeof provider.id !== 'string' || typeof provider.url !== 'string') return
+  if (!state.value) return
+  const current = Array.isArray(state.value.providers) ? state.value.providers : []
+  const nextProviders = [...current.filter((entry) => entry.id !== provider.id), { ...provider }]
+  state.value = { ...state.value, providers: nextProviders }
+  form.provider = provider.id
+  onProviderChange()
 }
 
-function cancelRemoveProvider() {
-  removalError.value = ''
-  removingProviderId.value = ''
-}
-
-async function removeProvider(provider) {
-  if (removing.value || !provider?.id) return
-  removing.value = true
-  removalError.value = ''
-  providerError.value = ''
-  const wasSelected = form.provider === provider.id
-  try {
-    await api.deleteAiProvider(provider.id)
-    if (removingProviderId.value === provider.id) removingProviderId.value = ''
-    await load()
-    if (wasSelected) {
-      providerApiKey.value = ''
-      clearProviderApiKey.value = false
-    }
-    providerMessage.value = `Removed "${provider.label}". Existing selections are now unapproved and stored keys cannot be reused.`
-  } catch (exception) {
-    removalError.value = exception?.message || 'Could not remove provider.'
-  } finally {
-    removing.value = false
+function onProviderRemoved(provider) {
+  if (!provider || typeof provider.id !== 'string' || !state.value) return
+  const selected = form.provider === provider.id
+  const nextProviders = (state.value.providers || []).filter((entry) => entry.id !== provider.id)
+  const savedMissing = state.value.settings?.provider === provider.id
+  state.value = {
+    ...state.value,
+    providers: nextProviders,
+    settings: savedMissing
+      ? { ...state.value.settings, provider_endpoint_approved: false }
+      : state.value.settings,
+    configured: (savedMissing || selected)
+      ? { ...state.value.configured, provider_api_key: false }
+      : state.value.configured
+  }
+  if (selected) {
+    form.provider = ''
+    form.endpoint = ''
+    providerApiKey.value = ''
+    clearProviderApiKey.value = false
+    resetDiscoveryState()
   }
 }
 

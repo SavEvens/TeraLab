@@ -414,17 +414,17 @@ describe('router redirects', () => {
     expect(router.currentRoute.value.query.from).toBe('nav')
   })
 
-  it('redirects /ai-settings to System Settings AI & MCP while preserving query parameters', async () => {
+  it('redirects /ai-settings to the System AI & MCP tab while preserving query parameters', async () => {
     await router.push('/ai-settings?from=bookmark&tab=Host')
     expect(router.currentRoute.value.name).toBe('system')
     expect(router.currentRoute.value.path).toBe('/system')
-    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.tab).toBe('AI & MCP')
     expect(router.currentRoute.value.query.from).toBe('bookmark')
     expect(router.currentRoute.value.hash).toBe('#ai-mcp')
 
     await router.push({ name: 'ai-settings', query: { from: 'nav', tab: 'Tokens' } })
     expect(router.currentRoute.value.name).toBe('system')
-    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.tab).toBe('AI & MCP')
     expect(router.currentRoute.value.query.from).toBe('nav')
     expect(router.currentRoute.value.hash).toBe('#ai-mcp')
   })
@@ -461,7 +461,9 @@ describe('SystemView AI & MCP deep link', () => {
     try {
       const { wrapper, router: localRouter } = await mountSystemSettings('/system?tab=Settings#ai-mcp')
       const heading = wrapper.get('#ai-mcp h2')
-      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('AI & MCP')
+      expect(localRouter.currentRoute.value.query.tab).toBe('AI & MCP')
+      expect(localRouter.currentRoute.value.hash).toBe('')
       expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
       expect(heading.attributes('tabindex')).toBe('-1')
       expect(document.activeElement).toBe(heading.element)
@@ -491,6 +493,7 @@ describe('SystemView AI & MCP deep link', () => {
     try {
       const { wrapper } = await mountSystemSettings('/system?tab=Settings')
       const heading = wrapper.get('#ai-mcp h2')
+      expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
       expect(scroll.scrollIntoView).not.toHaveBeenCalled()
       expect(document.activeElement).not.toBe(heading.element)
       wrapper.unmount()
@@ -506,8 +509,9 @@ describe('SystemView AI & MCP deep link', () => {
       expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Host')
       await localRouter.push('/system?tab=Settings#ai-mcp')
       await flushPromises()
-      expect(localRouter.currentRoute.value.query.tab).toBe('Settings')
-      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
+      expect(localRouter.currentRoute.value.query.tab).toBe('AI & MCP')
+      expect(localRouter.currentRoute.value.hash).toBe('')
+      expect(wrapper.get('[role="tab"][aria-selected="true"]').text()).toBe('AI & MCP')
       expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
       expect(document.activeElement).toBe(wrapper.get('#ai-mcp h2').element)
       expect(scroll.scrollIntoView).toHaveBeenCalled()
@@ -889,7 +893,7 @@ describe('SystemView About tab', () => {
     const { wrapper } = await mountAt(SystemView, '/system?tab=Host')
 
     const tabs = wrapper.findAll('[role="tab"]').map((tab) => tab.text())
-    expect(tabs).toEqual(['Settings', 'Tokens', 'About'])
+    expect(tabs).toEqual(['Settings', 'AI & MCP', 'Tokens', 'About'])
     expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Settings')
     expect(api.host).not.toHaveBeenCalled()
     expect(api.logs).not.toHaveBeenCalled()
@@ -964,7 +968,7 @@ describe('SystemView About tab', () => {
     const { wrapper } = await mountAt(SystemView, '/system')
 
     expect(wrapper.findAll('[role="tab"]').map((tab) => tab.text())).toEqual([
-      'Host', 'Settings', 'Logs', 'Backup', 'Tokens', 'Users', 'Demo', 'About'
+      'Host', 'Settings', 'AI & MCP', 'Logs', 'Backup', 'Tokens', 'Users', 'Demo', 'About'
     ])
     expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe('Host')
     expect(api.logs).toHaveBeenCalledTimes(1)

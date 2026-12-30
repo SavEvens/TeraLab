@@ -14,15 +14,17 @@ return [
         'approved-model' => 'https://model.example.test/v1',
         'trusted-lan-service' => 'http://192.168.10.5:8000/v1',
     ],
-    // Operator-only exact allowlist for private-IP-literal providers created
-    // from the GUI. Canonical form: scheme + IP literal + port (default port
-    // normalized when omitted). Wildcards, CIDRs and hostnames are ignored;
-    // link-local, metadata, multicast, reserved and exotic forms are denied
-    // even if listed. RFC1918, IPv6 ULA and exact loopback literals are valid.
+    // Optional operator-only exact origins (scheme://IP-literal:port; default
+    // ports normalized). RFC1918 and IPv6 ULA providers added from the GUI are
+    // approved per provider in the Manage providers modal with no config edit;
+    // this list is only needed for pre-migration GUI records and explicitly
+    // operator-approved loopback literals (loopback is never self-approved in
+    // the GUI). Wildcards, CIDRs and hostnames are ignored; link-local,
+    // metadata, multicast, reserved and exotic forms are denied even if listed.
     'ai_provider_lan_origins' => [
-        'http://192.168.10.5:8000',
-        'https://[fd12:3456::10]:8443',
-        'http://127.0.0.1:11434',
+        // 'http://192.168.10.5:8000',     // legacy GUI row compatibility
+        // 'https://[fd12:3456::10]:8443', // legacy GUI row compatibility
+        // 'http://127.0.0.1:11434',       // operator-approved loopback
     ],
     // Remote MCP servers still require HTTPS (except loopback HTTP).
     'ai_mcp_servers' => [

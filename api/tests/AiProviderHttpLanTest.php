@@ -121,6 +121,89 @@ final class AiProviderHttpLanTest extends TestCase
         $this->remove($this->root);
     }
 
+    public function testAdminCanSelfApprovePrivateLanProviderWithEmptyAllowlist(): void
+    {
+        $this->rebootConfig([]);
+        $url = 'http://192.168.1.29:14444/v1';
+        $origin = 'http://192.168.1.29:14444';
+        $created = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => $url,
+            'label' => 'Local LAN self-approved',
+            'confirm_lan_origin' => $origin,
+        ]);
+        self::assertSame(201, $created->getStatusCode(), (string) $created->getBody());
+        $provider = $this->json($created)['data']['provider'];
+        self::assertSame($url, $provider['url']);
+        self::assertSame('database', $provider['source']);
+        self::assertFalse($provider['read_only']);
+        self::assertNoOutbound();
+
+        $discovery = $this->adminRequest('POST', '/api/v2/ai/models', [
+            'provider' => $provider['id'],
+            'api_key' => 'sk-self-approved-lan-key',
+        ]);
+        self::assertSame(200, $discovery->getStatusCode(), (string) $discovery->getBody());
+        $request = $this->recordedRequest(0);
+        self::assertSame('GET', $request['method']);
+        self::assertSame($url . '/models', $request['url']);
+        self::assertSame('Bearer sk-self-approved-lan-key', $request['headers']['Authorization'] ?? null);
+        self::assertSame(0, $this->resolverCalls);
+
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'provider' => $provider['id'],
+            'endpoint' => $url,
+            'model' => 'http-model-one',
+            'provider_api_key' => 'sk-self-approved-lan-key',
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+        $this->httpRequests = [];
+        $test = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'model']);
+        self::assertSame(200, $test->getStatusCode(), (string) $test->getBody());
+        $completion = $this->recordedRequest(0);
+        self::assertSame('POST', $completion['method']);
+        self::assertSame($url . '/chat/completions', $completion['url']);
+        self::assertSame('Bearer sk-self-approved-lan-key', $completion['headers']['Authorization'] ?? null);
+        self::assertSame(0, $this->resolverCalls);
+
+        $removed = $this->adminRequest('DELETE', '/api/v2/ai/providers/' . $provider['id']);
+        self::assertSame(200, $removed->getStatusCode(), (string) $removed->getBody());
+        $this->httpRequests = [];
+        $after = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => $provider['id']]);
+        self::assertSame(422, $after->getStatusCode(), (string) $after->getBody());
+        self::assertSame([], $this->httpRequests);
+
+        // Re-adding the same endpoint creates a new ID and requires confirmation again.
+        $pdo = (new Database($this->config))->pdo();
+        $without = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => $url,
+            'label' => 'Re-added without confirmation',
+        ]);
+        self::assertSame(422, $without->getStatusCode(), (string) $without->getBody());
+        $readded = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => $url,
+            'label' => 'Re-added LAN',
+            'confirm_lan_origin' => $origin,
+        ]);
+        self::assertSame(201, $readded->getStatusCode(), (string) $readded->getBody());
+        $readdedProvider = $this->json($readded)['data']['provider'];
+        self::assertNotSame($provider['id'], $readdedProvider['id']);
+        self::assertSame($url, $readdedProvider['url']);
+        self::assertSame(
+            1,
+            (int) $pdo->query(
+                "SELECT COUNT(*) FROM ai_provider_lan_approvals WHERE provider_id = '"
+                . $readdedProvider['id'] . "' AND origin = '" . $origin . "'"
+            )->fetchColumn(),
+        );
+        self::assertSame(
+            0,
+            (int) $pdo->query(
+                "SELECT COUNT(*) FROM ai_provider_lan_approvals WHERE provider_id = '"
+                . $provider['id'] . "'"
+            )->fetchColumn(),
+        );
+    }
+
     public function testManagedHttpCanonicalizationAndLanAllowlistPolicy(): void
     {
         self::assertSame('http://api.example/v1', AiProviderPolicy::normalizeManagedBaseUrl('http://api.example'));
@@ -143,15 +226,23 @@ final class AiProviderHttpLanTest extends TestCase
             'http://192.168.10.5:8000/v1',
             AiProviderPolicy::normalizeManagedBaseUrl(
                 'http://192.168.10.5:8000',
-                ['http://192.168.10.5:8000'],
+                [],
+                'http://192.168.10.5:8000',
             ),
         );
         self::assertSame(
             'https://[fd12:3456::10]:8443/v1',
             AiProviderPolicy::normalizeManagedBaseUrl(
                 'https://[fd12:3456:0:0:0:0:0:10]:8443/v1',
-                ['https://[fd12:3456::10]:8443'],
+                [],
+                'https://[fd12:3456::10]:8443',
             ),
+        );
+        self::assertNull(AiProviderPolicy::managedLanApprovalOrigin('https://api.example/v1'));
+        self::assertNull(AiProviderPolicy::managedLanApprovalOrigin('http://127.0.0.1:11434/v1'));
+        self::assertSame(
+            'http://192.168.10.5:8000',
+            AiProviderPolicy::managedLanApprovalOrigin('http://192.168.10.5:8000/v1'),
         );
         self::assertSame(
             ['http://192.168.10.5:8000', 'https://[fd12:3456::10]:8443', 'http://127.0.0.1:80'],
@@ -227,6 +318,12 @@ final class AiProviderHttpLanTest extends TestCase
         }
         foreach (['10.0.0.1', '172.16.0.1', '172.31.255.254', '192.168.1.5', '127.0.0.1', 'fc00::1', 'fd12:3456::10', '::1'] as $allowed) {
             self::assertTrue(AiProviderPolicy::isLanEligibleAddress($allowed), $allowed . ' must be LAN eligible');
+        }
+        foreach (['10.0.0.1', '172.16.0.1', '192.168.1.5', 'fc00::1', 'fd12:3456::10'] as $selfApprovable) {
+            self::assertTrue(AiProviderPolicy::isGuiApprovableLanAddress($selfApprovable), $selfApprovable . ' must be self-approvable');
+        }
+        foreach (['127.0.0.1', '::1', '169.254.169.254', '100.64.0.1', '224.0.0.1', 'fe80::1'] as $notSelfApprovable) {
+            self::assertFalse(AiProviderPolicy::isGuiApprovableLanAddress($notSelfApprovable), $notSelfApprovable . ' must not be self-approvable');
         }
     }
 
@@ -580,31 +677,30 @@ final class AiProviderHttpLanTest extends TestCase
         self::assertArrayNotHasKey('Authorization', $keylessRequest['headers']);
     }
 
-    public function testAllowedLanLiteralOriginsWorkAndExactScopeIsEnforced(): void
+    public function testSelfApprovedLanLiteralOriginsWorkWithExactConfirmationScope(): void
     {
-        $lanOrigins = [
-            'http://192.168.10.5:8000',
-            'https://[fd12:3456::10]:8443',
-            'http://127.0.0.1:11435',
-            'http://169.254.169.254:80',
-            'http://10.0.0.0/8',
-            'http://*.lan:8000',
-            'http://model.lan:8000',
-        ];
-        $this->rebootConfig($lanOrigins);
-
+        $this->rebootConfig([]);
         $lan = $this->adminRequest('POST', '/api/v2/ai/providers', [
             'url' => 'http://192.168.10.5:8000',
-            'label' => 'Allowed LAN',
+            'label' => 'Self-approved LAN',
+            'confirm_lan_origin' => 'http://192.168.10.5:8000',
         ]);
         self::assertSame(201, $lan->getStatusCode(), (string) $lan->getBody());
         $lanProvider = $this->json($lan)['data']['provider'];
         self::assertSame('http://192.168.10.5:8000/v1', $lanProvider['url']);
         $this->assertNoOutbound();
+        $pdo = (new Database($this->config))->pdo();
+        $approval = $pdo->query(
+            "SELECT origin, approved_by FROM ai_provider_lan_approvals WHERE provider_id = '"
+            . $lanProvider['id'] . "'"
+        )->fetch();
+        self::assertIsArray($approval);
+        self::assertSame('http://192.168.10.5:8000', $approval['origin']);
 
         $ula = $this->adminRequest('POST', '/api/v2/ai/providers', [
-            'url' => 'https://[fd12:3456::10]:8443/v1',
-            'label' => 'Allowed ULA LAN',
+            'url' => 'https://[fd12:3456:0:0:0:0:0:10]:8443/v1',
+            'label' => 'Self-approved ULA LAN',
+            'confirm_lan_origin' => 'https://[fd12:3456::10]:8443',
         ]);
         self::assertSame(201, $ula->getStatusCode(), (string) $ula->getBody());
         self::assertSame(
@@ -613,21 +709,17 @@ final class AiProviderHttpLanTest extends TestCase
         );
         $this->assertNoOutbound();
 
-        $loop = $this->adminRequest('POST', '/api/v2/ai/providers', [
-            'url' => 'http://127.0.0.1:11435/v1',
-            'label' => 'Allowed local daemon',
-        ]);
-        self::assertSame(201, $loop->getStatusCode(), (string) $loop->getBody());
-        $this->assertNoOutbound();
-
         foreach ([
-            ['url' => 'https://192.168.10.5:8000/v1', 'label' => 'Scheme mismatch'],
-            ['url' => 'http://192.168.10.5:8001/v1', 'label' => 'Port mismatch'],
-            ['url' => 'http://192.168.10.6:8000/v1', 'label' => 'Unlisted LAN'],
-            ['url' => 'https://169.254.169.254:80/v1', 'label' => 'Listed metadata'],
-            ['url' => 'http://10.0.0.9:8000/v1', 'label' => 'CIDR entry must not approve host'],
-            ['url' => 'http://model.lan:8000/v1', 'label' => 'Hostname allowlist must not approve'],
-            ['url' => 'http://192.168.10.5/v1', 'label' => 'Default port must not match :8000'],
+            ['url' => 'http://192.168.10.6:8000/v1', 'label' => 'Missing confirmation'],
+            ['url' => 'https://192.168.10.7:8000/v1', 'label' => 'Wrong scheme', 'confirm_lan_origin' => 'http://192.168.10.7:8000'],
+            ['url' => 'http://192.168.10.8:8001/v1', 'label' => 'Wrong port', 'confirm_lan_origin' => 'http://192.168.10.8:8000'],
+            ['url' => 'http://192.168.10.9:8000/v1', 'label' => 'Wrong host', 'confirm_lan_origin' => 'http://192.168.10.10:8000'],
+            ['url' => 'https://[fd12:3456::11]:8443/v1', 'label' => 'Non-canonical ULA confirmation', 'confirm_lan_origin' => 'https://[fd12:3456:0:0::11]:8443'],
+            ['url' => 'https://169.254.169.254:80/v1', 'label' => 'Metadata even confirmed', 'confirm_lan_origin' => 'https://169.254.169.254:80'],
+            ['url' => 'http://224.0.0.1:8000/v1', 'label' => 'Multicast even confirmed', 'confirm_lan_origin' => 'http://224.0.0.1:8000'],
+            ['url' => 'http://100.64.0.1:8000/v1', 'label' => 'CGNAT even confirmed', 'confirm_lan_origin' => 'http://100.64.0.1:8000'],
+            ['url' => 'http://[fe80::1]:8000/v1', 'label' => 'Link-local even confirmed', 'confirm_lan_origin' => 'http://[fe80::1]:8000'],
+            ['url' => 'http://model.lan:8000/v1', 'label' => 'Private hostname denied', 'confirm_lan_origin' => 'http://model.lan:8000'],
         ] as $invalid) {
             $response = $this->adminRequest('POST', '/api/v2/ai/providers', $invalid);
             self::assertSame(422, $response->getStatusCode(), (string) $response->getBody());
@@ -660,25 +752,94 @@ final class AiProviderHttpLanTest extends TestCase
         self::assertSame('http://192.168.10.5:8000/v1/chat/completions', $completion['url']);
         self::assertSame(0, $this->resolverCalls);
 
-        // Removing the operator allowlist disables the saved provider immediately.
-        $this->rebootConfig([]);
+        // Removing the managed endpoint atomically removes its approval and blocks calls.
+        $removed = $this->adminRequest('DELETE', '/api/v2/ai/providers/' . $lanProvider['id']);
+        self::assertSame(200, $removed->getStatusCode(), (string) $removed->getBody());
+        self::assertSame(
+            0,
+            (int) $pdo->query(
+                "SELECT COUNT(*) FROM ai_provider_lan_approvals WHERE provider_id = '"
+                . $lanProvider['id'] . "'"
+            )->fetchColumn(),
+        );
         $this->httpRequests = [];
         $revokedDiscovery = $this->adminRequest('POST', '/api/v2/ai/models', [
             'provider' => $lanProvider['id'],
         ]);
-        self::assertSame(502, $revokedDiscovery->getStatusCode(), (string) $revokedDiscovery->getBody());
-        self::assertStringContainsString('blocked by the outbound security policy', (string) $revokedDiscovery->getBody());
+        self::assertSame(422, $revokedDiscovery->getStatusCode(), (string) $revokedDiscovery->getBody());
         $revokedCompletion = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'model']);
-        self::assertSame(502, $revokedCompletion->getStatusCode(), (string) $revokedCompletion->getBody());
-        self::assertSame([], $this->httpRequests, 'revoked allowlist must block before transport');
+        self::assertSame(409, $revokedCompletion->getStatusCode(), (string) $revokedCompletion->getBody());
+        self::assertSame([], $this->httpRequests, 'removed approval must block before transport');
     }
 
-    public function testAllowlistedLanProviderWorksForAssistantChatAndIsBlockedAfterRevoke(): void
+    public function testOperatorAllowlistLoopbackAndLegacyRecordCompatibility(): void
     {
-        $this->rebootConfig(['http://192.168.30.5:8000']);
+        $this->rebootConfig(['http://127.0.0.1:11435']);
+        $loop = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => 'http://127.0.0.1:11435/v1',
+            'label' => 'Operator-approved loopback',
+        ]);
+        self::assertSame(201, $loop->getStatusCode(), (string) $loop->getBody());
+        $loopProvider = $this->json($loop)['data']['provider'];
+        $this->assertNoOutbound();
+        $this->httpRequests = [];
+        $loopDiscovery = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => $loopProvider['id']]);
+        self::assertSame(200, $loopDiscovery->getStatusCode(), (string) $loopDiscovery->getBody());
+        self::assertSame('http://127.0.0.1:11435/v1/models', $this->recordedRequest(0)['url']);
+
+        $loopConfirm = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => 'http://127.0.0.1:11436/v1',
+            'label' => 'Loopback self-approval denied',
+            'confirm_lan_origin' => 'http://127.0.0.1:11436',
+        ]);
+        self::assertSame(422, $loopConfirm->getStatusCode(), (string) $loopConfirm->getBody());
+        $loopNotAllowed = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => 'http://127.0.0.1:11437/v1',
+            'label' => 'Loopback not allowlisted',
+        ]);
+        self::assertSame(422, $loopNotAllowed->getStatusCode(), (string) $loopNotAllowed->getBody());
+
+        $this->rebootConfig([]);
+        $this->httpRequests = [];
+        $loopBlocked = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => $loopProvider['id']]);
+        self::assertSame(502, $loopBlocked->getStatusCode(), (string) $loopBlocked->getBody());
+        self::assertSame([], $this->httpRequests);
+
+        // A pre-existing GUI row has no DB approval and is not grandfathered;
+        // it keeps old operator-allowlist compatibility only.
+        $pdo = (new Database($this->config))->pdo();
+        $now = time();
+        $pdo->prepare(
+            'INSERT INTO ai_providers (id, label, url, created_at, created_by) '
+            . 'VALUES (:id, :label, :url, :created_at, :created_by)'
+        )->execute([
+            ':id' => 'legacy-db-lan',
+            ':label' => 'Legacy DB LAN row',
+            ':url' => 'http://192.168.77.7:8000/v1',
+            ':created_at' => $now,
+            ':created_by' => null,
+        ]);
+        self::assertSame(
+            0,
+            (int) $pdo->query("SELECT COUNT(*) FROM ai_provider_lan_approvals WHERE provider_id = 'legacy-db-lan'")->fetchColumn(),
+        );
+        $this->rebootConfig(['http://192.168.77.7:8000']);
+        $legacyAllowed = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => 'legacy-db-lan']);
+        self::assertSame(200, $legacyAllowed->getStatusCode(), (string) $legacyAllowed->getBody());
+        $this->rebootConfig([]);
+        $this->httpRequests = [];
+        $legacyBlocked = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => 'legacy-db-lan']);
+        self::assertSame(502, $legacyBlocked->getStatusCode(), (string) $legacyBlocked->getBody());
+        self::assertSame([], $this->httpRequests);
+    }
+
+    public function testSelfApprovedLanProviderWorksForAssistantChatAndRemovalBlocksIt(): void
+    {
+        $this->rebootConfig([]);
         $created = $this->adminRequest('POST', '/api/v2/ai/providers', [
             'url' => 'http://192.168.30.5:8000/v1',
-            'label' => 'Allowed LAN assistant',
+            'label' => 'Self-approved LAN assistant',
+            'confirm_lan_origin' => 'http://192.168.30.5:8000',
         ]);
         self::assertSame(201, $created->getStatusCode(), (string) $created->getBody());
         $provider = $this->json($created)['data']['provider'];
@@ -716,15 +877,52 @@ final class AiProviderHttpLanTest extends TestCase
         self::assertSame('Bearer sk-lan-assistant-key', $request['headers']['Authorization'] ?? null);
         self::assertSame(0, $this->resolverCalls);
 
-        $this->rebootConfig([]);
+        $removed = $this->adminRequest('DELETE', '/api/v2/ai/providers/' . $provider['id']);
+        self::assertSame(200, $removed->getStatusCode(), (string) $removed->getBody());
         $this->httpRequests = [];
         $blocked = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/assistant', [
             'action' => 'explain_topology',
             'revision' => $revision,
         ]);
+        self::assertSame(409, $blocked->getStatusCode(), (string) $blocked->getBody());
+        self::assertSame([], $this->httpRequests);
+    }
+
+    public function testApprovalIsTiedToExactManagedProviderIdAndOrigin(): void
+    {
+        $this->rebootConfig([]);
+        $approved = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => 'http://192.168.40.5:8000/v1',
+            'label' => 'Approved row',
+            'confirm_lan_origin' => 'http://192.168.40.5:8000',
+        ]);
+        self::assertSame(201, $approved->getStatusCode(), (string) $approved->getBody());
+        $approvedProvider = $this->json($approved)['data']['provider'];
+        $discovery = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => $approvedProvider['id']]);
+        self::assertSame(200, $discovery->getStatusCode(), (string) $discovery->getBody());
+
+        // A separate row on the same scheme/IP/port (different path) has no
+        // approval of its own and must not inherit another row's approval.
+        $pdo = (new Database($this->config))->pdo();
+        $pdo->prepare(
+            'INSERT INTO ai_providers (id, label, url, created_at, created_by) '
+            . 'VALUES (:id, :label, :url, :created_at, :created_by)'
+        )->execute([
+            ':id' => 'unapproved-peer-row',
+            ':label' => 'Unapproved peer row',
+            ':url' => 'http://192.168.40.5:8000/other/v1',
+            ':created_at' => time(),
+            ':created_by' => null,
+        ]);
+        $this->httpRequests = [];
+        $blocked = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => 'unapproved-peer-row']);
         self::assertSame(502, $blocked->getStatusCode(), (string) $blocked->getBody());
         self::assertStringContainsString('blocked by the outbound security policy', (string) $blocked->getBody());
         self::assertSame([], $this->httpRequests);
+
+        // The exact approved row still works after the peer row is denied.
+        $stillOk = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => $approvedProvider['id']]);
+        self::assertSame(200, $stillOk->getStatusCode(), (string) $stillOk->getBody());
     }
 
     public function testTrustedConfigEnvAllowsHttpModelProvidersAndKeepsMcpHttpsPolicy(): void
@@ -768,9 +966,15 @@ final class AiProviderHttpLanTest extends TestCase
     {
         $private = $this->adminRequest('POST', '/api/v2/ai/providers', [
             'url' => 'http://192.168.1.5:8000/v1',
-            'label' => 'Unapproved private',
+            'label' => 'Unconfirmed private',
         ]);
         self::assertSame(422, $private->getStatusCode(), (string) $private->getBody());
+        $privateWide = $this->adminRequest('POST', '/api/v2/ai/providers', [
+            'url' => 'http://192.168.1.5:8000/v1',
+            'label' => 'Wildcard confirmation',
+            'confirm_lan_origin' => 'http://192.168.1.0/24',
+        ]);
+        self::assertSame(422, $privateWide->getStatusCode(), (string) $privateWide->getBody());
 
         foreach ([
             ['url' => 'https://public.example/v1', 'ai_provider_lan_origins' => ['http://192.168.1.5:8000']],

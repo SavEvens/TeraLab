@@ -461,6 +461,7 @@ export function startMockServer(port = 8099) {
   let aiCreatedProviders = []
   let aiModelDiscoveries = []
   let aiLastSave = null
+  let aiLastProviderAdd = null
   const aiFeature = { enabled: true, mcpEnabled: true }
   const aiConfigProviders = [
     {
@@ -472,8 +473,8 @@ export function startMockServer(port = 8099) {
       read_only: true
     }
   ]
-  // Synthetic operator allowlist for defensive mock-browser coverage only.
-  const aiProviderLanOrigins = ['http://192.168.50.10:11434']
+  // Empty operator allowlist: GUI self-service confirmation is required.
+  const aiProviderLanOrigins = []
   const aiAllProviders = () => [...aiConfigProviders, ...aiCreatedProviders]
   const aiSettingsByUser = new Map()
   const aiStateForUser = (username) => {
@@ -643,6 +644,7 @@ export function startMockServer(port = 8099) {
         })),
         aiModelDiscoveries: [...aiModelDiscoveries],
         aiLastSave,
+        aiLastProviderAdd,
         labPutCount: lab1PutCount,
         lab2: {
           name: lab2.name,
@@ -815,6 +817,7 @@ export function startMockServer(port = 8099) {
         aiCreatedProviders = []
         aiModelDiscoveries = []
         aiLastSave = null
+        aiLastProviderAdd = null
         aiDiscoverFail = false
         aiDiscoverEmpty = false
         aiDiscoverDelayMs = 0
@@ -2327,12 +2330,33 @@ export function startMockServer(port = 8099) {
         const defaultPort = parsed.protocol === 'https:' ? 443 : 80
         const port = parsed.port ? Number(parsed.port) : defaultPort
         const origin = `${parsed.protocol}//${parsed.hostname}:${port}`
-        const privateLan = /^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(parsed.hostname)
-          || parsed.hostname.startsWith('[') && /^\[(?:f[cd]|::1)/i.test(parsed.hostname)
-        if (privateLan && !aiProviderLanOrigins.includes(origin)) {
-          return send(response, 422, {
-            message: 'Provider URL host is not public; private LAN literals require an exact operator-approved origin (scheme, canonical IP literal and port).'
-          })
+        const hostname = parsed.hostname.toLowerCase()
+        const ipv4Loopback = /^127\./.test(hostname)
+        const ipv4Private = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(hostname)
+        const ipv6Private = hostname.startsWith('[') && /^\[f[cd]/i.test(hostname)
+        const ipv6Loopback = hostname === '[::1]'
+        const ineligible = /^(?:169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.|22[4-9]\.|2[3-5]\d\.)/.test(hostname)
+          || hostname.startsWith('[') && /^\[(?:fe80|ff|2001:db8|::ffff)/i.test(hostname)
+          || /\.(?:local|localhost|internal|lan|home|home\.arpa)$/i.test(hostname)
+        if (ineligible) {
+          return send(response, 422, { message: 'Provider URL destination is not eligible for model provider access.' })
+        }
+        if (ipv4Loopback || ipv6Loopback) {
+          if (!aiProviderLanOrigins.includes(origin)) {
+            return send(response, 422, {
+              message: 'Provider URL host is not public; loopback literals require the operator allowlist or a config/environment provider entry.'
+            })
+          }
+        } else if (ipv4Private || ipv6Private) {
+          if (typeof input.confirm_lan_origin === 'string' && input.confirm_lan_origin !== ''
+            && input.confirm_lan_origin !== origin) {
+            return send(response, 422, { message: `LAN confirmation must exactly match the canonical origin ${origin}.` })
+          }
+          if (input.confirm_lan_origin !== origin) {
+            return send(response, 422, {
+              message: `Provider URL is a private LAN endpoint; confirm the exact origin ${origin} to approve this managed provider.`
+            })
+          }
         }
         if (parsed.pathname === '' || parsed.pathname === '/') {
           url = `${parsed.protocol}//${parsed.host}/v1`
@@ -2361,6 +2385,12 @@ export function startMockServer(port = 8099) {
       }
       aiCreatedProviders.push(provider)
       aiProviderCreates += 1
+      aiLastProviderAdd = {
+        url,
+        label,
+        has_lan_confirmation: typeof input.confirm_lan_origin === 'string' && input.confirm_lan_origin !== '',
+        confirm_lan_origin: typeof input.confirm_lan_origin === 'string' ? input.confirm_lan_origin : ''
+      }
       return send(response, 201, { status: 'success', data: { provider: { ...provider } } })
     }
     if (path.startsWith('/api/v2/ai/providers/') && request.method === 'DELETE') {

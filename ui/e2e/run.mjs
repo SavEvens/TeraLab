@@ -2058,8 +2058,18 @@ try {
     sweeper: await page.locator('[data-test="demo-status"]').count()
   }
   const viewerSettingsFormCount = await page.locator('[data-test="instance-settings-form"]').count()
-  const viewerAiSettingsAvailable = await page.locator('#ai-mcp .ai-settings-form').count()
-  const viewerAiMcpHeadingCount = await page.getByRole('heading', { name: 'AI & MCP' }).count()
+  const viewerAiSettingsInSettings = await page.locator('#ai-mcp .ai-settings-form').count()
+  const viewerAiTabCount = await page.getByRole('tab', { name: 'AI & MCP', exact: true }).count()
+  let viewerAiSettingsAvailable = 0
+  let viewerAiMcpHeadingCount = 0
+  let viewerProviderManagerButton = 0
+  if (viewerAiTabCount === 1) {
+    await page.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
+    await page.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    viewerAiSettingsAvailable = await page.locator('#ai-mcp .ai-settings-form').count()
+    viewerAiMcpHeadingCount = await page.getByRole('heading', { name: 'AI & MCP' }).count()
+    viewerProviderManagerButton = await page.locator('[data-test="open-provider-manager"]').count()
+  }
   const viewerRetentionHeadingCount = await page.getByRole('heading', { name: 'Retention and limits' }).count()
   const viewerSessionTtlFields = await page.getByLabel('Session TTL (seconds)').count()
   const viewerMaxUploadFields = await page.getByLabel('Max upload (bytes)').count()
@@ -2627,7 +2637,7 @@ try {
     ]) {
       await shellPage.goto(`http://127.0.0.1:${uiPort}${path}`)
       await shellPage.waitForSelector('.app-main', { timeout: 15000 })
-      if (name === 'system') await shellPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+      if (name === 'system') await shellPage.waitForSelector('[data-test="instance-settings-form"]', { timeout: 15000 })
       routeGeometry[name] = await shellPage.evaluate(() => {
         const rect = (element) => {
           const box = element.getBoundingClientRect()
@@ -2654,7 +2664,7 @@ try {
       })
     }
     await shellPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
-    await shellPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await shellPage.waitForSelector('[data-test="instance-settings-form"]', { timeout: 15000 })
     const desktopBeforeScroll = await shellPage.evaluate(() => {
       const main = document.querySelector('.app-main')
       const footer = document.querySelector('.rail-footer')
@@ -2988,18 +2998,23 @@ try {
     await loginUi(adminPage, 'admin')
     await adminPage.setViewportSize({ width: 1440, height: 1000 })
     await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
-    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await adminPage.waitForSelector('[data-test="instance-settings-form"]', { timeout: 15000 })
     const sectionOrder = await adminPage.evaluate(() => {
-      const panel = document.querySelector('.settings-panel')
+      const panel = document.querySelector('.settings-panel:not(.ai-mcp-panel)')
       return [...panel.querySelectorAll('.account-block, [data-test="instance-settings-form"]')].map((element) => {
-        if (element.id === 'ai-mcp') return 'ai'
         if (element.matches('[data-test="instance-settings-form"]')) return 'instance'
         if (element.classList.contains('maintenance-block')) return 'maintenance'
         return 'account'
       })
     })
+    const separateAi = await adminPage.evaluate(() => ({
+      tabVisible: [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === 'AI & MCP'),
+      aiInsideSettings: !!document.querySelector('.settings-panel:not(.ai-mcp-panel) #ai-mcp')
+    }))
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
     const fieldsetWidths = await adminPage.evaluate(() => {
-      const panel = document.querySelector('.settings-panel').getBoundingClientRect()
+      const panel = document.querySelector('.ai-mcp-panel').getBoundingClientRect()
       return [...document.querySelectorAll('#ai-mcp fieldset')].map((fieldset) => {
         const box = fieldset.getBoundingClientRect()
         return { left: box.left, right: box.right, width: box.width, panelRight: panel.right, panelLeft: panel.left }
@@ -3043,7 +3058,7 @@ try {
     await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').fill(unsavedSecret)
     await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
     await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
-    await adminPage.getByRole('tab', { name: 'Settings', exact: true }).click()
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
     await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
     const unsavedSecretCleared = {
       tokenEmpty: (await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').inputValue()) === '',
@@ -3054,9 +3069,9 @@ try {
     // Direct bookmark redirect, refresh, visible focused heading and tab change.
     await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/ai-settings?from=bookmark&tab=Host`)
     await adminPage.waitForURL((url) => url.pathname === '/ui/system'
-      && url.searchParams.get('tab') === 'Settings'
+      && url.searchParams.get('tab') === 'AI & MCP'
       && url.searchParams.get('from') === 'bookmark'
-      && url.hash === '#ai-mcp', { timeout: 10000 })
+      && url.hash === '', { timeout: 10000 })
     await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
     const headingFocused = async () => adminPage.waitForFunction(
       () => {
@@ -3083,7 +3098,7 @@ try {
     }))
     await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
     await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
-    await adminPage.getByRole('tab', { name: 'Settings', exact: true }).click()
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
     await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
     const ordinarySettings = await adminPage.evaluate(() => ({
       hash: location.hash,
@@ -3093,7 +3108,7 @@ try {
 
     // Failed AI load leaves the rest of Settings usable and retry recovers.
     await mockFetch('/__ai', { fail_load: true })
-    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
     await adminPage.waitForFunction(
       () => /AI settings are temporarily unavailable/.test(document.querySelector('#ai-mcp [role="alert"]')?.textContent || ''),
       null,
@@ -3112,7 +3127,7 @@ try {
 
     // Disabled feature messages remain clear and local.
     await mockFetch('/__ai', { ai_enabled: false, mcp_enabled: false })
-    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
     await adminPage.waitForFunction(
       () => {
         const text = document.querySelector('#ai-mcp')?.textContent || ''
@@ -3133,8 +3148,8 @@ try {
     await adminPage.waitForSelector('[data-test="generate-open-settings"]', { timeout: 10000 })
     await adminPage.locator('[data-test="generate-open-settings"]').click()
     await adminPage.waitForURL((url) => url.pathname === '/ui/system'
-      && url.searchParams.get('tab') === 'Settings'
-      && url.hash === '#ai-mcp', { timeout: 10000 })
+      && url.searchParams.get('tab') === 'AI & MCP'
+      && url.hash === '', { timeout: 10000 })
     await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
     await headingFocused()
     const shortcut = {
@@ -3143,7 +3158,7 @@ try {
     }
     await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
     await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
-    await adminPage.getByRole('tab', { name: 'Settings', exact: true }).click()
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
     await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
     shortcut.tabsAfter = await adminPage.evaluate(() => ({
       tab: new URL(location.href).searchParams.get('tab'),
@@ -3168,7 +3183,8 @@ try {
     const editorDialog = await adminPage.evaluate(() => ({
       path: location.pathname,
       dialogOpen: !!document.querySelector('.ai-settings-dialog'),
-      form: !!document.querySelector('.ai-settings-dialog .ai-settings-form')
+      form: !!document.querySelector('.ai-settings-dialog .ai-settings-form'),
+      manageButton: !!document.querySelector('.ai-settings-dialog [data-test="open-provider-manager"]')
     }))
     await adminPage.keyboard.press('Escape')
     await adminPage.waitForFunction(() => !document.querySelector('.ai-settings-dialog'), null, { timeout: 5000 })
@@ -3177,6 +3193,7 @@ try {
 
     shellAcceptance.adminSettings = {
       sectionOrder,
+      separateAi,
       fieldsetWidths,
       save: saveEvidence,
       unsavedSecretCleared,
@@ -3185,7 +3202,7 @@ try {
       refreshedHeading,
       ordinarySettings,
       failedLoad,
-      disabledMessages: disabledMessages.slice(0, 240),
+      disabledMessages: disabledMessages.slice(0, 600),
       shortcut
     }
     shellAcceptance.editor = { bare: editorBare, dialog: editorDialog }
@@ -3210,21 +3227,35 @@ try {
     watchAcceptancePage(providerPage, 'provider-ai')
     await loginUi(providerPage, 'admin')
     await providerPage.setViewportSize({ width: 1440, height: 1000 })
-    await providerPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await providerPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
     await providerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
-    const managerVisible = await providerPage.locator('[data-test="ai-provider-manager"]').isVisible()
-    const configProviderText = await providerPage.locator('.ai-provider-item')
+    const tokenShortcutHref = await providerPage.locator('#ai-mcp [data-test="mcp-token-shortcut"]').getAttribute('href')
+    const managerButton = providerPage.locator('[data-test="open-provider-manager"]')
+    const managerVisible = await managerButton.isVisible()
+    await managerButton.click()
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
+    const dialog = providerPage.locator('[data-test="provider-manager-dialog"]')
+    const modalFocused = await providerPage.evaluate(() => document.activeElement?.id === 'ai-provider-manager-title')
+    const configProviderText = await dialog.locator('.ai-provider-item')
       .filter({ hasText: 'Local approved model' }).innerText()
-    const tokenShortcutHref = await providerPage.locator('[data-test="mcp-token-shortcut"]').getAttribute('href')
 
-    await providerPage.locator('input[aria-label="New provider URL"]').fill('http://192.168.50.10:11434/v1')
-    const addHttpWarning = (await providerPage.locator('[data-test="add-http-warning"]').innerText()).replace(/\s+/g, ' ').trim()
-    await providerPage.locator('input[aria-label="New provider label"]').fill('E2E provider')
-    await providerPage.locator('[data-test="add-provider-form"] button[type="submit"]').click()
+    await dialog.locator('input[aria-label="New provider URL"]').fill('http://192.168.1.29:14444/v1')
+    const addHttpWarning = (await dialog.locator('[data-test="add-http-warning"]').innerText()).replace(/\s+/g, ' ').trim()
+    const lanConfirmation = (await dialog.locator('[data-test="lan-origin-confirmation"]').innerText()).replace(/\s+/g, ' ').trim()
+    const addDisabledBeforeConfirm = await dialog.locator('[data-test="provider-manager-add-form"] button[type="submit"]').isDisabled()
+    await dialog.locator('[data-test="confirm-lan-origin-checkbox"]').check()
+    await dialog.locator('input[aria-label="New provider label"]').fill('E2E provider')
+    await dialog.locator('[data-test="provider-manager-add-form"] button[type="submit"]').click()
     await providerPage.waitForFunction(
-      () => /Added/i.test(document.querySelector('[data-test="provider-message"]')?.textContent || ''),
+      () => /Added/i.test(document.querySelector('[data-test="provider-manager-message"]')?.textContent || ''),
       null,
       { timeout: 10000 }
+    )
+    const providerListAfterAdd = (await dialog.locator('.ai-provider-item').allTextContents()).join(' | ')
+    await dialog.locator('[data-test="close-provider-manager"]').click()
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
+    const focusRestored = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('data-test') === 'open-provider-manager'
     )
     const selectedAfterAdd = await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').inputValue()
     const selectedHttpWarning = (await providerPage.locator('[data-test="http-provider-warning"]').innerText()).replace(/\s+/g, ' ').trim()
@@ -3259,11 +3290,17 @@ try {
     const afterWorkflowTest = await readMockState()
     const workflow = {
       managerVisible,
+      modalFocused,
       configReadOnly: /config\/env · read-only/i.test(configProviderText),
       tokenShortcutHref,
       addHttpWarning,
-      selectedHttpWarning,
+      lanConfirmation,
+      addDisabledBeforeConfirm,
+      addState: afterWorkflowSave.aiLastProviderAdd,
+      providerListAfterAdd,
+      focusRestored,
       selectedAfterAdd,
+      selectedHttpWarning,
       loadedOptions,
       selectedModel,
       providerCreates: afterWorkflowSave.aiProviderCreates,
@@ -3292,9 +3329,19 @@ try {
 
     // Switching provider clears the unsaved key and suppresses the stale response.
     await mockFetch('/__ai', { discover_fail: false, discover_delay_ms: 0 })
-    await providerPage.locator('input[aria-label="New provider URL"]').fill('https://second.example/v1')
-    await providerPage.locator('input[aria-label="New provider label"]').fill('E2E second')
-    await providerPage.locator('[data-test="add-provider-form"] button[type="submit"]').click()
+    await providerPage.locator('[data-test="open-provider-manager"]').click()
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
+    const secondDialog = providerPage.locator('[data-test="provider-manager-dialog"]')
+    await secondDialog.locator('input[aria-label="New provider URL"]').fill('https://second.example/v1')
+    await secondDialog.locator('input[aria-label="New provider label"]').fill('E2E second')
+    await secondDialog.locator('[data-test="provider-manager-add-form"] button[type="submit"]').click()
+    await providerPage.waitForFunction(
+      () => /Added/i.test(document.querySelector('[data-test="provider-manager-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await secondDialog.locator('[data-test="close-provider-manager"]').click()
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
     await providerPage.waitForFunction(
       () => document.querySelector('#ai-mcp select[aria-label="Model provider"]')?.value === 'custom-2',
       null,
@@ -3326,15 +3373,20 @@ try {
     }
 
     // Removing the saved selected provider is confirmed inline and clears the selection.
-    const savedItem = providerPage.locator('.ai-provider-item').filter({ hasText: 'E2E provider' })
+    await providerPage.locator('[data-test="open-provider-manager"]').click()
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
+    const removeDialog = providerPage.locator('[data-test="provider-manager-dialog"]')
+    const savedItem = removeDialog.locator('.ai-provider-item').filter({ hasText: 'E2E provider' })
     await savedItem.locator('[data-test="remove-provider"]').click()
     const removeNeedsConfirm = (await readMockState()).aiProviderDeletes === 0
     await savedItem.locator('[data-test="confirm-remove-provider"]').click()
     await providerPage.waitForFunction(
-      () => /Removed "E2E provider"/.test(document.querySelector('[data-test="provider-message"]')?.textContent || ''),
+      () => /Removed "E2E provider"/.test(document.querySelector('[data-test="provider-manager-message"]')?.textContent || ''),
       null,
       { timeout: 10000 }
     )
+    await removeDialog.locator('[data-test="close-provider-manager"]').click()
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
     const removal = {
       removeNeedsConfirm,
       selectionCleared: (await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').inputValue()) === '',
@@ -3358,8 +3410,8 @@ try {
     await loginUi(viewerPage, 'viewer')
     await viewerPage.goto(`http://127.0.0.1:${uiPort}/ui/ai-settings`)
     await viewerPage.waitForURL((url) => url.pathname === '/ui/system'
-      && url.searchParams.get('tab') === 'Settings'
-      && url.hash === '#ai-mcp', { timeout: 10000 })
+      && url.searchParams.get('tab') === 'AI & MCP'
+      && url.hash === '', { timeout: 10000 })
     await viewerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
     const beforeViewerSave = await readMockState()
     const viewerAccess = await viewerPage.evaluate(() => ({
@@ -3368,8 +3420,8 @@ try {
       passwordButton: [...document.querySelectorAll('.account-block button')].some((button) => button.textContent.includes('Change password')),
       tabs: [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent.trim()),
       aiForm: !!document.querySelector('#ai-mcp .ai-settings-form'),
-      providerManager: !!document.querySelector('[data-test="ai-provider-manager"]'),
-      addProviderForm: !!document.querySelector('[data-test="add-provider-form"]'),
+      providerManagerButton: !!document.querySelector('[data-test="open-provider-manager"]'),
+      providerManagerDialog: !!document.querySelector('[data-test="provider-manager-dialog"]'),
       removeProviderButtons: document.querySelectorAll('[data-test="remove-provider"]').length,
       tokenShortcutHref: document.querySelector('[data-test="mcp-token-shortcut"]')?.getAttribute('href') || ''
     }))
@@ -3692,8 +3744,11 @@ try {
     viewerAdminPanelCounts,
     viewerTabNames,
     viewerSettingsFormCount,
+    viewerAiSettingsInSettings,
+    viewerAiTabCount,
     viewerAiSettingsAvailable,
     viewerAiMcpHeadingCount,
+    viewerProviderManagerButton,
     viewerRetentionHeadingCount,
     viewerSessionTtlFields,
     viewerMaxUploadFields,
@@ -4304,13 +4359,15 @@ try {
   if (viewerHasDemoTab !== 0) throw new Error('non-admin still sees the Demo tab')
   if (viewerHasLogsTab !== 0) throw new Error('non-admin still sees the admin-only Logs tab')
   if (viewerHasBackupTab !== 0) throw new Error('non-admin still sees the admin-only Backup tab')
-  if (viewerTabNames.join(',') !== 'Settings,Tokens,About') {
+  if (viewerTabNames.join(',') !== 'Settings,AI & MCP,Tokens,About') {
     throw new Error(`non-admin System tabs are wrong: ${JSON.stringify(viewerTabNames)}`)
   }
   if (viewerSettingsFormCount !== 0) throw new Error('non-admin still sees the instance settings form')
-  if (viewerAiSettingsAvailable !== 1 || viewerAiMcpHeadingCount !== 1) {
-    throw new Error(`non-admin cannot access AI & MCP settings in Settings: ${viewerAiSettingsAvailable}/${viewerAiMcpHeadingCount}`)
+  if (viewerAiSettingsInSettings !== 0) throw new Error('AI & MCP panel is still nested in Settings')
+  if (viewerAiTabCount !== 1 || viewerAiSettingsAvailable !== 1 || viewerAiMcpHeadingCount !== 1) {
+    throw new Error(`non-admin cannot use dedicated AI & MCP tab: ${viewerAiTabCount}/${viewerAiSettingsAvailable}/${viewerAiMcpHeadingCount}`)
   }
+  if (viewerProviderManagerButton !== 0) throw new Error('non-admin can see the provider manager control')
   if (viewerRetentionHeadingCount !== 0) throw new Error('non-admin still sees the Retention and limits section')
   if (viewerSessionTtlFields !== 0) throw new Error('non-admin still sees the Session TTL field')
   if (viewerMaxUploadFields !== 0) throw new Error('non-admin still sees the Max upload field')
@@ -4531,8 +4588,11 @@ try {
   }
 
   const adminSettings = shell.adminSettings
-  if (JSON.stringify(adminSettings.sectionOrder) !== JSON.stringify(['account', 'instance', 'ai', 'maintenance'])) {
+  if (JSON.stringify(adminSettings.sectionOrder) !== JSON.stringify(['account', 'instance', 'maintenance'])) {
     throw new Error(`admin Settings section order is wrong: ${JSON.stringify(adminSettings.sectionOrder)}`)
+  }
+  if (!adminSettings.separateAi?.tabVisible || adminSettings.separateAi?.aiInsideSettings) {
+    throw new Error(`AI & MCP is not a dedicated System tab: ${JSON.stringify(adminSettings.separateAi)}`)
   }
   if (!adminSettings.fieldsetWidths.length || adminSettings.fieldsetWidths.some((fieldset) => (
     !(fieldset.width > 0) || fieldset.left < fieldset.panelLeft - 1 || fieldset.right > fieldset.panelRight + 1
@@ -4549,13 +4609,16 @@ try {
     || !adminSettings.unsavedSecretCleared.hashCleared) {
     throw new Error(`unsaved AI credentials or fragment survived a tab change: ${JSON.stringify(adminSettings.unsavedSecretCleared)}`)
   }
-  if (!/\/ui\/system\?.+tab=Settings/.test(adminSettings.redirectUrl)
-    || !adminSettings.redirectUrl.includes('#ai-mcp') || !adminSettings.redirectStable
-    || adminSettings.refreshedHeading.hash !== '#ai-mcp'
-    || adminSettings.refreshedHeading.tab !== 'Settings'
+  const redirectTarget = new URL(adminSettings.redirectUrl)
+  if (redirectTarget.pathname !== '/ui/system'
+    || redirectTarget.searchParams.get('tab') !== 'AI & MCP'
+    || redirectTarget.searchParams.get('from') !== 'bookmark'
+    || redirectTarget.hash !== '' || !adminSettings.redirectStable
+    || adminSettings.refreshedHeading.hash !== ''
+    || adminSettings.refreshedHeading.tab !== 'AI & MCP'
     || adminSettings.refreshedHeading.focusedId !== 'ai-mcp-title'
     || adminSettings.ordinarySettings.hash !== ''
-    || adminSettings.ordinarySettings.tab !== 'Settings'
+    || adminSettings.ordinarySettings.tab !== 'AI & MCP'
     || adminSettings.ordinarySettings.focusedHeading) {
     throw new Error(`AI & MCP redirect/focus/tab behavior failed: ${JSON.stringify(adminSettings)}`)
   }
@@ -4568,10 +4631,11 @@ try {
     || !/MCP is disabled/i.test(adminSettings.disabledMessages)) {
     throw new Error(`disabled AI/MCP messages missing: ${adminSettings.disabledMessages}`)
   }
-  if (!adminSettings.shortcut.dialogClosed || !adminSettings.shortcut.url.includes('/ui/system')
-    || !adminSettings.shortcut.url.includes('tab=Settings') || !adminSettings.shortcut.url.includes('#ai-mcp')
-    || adminSettings.shortcut.tabsAfter.tab !== 'Settings' || adminSettings.shortcut.tabsAfter.hash !== '') {
-    throw new Error(`generation shortcut to Settings failed: ${JSON.stringify(adminSettings.shortcut)}`)
+  const shortcutUrl = new URL(adminSettings.shortcut.url)
+  if (!adminSettings.shortcut.dialogClosed || shortcutUrl.pathname !== '/ui/system'
+    || shortcutUrl.searchParams.get('tab') !== 'AI & MCP' || shortcutUrl.hash !== ''
+    || adminSettings.shortcut.tabsAfter.tab !== 'AI & MCP' || adminSettings.shortcut.tabsAfter.hash !== '') {
+    throw new Error(`generation shortcut to AI & MCP tab failed: ${JSON.stringify(adminSettings.shortcut)}`)
   }
   const editorEvidence = shell.editor
   if (Object.values(editorEvidence.bare).some((value, index) => (
@@ -4580,24 +4644,32 @@ try {
     throw new Error(`editor is not bare: ${JSON.stringify(editorEvidence.bare)}`)
   }
   if (editorEvidence.dialog.path !== '/ui/labs/lab1' || !editorEvidence.dialog.dialogOpen
-    || !editorEvidence.dialog.form || !editorEvidence.dialog.dialogClosed
-    || !editorEvidence.dialog.drawerKept) {
+    || !editorEvidence.dialog.form || editorEvidence.dialog.manageButton
+    || !editorEvidence.dialog.dialogClosed || !editorEvidence.dialog.drawerKept) {
     throw new Error(`editor AI settings dialog regressed: ${JSON.stringify(editorEvidence.dialog)}`)
   }
   const viewerSettings = shell.viewerSettings
   if (viewerSettings.access.instanceForm || viewerSettings.access.maintenance
     || !viewerSettings.access.passwordButton || !viewerSettings.access.aiForm
-    || viewerSettings.access.providerManager || viewerSettings.access.addProviderForm
+    || viewerSettings.access.providerManagerButton || viewerSettings.access.providerManagerDialog
     || viewerSettings.access.removeProviderButtons !== 0
     || viewerSettings.access.tokenShortcutHref !== '/ui/system?tab=Tokens'
-    || JSON.stringify(viewerSettings.access.tabs) !== JSON.stringify(['Settings', 'Tokens', 'About'])
+    || JSON.stringify(viewerSettings.access.tabs) !== JSON.stringify(['Settings', 'AI & MCP', 'Tokens', 'About'])
     || viewerSettings.aiSettingsPuts !== 1 || viewerSettings.systemSettingsPuts !== 0) {
     throw new Error(`viewer AI settings access/save is wrong: ${JSON.stringify(viewerSettings)}`)
   }
   const providerSetup = shellAcceptance.aiProviderSetup
   if (!providerSetup || !providerSetup.workflow.managerVisible
+    || !providerSetup.workflow.modalFocused
     || !providerSetup.workflow.configReadOnly
     || providerSetup.workflow.tokenShortcutHref !== '/ui/system?tab=Tokens'
+    || !providerSetup.workflow.addDisabledBeforeConfirm
+    || !providerSetup.workflow.lanConfirmation.includes('http://192.168.1.29:14444')
+    || providerSetup.workflow.addState?.has_lan_confirmation !== true
+    || providerSetup.workflow.addState?.confirm_lan_origin !== 'http://192.168.1.29:14444'
+    || !/E2E provider/.test(providerSetup.workflow.providerListAfterAdd)
+    || !providerSetup.workflow.providerListAfterAdd.includes('http://192.168.1.29:14444/v1')
+    || !providerSetup.workflow.focusRestored
     || !/Unencrypted HTTP provider/i.test(providerSetup.workflow.addHttpWarning)
     || !/model provider API keys/i.test(providerSetup.workflow.addHttpWarning)
     || !/lab context/i.test(providerSetup.workflow.addHttpWarning)
@@ -4609,7 +4681,7 @@ try {
     || providerSetup.workflow.selectedModel !== 'custom-1-model'
     || providerSetup.workflow.providerCreates !== 1
     || providerSetup.workflow.lastSave?.provider !== 'custom-1'
-    || providerSetup.workflow.lastSave?.endpoint !== 'http://192.168.50.10:11434/v1'
+    || providerSetup.workflow.lastSave?.endpoint !== 'http://192.168.1.29:14444/v1'
     || providerSetup.workflow.lastSave?.model !== 'custom-1-model'
     || providerSetup.workflow.lastSave?.has_provider_api_key !== true
     || !providerSetup.workflow.keyClearedAfterSave

@@ -9,6 +9,7 @@ namespace TeraLab\Api\Http\Controllers;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use TeraLab\Api\Ai\AiModelDiscoveryService;
+use TeraLab\Api\Ai\AiProviderPolicy;
 use TeraLab\Api\Ai\AiProviderRegistry;
 use TeraLab\Api\Ai\AiSettingsService;
 use TeraLab\Api\Ai\AssistantService;
@@ -40,14 +41,18 @@ final class AiController
         [$userId] = $this->session($request);
         $body = Json::body($request);
         foreach (array_keys($body) as $key) {
-            if (!in_array($key, ['url', 'label'], true)) {
+            if (!in_array($key, ['url', 'label', 'confirm_lan_origin'], true)) {
                 throw new HttpException(422, 'Unsupported model provider field: ' . (string) $key . '.');
             }
+        }
+        if (array_key_exists('confirm_lan_origin', $body) && !is_string($body['confirm_lan_origin'])) {
+            throw new HttpException(422, 'confirm_lan_origin must be a string.');
         }
         $provider = $this->providers->createProvider(
             $body['url'] ?? null,
             $body['label'] ?? null,
             $userId,
+            $body['confirm_lan_origin'] ?? null,
         );
         $this->audit->log(
             $userId,
@@ -60,6 +65,7 @@ final class AiController
                 'label' => $provider['label'],
                 'url' => $provider['url'],
                 'source' => $provider['source'],
+                'lan_approved' => AiProviderPolicy::managedLanApprovalOrigin($provider['url']) !== null,
             ],
         );
 

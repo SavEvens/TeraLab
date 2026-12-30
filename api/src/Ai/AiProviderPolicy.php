@@ -17,8 +17,11 @@ use RuntimeException;
  * bounded URL rules (HTTP or HTTPS). Browser-created providers accept HTTP or
  * HTTPS public destinations whose resolved addresses are checked and pinned
  * at the actual outbound transport (including every discovery/completion).
- * Private LAN literals are permitted only for exact scheme + canonical IP
- * literal + port origins explicitly configured by the server operator.
+ * Private RFC1918/IPv6 ULA literals require explicit administrator confirmation
+ * of the exact scheme + canonical IP literal + port, persisted per managed
+ * provider. The operator allowlist remains compatible for legacy records and
+ * operator-approved loopback literals; protocol metadata/link-local/reserved
+ * and ambiguous forms are always denied.
  */
 final class AiProviderPolicy
 {
@@ -33,9 +36,15 @@ final class AiProviderPolicy
      * removed so chat routing stays on the same path without adding `/v1` to a
      * root-style legacy endpoint.
      *
-     * @param list<string> $lanOrigins Operator-approved exact LAN origins.
+     * @param list<string> $lanOrigins Operator-approved exact LAN origins for legacy/loopback compatibility.
+     * @param string|null $confirmLanOrigin Explicit administrator confirmation of the exact
+     *        canonical private origin for RFC1918/IPv6 ULA literals.
      */
-    public static function normalizeManagedBaseUrl(string $raw, array $lanOrigins = []): string
+    public static function normalizeManagedBaseUrl(
+        string $raw,
+        array $lanOrigins = [],
+        ?string $confirmLanOrigin = null,
+    ): string
     {
         $url = trim($raw);
         if ($url === '' || strlen($url) > self::MAX_URL_BYTES
@@ -70,7 +79,13 @@ final class AiProviderPolicy
         }
         $effectivePort = $port ?? self::defaultPort($scheme);
         $allowed = self::normalizeLanOrigins($lanOrigins);
-        $hostInfo = self::assessHost($hostRaw, $scheme, $effectivePort, $allowed);
+        $hostInfo = self::assessManagedHost(
+            $hostRaw,
+            $scheme,
+            $effectivePort,
+            $allowed,
+            $confirmLanOrigin,
+        );
         $host = $hostInfo['url_host'];
 
         $path = (string) ($parts['path'] ?? '');
@@ -129,6 +144,41 @@ final class AiProviderPolicy
         }
 
         return $label;
+    }
+
+    /**
+     * Return the canonical GUI-approvable private LAN origin for a normalized
+     * managed URL (RFC1918 or IPv6 ULA literal only). Loopback, public and
+     * hostname URLs return null.
+     */
+    public static function managedLanApprovalOrigin(string $normalizedUrl): ?string
+    {
+        $parts = parse_url(trim($normalizedUrl));
+        if (!is_array($parts)
+            || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+        ) {
+            return null;
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return null;
+        }
+        $hostRaw = (string) ($parts['host'] ?? '');
+        $literal = self::parseIpLiteralHost($hostRaw);
+        if ($literal === null || !self::isGuiApprovableLanAddress($literal['ip'])) {
+            return null;
+        }
+        $port = self::defaultPort($scheme);
+        if (array_key_exists('port', $parts)) {
+            $parsedPort = self::validPort($parts['port']);
+            if ($parsedPort === null) {
+                return null;
+            }
+            $port = $parsedPort;
+        }
+
+        return $scheme . '://' . $literal['url_host'] . ':' . $port;
     }
 
     public static function modelsUrl(string $endpoint): string
@@ -249,11 +299,20 @@ final class AiProviderPolicy
     }
 
     /**
-     * IPv4 RFC1918 ranges and loopback, plus IPv6 ULA and loopback literals.
-     * Link-local, metadata, multicast, reserved, CGNAT, mapped and exotic
-     * forms are never eligible even if explicitly listed.
+     * Operator allowlist eligibility: RFC1918, IPv6 ULA and exact loopback
+     * literals. Link-local, metadata, multicast, reserved, CGNAT, mapped and
+     * exotic forms are never eligible even if explicitly listed.
      */
     public static function isLanEligibleAddress(string $ip): bool
+    {
+        return self::isGuiApprovableLanAddress($ip) || self::isLoopbackLiteral($ip);
+    }
+
+    /**
+     * GUI self-service approval scope: RFC1918 literals and IPv6 ULA only.
+     * Loopback is intentionally excluded from self-service approval.
+     */
+    public static function isGuiApprovableLanAddress(string $ip): bool
     {
         $ip = trim($ip);
         if ($ip === '' || str_contains($ip, '%')) {
@@ -268,7 +327,6 @@ final class AiProviderPolicy
                 ['10.0.0.0', 8],
                 ['172.16.0.0', 12],
                 ['192.168.0.0', 16],
-                ['127.0.0.0', 8],
             ] as [$network, $bits]) {
                 $netLong = ip2long($network);
                 if ($netLong === false) {
@@ -289,11 +347,33 @@ final class AiProviderPolicy
         if (!is_string($binary) || strlen($binary) !== 16) {
             return false;
         }
-        if ($ip === '::1') {
-            return true;
-        }
 
         return self::ipv6InPrefix($binary, 'fc00::', 7);
+    }
+
+    public static function isLoopbackLiteral(string $ip): bool
+    {
+        $ip = trim($ip);
+        if ($ip === '' || str_contains($ip, '%')) {
+            return false;
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            $long = ip2long($ip);
+            $net = ip2long('127.0.0.0');
+            if ($long === false || $net === false) {
+                return false;
+            }
+            $mask = (0xFFFFFFFF << 24) & 0xFFFFFFFF;
+
+            return ($long & $mask) === ($net & $mask);
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+            return false;
+        }
+        $binary = inet_pton($ip);
+        $loopback = inet_pton('::1');
+
+        return is_string($binary) && is_string($loopback) && $binary === $loopback;
     }
 
     /**
@@ -303,9 +383,17 @@ final class AiProviderPolicy
      *
      * @param list<string> $lanOrigins Operator-approved exact LAN origins
      *        rechecked on every request.
+     * @param string|null $managedProviderId Currently resolved managed provider ID.
+     * @param string|null $approvedLanOrigin Persisted approval origin bound to that
+     *        exact managed provider ID (null for non-approved/legacy rows).
      * @return array{host: string, port: int, is_ip: bool, is_lan: bool, scheme: string}
      */
-    public static function validateStrictRequestUrl(string $url, array $lanOrigins = []): array
+    public static function validateStrictRequestUrl(
+        string $url,
+        array $lanOrigins = [],
+        ?string $managedProviderId = null,
+        ?string $approvedLanOrigin = null,
+    ): array
     {
         if (strlen($url) > self::MAX_URL_BYTES || preg_match('/[\x00-\x20\x7F]/', $url) === 1) {
             throw new RuntimeException('egress_blocked');
@@ -340,11 +428,13 @@ final class AiProviderPolicy
             $port = $parsedPort;
         }
         try {
-            $hostInfo = self::assessHost(
+            $hostInfo = self::assessStrictHost(
                 $hostRaw,
                 $scheme,
                 $port,
                 self::normalizeLanOrigins($lanOrigins),
+                $managedProviderId,
+                $approvedLanOrigin,
             );
         } catch (InvalidArgumentException) {
             throw new RuntimeException('egress_blocked');
@@ -479,15 +569,105 @@ final class AiProviderPolicy
     }
 
     /**
-     * Classify and canonicalize a destination host. Public hostnames and
-     * public IP literals are accepted; private LAN literals require an exact
-     * operator-approved origin; ineligible address forms are denied.
+     * Admission-time host classification for managed providers. Private
+     * RFC1918/ULA literals require explicit confirmation of their exact
+     * canonical origin; loopback requires the operator allowlist only.
      *
-     * @param list<string> $lanOrigins Normalized LAN origins.
+     * @param list<string> $lanOrigins Normalized operator LAN origins.
+     * @return array{host: string, url_host: string, is_ip: bool, is_lan: bool, approved_origin: ?string}
+     */
+    private static function assessManagedHost(
+        string $hostRaw,
+        string $scheme,
+        int $port,
+        array $lanOrigins,
+        ?string $confirmLanOrigin,
+    ): array {
+        $literal = self::parseIpLiteralHost($hostRaw);
+        if ($literal !== null) {
+            $ip = $literal['ip'];
+            if (self::isPublicAddress($ip)) {
+                return [
+                    'host' => $ip,
+                    'url_host' => $literal['url_host'],
+                    'is_ip' => true,
+                    'is_lan' => false,
+                    'approved_origin' => null,
+                ];
+            }
+            $origin = $scheme . '://' . $literal['url_host'] . ':' . $port;
+            if (self::isGuiApprovableLanAddress($ip)) {
+                if ($confirmLanOrigin === null) {
+                    throw new InvalidArgumentException(
+                        'Provider URL is a private LAN endpoint; confirm the exact origin ' . $origin . ' to approve this managed provider.',
+                    );
+                }
+                if ($confirmLanOrigin !== $origin) {
+                    throw new InvalidArgumentException(
+                        'LAN confirmation must exactly match the canonical origin ' . $origin . '.',
+                    );
+                }
+
+                return [
+                    'host' => $ip,
+                    'url_host' => $literal['url_host'],
+                    'is_ip' => true,
+                    'is_lan' => true,
+                    'approved_origin' => $origin,
+                ];
+            }
+            if (self::isLoopbackLiteral($ip)) {
+                if ($confirmLanOrigin !== null) {
+                    throw new InvalidArgumentException(
+                        'Loopback provider origins cannot be self-approved; use the operator allowlist or a config/environment provider entry.',
+                    );
+                }
+                if (!in_array($origin, $lanOrigins, true)) {
+                    throw new InvalidArgumentException(
+                        'Provider URL host is not public; loopback literals require the operator allowlist or a config/environment provider entry.',
+                    );
+                }
+
+                return [
+                    'host' => $ip,
+                    'url_host' => $literal['url_host'],
+                    'is_ip' => true,
+                    'is_lan' => true,
+                    'approved_origin' => null,
+                ];
+            }
+            throw new InvalidArgumentException(
+                'Provider URL destination is not eligible for model provider access.',
+            );
+        }
+        $host = self::normalizeManagedHostname($hostRaw);
+
+        return [
+            'host' => $host,
+            'url_host' => $host,
+            'is_ip' => false,
+            'is_lan' => false,
+            'approved_origin' => null,
+        ];
+    }
+
+    /**
+     * Runtime host classification for strict managed egress. RFC1918/ULA
+     * literals require an approval bound to this exact managed provider ID or
+     * the operator allowlist; loopback requires the operator allowlist;
+     * public hostnames remain DNS-resolved with all answers required public.
+     *
+     * @param list<string> $lanOrigins Normalized operator LAN origins.
      * @return array{host: string, url_host: string, is_ip: bool, is_lan: bool}
      */
-    private static function assessHost(string $hostRaw, string $scheme, int $port, array $lanOrigins): array
-    {
+    private static function assessStrictHost(
+        string $hostRaw,
+        string $scheme,
+        int $port,
+        array $lanOrigins,
+        ?string $managedProviderId,
+        ?string $approvedLanOrigin,
+    ): array {
         $literal = self::parseIpLiteralHost($hostRaw);
         if ($literal !== null) {
             $ip = $literal['ip'];
@@ -499,24 +679,50 @@ final class AiProviderPolicy
                     'is_lan' => false,
                 ];
             }
-            if (self::isLanEligibleAddress($ip)) {
-                $origin = $scheme . '://' . $literal['url_host'] . ':' . $port;
-                if (in_array($origin, $lanOrigins, true)) {
-                    return [
-                        'host' => $ip,
-                        'url_host' => $literal['url_host'],
-                        'is_ip' => true,
-                        'is_lan' => true,
-                    ];
+            $origin = $scheme . '://' . $literal['url_host'] . ':' . $port;
+            $operatorAllowed = in_array($origin, $lanOrigins, true);
+            if (self::isGuiApprovableLanAddress($ip)) {
+                $providerId = $managedProviderId !== null ? trim($managedProviderId) : '';
+                $approved = $providerId !== ''
+                    && $approvedLanOrigin !== null
+                    && hash_equals($approvedLanOrigin, $origin);
+                if (!$approved && !$operatorAllowed) {
+                    throw new RuntimeException('egress_blocked');
                 }
-                throw new InvalidArgumentException(
-                    'Provider URL host is not public; private LAN literals require an exact operator-approved origin (scheme, canonical IP literal and port).',
-                );
+
+                return [
+                    'host' => $ip,
+                    'url_host' => $literal['url_host'],
+                    'is_ip' => true,
+                    'is_lan' => true,
+                ];
             }
-            throw new InvalidArgumentException(
-                'Provider URL destination is not eligible for model provider access.',
-            );
+            if (self::isLoopbackLiteral($ip)) {
+                if (!$operatorAllowed) {
+                    throw new RuntimeException('egress_blocked');
+                }
+
+                return [
+                    'host' => $ip,
+                    'url_host' => $literal['url_host'],
+                    'is_ip' => true,
+                    'is_lan' => true,
+                ];
+            }
+            throw new RuntimeException('egress_blocked');
         }
+        $host = self::normalizeManagedHostname($hostRaw);
+
+        return [
+            'host' => $host,
+            'url_host' => $host,
+            'is_ip' => false,
+            'is_lan' => false,
+        ];
+    }
+
+    private static function normalizeManagedHostname(string $hostRaw): string
+    {
         if (str_starts_with(strtolower($hostRaw), '[') || str_ends_with(strtolower($hostRaw), ']')) {
             throw new InvalidArgumentException('Provider URL host is invalid.');
         }
@@ -553,12 +759,7 @@ final class AiProviderPolicy
             }
         }
 
-        return [
-            'host' => $raw,
-            'url_host' => $raw,
-            'is_ip' => false,
-            'is_lan' => false,
-        ];
+        return $raw;
     }
 
     /**

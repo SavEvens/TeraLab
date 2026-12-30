@@ -154,17 +154,25 @@ describe('SystemView timezone options', () => {
     wrapper.unmount()
   })
 
-  it('keeps Account and AI & MCP available to non-admins without the privileged instance form', async () => {
+  it('keeps Account available in Settings and AI & MCP in its own tab without the privileged instance form', async () => {
     session.user = { id: 'user3', username: 'viewer', role: 'user' }
     const wrapper = await mountSettings('/system')
 
     expect(wrapper.find('.account-block').exists()).toBe(true)
     expect(wrapper.find('[data-test="instance-settings-form"]').exists()).toBe(false)
     expect(settingsForm(wrapper).exists()).toBe(false)
-    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
-    expect(api.aiSettings).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    expect(api.aiSettings).not.toHaveBeenCalled()
     expect(wrapper.find('.settings-panel').text()).not.toContain('Timezone')
     expect(api.host).not.toHaveBeenCalled()
+
+    const aiTab = wrapper.findAll('[role="tab"]').find((tab) => tab.text() === 'AI & MCP')
+    expect(aiTab).toBeTruthy()
+    await aiTab.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+    expect(api.aiSettings).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-test="open-provider-manager"]').exists()).toBe(false)
     wrapper.unmount()
   })
 })

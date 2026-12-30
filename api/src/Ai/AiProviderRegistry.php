@@ -19,7 +19,9 @@ use TeraLab\Api\Http\HttpException;
  * Config/env providers are read-only and keep their legacy IDs/URLs.
  * Administrator-created records live in the nonsecret `ai_providers` table
  * with stable, non-reused IDs and strict managed egress validation (HTTP or
- * HTTPS public destinations, plus exact operator-approved LAN literal origins).
+ * HTTPS public destinations plus RFC1918/IPv6 ULA literal origins explicitly
+ * confirmed and persisted per managed provider, with operator-allowlist
+ * compatibility for legacy/loopback entries).
  */
 final class AiProviderRegistry
 {
@@ -227,16 +229,34 @@ final class AiProviderRegistry
      *     read_only: bool
      * }
      */
-    public function createProvider(mixed $urlInput, mixed $labelInput, string $createdBy): array
-    {
+    public function createProvider(
+        mixed $urlInput,
+        mixed $labelInput,
+        string $createdBy,
+        mixed $confirmLanOriginInput = null,
+    ): array {
         if (!is_string($urlInput)) {
             throw new HttpException(422, 'Provider URL is required.');
         }
+        $confirmLanOrigin = null;
+        if ($confirmLanOriginInput !== null) {
+            if (!is_string($confirmLanOriginInput)) {
+                throw new HttpException(422, 'confirm_lan_origin must be a string.');
+            }
+            if (trim($confirmLanOriginInput) !== '') {
+                $confirmLanOrigin = $confirmLanOriginInput;
+            }
+        }
         try {
-            $url = AiProviderPolicy::normalizeManagedBaseUrl($urlInput, $this->config->aiProviderLanOrigins);
+            $url = AiProviderPolicy::normalizeManagedBaseUrl(
+                $urlInput,
+                $this->config->aiProviderLanOrigins,
+                $confirmLanOrigin,
+            );
         } catch (InvalidArgumentException $exception) {
             throw new HttpException(422, $exception->getMessage());
         }
+        $approvalOrigin = AiProviderPolicy::managedLanApprovalOrigin($url);
         if ($labelInput === null || (is_string($labelInput) && trim($labelInput) === '')) {
             $label = AiProviderPolicy::defaultLabelForUrl($url);
         } elseif (is_string($labelInput)) {
@@ -296,6 +316,19 @@ final class AiProviderRegistry
                         ':created_at' => $now,
                         ':created_by' => $createdBy,
                     ]);
+                    if ($approvalOrigin !== null) {
+                        $approval = $pdo->prepare(
+                            'INSERT INTO ai_provider_lan_approvals '
+                            . '(provider_id, origin, approved_by, approved_at) '
+                            . 'VALUES (:provider_id, :origin, :approved_by, :approved_at)'
+                        );
+                        $approval->execute([
+                            ':provider_id' => $candidateId,
+                            ':origin' => $approvalOrigin,
+                            ':approved_by' => $createdBy,
+                            ':approved_at' => $now,
+                        ]);
+                    }
                 } catch (Throwable $exception) {
                     if (str_contains(strtolower($exception->getMessage()), 'unique')) {
                         throw new HttpException(409, 'The provider record collided with an existing provider; retry.');
@@ -353,10 +386,46 @@ final class AiProviderRegistry
         if ($this->pdo === null) {
             throw new HttpException(503, 'Provider storage is unavailable.');
         }
-        $statement = $this->pdo->prepare('DELETE FROM ai_providers WHERE id = :id');
-        $statement->execute([':id' => $id]);
+        $pdo = $this->pdo;
+        $pdo->beginTransaction();
+        try {
+            $deleteApproval = $pdo->prepare('DELETE FROM ai_provider_lan_approvals WHERE provider_id = :id');
+            $deleteApproval->execute([':id' => $id]);
+            $statement = $pdo->prepare('DELETE FROM ai_providers WHERE id = :id');
+            $statement->execute([':id' => $id]);
+            $pdo->commit();
+        } catch (Throwable $exception) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $exception;
+        }
 
         return $provider;
+    }
+
+    /**
+     * Return the persisted LAN approval origin bound to exactly this managed
+     * provider record, or null when no DB approval exists (including legacy
+     * pre-migration rows that must not be grandfathered automatically).
+     */
+    public function approvedLanOrigin(string $providerId): ?string
+    {
+        $providerId = trim($providerId);
+        if ($providerId === '' || $this->pdo === null) {
+            return null;
+        }
+        try {
+            $statement = $this->pdo->prepare(
+                'SELECT origin FROM ai_provider_lan_approvals WHERE provider_id = :provider_id'
+            );
+            $statement->execute([':provider_id' => $providerId]);
+            $origin = $statement->fetchColumn();
+        } catch (Throwable) {
+            return null;
+        }
+
+        return is_string($origin) && $origin !== '' ? $origin : null;
     }
 
     /**

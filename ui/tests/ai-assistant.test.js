@@ -581,7 +581,7 @@ describe('AI & MCP settings in System Settings', () => {
     {
       path: '/ai-settings',
       name: 'ai-settings',
-      redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'Settings' }, hash: '#ai-mcp' })
+      redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'AI & MCP' }, hash: '#ai-mcp' })
     }
   ]
 
@@ -607,12 +607,12 @@ describe('AI & MCP settings in System Settings', () => {
     await flushPromises()
   }
 
-  it('renders the embedded panel in Settings, saves through its own handler, and drops secrets when leaving the tab', async () => {
+  it('renders the embedded panel in the dedicated AI & MCP tab, saves through its own handler, and drops secrets when leaving the tab', async () => {
     const { wrapper } = await mountSettings('/system?tab=About')
     expect(api.aiSettings).not.toHaveBeenCalled()
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
 
-    await clickTab(wrapper, 'Settings')
+    await clickTab(wrapper, 'AI & MCP')
     expect(api.aiSettings).toHaveBeenCalledTimes(1)
     const section = wrapper.get('#ai-mcp')
     expect(section.get('h2').text()).toBe('AI & MCP')
@@ -635,19 +635,19 @@ describe('AI & MCP settings in System Settings', () => {
     await section.get('input[aria-label="MCP API token"]').setValue('tl_unsaved_ui_secret')
     await clickTab(wrapper, 'About')
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
-    await clickTab(wrapper, 'Settings')
+    await clickTab(wrapper, 'AI & MCP')
     expect(api.aiSettings).toHaveBeenCalledTimes(2)
     expect(wrapper.get('input[aria-label="MCP API token"]').element.value).toBe('')
     expect(wrapper.html()).not.toContain('tl_unsaved_ui_secret')
     wrapper.unmount()
   })
 
-  it('reaches Settings AI & MCP from the legacy and named routes', async () => {
+  it('reaches the dedicated AI & MCP tab from the legacy and named routes', async () => {
     const { wrapper, router } = await mountSettings('/ai-settings?from=bookmark&tab=Host')
     expect(router.currentRoute.value.name).toBe('system')
-    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.tab).toBe('AI & MCP')
     expect(router.currentRoute.value.query.from).toBe('bookmark')
-    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+    expect(router.currentRoute.value.hash).toBe('')
     expect(wrapper.get('#ai-mcp h2').text()).toBe('AI & MCP')
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
 
@@ -656,9 +656,9 @@ describe('AI & MCP settings in System Settings', () => {
     await router.push({ name: 'ai-settings', query: { from: 'nav', tab: 'Tokens' } })
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('system')
-    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.tab).toBe('AI & MCP')
     expect(router.currentRoute.value.query.from).toBe('nav')
-    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+    expect(router.currentRoute.value.hash).toBe('')
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
     wrapper.unmount()
   })

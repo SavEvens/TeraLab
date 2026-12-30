@@ -977,6 +977,19 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
 .ai-provider-item-main code { color: var(--muted); font: 500 10px/1.3 var(--mono); overflow-wrap: anywhere; }
 .ai-provider-item-actions { margin: 0; }
 .ai-provider-add { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.ai-provider-manage-row { align-items: center; }
+.ai-provider-manage-row .hint { margin: 0; flex: 1; min-width: 180px; font-size: 11px; }
+.ai-provider-manager-dialog {
+  max-width: 760px; max-height: calc(100vh - 32px); overflow: auto;
+  display: grid; gap: 14px;
+}
+.ai-provider-manager-head { align-items: flex-start; margin-bottom: 0; }
+.ai-provider-manager-head h2 { margin: 0 0 4px; color: var(--text); }
+.ai-provider-manager-head .hint { margin: 0; font-size: 11px; }
+.ai-provider-manager-dialog .ai-provider-add { grid-template-columns: 1fr; align-items: stretch; }
+.ai-lan-confirmation { display: grid; gap: 7px; }
+.ai-lan-confirmation p { margin: 0; }
+.ai-lan-confirmation code { color: var(--text); overflow-wrap: anywhere; }
 .ai-provider-add label { min-width: 0; }
 .ai-provider-add button { white-space: nowrap; }
 .ai-model-load-row { align-items: flex-start; }

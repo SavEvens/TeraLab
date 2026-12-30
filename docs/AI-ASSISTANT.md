@@ -19,16 +19,18 @@ variables). There is one shared model-provider registry used by per-user
 settings, model discovery, connection tests and every AI inference workflow.
 Providers come from two read-only/owned sources:
 
-- **Config/environment entries** stay read-only, keep their existing IDs,
-  URLs, labels, selections and compatibility. Use this path for trusted local,
+- **Config/environment entries** stay read-only legacy entries, keep their
+  existing IDs, URLs, labels, selections and compatibility, and are clearly
+  marked read-only in provider lists. Use this path for trusted local,
   private-hostname or self-hosted endpoints, including keyless loopback HTTP.
   Model-provider entries may use HTTP or HTTPS.
-- **Administrator-created records** are added from the UI (**System →
-  Settings → AI & MCP → Shared model providers**) or the admin-only
-  `POST /api/v2/ai/providers` API. They may use HTTP or HTTPS for public
-  destinations; private LAN IP literals require an exact operator-approved
-  origin in `ai_provider_lan_origins`. Only nonsecret fields (stable
-  non-reused ID, label, canonical URL, creator/timestamp) are stored in
+- **Administrator-created records** are added from the UI (**System → AI & MCP
+  → Manage providers** modal) or the admin-only `POST /api/v2/ai/providers`
+  API. They may use HTTP or HTTPS for public destinations; private RFC1918 and
+  IPv6 ULA IP literals are authorized directly by the administrator after
+  confirming the exact scheme + canonical IP literal + port (no config-file
+  change). Only nonsecret fields (stable non-reused ID, label, canonical URL,
+  creator/timestamp and the target-specific LAN approval) are stored in
   SQLite. Adding a provider performs no outbound HTTP or DNS request.
   Config/environment entries cannot be removed here. URL and case-insensitive
   label collisions are rejected deterministically.
@@ -47,14 +49,18 @@ return [
         // 'local' => 'http://127.0.0.1:11434/v1',
         // 'lan-model' => 'http://192.168.10.5:8000/v1',
     ],
-    // Operator-only exact origins for private IP literals added from the GUI.
-    // Canonical form is scheme://IP-literal:port; default ports are normalized
-    // (http 80, https 443). No wildcards, CIDRs or hostnames; link-local,
-    // metadata, multicast, reserved and exotic forms are denied even if listed.
+    // Optional operator-only legacy/loopback extent: canonical exact origins
+    // (scheme://IP-literal:port; default ports normalized). RFC1918/ULA
+    // providers added in the GUI do NOT need this allowlist; they are approved
+    // per provider by explicit administrator confirmation. Pre-migration GUI
+    // rows keep compatibility through this list, and exact loopback literals
+    // remain operator-allowlist-only (never self-approved in the GUI).
+    // No wildcards, CIDRs or hostnames; link-local, metadata, multicast,
+    // reserved and exotic forms are denied even if listed.
     'ai_provider_lan_origins' => [
-        // 'http://192.168.10.5:8000',
-        // 'https://[fd12:3456::10]:8443',
-        // 'http://127.0.0.1:11434',
+        // 'http://192.168.10.5:8000',     // only for legacy rows
+        // 'https://[fd12:3456::10]:8443', // only for legacy rows
+        // 'http://127.0.0.1:11434',       // operator-approved loopback
     ],
     // Optional administrator-approved remote TeraLab MCP servers. The
     // built-in `builtin` target is always this installation's /mcp endpoint.
@@ -72,7 +78,7 @@ A complete copyable example is in
 |---|---|---|---|
 | `TERALAB_AI_ENABLED` | `ai_enabled` | `false` | Enable the assistant API/UI |
 | `TERALAB_AI_PROVIDERS` | `ai_providers` | empty | Comma-separated approved OpenAI-compatible base URLs, HTTP or HTTPS (config file supports entry maps with `id`, `label`, `url`, optional `models`) |
-| `TERALAB_AI_PROVIDER_LAN_ORIGINS` | `ai_provider_lan_origins` | empty | Operator-only comma-separated/list of exact private LAN origins (`http://192.168.10.5:8000`, `https://[fd12:3456::10]:8443`, exact loopback literals) for GUI-created providers |
+| `TERALAB_AI_PROVIDER_LAN_ORIGINS` | `ai_provider_lan_origins` | empty | Optional operator-only comma-separated/list of exact private origins for pre-migration GUI rows and explicitly operator-approved loopback literals; not required for new admin-confirmed RFC1918/ULA GUI providers |
 | `TERALAB_AI_MCP_SERVERS` | `ai_mcp_servers` | empty | Comma-separated approved remote MCP endpoint URLs (config file supports maps; the `builtin` id is reserved for this installation; unchanged HTTPS policy except loopback HTTP) |
 | `TERALAB_AI_REQUEST_TIMEOUT` | `ai_request_timeout_seconds` | `30` | Bounded outbound model/MCP timeout |
 | `TERALAB_AI_MAX_CONTEXT_BYTES` | `ai_max_context_bytes` | `65536` | Maximum bounded lab context sent to the model |
@@ -104,17 +110,25 @@ plus exact operator-approved private LAN literal origins:
   hosts and local-only hostnames such as `localhost`/`.local`/`.internal`/
   `.lan` are rejected. Private hostnames belong in trusted config/environment
   provider entries, not the GUI.
-- **Private LAN literals** are allowed only when the exact URL origin
-  `scheme://canonical-IP-literal:port` appears in the operator-only
-  `ai_provider_lan_origins` / `TERALAB_AI_PROVIDER_LAN_ORIGINS` allowlist
-  (default empty; config file can use a list, env is comma-separated). The
-  allowlist is never accepted from a user HTTP request. Canonicalization
-  normalizes default ports (`http` 80, `https` 443) and IPv6 compression, so
-  entries cannot widen scheme or port scope. RFC1918 and IPv6 ULA literals and
-  exact loopback literals (`127.0.0.0/8`, `::1`) are eligible; link-local,
-  metadata (`169.254.169.254`), multicast, reserved, CGNAT, IPv4-mapped and
-  other exotic forms are denied even when listed. Wildcards, CIDRs and
-  hostnames are never accepted as allowlist entries.
+- **Private LAN literals (RFC1918 and IPv6 ULA)** can be added directly by an
+  administrator from the **Manage providers** modal: the dialog displays and
+  requires explicit confirmation of the exact canonical origin
+  `scheme://canonical-IP-literal:port` (default ports normalized to 80/443;
+  IPv6 compressed), and the request includes `confirm_lan_origin` matching that
+  exact string. The target-specific approval is persisted atomically with the
+  managed provider record in `ai_provider_lan_approvals` (migration 016), tied
+  to that provider ID/URL and origin. No config file change is needed, and
+  there is no global/CIDR/wildcard/hostname approval. Loopback literals
+  (`127.0.0.0/8`, `::1`) are **not** self-approved in the GUI; they remain
+  available only through the operator allowlist or trusted config/environment
+  entries. Link-local, metadata (`169.254.169.254`), multicast, reserved,
+  CGNAT, IPv4-mapped and other exotic/ambiguous forms are denied even with
+  confirmation. Private hostnames remain config/environment entries.
+- **Operator allowlist compatibility:** `ai_provider_lan_origins` /
+  `TERALAB_AI_PROVIDER_LAN_ORIGINS` remains optional for pre-migration GUI
+  rows (which are not backfilled/grandfathered as DB approvals) and for
+  explicitly operator-approved exact loopback literals. It is never accepted
+  from a user HTTP request.
 - Public hostnames still require **every** resolved address to be public; a
   public domain is never followed into a LAN, even if a private literal origin
   is allowlisted. DNS answers are pinned at the actual cURL transport for both
@@ -123,9 +137,13 @@ plus exact operator-approved private LAN literal origins:
   closed when only the streams fallback is available (it cannot pin DNS or
   enforce proxy bypass).
 - The destination permission is rechecked at the actual transport on **every**
-  managed discovery, chat/probe/inference call, including saved providers.
-  Removing an origin from the allowlist immediately disables requests to saved
-  providers using it; there is no fallback transport bypass.
+  managed discovery, chat/probe/inference call, including saved providers and
+  tied to the currently resolved exact managed provider ID/URL/scheme/origin;
+  another row on the same origin does not inherit the approval. Removing a
+  managed provider deletes its approval atomically and immediately blocks
+  subsequent discovery/chat/probe. Removing an operator-allowlisted legacy
+  origin also disables saved legacy rows using it; there is no fallback
+  transport bypass.
 - **HTTP is unencrypted.** If an HTTP provider is selected, the settings UI
   shows an explicit warning in the provider list, in the add form and next to
   the selected provider stating that model provider API keys and lab context
@@ -145,10 +163,12 @@ MCP transport call; the failure audit row records `http_409`.
 
 ## Per-user settings and credentials
 
-Open **System → Settings** and use the **AI & MCP** section, or open it from
-the editor assistant drawer's settings shortcut. Existing `/ai-settings`
-bookmarks and links remain compatible: they redirect to
-`/ui/system?tab=Settings#ai-mcp`.
+Open **System → AI & MCP** (its own tab; canonical deep link
+`/ui/system?tab=AI%20%26%20MCP`), or open the editor assistant drawer's
+settings shortcut (which still opens the shared AI & MCP settings form without
+duplicating endpoint management). Legacy `/ai-settings` links and
+`/ui/system?tab=Settings#ai-mcp` hash bookmarks redirect to the dedicated tab;
+unrelated query parameters are preserved.
 
 ### Two-minute setup
 
@@ -156,22 +176,25 @@ bookmarks and links remain compatible: they redirect to
    `TERALAB_MCP_ENABLED`) are enabled and the service is reloaded. When
    disabled, every model/discovery flow fails closed with 409 and zero
    outbound calls.
-2. As an administrator, open **System → Settings → AI & MCP**. Under **Shared
-   model providers**, enter an HTTP or HTTPS base URL (host-only
-   `https://api.example.test` or a `/v1`/custom-prefix URL) and optional label
-   (`Add provider`). It is selected immediately; config/env entries are shown
-   read-only. For a private LAN literal such as `http://192.168.10.5:8000/v1`,
-   the server operator must first add that exact origin
-   (`http://192.168.10.5:8000`) to `ai_provider_lan_origins` /
-   `TERALAB_AI_PROVIDER_LAN_ORIGINS` and reload TeraLab; private hostnames and
-   keyless local daemons can instead be configured directly in `ai_providers`
-   (trusted config/env, read-only in the UI). The UI warns clearly whenever an
-   HTTP endpoint is being added or selected because keys and lab context are
-   then unencrypted in transit.
+2. As an administrator, open **System → AI & MCP** and press **Manage
+   providers**. The modal lists config/env entries as read-only legacy entries
+   alongside removable managed providers. Enter an HTTP or HTTPS base URL
+   (host-only `https://api.example.test` or a `/v1`/custom-prefix URL, or e.g.
+   `http://192.168.1.29:14444/v1`) and optional label. For an RFC1918 or IPv6
+   ULA literal, the modal shows the exact canonical origin and requires ticking
+   the explicit confirmation (`http://192.168.1.29:14444` in this example)
+   before **Add provider** is enabled; no config file edit or reload is
+   needed. The provider is stored with that target-specific approval, added to
+   the shared list and selected immediately in the AI & MCP form. Private
+   hostnames and keyless local daemons can instead be configured directly in
+   `ai_providers` (trusted config/env, read-only in the UI). Loopback literals
+   are not self-approved; keep those on the operator allowlist or config/env.
+   The UI warns clearly whenever an HTTP endpoint is being added or selected
+   because keys and lab context are then unencrypted in transit.
 3. Optionally enter the provider API key in the write-only field (it may stay
-   blank for a keyless/self-hosted config endpoint). If the selected provider
-   uses HTTP, that key is sent unencrypted to the chosen endpoint as warned in
-   the form.
+   blank for a keyless/self-hosted config endpoint or approved LAN model
+   server). If the selected provider uses HTTP, that key is sent unencrypted
+   to the chosen endpoint as warned in the form.
 4. Choose **Load models** before saving if you want suggestions. This is an
    explicit on-demand `GET <canonical base>/models` using the transient key
    field when filled, otherwise an exactly target-bound stored session key,
@@ -184,7 +207,8 @@ bookmarks and links remain compatible: they redirect to
    the **Create or manage an API token** shortcut to the existing user-owned
    token flow in **System → API tokens**, then paste the read-scoped token
    (or read+write token for Generate a Lab / Inject a Fault) into the write-only
-   field and save.
+   field and save. Removal is confirmed inline in the **Manage providers**
+   modal and immediately revokes the provider and its LAN approval.
 
 - Nonsecret choices persist per user: selected MCP server/connection info,
   approved provider endpoint and model name.
@@ -363,8 +387,8 @@ tokens and keys are never logged.
 
 - `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), setup flags, no secrets.
 - `PUT /api/v2/ai/settings` — save preferences and/or write-only session credentials (CSRF).
-- `POST /api/v2/ai/providers` — administrator session+CSRF create a shared HTTP/HTTPS public provider record, or an exact private-literal origin in the server operator's `ai_provider_lan_origins` allowlist (nonsecret; no outbound on add; HTTP warnings in UI).
-- `DELETE /api/v2/ai/providers/{id}` — administrator session+CSRF remove a created provider (config/env entries are read-only `409`); revokes new calls and never retargets keys or selections.
+- `POST /api/v2/ai/providers` — administrator session+CSRF create a shared HTTP/HTTPS public provider record, or an admin-confirmed exact RFC1918/IPv6 ULA literal origin via `confirm_lan_origin` persisted atomically as a target-specific DB approval (nonsecret; no outbound on add; no config edit; operator allowlist remains legacy/loopback-compatible; HTTP warnings in UI).
+- `DELETE /api/v2/ai/providers/{id}` — administrator session+CSRF remove a created provider and its LAN approval atomically (config/env entries are read-only `409`); revokes new calls and never retargets keys or selections.
 - `POST /api/v2/ai/models` — session+CSRF explicit on-demand discovery by approved provider ID with optional transient write-only key; no persistence, no lab context, strict per-request egress for created providers (HTTP/HTTPS public DNS pinned, exact allowlisted LAN literals, proxies/redirects off, TLS verified for HTTPS, fail-closed transport), `409` with zero outbound when AI is disabled.
 - `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF); `409` when AI is disabled with no outbound call.
 - `POST /api/v2/labs/{id}/ai/assistant` — pinned-revision read-only answer (CSRF).

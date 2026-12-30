@@ -49,6 +49,7 @@ final class DatabaseFile
         'ai_generation_proposals',
         'ai_providers',
         'ai_provider_sequence',
+        'ai_provider_lan_approvals',
     ];
 
     /**

@@ -113,6 +113,8 @@ final class OpenAiCompatibleChatClient
                 1048576,
                 $provider['source'] === AiProviderRegistry::SOURCE_DATABASE,
                 $this->config->aiProviderLanOrigins,
+                $provider['id'],
+                $this->registry->approvedLanOrigin($provider['id']),
             );
         } catch (\Throwable $exception) {
             $reason = $exception->getMessage();

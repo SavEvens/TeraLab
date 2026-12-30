@@ -186,14 +186,6 @@
         </div>
       </form>
 
-      <section id="ai-mcp" class="account-block ai-mcp-block" aria-labelledby="ai-mcp-title">
-        <h2 id="ai-mcp-title" ref="aiHeading" tabindex="-1">AI &amp; MCP</h2>
-        <p class="hint">
-          Configure the read-only editor assistant's MCP server and administrator-approved model endpoint.
-        </p>
-        <AiSettingsPanel v-if="active === 'Settings'" embedded />
-      </section>
-
       <div v-if="canAdmin" class="account-block maintenance-block">
         <h2>Maintenance</h2>
         <p class="hint">
@@ -211,6 +203,17 @@
           </button>
           <span class="hint">Runs immediately and reports what it removed.</span>
         </div>
+      </div>
+    </section>
+
+    <section v-show="active === 'AI & MCP'" class="panel settings-panel ai-mcp-panel">
+      <div id="ai-mcp" class="account-block ai-mcp-block" aria-labelledby="ai-mcp-title">
+        <h2 id="ai-mcp-title" ref="aiHeading" tabindex="-1">AI &amp; MCP</h2>
+        <p class="hint">
+          Configure the read-only editor assistant's MCP server and administrator-approved model provider. Model
+          provider endpoints are managed from the dedicated dialog below; config/environment entries remain read-only.
+        </p>
+        <AiSettingsPanel v-if="active === 'AI & MCP'" embedded provider-management />
       </div>
     </section>
 
@@ -768,10 +771,12 @@ const sweeping = ref(false)
 const maintenanceRunning = ref(false)
 const canAdmin = computed(() => session.user?.role === 'admin')
 const passwordOpen = ref(false)
+const AI_TAB = 'AI & MCP'
 const tabs = computed(() => {
   const list = []
   if (canAdmin.value) list.push('Host')
   list.push('Settings')
+  list.push(AI_TAB)
   if (canAdmin.value) list.push('Logs', 'Backup')
   list.push('Tokens')
   if (canAdmin.value) {
@@ -785,18 +790,35 @@ const tabs = computed(() => {
 const defaultTab = computed(() => (canAdmin.value ? 'Host' : 'Settings'))
 
 function matchTab(value) {
-  const wanted = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  const wanted = typeof value === 'string' ? value.trim().toLowerCase().replace(/\s+/g, ' ') : ''
+  if (['ai-mcp', 'ai', 'aimcp'].includes(wanted)) {
+    return tabs.value.includes(AI_TAB) ? AI_TAB : defaultTab.value
+  }
   return tabs.value.find((tab) => tab.toLowerCase() === wanted) || defaultTab.value
 }
 
-const active = ref(matchTab(route.query.tab))
+const active = ref(route.hash === '#ai-mcp' ? AI_TAB : matchTab(route.query.tab))
 const aiHeading = ref(null)
 let aiRevealGeneration = 0
 
-// Deep links to the embedded AI & MCP section scroll and focus its heading
-// inside .app-main. Ordinary Settings visits and edits never force focus.
+// Canonical deep links to the dedicated AI & MCP tab scroll/focus its heading.
+// Legacy #ai-mcp fragments and tab aliases are normalized to the canonical
+// query-only URL while preserving unrelated query parameters.
+async function normalizeLegacyAiRoute(reveal = true) {
+  const hashAi = route.hash === '#ai-mcp'
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.trim().toLowerCase() : ''
+  const alias = ['ai-mcp', 'ai', 'aimcp'].includes(rawTab)
+  if (!hashAi && !alias) return false
+  active.value = AI_TAB
+  if (route.hash !== '' || route.query.tab !== AI_TAB) {
+    await router.replace({ query: { ...route.query, tab: AI_TAB }, hash: '' })
+  }
+  if (reveal) await revealAiSection()
+  return true
+}
+
 async function revealAiSection() {
-  if (route.hash !== '#ai-mcp' || active.value !== 'Settings') return
+  if (active.value !== AI_TAB) return
   const generation = ++aiRevealGeneration
   await nextTick()
   if (generation !== aiRevealGeneration) return
@@ -808,18 +830,14 @@ async function revealAiSection() {
 
 function selectTab(tab) {
   active.value = tab
-  const nextHash = tab === 'Settings' && route.hash === '#ai-mcp' ? '#ai-mcp' : ''
-  if (route.query.tab === tab && route.hash === nextHash) return
-  router.replace({ query: { ...route.query, tab }, hash: nextHash })
+  if (route.query.tab === tab && route.hash === '') return
+  router.replace({ query: { ...route.query, tab }, hash: '' })
 }
 
 watch(() => [route.query.tab, route.hash], async () => {
+  if (await normalizeLegacyAiRoute()) return
   const next = matchTab(route.query.tab)
   if (next !== active.value) active.value = next
-  if (route.hash === '#ai-mcp') {
-    if (active.value === 'Settings') await revealAiSection()
-    else router.replace({ query: { ...route.query, tab: active.value }, hash: '' })
-  }
 }, { flush: 'post' })
 const cpuUsage = computed(() => {
   const value = host.value?.cpu_usage_percent
@@ -1368,8 +1386,9 @@ watch(active, (tab) => {
 })
 
 onMounted(async () => {
-  if (route.hash === '#ai-mcp' && active.value === 'Settings') revealAiSection()
+  const directAi = route.hash === '#ai-mcp' || matchTab(route.query.tab) === AI_TAB
+  const legacyAi = await normalizeLegacyAiRoute(false)
   await loadAll()
-  if (route.hash === '#ai-mcp' && active.value === 'Settings') await revealAiSection()
+  if (legacyAi || directAi) await revealAiSection()
 })
 </script>

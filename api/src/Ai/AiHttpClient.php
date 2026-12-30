@@ -64,6 +64,8 @@ final class AiHttpClient
      * @param array<string, string> $headers
      * @param array<string, mixed> $payload
      * @param list<string> $allowedLanOrigins
+     * @param string|null $managedProviderId
+     * @param string|null $approvedLanOrigin
      * @return array{status: int, body: string}
      */
     public function postJson(
@@ -74,6 +76,8 @@ final class AiHttpClient
         int $maxResponseBytes = 1048576,
         bool $strictManagedEgress = false,
         array $allowedLanOrigins = [],
+        ?string $managedProviderId = null,
+        ?string $approvedLanOrigin = null,
     ): array {
         $headers['Content-Type'] = 'application/json';
         $headers['Accept'] = $headers['Accept'] ?? 'application/json';
@@ -88,12 +92,16 @@ final class AiHttpClient
             $maxResponseBytes,
             $strictManagedEgress,
             $allowedLanOrigins,
+            $managedProviderId,
+            $approvedLanOrigin,
         );
     }
 
     /**
      * @param array<string, string> $headers
      * @param list<string> $allowedLanOrigins
+     * @param string|null $managedProviderId
+     * @param string|null $approvedLanOrigin
      * @return array{status: int, body: string}
      */
     public function request(
@@ -105,11 +113,18 @@ final class AiHttpClient
         int $maxResponseBytes = 1048576,
         bool $strictManagedEgress = false,
         array $allowedLanOrigins = [],
+        ?string $managedProviderId = null,
+        ?string $approvedLanOrigin = null,
     ): array {
         $timeout = max(1, min(120, $timeoutSeconds));
         $limit = max(512, $maxResponseBytes);
         if ($strictManagedEgress) {
-            $target = AiProviderPolicy::validateStrictRequestUrl($url, $allowedLanOrigins);
+            $target = AiProviderPolicy::validateStrictRequestUrl(
+                $url,
+                $allowedLanOrigins,
+                $managedProviderId,
+                $approvedLanOrigin,
+            );
             if ($target['is_ip']) {
                 $addresses = [$target['host']];
                 if (!$target['is_lan']) {
