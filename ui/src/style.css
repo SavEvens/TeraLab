@@ -956,6 +956,20 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
 .ai-settings-panel .warn, .ai-drawer .warn { color: var(--amber); }
 .ai-settings-panel .ok, .ai-drawer .ok { color: var(--green); }
 .ai-status { display: grid; gap: 6px; }
+.ai-runtime-panel {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-panel);
+}
+.ai-runtime-row { align-items: center; justify-content: space-between; gap: 12px; margin: 0; }
+.ai-runtime-row h3 { margin: 0 0 4px; color: var(--text); }
+.ai-runtime-row .hint { margin: 0; font-size: 11px; }
+.ai-runtime-switch { white-space: nowrap; }
+.ai-provider-add-toggle { justify-content: flex-start; margin-top: 4px; }
+.ai-add-provider-toggle { text-transform: none; letter-spacing: 0.04em; }
 .ai-provider-manager {
   border: 1px solid var(--line); border-radius: 8px; padding: 12px;
   display: grid; gap: 10px; min-width: 0; background: rgba(255, 255, 255, 0.012);

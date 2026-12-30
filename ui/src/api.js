@@ -361,6 +361,7 @@ export const api = {
   revokeToken: (id) => request(`/system/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   aiSettings: () => request('/ai/settings'),
   saveAiSettings: (payload) => request('/ai/settings', { method: 'PUT', body: payload }),
+  setAiEnabled: (enabled) => request('/ai/enabled', { method: 'PUT', body: { enabled } }),
   aiTest: (payload) => request('/ai/test', { method: 'POST', body: payload }),
   createAiProvider: (payload) => request('/ai/providers', { method: 'POST', body: payload }),
   deleteAiProvider: (id) => request(`/ai/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),

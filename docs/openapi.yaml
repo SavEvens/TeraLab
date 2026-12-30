@@ -1271,6 +1271,27 @@ components:
         label: { type: string }
         url: { type: string, description: "Connection info: `/mcp` for builtin, or the approved remote MCP endpoint URL." }
         builtin: { type: boolean }
+    AiRuntimeUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+          description: Strict JSON boolean; strings, integers, null and extra fields answer 422.
+    AiRuntimeState:
+      type: object
+      required: [ai_enabled, ai_enabled_default, ai_enabled_override]
+      properties:
+        ai_enabled:
+          type: boolean
+          description: Effective runtime value used by all AI/assistant routes and UI state.
+        ai_enabled_default:
+          type: boolean
+          description: Config/environment/default value used when no saved override exists.
+        ai_enabled_override:
+          type: [boolean, "null"]
+          description: Saved server-wide administrator override from SQLite settings, or null when unset.
     AiSettingsState:
       type: object
       required:
@@ -1279,6 +1300,8 @@ components:
         - mcp_servers
         - configured
         - ai_enabled
+        - ai_enabled_default
+        - ai_enabled_override
         - mcp_enabled
         - starter_actions
         - context_notice
@@ -1311,7 +1334,15 @@ components:
             provider_api_key:
               type: boolean
               description: "Write-only session credential present and bound to the currently selected provider endpoint; never returned."
-        ai_enabled: { type: boolean }
+        ai_enabled:
+          type: boolean
+          description: Effective runtime value (saved server-wide override, else config/environment default).
+        ai_enabled_default:
+          type: boolean
+          description: Config/environment/default value used only when no saved runtime override exists.
+        ai_enabled_override:
+          type: [boolean, "null"]
+          description: Saved SQLite administrator runtime override, or null when unset.
         mcp_enabled: { type: boolean }
         starter_actions:
           type: array
@@ -2378,6 +2409,47 @@ paths:
         '422': { description: "Missing/unapproved provider, mismatched provider, or invalid request field/key shape" }
         '502': { description: "Provider rejected/failed discovery, invalid response, policy-blocked destination, or transport policy unavailable" }
         '504': { description: Model provider timed out }
+  /api/v2/ai/enabled:
+    put:
+      tags: [ai]
+      summary: Set the server-wide AI assistant runtime override
+      description: |
+        Administrator browser session and CSRF required. Accepts only the
+        strict boolean field `enabled`; strings, integers, null and unknown
+        fields answer 422. The saved choice is stored server-side in the
+        existing SQLite settings table (no config file or environment edit,
+        no service reload and no outbound call). Precedence: a saved override
+        always wins, including a saved `false` over a true config/environment
+        default and a saved `true` over a false/default-disabled config;
+        with no saved override the existing `TERALAB_AI_ENABLED`/`ai_enabled`
+        default applies (false when unset). The effective value is read per
+        request across browser sessions and worker restarts, and is used by
+        assistant/context, model discovery, connection tests, generation and
+        fault routes plus the UI status/switch. Disabling keeps settings and
+        provider-management access but makes every AI operation fail closed
+        with 409 and zero model/MCP transport. The toggle is audited with only
+        the safe resulting `ai_enabled` boolean and never changes MCP
+        enablement, provider approvals, saved preferences/credentials or
+        outbound target policy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiRuntimeUpdate' }
+      responses:
+        '200':
+          description: Effective AI runtime state snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiRuntimeState' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token or administrator role required }
+        '422': { description: "Body must contain only a strict boolean enabled field" }
   /api/v2/ai/settings:
     get:
       tags: [ai]
@@ -2386,10 +2458,12 @@ paths:
         Requires a browser session cookie. Returns the caller's persisted
         nonsecret AI/MCP preferences, the shared approved provider and MCP
         server lists (config/env entries read-only plus administrator-created
-        records), session credential presence flags, feature flags, starter
-        actions and the context notice. Write-only MCP tokens and provider API
-        keys are never returned. Preferences persist per user; credentials are
-        session-scoped and are removed when the session logs out or is revoked.
+        records), session credential presence flags, effective and default
+        runtime AI feature flags (`ai_enabled`, `ai_enabled_default`,
+        `ai_enabled_override`), MCP feature flag, starter actions and the
+        context notice. Write-only MCP tokens and provider API keys are never
+        returned. Preferences persist per user; credentials are session-scoped
+        and are removed when the session logs out or is revoked.
       responses:
         '200':
           description: AI settings state
@@ -2407,7 +2481,10 @@ paths:
       description: |
         Browser session and CSRF required. Nonsecret preferences are validated
         against administrator-approved provider endpoints and MCP servers;
-        unapproved endpoints/servers answer 422. `mcp_token` and
+        unapproved endpoints/servers answer 422. This per-user endpoint cannot
+        change the server-wide runtime AI switch (`ai_enabled` is rejected as
+        an unsupported field; use `PUT /api/v2/ai/enabled` as an administrator).
+        `mcp_token` and
         `provider_api_key` are write-only and session-scoped: they are stored
         encrypted server-side and bound to the selected MCP server / provider
         endpoint target, never echoed, never placed in browser storage, chat,

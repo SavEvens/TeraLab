@@ -517,7 +517,7 @@ PROMPT;
             ) {
                 throw new HttpException(422, 'proposal_hash and manifest_hash are required confirmation values.');
             }
-            if (!$this->config->aiEnabled) {
+            if (!$this->settings->aiEnabled()) {
                 throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
             }
             $settings = $this->settings->settings($userId);
@@ -926,7 +926,7 @@ PROMPT;
         bool $secure,
         string $requestId,
     ): array {
-        if (!$this->config->aiEnabled) {
+        if (!$this->settings->aiEnabled()) {
             throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
         }
         $settings = $this->settings->settings($userId);

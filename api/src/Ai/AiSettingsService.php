@@ -22,6 +22,7 @@ final class AiSettingsService
 {
     private readonly AiSecretBox $secrets;
     private readonly AiProviderRegistry $registry;
+    private readonly AiRuntimeService $runtime;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -29,9 +30,32 @@ final class AiSettingsService
         private readonly TokenService $tokens,
         ?AiSecretBox $secrets = null,
         ?AiProviderRegistry $registry = null,
+        ?AiRuntimeService $runtime = null,
     ) {
         $this->secrets = $secrets ?? new AiSecretBox($config->dataDir . '/ai-secret.key');
         $this->registry = $registry ?? new AiProviderRegistry($config, $pdo);
+        $this->runtime = $runtime ?? new AiRuntimeService($pdo, $config);
+    }
+
+    public function aiEnabled(): bool
+    {
+        return $this->runtime->enabled();
+    }
+
+    /**
+     * @return array{ai_enabled: bool, ai_enabled_default: bool, ai_enabled_override: ?bool}
+     */
+    public function runtimeState(): array
+    {
+        return $this->runtime->snapshot();
+    }
+
+    /**
+     * @return array{ai_enabled: bool, ai_enabled_default: bool, ai_enabled_override: ?bool}
+     */
+    public function setAiEnabled(mixed $enabled): array
+    {
+        return $this->runtime->set($enabled);
     }
 
     /**
@@ -121,6 +145,7 @@ final class AiSettingsService
             $this->mcpBinding($settings['mcp_server'], $settings['mcp_server_url']),
             $settings,
         );
+        $runtime = $this->runtime->snapshot();
 
         return [
             'settings' => [
@@ -140,7 +165,9 @@ final class AiSettingsService
                 'mcp_token' => $secrets['mcp_token'],
                 'provider_api_key' => $secrets['provider_api_key'],
             ],
-            'ai_enabled' => $this->config->aiEnabled,
+            'ai_enabled' => $runtime['ai_enabled'],
+            'ai_enabled_default' => $runtime['ai_enabled_default'],
+            'ai_enabled_override' => $runtime['ai_enabled_override'],
             'mcp_enabled' => $this->config->mcpEnabled,
             'starter_actions' => AssistantService::starterActions(),
             'context_notice' => 'Only the saved lab name, revision, bounded topology summaries and runtime/node status '

@@ -3125,19 +3125,59 @@ try {
     await adminPage.locator('#ai-mcp').getByRole('button', { name: 'Retry' }).click()
     await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
 
-    // Disabled feature messages remain clear and local.
+    // Disabled feature messages remain clear and the admin runtime switch
+    // updates the effective state without a config edit or service reload.
     await mockFetch('/__ai', { ai_enabled: false, mcp_enabled: false })
     await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
     await adminPage.waitForFunction(
       () => {
         const text = document.querySelector('#ai-mcp')?.textContent || ''
-        return text.includes('The AI assistant is disabled by an administrator')
+        return text.includes('The AI assistant is disabled')
           && text.includes('MCP is disabled on this server')
       },
       null,
       { timeout: 10000 }
     )
     const disabledMessages = (await adminPage.locator('#ai-mcp').innerText()).replace(/\s+/g, ' ').trim()
+    const runtimePanelVisible = await adminPage.locator('[data-test="ai-runtime-panel"]').isVisible()
+    const runtimeStateBefore = (await adminPage.locator('[data-test="ai-runtime-state"]').innerText()).trim()
+    const runtimeToggle = adminPage.locator('[data-test="ai-runtime-toggle"]')
+    const runtimeCheckedBefore = await runtimeToggle.isChecked()
+    const runtimeStateBeforeToggle = await readMockState()
+    await mockFetch('/__ai', { ai_runtime_fail: true })
+    await runtimeToggle.click()
+    await adminPage.waitForFunction(
+      () => /AI runtime update failed/i.test(document.querySelector('[data-test="ai-runtime-error"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const runtimeError = (await adminPage.locator('[data-test="ai-runtime-error"]').innerText()).trim()
+    const runtimeStateAfterError = (await adminPage.locator('[data-test="ai-runtime-state"]').innerText()).trim()
+    const runtimeCheckedAfterError = await runtimeToggle.isChecked()
+    const runtimeStateAfterErrorMock = await readMockState()
+    await mockFetch('/__ai', { ai_runtime_fail: false })
+    await runtimeToggle.click()
+    await adminPage.waitForFunction(
+      () => document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() === 'On',
+      null,
+      { timeout: 10000 }
+    )
+    const runtimeStateAfterToggle = (await adminPage.locator('[data-test="ai-runtime-state"]').innerText()).trim()
+    const runtimeCheckedAfterToggle = await runtimeToggle.isChecked()
+    const runtimeStateAfterToggleMock = await readMockState()
+    const runtimeEvidence = {
+      panelVisible: runtimePanelVisible,
+      stateBefore: runtimeStateBefore,
+      checkedBefore: runtimeCheckedBefore,
+      error: runtimeError,
+      stateAfterError: runtimeStateAfterError,
+      checkedAfterError: runtimeCheckedAfterError,
+      noUpdateOnError: runtimeStateAfterErrorMock.aiRuntimeUpdates === runtimeStateBeforeToggle.aiRuntimeUpdates,
+      stateAfterToggle: runtimeStateAfterToggle,
+      checkedAfterToggle: runtimeCheckedAfterToggle,
+      updates: runtimeStateAfterToggleMock.aiRuntimeUpdates - runtimeStateBeforeToggle.aiRuntimeUpdates,
+      lastRuntime: runtimeStateAfterToggleMock.aiLastRuntime
+    }
 
     // Generation setup failure links to the same Settings section; tabs still work.
     await mockFetch('/__ai', { ai_enabled: true, mcp_enabled: true, reset_users: true })
@@ -3202,7 +3242,8 @@ try {
       refreshedHeading,
       ordinarySettings,
       failedLoad,
-      disabledMessages: disabledMessages.slice(0, 600),
+      disabledMessages: disabledMessages.slice(0, 1200),
+      runtime: runtimeEvidence,
       shortcut
     }
     shellAcceptance.editor = { bare: editorBare, dialog: editorDialog }
@@ -3233,7 +3274,7 @@ try {
     const managerButton = providerPage.locator('[data-test="open-provider-manager"]')
     const managerVisible = await managerButton.isVisible()
     await managerButton.click()
-    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
+    await providerPage.waitForSelector('[data-test="open-add-provider"]', { timeout: 10000 })
     const dialog = providerPage.locator('[data-test="provider-manager-dialog"]')
     const modalFocused = await providerPage.evaluate(() => document.activeElement?.id === 'ai-provider-manager-title')
     // Real keyboard focus trap: Shift+Tab from the initially focused heading
@@ -3262,9 +3303,35 @@ try {
     )
     const keyboardTrap = { modalFocused, shiftTabWrapped, tabWrapped, escapeRestoredFocus }
     await managerButton.click()
-    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
+    await providerPage.waitForSelector('[data-test="open-add-provider"]', { timeout: 10000 })
     const configProviderText = await dialog.locator('.ai-provider-item')
       .filter({ hasText: 'Local approved model' }).innerText()
+    const addFormHiddenInitially = (await dialog.locator('[data-test="provider-manager-add-form"]').count()) === 0
+    const addButton = dialog.locator('[data-test="open-add-provider"]')
+    const addButtonLabel = (await addButton.innerText()).trim()
+    await addButton.focus()
+    await providerPage.keyboard.press('Space')
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 5000 })
+    const addUrlFocusedOnReveal = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('aria-label') === 'New provider URL'
+    )
+    await dialog.locator('input[aria-label="New provider URL"]').fill('http://192.168.1.99:1234/v1')
+    await dialog.locator('[data-test="cancel-add-provider"]').click()
+    await providerPage.waitForFunction(
+      () => !document.querySelector('[data-test="provider-manager-add-form"]'),
+      null,
+      { timeout: 5000 }
+    )
+    const cancelFocusReturned = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('data-test') === 'open-add-provider'
+    )
+    await addButton.focus()
+    await providerPage.keyboard.press('Enter')
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 5000 })
+    const addDraftCleared = (await dialog.locator('input[aria-label="New provider URL"]').inputValue()) === ''
+    const addUrlFocusedOnEnterReveal = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('aria-label') === 'New provider URL'
+    )
 
     await dialog.locator('input[aria-label="New provider URL"]').fill('http://192.168.1.29:14444/v1')
     const addHttpWarning = (await dialog.locator('[data-test="add-http-warning"]').innerText()).replace(/\s+/g, ' ').trim()
@@ -3278,6 +3345,8 @@ try {
       null,
       { timeout: 10000 }
     )
+    const addFormHiddenAfterAdd = (await dialog.locator('[data-test="provider-manager-add-form"]').count()) === 0
+    const addButtonAfterAdd = (await dialog.locator('[data-test="open-add-provider"]').innerText()).trim()
     const providerListAfterAdd = (await dialog.locator('.ai-provider-item').allTextContents()).join(' | ')
     await dialog.locator('[data-test="close-provider-manager"]').click()
     await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
@@ -3319,6 +3388,14 @@ try {
       managerVisible,
       modalFocused,
       keyboardTrap,
+      addFormHiddenInitially,
+      addButtonLabel,
+      addUrlFocusedOnReveal,
+      cancelFocusReturned,
+      addDraftCleared,
+      addUrlFocusedOnEnterReveal,
+      addFormHiddenAfterAdd,
+      addButtonAfterAdd,
       configReadOnly: /config\/env · read-only/i.test(configProviderText),
       tokenShortcutHref,
       addHttpWarning,
@@ -3358,8 +3435,10 @@ try {
     // Switching provider clears the unsaved key and suppresses the stale response.
     await mockFetch('/__ai', { discover_fail: false, discover_delay_ms: 0 })
     await providerPage.locator('[data-test="open-provider-manager"]').click()
-    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
+    await providerPage.waitForSelector('[data-test="open-add-provider"]', { timeout: 10000 })
     const secondDialog = providerPage.locator('[data-test="provider-manager-dialog"]')
+    await secondDialog.locator('[data-test="open-add-provider"]').click()
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 5000 })
     await secondDialog.locator('input[aria-label="New provider URL"]').fill('https://second.example/v1')
     await secondDialog.locator('input[aria-label="New provider label"]').fill('E2E second')
     await secondDialog.locator('[data-test="provider-manager-add-form"] button[type="submit"]').click()
@@ -3402,7 +3481,12 @@ try {
 
     // Removing the saved selected provider is confirmed inline and clears the selection.
     await providerPage.locator('[data-test="open-provider-manager"]').click()
-    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
+    await providerPage.waitForSelector('[data-test="provider-manager-dialog"]', { timeout: 10000 })
+    await providerPage.waitForFunction(
+      () => /E2E provider/.test(document.querySelector('[data-test="provider-manager-dialog"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
     const removeDialog = providerPage.locator('[data-test="provider-manager-dialog"]')
     const savedItem = removeDialog.locator('.ai-provider-item').filter({ hasText: 'E2E provider' })
     await savedItem.locator('[data-test="remove-provider"]').click()
@@ -3451,7 +3535,10 @@ try {
       providerManagerButton: !!document.querySelector('[data-test="open-provider-manager"]'),
       providerManagerDialog: !!document.querySelector('[data-test="provider-manager-dialog"]'),
       removeProviderButtons: document.querySelectorAll('[data-test="remove-provider"]').length,
-      tokenShortcutHref: document.querySelector('[data-test="mcp-token-shortcut"]')?.getAttribute('href') || ''
+      tokenShortcutHref: document.querySelector('[data-test="mcp-token-shortcut"]')?.getAttribute('href') || '',
+      runtimePanel: !!document.querySelector('[data-test="ai-runtime-panel"]'),
+      runtimeState: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      runtimeToggle: !!document.querySelector('[data-test="ai-runtime-toggle"]')
     }))
     await viewerPage.locator('#ai-mcp input[aria-label="Model"]').fill('viewer-model')
     await viewerPage.getByRole('button', { name: 'Save AI settings' }).click()
@@ -3463,8 +3550,18 @@ try {
     const afterViewerSave = await waitForMockState(
       (state) => state.aiSettingsPuts > beforeViewerSave.aiSettingsPuts
     )
+    await mockFetch('/__ai', { ai_enabled: false })
+    await viewerPage.reload()
+    await viewerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const viewerDisabled = await viewerPage.evaluate(() => ({
+      state: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      toggle: !!document.querySelector('[data-test="ai-runtime-toggle"]'),
+      message: document.querySelector('[data-test="ai-runtime-disabled-message"]')?.textContent || ''
+    }))
+    await mockFetch('/__ai', { ai_enabled: true })
     shellAcceptance.viewerSettings = {
       access: viewerAccess,
+      disabled: viewerDisabled,
       aiSettingsPuts: afterViewerSave.aiSettingsPuts - beforeViewerSave.aiSettingsPuts,
       systemSettingsPuts: afterViewerSave.systemSettingsPuts - beforeViewerSave.systemSettingsPuts
     }
@@ -4659,6 +4756,14 @@ try {
     || !/MCP is disabled/i.test(adminSettings.disabledMessages)) {
     throw new Error(`disabled AI/MCP messages missing: ${adminSettings.disabledMessages}`)
   }
+  const runtime = adminSettings.runtime
+  if (!runtime?.panelVisible || runtime.stateBefore !== 'Off' || runtime.checkedBefore
+    || !/AI runtime update failed/i.test(runtime.error)
+    || runtime.stateAfterError !== 'Off' || runtime.checkedAfterError || !runtime.noUpdateOnError
+    || runtime.stateAfterToggle !== 'On' || !runtime.checkedAfterToggle
+    || runtime.updates !== 1 || runtime.lastRuntime?.enabled !== true) {
+    throw new Error(`AI runtime toggle behavior failed: ${JSON.stringify(runtime)}`)
+  }
   const shortcutUrl = new URL(adminSettings.shortcut.url)
   if (!adminSettings.shortcut.dialogClosed || shortcutUrl.pathname !== '/ui/system'
     || shortcutUrl.searchParams.get('tab') !== 'AI & MCP' || shortcutUrl.hash !== ''
@@ -4682,6 +4787,10 @@ try {
     || viewerSettings.access.providerManagerButton || viewerSettings.access.providerManagerDialog
     || viewerSettings.access.removeProviderButtons !== 0
     || viewerSettings.access.tokenShortcutHref !== '/ui/system?tab=Tokens'
+    || !viewerSettings.access.runtimePanel || viewerSettings.access.runtimeState !== 'On'
+    || viewerSettings.access.runtimeToggle
+    || viewerSettings.disabled?.state !== 'Off' || viewerSettings.disabled?.toggle
+    || !/Ask an administrator/i.test(viewerSettings.disabled?.message || '')
     || JSON.stringify(viewerSettings.access.tabs) !== JSON.stringify(['Settings', 'AI & MCP', 'Tokens', 'About'])
     || viewerSettings.aiSettingsPuts !== 1 || viewerSettings.systemSettingsPuts !== 0) {
     throw new Error(`viewer AI settings access/save is wrong: ${JSON.stringify(viewerSettings)}`)
@@ -4689,6 +4798,14 @@ try {
   const providerSetup = shellAcceptance.aiProviderSetup
   if (!providerSetup || !providerSetup.workflow.managerVisible
     || !providerSetup.workflow.modalFocused
+    || !providerSetup.workflow.addFormHiddenInitially
+    || providerSetup.workflow.addButtonLabel !== 'Add a Provider'
+    || !providerSetup.workflow.addUrlFocusedOnReveal
+    || !providerSetup.workflow.cancelFocusReturned
+    || !providerSetup.workflow.addDraftCleared
+    || !providerSetup.workflow.addUrlFocusedOnEnterReveal
+    || !providerSetup.workflow.addFormHiddenAfterAdd
+    || providerSetup.workflow.addButtonAfterAdd !== 'Add a Provider'
     || !providerSetup.workflow.keyboardTrap?.modalFocused
     || providerSetup.workflow.keyboardTrap?.shiftTabWrapped?.inside !== true
     || providerSetup.workflow.keyboardTrap?.shiftTabWrapped?.last !== true

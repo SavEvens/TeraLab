@@ -13,6 +13,7 @@ vi.mock('../src/api', () => ({
     saveSettings: vi.fn(),
     aiSettings: vi.fn(),
     saveAiSettings: vi.fn(),
+    setAiEnabled: vi.fn(),
     aiTest: vi.fn(),
     createAiProvider: vi.fn(),
     deleteAiProvider: vi.fn(),
@@ -53,8 +54,11 @@ const MANAGED = {
 }
 
 function aiState(overrides = {}) {
+  const { settings, providers, ...topLevel } = overrides
   return {
     ai_enabled: true,
+    ai_enabled_default: true,
+    ai_enabled_override: null,
     mcp_enabled: true,
     configured: { mcp_token: false, provider_api_key: false },
     settings: {
@@ -66,12 +70,13 @@ function aiState(overrides = {}) {
       endpoint: LOCAL.url,
       provider_endpoint_approved: true,
       updated_at: 1,
-      ...(overrides.settings || {})
+      ...(settings || {})
     },
-    providers: overrides.providers || [LOCAL],
+    providers: providers || [LOCAL],
     mcp_servers: [{ id: 'builtin', label: 'This TeraLab server', url: '/mcp', builtin: true }],
     starter_actions: [],
-    context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.'
+    context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.',
+    ...topLevel
   }
 }
 
@@ -140,6 +145,94 @@ async function mountSystem(path = '/system?tab=AI%20%26%20MCP') {
 }
 
 describe('System AI & MCP tab and provider manager', () => {
+  it('shows AI runtime status at the top and toggles as admin with busy and error handling', async () => {
+    api.aiSettings.mockResolvedValue({
+      data: aiState({ ai_enabled: false, ai_enabled_default: false, ai_enabled_override: null })
+    })
+    let rejectToggle
+    const pending = new Promise((resolve, reject) => { rejectToggle = reject })
+    api.setAiEnabled.mockReturnValueOnce(pending)
+    const { wrapper } = await mountSystem('/system?tab=AI%20%26%20MCP')
+    const panel = wrapper.get('[data-test="ai-runtime-panel"]')
+    expect(panel.text()).toContain('AI Assistant: Off')
+    expect(panel.get('[data-test="ai-runtime-state"]').text()).toBe('Off')
+    const disabledMessage = wrapper.get('[data-test="ai-runtime-disabled-message"]')
+    expect(disabledMessage.text()).toContain('The AI assistant is disabled')
+    const toggle = wrapper.get('[data-test="ai-runtime-toggle"]')
+    expect(toggle.attributes('aria-label')).toBe('Enable AI Assistant')
+    expect(toggle.element.checked).toBe(false)
+
+    await toggle.setValue(true)
+    expect(toggle.element.disabled).toBe(true)
+    expect(panel.text()).toContain('Saving')
+    rejectToggle(new Error('Runtime update failed.'))
+    await flushPromises()
+    expect(wrapper.get('[data-test="ai-runtime-error"]').text()).toContain('Runtime update failed.')
+    expect(toggle.element.disabled).toBe(false)
+    expect(toggle.element.checked).toBe(false)
+    expect(wrapper.get('[data-test="ai-runtime-state"]').text()).toBe('Off')
+    expect(api.setAiEnabled).toHaveBeenNthCalledWith(1, true)
+
+    api.setAiEnabled.mockResolvedValueOnce({
+      data: { ai_enabled: true, ai_enabled_default: false, ai_enabled_override: true }
+    })
+    await toggle.setValue(true)
+    await flushPromises()
+    expect(api.setAiEnabled).toHaveBeenNthCalledWith(2, true)
+    expect(toggle.element.checked).toBe(true)
+    expect(wrapper.get('[data-test="ai-runtime-state"]').text()).toBe('On')
+    expect(wrapper.find('[data-test="ai-runtime-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="ai-runtime-disabled-message"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('gives non-admin users an actionable disabled message without an admin switch', async () => {
+    session.user = { id: 'viewer1', username: 'viewer', role: 'user' }
+    api.aiSettings.mockResolvedValue({
+      data: aiState({ ai_enabled: false, ai_enabled_default: false, ai_enabled_override: null })
+    })
+    const { wrapper } = await mountSystem('/system?tab=AI%20%26%20MCP')
+    expect(wrapper.get('[data-test="ai-runtime-state"]').text()).toBe('Off')
+    expect(wrapper.find('[data-test="ai-runtime-toggle"]').exists()).toBe(false)
+    expect(wrapper.get('[data-test="ai-runtime-disabled-message"]').text())
+      .toContain('Ask an administrator to enable it')
+    wrapper.unmount()
+  })
+
+  it('keeps the provider manager list-first with an Add a Provider reveal and draft reset', async () => {
+    api.aiSettings.mockResolvedValue({ data: aiState({ providers: [] }) })
+    const { wrapper } = await mountSystem('/system?tab=AI%20%26%20MCP')
+    await wrapper.get('[data-test="open-provider-manager"]').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('[data-test="provider-manager-dialog"]')
+    expect(dialog.text()).toContain('No model providers are registered yet.')
+    expect(dialog.find('[data-test="provider-manager-add-form"]').exists()).toBe(false)
+    const reveal = dialog.get('[data-test="open-add-provider"]')
+    expect(reveal.text()).toBe('Add a Provider')
+    expect(reveal.attributes('type')).toBe('button')
+
+    await reveal.trigger('click')
+    await flushPromises()
+    const form = dialog.get('[data-test="provider-manager-add-form"]')
+    const urlInput = form.get('input[aria-label="New provider URL"]')
+    expect(document.activeElement).toBe(urlInput.element)
+    await urlInput.setValue('http://192.168.1.29:14444/v1')
+    await form.get('[data-test="confirm-lan-origin-checkbox"]').setValue(true)
+    expect(dialog.find('[data-test="confirm-lan-origin-checkbox"]').element.checked).toBe(true)
+
+    await form.get('[data-test="cancel-add-provider"]').trigger('click')
+    await flushPromises()
+    expect(dialog.find('[data-test="provider-manager-add-form"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(dialog.get('[data-test="open-add-provider"]').element)
+
+    await dialog.get('[data-test="open-add-provider"]').trigger('click')
+    await flushPromises()
+    expect(dialog.get('input[aria-label="New provider URL"]').element.value).toBe('')
+    expect(dialog.find('[data-test="lan-origin-confirmation"]').exists()).toBe(false)
+    expect(dialog.find('[data-test="confirm-lan-origin-checkbox"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('opens a dedicated AI & MCP tab and admin provider manager modal from empty allowlist', async () => {
     const { wrapper } = await mountSystem('/system?tab=Settings')
     const aiTab = wrapper.findAll('[role="tab"]').find((tab) => tab.text() === 'AI & MCP')
@@ -157,7 +250,9 @@ describe('System AI & MCP tab and provider manager', () => {
     expect(dialog.text()).toContain('Manage model providers')
     expect(dialog.text()).toContain('Local approved model')
     expect(dialog.text()).toContain('config/env · read-only')
-
+    expect(dialog.find('[data-test="provider-manager-add-form"]').exists()).toBe(false)
+    await dialog.get('[data-test="open-add-provider"]').trigger('click')
+    await flushPromises()
     await dialog.get('input[aria-label="New provider URL"]').setValue('http://192.168.1.29:14444/v1')
     expect(dialog.get('[data-test="lan-origin-confirmation"]').text()).toContain('http://192.168.1.29:14444')
     expect(dialog.get('button[type="submit"]').element.disabled).toBe(true)
@@ -181,6 +276,8 @@ describe('System AI & MCP tab and provider manager', () => {
       url: 'http://192.168.1.29:14444/v1',
       confirm_lan_origin: 'http://192.168.1.29:14444'
     })
+    expect(dialog.find('[data-test="provider-manager-add-form"]').exists()).toBe(false)
+    expect(dialog.find('[data-test="open-add-provider"]').exists()).toBe(true)
     expect(dialog.text()).toContain('http://192.168.1.29:14444/v1')
     // Tab focus stays trapped in the modal.
     const focusable = dialog.findAll('button:not([disabled]), input:not([disabled])')
@@ -305,6 +402,8 @@ describe('System AI & MCP tab and provider manager', () => {
     expect(dialog.text()).toContain('Local approved model')
 
     api.createAiProvider.mockRejectedValueOnce(new Error('Provider already exists.'))
+    await dialog.get('[data-test="open-add-provider"]').trigger('click')
+    await flushPromises()
     await dialog.get('input[aria-label="New provider URL"]').setValue('https://duplicate.example/v1')
     await dialog.get('[data-test="provider-manager-add-form"]').trigger('submit')
     await flushPromises()

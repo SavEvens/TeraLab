@@ -33,8 +33,16 @@ target-specific RFC1918/IPv6 ULA literal origins persisted in SQLite), the
 dedicated **System → AI & MCP** tab with the admin **Manage providers** modal,
 write-only session-scoped credentials, exact
 saved-revision pinning, read-only MCP tool boundaries, context exclusions and
-the API routes `/api/v2/ai/settings`, `/api/v2/ai/test`,
+the API routes `/api/v2/ai/settings`, `/api/v2/ai/enabled`, `/api/v2/ai/test`,
 `/api/v2/labs/{id}/ai/assistant` and `/api/v2/labs/{id}/ai/context`.
+The server-wide AI runtime switch is the admin session+CSRF route
+`PUT /api/v2/ai/enabled` (strict boolean `{"enabled": true|false}`, stored in
+SQLite, no config/environment edit or reload, no outbound call). A saved
+override always wins over the `TERALAB_AI_ENABLED`/`ai_enabled` default,
+including a saved `false` overriding a true default; with no override the
+existing default applies. Disabling leaves settings/provider management
+available but makes every AI operation fail closed with 409 and zero transport,
+without changing MCP enablement, credentials or outbound target policy.
 
 The Labs list **Generate a Lab** workflow uses the same foundation with a
 write-capable token and editor role: `/api/v2/ai/generate/chat`, proposal

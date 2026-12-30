@@ -174,6 +174,30 @@ final class AiController
         return Json::response($response, ['status' => 'success', 'data' => $state]);
     }
 
+    public function updateEnabled(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
+    {
+        $user = $this->access->user($request);
+        $this->access->requireRole($user, 'admin');
+        [$userId] = $this->session($request);
+        $body = Json::body($request);
+        foreach (array_keys($body) as $key) {
+            if ($key !== 'enabled') {
+                throw new HttpException(422, 'Unsupported AI runtime field: ' . (string) $key . '.');
+            }
+        }
+        $state = $this->settings->setAiEnabled($body['enabled'] ?? null);
+        $this->audit->log(
+            $userId,
+            $this->clientIp($request),
+            'ai.runtime.update',
+            null,
+            'success',
+            ['ai_enabled' => $state['ai_enabled']],
+        );
+
+        return Json::response($response, ['status' => 'success', 'data' => $state]);
+    }
+
     public function test(ServerRequestInterface $request, ResponseInterface $response): ResponseInterface
     {
         [$userId, $sessionId] = $this->session($request);

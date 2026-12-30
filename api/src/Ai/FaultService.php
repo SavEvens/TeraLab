@@ -65,7 +65,7 @@ PROMPT;
         $started = hrtime(true);
         try {
             $this->store->cleanupExpired(time());
-            $settings = $this->assertAccess($userId, $sessionId, $this->config->aiEnabled, false, $clientIp, $secure, $requestId);
+            $settings = $this->assertAccess($userId, $sessionId, $this->settings->aiEnabled(), false, $clientIp, $secure, $requestId);
             $source = $this->sourceReader->readFresh(
                 $userId,
                 $sessionId,
@@ -178,7 +178,7 @@ PROMPT;
             $requestedTarget = $this->optionalTarget($body['target'] ?? null);
             $learningGoal = $this->optionalLearningGoal($body['learning_goal'] ?? null);
 
-            $settings = $this->assertAccess($userId, $sessionId, $this->config->aiEnabled, true, $clientIp, $secure, $requestId);
+            $settings = $this->assertAccess($userId, $sessionId, $this->settings->aiEnabled(), true, $clientIp, $secure, $requestId);
             $provider = $this->settings->resolveProvider($settings);
             $providerId = $provider['id'];
             $modelName = trim((string) $settings['model']);

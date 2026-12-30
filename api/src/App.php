@@ -17,6 +17,7 @@ use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\Ai\AiHttpClient;
 use TeraLab\Api\Ai\AiModelDiscoveryService;
 use TeraLab\Api\Ai\AiProviderRegistry;
+use TeraLab\Api\Ai\AiRuntimeService;
 use TeraLab\Api\Ai\AiSettingsService;
 use TeraLab\Api\Ai\AssistantService;
 use TeraLab\Api\Ai\FaultRecipeEngine;
@@ -223,13 +224,18 @@ final class App
             static fn (PDO $pdo, Config $config): AiProviderRegistry => new AiProviderRegistry($config, $pdo),
         );
         $container->set(
+            AiRuntimeService::class,
+            static fn (PDO $pdo, Config $config): AiRuntimeService => new AiRuntimeService($pdo, $config),
+        );
+        $container->set(
             AiSettingsService::class,
             static fn (
                 PDO $pdo,
                 Config $config,
                 TokenService $tokens,
                 AiProviderRegistry $registry,
-            ): AiSettingsService => new AiSettingsService($pdo, $config, $tokens, null, $registry),
+                AiRuntimeService $runtime,
+            ): AiSettingsService => new AiSettingsService($pdo, $config, $tokens, null, $registry, $runtime),
         );
         $container->set(
             AiModelDiscoveryService::class,
@@ -432,6 +438,10 @@ final class App
         $app->get('/api/v2/ai/settings', fn ($request, $response) => $ai->settings($request, $response))
             ->add($container->get(AuthMiddleware::class));
         $app->put('/api/v2/ai/settings', fn ($request, $response) => $ai->updateSettings($request, $response))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->put('/api/v2/ai/enabled', fn ($request, $response) => $ai->updateEnabled($request, $response))
+            ->add($adminRole())
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
         $app->post('/api/v2/ai/test', fn ($request, $response) => $ai->test($request, $response))

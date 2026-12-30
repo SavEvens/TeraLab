@@ -95,10 +95,20 @@
           data-test="provider-manager-removal-error"
         >{{ removalError }}</p>
 
-        <form class="ai-provider-add" data-test="provider-manager-add-form" @submit.prevent="addProvider">
+        <div v-if="!addFormOpen" class="row ai-provider-add-toggle">
+          <button
+            ref="addToggleRef"
+            type="button"
+            class="ghost ai-add-provider-toggle"
+            data-test="open-add-provider"
+            @click="openAddProvider"
+          >Add a Provider</button>
+        </div>
+        <form v-else class="ai-provider-add" data-test="provider-manager-add-form" @submit.prevent="addProvider">
           <label>
             Provider URL
             <input
+              ref="addUrlRef"
               v-model="addProviderForm.url"
               aria-label="New provider URL"
               maxlength="512"
@@ -163,11 +173,18 @@
             tabindex="-1"
             data-test="provider-manager-error"
           >{{ providerError }}</p>
-          <p v-if="providerMessage" class="ok" role="status" data-test="provider-manager-message">{{ providerMessage }}</p>
           <div class="row">
             <button type="submit" :disabled="addDisabled">{{ adding ? 'Adding…' : 'Add provider' }}</button>
+            <button
+              type="button"
+              class="ghost"
+              data-test="cancel-add-provider"
+              :disabled="adding"
+              @click="cancelAddProvider"
+            >Cancel</button>
           </div>
         </form>
+        <p v-if="providerMessage" class="ok" role="status" data-test="provider-manager-message">{{ providerMessage }}</p>
       </template>
     </div>
   </div>
@@ -193,12 +210,15 @@ const removalError = ref('')
 const removingProviderId = ref('')
 const lanConfirmed = ref(false)
 const addProviderForm = reactive({ url: '', label: '' })
+const addFormOpen = ref(false)
 
 const dialogRef = ref(null)
 const headingRef = ref(null)
 const loadErrorRef = ref(null)
 const addErrorRef = ref(null)
 const removalErrorRef = ref(null)
+const addToggleRef = ref(null)
+const addUrlRef = ref(null)
 let previouslyFocused = null
 
 function cloneProviders(values) {
@@ -319,6 +339,29 @@ watch(() => addProviderForm.url, () => {
   providerError.value = ''
 })
 
+function resetAddForm() {
+  addProviderForm.url = ''
+  addProviderForm.label = ''
+  lanConfirmed.value = false
+}
+
+async function openAddProvider() {
+  providerError.value = ''
+  providerMessage.value = ''
+  addFormOpen.value = true
+  await nextTick()
+  addUrlRef.value?.focus()
+}
+
+async function cancelAddProvider() {
+  if (adding.value) return
+  resetAddForm()
+  providerError.value = ''
+  addFormOpen.value = false
+  await nextTick()
+  addToggleRef.value?.focus()
+}
+
 function requestClose() {
   if (adding.value || removing.value) return
   emit('close')
@@ -381,10 +424,11 @@ async function addProvider() {
     providers.value = [...providers.value.filter((entry) => entry.id !== provider.id), { ...provider }]
     emit('synced', cloneProviders(providers.value))
     emit('created', { ...provider })
-    addProviderForm.url = ''
-    addProviderForm.label = ''
-    lanConfirmed.value = false
+    resetAddForm()
+    addFormOpen.value = false
     providerMessage.value = `Added "${provider.label}" and selected it in AI settings.`
+    await nextTick()
+    addToggleRef.value?.focus()
   } catch (exception) {
     providerError.value = exception?.message || 'Could not add provider.'
     await focusAddError()

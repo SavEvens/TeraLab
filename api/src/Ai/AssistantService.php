@@ -84,7 +84,7 @@ final class AssistantService
         $modelName = '';
         $toolNames = [];
         try {
-            if (!$this->config->aiEnabled) {
+            if (!$this->settings->aiEnabled()) {
                 throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
             }
             $action = $this->validateAction($body);
@@ -185,7 +185,7 @@ final class AssistantService
         $action = 'invalid';
         $revision = null;
         try {
-            if (!$this->config->aiEnabled) {
+            if (!$this->settings->aiEnabled()) {
                 throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
             }
             $action = array_key_exists('action', $body)
@@ -272,7 +272,7 @@ final class AssistantService
     ): array {
         $started = hrtime(true);
         try {
-            if (!$this->config->aiEnabled) {
+            if (!$this->settings->aiEnabled()) {
                 throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
             }
             if ($target === 'mcp') {

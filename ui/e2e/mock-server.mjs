@@ -462,7 +462,10 @@ export function startMockServer(port = 8099) {
   let aiModelDiscoveries = []
   let aiLastSave = null
   let aiLastProviderAdd = null
-  const aiFeature = { enabled: true, mcpEnabled: true }
+  let aiRuntimeUpdates = 0
+  let aiLastRuntime = null
+  let aiRuntimeFail = false
+  const aiFeature = { enabled: true, defaultEnabled: true, override: null, mcpEnabled: true }
   const aiConfigProviders = [
     {
       id: 'local',
@@ -499,6 +502,8 @@ export function startMockServer(port = 8099) {
     const approved = !!selected && selected.url === stored.settings.endpoint
     return {
       ai_enabled: aiFeature.enabled,
+      ai_enabled_default: aiFeature.defaultEnabled,
+      ai_enabled_override: aiFeature.override,
       mcp_enabled: aiFeature.mcpEnabled,
       configured: { ...stored.configured },
       settings: { ...stored.settings, provider_endpoint_approved: approved },
@@ -645,6 +650,8 @@ export function startMockServer(port = 8099) {
         aiModelDiscoveries: [...aiModelDiscoveries],
         aiLastSave,
         aiLastProviderAdd,
+        aiRuntimeUpdates,
+        aiLastRuntime,
         labPutCount: lab1PutCount,
         lab2: {
           name: lab2.name,
@@ -800,7 +807,12 @@ export function startMockServer(port = 8099) {
     if (request.method === 'POST' && path === '/__ai') {
       const input = await body(request)
       if (input.fail_load !== undefined) aiFailLoad = input.fail_load === true
-      if (input.ai_enabled !== undefined) aiFeature.enabled = input.ai_enabled === true
+      if (input.ai_runtime_fail !== undefined) aiRuntimeFail = input.ai_runtime_fail === true
+      if (input.ai_enabled !== undefined) {
+        aiFeature.defaultEnabled = input.ai_enabled === true
+        aiFeature.enabled = aiFeature.defaultEnabled
+        aiFeature.override = null
+      }
       if (input.mcp_enabled !== undefined) aiFeature.mcpEnabled = input.mcp_enabled === true
       if (input.discover_fail !== undefined) aiDiscoverFail = input.discover_fail === true
       if (input.discover_empty !== undefined) aiDiscoverEmpty = input.discover_empty === true
@@ -818,6 +830,9 @@ export function startMockServer(port = 8099) {
         aiModelDiscoveries = []
         aiLastSave = null
         aiLastProviderAdd = null
+        aiRuntimeUpdates = 0
+        aiLastRuntime = null
+        aiRuntimeFail = false
         aiDiscoverFail = false
         aiDiscoverEmpty = false
         aiDiscoverDelayMs = 0
@@ -826,6 +841,9 @@ export function startMockServer(port = 8099) {
         ok: true,
         fail_load: aiFailLoad,
         ai_enabled: aiFeature.enabled,
+        ai_enabled_default: aiFeature.defaultEnabled,
+        ai_enabled_override: aiFeature.override,
+        ai_runtime_fail: aiRuntimeFail,
         mcp_enabled: aiFeature.mcpEnabled,
         discover_fail: aiDiscoverFail,
         discover_empty: aiDiscoverEmpty,
@@ -2260,6 +2278,27 @@ export function startMockServer(port = 8099) {
           stream_path: '/capture/stream',
           stream_header: 'X-TeraLab-Capture-Token',
           limits: { max_packets: 100000, max_bytes: 16777216, max_seconds: 300, snaplen: 0 }
+        }
+      })
+    }
+    if (path === '/api/v2/ai/enabled' && request.method === 'PUT') {
+      const actor = requireAdmin(request, response)
+      if (!actor) return
+      if (aiRuntimeFail) return send(response, 500, { message: 'AI runtime update failed.' })
+      const input = await body(request)
+      if (Object.keys(input).some((key) => key !== 'enabled') || typeof input.enabled !== 'boolean') {
+        return send(response, 422, { message: 'enabled must be a boolean.' })
+      }
+      aiFeature.override = input.enabled
+      aiFeature.enabled = input.enabled
+      aiRuntimeUpdates += 1
+      aiLastRuntime = { enabled: input.enabled, default_enabled: aiFeature.defaultEnabled }
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          ai_enabled: aiFeature.enabled,
+          ai_enabled_default: aiFeature.defaultEnabled,
+          ai_enabled_override: aiFeature.override
         }
       })
     }

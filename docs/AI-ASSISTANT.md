@@ -14,10 +14,27 @@ loads node configurations or console output automatically.
 
 ## Administrator configuration
 
-Enable the feature in `/etc/teralab/config.php` (or the matching environment
-variables). There is one shared model-provider registry used by per-user
-settings, model discovery, connection tests and every AI inference workflow.
-Providers come from two read-only/owned sources:
+The default on/off value comes from `ai_enabled` in `/etc/teralab/config.php`
+(or the matching `TERALAB_AI_ENABLED` environment variable; `false` when
+unset). Administrators can also toggle the effective server-wide value directly
+at the top of **System → AI & MCP**, or with
+`PUT /api/v2/ai/enabled` (`{"enabled": true|false}`). The saved choice is
+stored in the existing SQLite settings database, requires no `/etc` or
+environment edit, no service reload and makes no outbound call. Precedence is:
+a saved administrator override always wins (including a saved `false`
+overriding a config/environment `true`, and a saved `true` overriding a
+config/environment `false`); with no saved override the existing config/
+environment default applies. The effective value is read per request and used
+by assistant/context, model discovery, connection tests, generation, fault
+workflows and the UI. Disabling fails every AI route closed with `409` and zero
+model/MCP transport while keeping settings/provider management available; the
+switch never changes `TERALAB_MCP_ENABLED`/MCP policy, provider approvals,
+saved per-user preferences or session credentials. Audit rows record
+`ai.runtime.update` with only the resulting safe boolean.
+
+There is one shared model-provider registry used by per-user settings, model
+discovery, connection tests and every AI inference workflow. Providers come
+from two read-only/owned sources:
 
 - **Config/environment entries** stay read-only legacy entries, keep their
   existing IDs, URLs, labels, selections and compatibility, and are clearly
@@ -76,7 +93,7 @@ A complete copyable example is in
 
 | Environment variable | Config key | Default | Meaning |
 |---|---|---|---|
-| `TERALAB_AI_ENABLED` | `ai_enabled` | `false` | Enable the assistant API/UI |
+| `TERALAB_AI_ENABLED` | `ai_enabled` | `false` | Default assistant state when no server-wide runtime override is saved; a saved admin choice always wins |
 | `TERALAB_AI_PROVIDERS` | `ai_providers` | empty | Comma-separated approved OpenAI-compatible base URLs, HTTP or HTTPS (config file supports entry maps with `id`, `label`, `url`, optional `models`) |
 | `TERALAB_AI_PROVIDER_LAN_ORIGINS` | `ai_provider_lan_origins` | empty | Optional operator-only comma-separated/list of exact private origins for pre-migration GUI rows and explicitly operator-approved loopback literals; not required for new admin-confirmed RFC1918/ULA GUI providers |
 | `TERALAB_AI_MCP_SERVERS` | `ai_mcp_servers` | empty | Comma-separated approved remote MCP endpoint URLs (config file supports maps; the `builtin` id is reserved for this installation; unchanged HTTPS policy except loopback HTTP) |
@@ -156,10 +173,16 @@ plus exact operator-approved private LAN literal origins:
   another endpoint, and stored session keys are bound to the immutable
   non-reused provider ID so they cannot cross to a recreated endpoint.
 
-When `ai_enabled` is `false`, every AI route fails closed. In particular
-`POST /api/v2/ai/test` answers `409 The AI assistant is disabled by an
-administrator.` for both `mcp` and `model` targets without making any model or
-MCP transport call; the failure audit row records `http_409`.
+When the effective runtime `ai_enabled` is `false` (no saved override and a
+false config/environment default, or a saved `false` override), every AI route
+fails closed with `409` and zero outbound transport or DNS. This covers the
+assistant/context endpoints, model discovery, both independent connection
+tests, generation and fault workflows. In particular `POST /api/v2/ai/test`
+answers `409 The AI assistant is disabled by an administrator.` for both
+`mcp` and `model` targets without making any model or MCP transport call; the
+failure audit row records `http_409`. Settings, provider management and the
+runtime switch itself remain accessible. Toggling the switch never changes
+MCP enablement or any outbound target/egress policy.
 
 ## Per-user settings and credentials
 
@@ -172,20 +195,27 @@ unrelated query parameters are preserved.
 
 ### Two-minute setup
 
-1. Ensure `TERALAB_AI_ENABLED` (and, for the built-in lab tools,
-   `TERALAB_MCP_ENABLED`) are enabled and the service is reloaded. When
-   disabled, every model/discovery flow fails closed with 409 and zero
-   outbound calls.
+1. As an administrator, open **System → AI & MCP** and turn on the **AI
+   Assistant** switch at the top (or set the trusted default with
+   `TERALAB_AI_ENABLED`/`ai_enabled`; an explicit switch choice always wins
+   over that default and needs no config edit or reload). For the built-in lab
+   tools, `TERALAB_MCP_ENABLED` must still be enabled separately and is never
+   changed by the AI switch. When the effective value is disabled, every
+   model/discovery flow fails closed with 409 and zero outbound calls.
 2. As an administrator, open **System → AI & MCP** and press **Manage
-   providers**. The modal lists config/env entries as read-only legacy entries
-   alongside removable managed providers. Enter an HTTP or HTTPS base URL
+   providers**. The modal is list-first, including its empty state; its
+   config/env entries are read-only legacy entries alongside removable managed
+   providers, and **Add a Provider** below the list expands the add fields on
+   demand (Cancel collapses it and clears the draft/confirmation). Enter an
+   HTTP or HTTPS base URL
    (host-only `https://api.example.test` or a `/v1`/custom-prefix URL, or e.g.
    `http://192.168.1.29:14444/v1`) and optional label. For an RFC1918 or IPv6
    ULA literal, the modal shows the exact canonical origin and requires ticking
    the explicit confirmation (`http://192.168.1.29:14444` in this example)
    before **Add provider** is enabled; no config file edit or reload is
-   needed. The provider is stored with that target-specific approval, added to
-   the shared list and selected immediately in the AI & MCP form. Private
+   needed. After a successful add the add fields collapse again and the
+   provider is stored with that target-specific approval, added to the shared
+   list and selected immediately in the AI & MCP form. Private
    hostnames and keyless local daemons can instead be configured directly in
    `ai_providers` (trusted config/env, read-only in the UI). Loopback literals
    are not self-approved; keep those on the operator allowlist or config/env.
@@ -385,8 +415,9 @@ tokens and keys are never logged.
 
 ## API summary
 
-- `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), setup flags, no secrets.
-- `PUT /api/v2/ai/settings` — save preferences and/or write-only session credentials (CSRF).
+- `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), effective/default/override runtime flags (`ai_enabled`, `ai_enabled_default`, `ai_enabled_override`), MCP flag, setup flags, no secrets.
+- `PUT /api/v2/ai/settings` — save per-user preferences and/or write-only session credentials (CSRF); cannot change the server-wide runtime switch.
+- `PUT /api/v2/ai/enabled` — administrator session+CSRF strict boolean `{ "enabled": true|false }` runtime switch; persists in SQLite with precedence over config/env default, applies across requests/sessions/workers and restarts without config edits or reload, makes no outbound call, leaves MCP/provider approvals/settings/credentials unchanged, and audits `ai.runtime.update` with only the safe boolean.
 - `POST /api/v2/ai/providers` — administrator session+CSRF create a shared HTTP/HTTPS public provider record, or an admin-confirmed exact RFC1918/IPv6 ULA literal origin via `confirm_lan_origin` persisted atomically as a target-specific DB approval (nonsecret; no outbound on add; no config edit; operator allowlist remains legacy/loopback-compatible; HTTP warnings in UI).
 - `DELETE /api/v2/ai/providers/{id}` — administrator session+CSRF remove a created provider and its LAN approval atomically (config/env entries are read-only `409`); revokes new calls and never retargets keys or selections.
 - `POST /api/v2/ai/models` — session+CSRF explicit on-demand discovery by approved provider ID with optional transient write-only key; no persistence, no lab context, strict per-request egress for created providers (HTTP/HTTPS public DNS pinned, exact allowlisted LAN literals, proxies/redirects off, TLS verified for HTTPS, fail-closed transport), `409` with zero outbound when AI is disabled.

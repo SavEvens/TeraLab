@@ -69,7 +69,7 @@ final class AiModelDiscoveryService
             if (strlen($requestedProvider) > 512 || preg_match('/[\x00-\x1F\x7F]/', $requestedProvider) === 1) {
                 throw new HttpException(422, 'provider is invalid.');
             }
-            if (!$this->config->aiEnabled) {
+            if (!$this->settings->aiEnabled()) {
                 throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
             }
             $provider = $this->registry->findById($requestedProvider);

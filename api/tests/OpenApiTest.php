@@ -375,6 +375,7 @@ final class OpenApiTest extends TestCase
     {
         $paths = $this->spec['paths'];
         foreach ([
+            '/api/v2/ai/enabled',
             '/api/v2/ai/settings',
             '/api/v2/ai/test',
             '/api/v2/ai/providers',
@@ -389,6 +390,14 @@ final class OpenApiTest extends TestCase
         self::assertArrayHasKey('get', $settings);
         self::assertArrayHasKey('put', $settings);
         self::assertStringContainsString('CSRF', (string) $settings['put']['description']);
+        self::assertStringContainsString('cannot', strtolower((string) $settings['put']['description']));
+        $runtime = $paths['/api/v2/ai/enabled']['put'];
+        self::assertStringContainsString('Administrator', (string) $runtime['description']);
+        self::assertStringContainsString('CSRF', (string) $runtime['description']);
+        self::assertStringContainsString('SQLite', (string) $runtime['description']);
+        self::assertStringContainsString('Precedence', (string) $runtime['description']);
+        self::assertStringContainsString('no outbound call', strtolower((string) $runtime['description']));
+        self::assertStringContainsString('zero model/MCP transport', (string) $runtime['description']);
         $providerCreate = $paths['/api/v2/ai/providers']['post'];
         self::assertStringContainsString('Administrator', (string) $providerCreate['description']);
         self::assertStringContainsString('CSRF', (string) $providerCreate['description']);
@@ -415,6 +424,17 @@ final class OpenApiTest extends TestCase
         self::assertContains('source', $schemas['AiProvider']['required']);
         self::assertContains('read_only', $schemas['AiProvider']['required']);
         self::assertSame(200, $schemas['AiModelDiscoveryResult']['properties']['models']['maxItems']);
+        self::assertSame(['enabled'], $schemas['AiRuntimeUpdate']['required']);
+        self::assertSame('boolean', $schemas['AiRuntimeUpdate']['properties']['enabled']['type']);
+        self::assertFalse($schemas['AiRuntimeUpdate']['additionalProperties']);
+        self::assertSame(
+            ['ai_enabled', 'ai_enabled_default', 'ai_enabled_override'],
+            $schemas['AiRuntimeState']['required'],
+        );
+        foreach (['ai_enabled', 'ai_enabled_default', 'ai_enabled_override'] as $field) {
+            self::assertContains($field, $schemas['AiSettingsState']['required']);
+            self::assertArrayHasKey($field, $schemas['AiSettingsState']['properties']);
+        }
         $update = $schemas['AiSettingsUpdate'];
         self::assertTrue($update['properties']['mcp_token']['writeOnly']);
         self::assertTrue($update['properties']['provider_api_key']['writeOnly']);

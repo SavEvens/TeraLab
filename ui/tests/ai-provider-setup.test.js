@@ -150,7 +150,10 @@ describe('AI & MCP provider setup workflow', () => {
     const configItem = dialog.findAll('.ai-provider-item').find((item) => item.text().includes('Local approved model'))
     expect(configItem.text()).toContain('config/env · read-only')
     expect(configItem.find('[data-test="remove-provider"]').exists()).toBe(false)
+    expect(dialog.find('[data-test="provider-manager-add-form"]').exists()).toBe(false)
 
+    await dialog.get('[data-test="open-add-provider"]').trigger('click')
+    await flushPromises()
     await dialog.get('input[aria-label="New provider URL"]').setValue('https://api.example.com/v1')
     await dialog.get('[data-test="provider-manager-add-form"]').trigger('submit')
     await flushPromises()
@@ -398,6 +401,8 @@ describe('AI & MCP provider setup workflow', () => {
     await wrapper.get('[data-test="open-provider-manager"]').trigger('click')
     await flushPromises()
     const dialog = wrapper.get('[data-test="provider-manager-dialog"]')
+    await dialog.get('[data-test="open-add-provider"]').trigger('click')
+    await flushPromises()
 
     await dialog.get('input[aria-label="New provider URL"]').setValue('http://192.168.10.5:8000/v1')
     const addWarning = dialog.get('[data-test="add-http-warning"]')

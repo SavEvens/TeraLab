@@ -9,6 +9,11 @@
 // hostnames and keyless loopback daemons). Remote MCP servers keep their
 // existing HTTPS-only policy (loopback HTTP is the only exception).
 return [
+    // Default only: with no saved override this enables AI. An administrator
+    // can toggle the effective server-wide value at the top of System -> AI &
+    // MCP (or PUT /api/v2/ai/enabled); a saved choice always wins over this
+    // default, including an explicit false, and applies without editing this
+    // file or reloading the service. The AI switch never changes MCP.
     'ai_enabled' => true,
     'ai_providers' => [
         'approved-model' => 'https://model.example.test/v1',

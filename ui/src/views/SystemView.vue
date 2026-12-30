@@ -210,8 +210,9 @@
       <div id="ai-mcp" class="account-block ai-mcp-block" aria-labelledby="ai-mcp-title">
         <h2 id="ai-mcp-title" ref="aiHeading" tabindex="-1">AI &amp; MCP</h2>
         <p class="hint">
-          Configure the read-only editor assistant's MCP server and administrator-approved model provider. Model
-          provider endpoints are managed from the dedicated dialog below; config/environment entries remain read-only.
+          Configure the read-only editor assistant's MCP server and administrator-approved model provider. The switch
+          above controls the server-wide AI runtime setting immediately; model provider endpoints are managed from the
+          dedicated dialog below, and config/environment entries remain read-only.
         </p>
         <AiSettingsPanel v-if="active === 'AI & MCP'" embedded provider-management />
       </div>

@@ -5,9 +5,52 @@
     <p v-if="loadError" class="error" role="alert">{{ loadError }}</p>
     <p v-else-if="loading && !state" class="hint" role="status">Loading AI &amp; MCP settings…</p>
     <template v-else-if="state">
+      <section
+        v-if="showRuntimeHeader"
+        class="ai-runtime-panel"
+        data-test="ai-runtime-panel"
+        aria-label="AI Assistant status"
+      >
+        <div class="row ai-runtime-row">
+          <div>
+            <h3>AI Assistant: <span data-test="ai-runtime-state">{{ state.ai_enabled ? 'On' : 'Off' }}</span></h3>
+            <p class="hint">
+              Server-wide runtime setting. A saved choice overrides the config/environment default
+              ({{ state.ai_enabled_default === true ? 'currently enabled' : 'currently disabled' }}) and applies
+              immediately across sessions without reloading the service.
+            </p>
+          </div>
+          <label v-if="canAdmin" class="check-inline ai-runtime-switch">
+            <input
+              ref="runtimeToggleRef"
+              type="checkbox"
+              role="switch"
+              aria-label="Enable AI Assistant"
+              data-test="ai-runtime-toggle"
+              :checked="state.ai_enabled"
+              :disabled="runtimeSaving"
+              @change="toggleRuntime"
+            />
+            <span>{{ runtimeSaving ? 'Saving…' : (state.ai_enabled ? 'Enabled' : 'Disabled') }}</span>
+          </label>
+        </div>
+        <p v-if="!state.ai_enabled" class="error" role="alert" data-test="ai-runtime-disabled-message">
+          <template v-if="canAdmin">The AI assistant is disabled. Use the switch above to enable it; model and MCP calls fail closed until then.</template>
+          <template v-else>The AI assistant is disabled. Ask an administrator to enable it in System &rarr; AI &amp; MCP.</template>
+        </p>
+        <p
+          v-if="runtimeError"
+          ref="runtimeErrorRef"
+          class="error"
+          role="alert"
+          tabindex="-1"
+          data-test="ai-runtime-error"
+        >{{ runtimeError }}</p>
+      </section>
+
       <div class="ai-status">
-        <p v-if="!state.ai_enabled" class="error" role="alert">
-          The AI assistant is disabled by an administrator (<code>TERALAB_AI_ENABLED</code>).
+        <p v-if="!showRuntimeHeader && !state.ai_enabled" class="error" role="alert">
+          The AI assistant is disabled by an administrator.
         </p>
         <p v-if="!state.mcp_enabled" class="error" role="alert">
           MCP is disabled on this server. An administrator must enable it before the assistant can call lab tools.
@@ -253,7 +296,7 @@ import { api } from '../api'
 import { session } from '../stores/session'
 import AiProviderManager from './AiProviderManager.vue'
 
-defineProps({
+const props = defineProps({
   embedded: { type: Boolean, default: false },
   providerManagement: { type: Boolean, default: false }
 })
@@ -275,6 +318,11 @@ const testing = reactive({ mcp: false, model: false })
 const testResults = reactive({ mcp: null, model: null })
 
 const canAdmin = computed(() => session.user?.role === 'admin')
+const showRuntimeHeader = computed(() => props.embedded && props.providerManagement)
+const runtimeSaving = ref(false)
+const runtimeError = ref('')
+const runtimeToggleRef = ref(null)
+const runtimeErrorRef = ref(null)
 const providerManagerOpen = ref(false)
 const providerManagerTrigger = ref(null)
 
@@ -333,7 +381,18 @@ function resetDiscoveryState() {
 }
 
 function applyState(next) {
-  state.value = next
+  const previous = state.value
+  state.value = {
+    ...next,
+    ...(previous && typeof previous.ai_enabled_default === 'boolean'
+      && typeof next?.ai_enabled_default !== 'boolean'
+      ? { ai_enabled_default: previous.ai_enabled_default }
+      : {}),
+    ...(previous && Object.prototype.hasOwnProperty.call(previous, 'ai_enabled_override')
+      && !Object.prototype.hasOwnProperty.call(next || {}, 'ai_enabled_override')
+      ? { ai_enabled_override: previous.ai_enabled_override }
+      : {})
+  }
   const settings = next?.settings || {}
   form.mcp_server = settings.mcp_server || 'builtin'
   lastMcpServerId = form.mcp_server
@@ -417,6 +476,39 @@ function onProviderChange() {
     resetDiscoveryState()
   }
   form.endpoint = selectedProvider.value?.url || ''
+}
+
+async function toggleRuntime(event) {
+  if (!canAdmin.value || runtimeSaving.value || !state.value) {
+    if (runtimeToggleRef.value) runtimeToggleRef.value.checked = state.value?.ai_enabled === true
+    return
+  }
+  runtimeSaving.value = true
+  runtimeError.value = ''
+  try {
+    const data = (await api.setAiEnabled(event?.target?.checked === true))?.data || {}
+    if (typeof data.ai_enabled !== 'boolean') {
+      throw new Error('The AI runtime response was invalid.')
+    }
+    state.value = {
+      ...state.value,
+      ai_enabled: data.ai_enabled,
+      ...(typeof data.ai_enabled_default === 'boolean'
+        ? { ai_enabled_default: data.ai_enabled_default }
+        : {}),
+      ...(Object.prototype.hasOwnProperty.call(data, 'ai_enabled_override')
+        ? { ai_enabled_override: data.ai_enabled_override }
+        : {})
+    }
+  } catch (exception) {
+    runtimeError.value = exception?.message || 'Could not update the AI assistant setting.'
+    await nextTick()
+    runtimeErrorRef.value?.focus()
+  } finally {
+    runtimeSaving.value = false
+    await nextTick()
+    if (runtimeToggleRef.value) runtimeToggleRef.value.checked = state.value?.ai_enabled === true
+  }
 }
 
 async function load() {
