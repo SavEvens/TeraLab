@@ -280,13 +280,16 @@ final class AiProviderDiscoveryApiTest extends TestCase
         );
 
         foreach ([
-            'https://127.0.0.1/v1', 'http://api.example/v1', 'https://localhost/v1',
+            'https://127.0.0.1/v1', 'https://localhost/v1',
             'https://api.local/v1', 'https://metadata.google.internal/v1', 'https://169.254.169.254/v1',
             'https://10.0.0.1/v1', 'https://172.16.0.1/v1', 'https://192.168.1.10/v1',
             'https://2130706433/v1', 'https://127.1/v1', 'https://0x7f000001/v1',
             'https://api.example./v1', 'https://user:pass@api.example/v1',
             'https://api.example/v1?x=1', 'https://api.example/v1#frag',
             'https://api.example/../v1', 'https://api.example:0/v1',
+            'http://127.0.0.1/v1', 'http://169.254.169.254/v1', 'http://10.0.0.1/v1',
+            'http://user:pass@api.example/v1', 'http://api.example/v1?x=1', 'http://api.example/v1#frag',
+            'ftp://api.example/v1',
         ] as $invalid) {
             try {
                 AiProviderPolicy::normalizeManagedBaseUrl($invalid);
@@ -394,7 +397,6 @@ final class AiProviderDiscoveryApiTest extends TestCase
         );
 
         $invalidUrls = [
-            'http://plain.example/v1',
             'https://127.0.0.1/v1',
             'https://localhost/v1',
             'https://169.254.169.254/latest',

@@ -962,6 +962,12 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
 }
 .ai-provider-manager h3 { margin: 0; color: var(--cyan); font: 600 10px/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; }
 .ai-provider-manager .hint { margin: 0; font-size: 11px; }
+.ai-http-warning {
+  margin: 0; padding: 8px 10px; border: 1px solid rgba(255, 209, 102, 0.5);
+  border-radius: 6px; background: rgba(255, 209, 102, 0.07);
+  color: var(--amber); font-size: 11px; line-height: 1.4;
+}
+.insecure-badge { border-color: rgba(255, 209, 102, 0.5); color: var(--amber); }
 .ai-provider-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .ai-provider-item {
   display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap;

@@ -10,13 +10,15 @@ use InvalidArgumentException;
 use RuntimeException;
 
 /**
- * Canonical URL helpers and the strict public-egress policy for
+ * Canonical URL helpers and the strict managed-egress policy for
  * administrator-created model providers.
  *
  * Configuration/env providers are trusted operator configuration and keep the
- * existing bounded URL rules. Browser-created providers are restricted to
- * public HTTPS destinations whose resolved addresses are checked and pinned
+ * bounded URL rules (HTTP or HTTPS). Browser-created providers accept HTTP or
+ * HTTPS public destinations whose resolved addresses are checked and pinned
  * at the actual outbound transport (including every discovery/completion).
+ * Private LAN literals are permitted only for exact scheme + canonical IP
+ * literal + port origins explicitly configured by the server operator.
  */
 final class AiProviderPolicy
 {
@@ -30,23 +32,25 @@ final class AiProviderPolicy
      * path prefixes are preserved. A legacy `/chat/completions` suffix is
      * removed so chat routing stays on the same path without adding `/v1` to a
      * root-style legacy endpoint.
+     *
+     * @param list<string> $lanOrigins Operator-approved exact LAN origins.
      */
-    public static function normalizeManagedBaseUrl(string $raw): string
+    public static function normalizeManagedBaseUrl(string $raw, array $lanOrigins = []): string
     {
         $url = trim($raw);
         if ($url === '' || strlen($url) > self::MAX_URL_BYTES
             || preg_match('//u', $url) !== 1
             || preg_match('/[\x00-\x20\x7F]/', $url) === 1
         ) {
-            throw new InvalidArgumentException('Provider URL must be a valid public HTTPS URL.');
+            throw new InvalidArgumentException('Provider URL must be a valid HTTP or HTTPS URL.');
         }
         $parts = parse_url($url);
         if (!is_array($parts)) {
-            throw new InvalidArgumentException('Provider URL must be a valid public HTTPS URL.');
+            throw new InvalidArgumentException('Provider URL must be a valid HTTP or HTTPS URL.');
         }
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        if ($scheme !== 'https') {
-            throw new InvalidArgumentException('Provider URL must use HTTPS.');
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            throw new InvalidArgumentException('Provider URL must use HTTP or HTTPS.');
         }
         if (isset($parts['user']) || isset($parts['pass'])
             || isset($parts['query']) || isset($parts['fragment'])
@@ -55,9 +59,8 @@ final class AiProviderPolicy
         }
         $hostRaw = (string) ($parts['host'] ?? '');
         if ($hostRaw === '') {
-            throw new InvalidArgumentException('Provider URL must include a public hostname.');
+            throw new InvalidArgumentException('Provider URL must include a destination host.');
         }
-        $host = self::normalizePublicHost($hostRaw);
         $port = null;
         if (array_key_exists('port', $parts)) {
             $port = self::validPort($parts['port']);
@@ -65,6 +68,11 @@ final class AiProviderPolicy
                 throw new InvalidArgumentException('Provider URL port is invalid.');
             }
         }
+        $effectivePort = $port ?? self::defaultPort($scheme);
+        $allowed = self::normalizeLanOrigins($lanOrigins);
+        $hostInfo = self::assessHost($hostRaw, $scheme, $effectivePort, $allowed);
+        $host = $hostInfo['url_host'];
+
         $path = (string) ($parts['path'] ?? '');
         if ($path !== '' && !str_starts_with($path, '/')) {
             throw new InvalidArgumentException('Provider URL path is invalid.');
@@ -84,11 +92,11 @@ final class AiProviderPolicy
             $path = '/v1';
         }
         $authority = $host;
-        if ($port !== null && $port !== 443) {
+        if ($port !== null && $port !== self::defaultPort($scheme)) {
             $authority .= ':' . $port;
         }
 
-        return 'https://' . $authority . $path;
+        return $scheme . '://' . $authority . $path;
     }
 
     public static function defaultLabelForUrl(string $normalizedUrl): string
@@ -144,7 +152,7 @@ final class AiProviderPolicy
     /**
      * Key used for deterministic provider URL collision detection. Different
      * trailing-slash or legacy `/chat/completions` spellings of one API base
-     * collide deliberately.
+     * collide deliberately; HTTP and HTTPS remain distinct schemes.
      */
     public static function collisionKey(string $url): string
     {
@@ -165,13 +173,139 @@ final class AiProviderPolicy
     }
 
     /**
-     * Validate a destination URL for a strict public HTTPS request and return
-     * the host/port needed for resolution and connection pinning. Throws
+     * Normalize an operator-configured allowlist of exact private LAN origins.
+     * Entries are canonical `scheme://IP-literal:port` strings; wildcards,
+     * CIDRs, hostnames, paths, credentials and ineligible address classes are
+     * dropped (default deny).
+     *
+     * @return list<string>
+     */
+    public static function normalizeLanOrigins(mixed $raw): array
+    {
+        $items = [];
+        if (is_string($raw)) {
+            $items = explode(',', $raw);
+        } elseif (is_array($raw)) {
+            foreach ($raw as $item) {
+                if (is_string($item)) {
+                    $items[] = $item;
+                }
+            }
+        }
+        $origins = [];
+        foreach ($items as $item) {
+            $origin = self::normalizeLanOrigin($item);
+            if ($origin !== null && !in_array($origin, $origins, true)) {
+                $origins[] = $origin;
+            }
+        }
+
+        return $origins;
+    }
+
+    /**
+     * Normalize one exact private LAN origin. Returns null for any non-literal
+     * host, scope operator, path or ineligible address class.
+     */
+    public static function normalizeLanOrigin(string $raw): ?string
+    {
+        $url = trim($raw);
+        if ($url === '' || strlen($url) > self::MAX_URL_BYTES
+            || preg_match('//u', $url) !== 1
+            || preg_match('/[\x00-\x20\x7F]/', $url) === 1
+        ) {
+            return null;
+        }
+        $parts = parse_url($url);
+        if (!is_array($parts)) {
+            return null;
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        if (!in_array($scheme, ['http', 'https'], true)
+            || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])
+        ) {
+            return null;
+        }
+        $path = (string) ($parts['path'] ?? '');
+        if ($path !== '' && $path !== '/') {
+            return null;
+        }
+        $hostRaw = (string) ($parts['host'] ?? '');
+        $literal = self::parseIpLiteralHost($hostRaw);
+        if ($literal === null || !self::isLanEligibleAddress($literal['ip'])) {
+            return null;
+        }
+        $port = self::defaultPort($scheme);
+        if (array_key_exists('port', $parts)) {
+            $parsedPort = self::validPort($parts['port']);
+            if ($parsedPort === null) {
+                return null;
+            }
+            $port = $parsedPort;
+        }
+
+        return $scheme . '://' . $literal['url_host'] . ':' . $port;
+    }
+
+    /**
+     * IPv4 RFC1918 ranges and loopback, plus IPv6 ULA and loopback literals.
+     * Link-local, metadata, multicast, reserved, CGNAT, mapped and exotic
+     * forms are never eligible even if explicitly listed.
+     */
+    public static function isLanEligibleAddress(string $ip): bool
+    {
+        $ip = trim($ip);
+        if ($ip === '' || str_contains($ip, '%')) {
+            return false;
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            $long = ip2long($ip);
+            if ($long === false) {
+                return false;
+            }
+            foreach ([
+                ['10.0.0.0', 8],
+                ['172.16.0.0', 12],
+                ['192.168.0.0', 16],
+                ['127.0.0.0', 8],
+            ] as [$network, $bits]) {
+                $netLong = ip2long($network);
+                if ($netLong === false) {
+                    continue;
+                }
+                $mask = (0xFFFFFFFF << (32 - $bits)) & 0xFFFFFFFF;
+                if (($long & $mask) === ($netLong & $mask)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+            return false;
+        }
+        $binary = inet_pton($ip);
+        if (!is_string($binary) || strlen($binary) !== 16) {
+            return false;
+        }
+        if ($ip === '::1') {
+            return true;
+        }
+
+        return self::ipv6InPrefix($binary, 'fc00::', 7);
+    }
+
+    /**
+     * Validate a destination URL for strict managed egress and return the
+     * host/port needed for resolution and connection pinning. Throws
      * RuntimeException('egress_blocked') when the destination is not eligible.
      *
-     * @return array{host: string, port: int, is_ip: bool}
+     * @param list<string> $lanOrigins Operator-approved exact LAN origins
+     *        rechecked on every request.
+     * @return array{host: string, port: int, is_ip: bool, is_lan: bool, scheme: string}
      */
-    public static function validateStrictRequestUrl(string $url): array
+    public static function validateStrictRequestUrl(string $url, array $lanOrigins = []): array
     {
         if (strlen($url) > self::MAX_URL_BYTES || preg_match('/[\x00-\x20\x7F]/', $url) === 1) {
             throw new RuntimeException('egress_blocked');
@@ -181,7 +315,8 @@ final class AiProviderPolicy
             throw new RuntimeException('egress_blocked');
         }
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        if ($scheme !== 'https' || isset($parts['user']) || isset($parts['pass'])
+        if (!in_array($scheme, ['http', 'https'], true)
+            || isset($parts['user']) || isset($parts['pass'])
             || isset($parts['query']) || isset($parts['fragment'])
         ) {
             throw new RuntimeException('egress_blocked');
@@ -196,11 +331,7 @@ final class AiProviderPolicy
         if ($hostRaw === '') {
             throw new RuntimeException('egress_blocked');
         }
-        $normalizedHost = self::normalizePublicHost($hostRaw);
-        $host = str_starts_with($normalizedHost, '[') && str_ends_with($normalizedHost, ']')
-            ? substr($normalizedHost, 1, -1)
-            : $normalizedHost;
-        $port = 443;
+        $port = self::defaultPort($scheme);
         if (array_key_exists('port', $parts)) {
             $parsedPort = self::validPort($parts['port']);
             if ($parsedPort === null) {
@@ -208,11 +339,23 @@ final class AiProviderPolicy
             }
             $port = $parsedPort;
         }
+        try {
+            $hostInfo = self::assessHost(
+                $hostRaw,
+                $scheme,
+                $port,
+                self::normalizeLanOrigins($lanOrigins),
+            );
+        } catch (InvalidArgumentException) {
+            throw new RuntimeException('egress_blocked');
+        }
 
         return [
-            'host' => $host,
+            'host' => $hostInfo['host'],
             'port' => $port,
-            'is_ip' => filter_var($host, FILTER_VALIDATE_IP) !== false,
+            'is_ip' => $hostInfo['is_ip'],
+            'is_lan' => $hostInfo['is_lan'],
+            'scheme' => $scheme,
         ];
     }
 
@@ -234,6 +377,7 @@ final class AiProviderPolicy
                 $public[] = $address;
             }
         }
+
         return $public;
     }
 
@@ -335,47 +479,48 @@ final class AiProviderPolicy
     }
 
     /**
-     * Validate and canonicalize a public hostname or IP literal for managed
-     * provider URLs. Private/link-local/reserved literals and ambiguous legacy
-     * numeric forms are rejected without performing DNS or any outbound call.
+     * Classify and canonicalize a destination host. Public hostnames and
+     * public IP literals are accepted; private LAN literals require an exact
+     * operator-approved origin; ineligible address forms are denied.
+     *
+     * @param list<string> $lanOrigins Normalized LAN origins.
+     * @return array{host: string, url_host: string, is_ip: bool, is_lan: bool}
      */
-    private static function normalizePublicHost(string $hostRaw): string
+    private static function assessHost(string $hostRaw, string $scheme, int $port, array $lanOrigins): array
     {
+        $literal = self::parseIpLiteralHost($hostRaw);
+        if ($literal !== null) {
+            $ip = $literal['ip'];
+            if (self::isPublicAddress($ip)) {
+                return [
+                    'host' => $ip,
+                    'url_host' => $literal['url_host'],
+                    'is_ip' => true,
+                    'is_lan' => false,
+                ];
+            }
+            if (self::isLanEligibleAddress($ip)) {
+                $origin = $scheme . '://' . $literal['url_host'] . ':' . $port;
+                if (in_array($origin, $lanOrigins, true)) {
+                    return [
+                        'host' => $ip,
+                        'url_host' => $literal['url_host'],
+                        'is_ip' => true,
+                        'is_lan' => true,
+                    ];
+                }
+                throw new InvalidArgumentException(
+                    'Provider URL host is not public; private LAN literals require an exact operator-approved origin (scheme, canonical IP literal and port).',
+                );
+            }
+            throw new InvalidArgumentException(
+                'Provider URL destination is not eligible for model provider access.',
+            );
+        }
+        if (str_starts_with(strtolower($hostRaw), '[') || str_ends_with(strtolower($hostRaw), ']')) {
+            throw new InvalidArgumentException('Provider URL host is invalid.');
+        }
         $raw = strtolower($hostRaw);
-        if (str_starts_with($raw, '[') || str_ends_with($raw, ']')) {
-            if (!str_starts_with($raw, '[') || !str_ends_with($raw, ']')) {
-                throw new InvalidArgumentException('Provider URL host is invalid.');
-            }
-            $inner = substr($raw, 1, -1);
-            if (filter_var($inner, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false
-                || !self::isPublicAddress($inner)
-            ) {
-                throw new InvalidArgumentException('Provider URL must use a public destination host.');
-            }
-            $packed = inet_pton($inner);
-            $canonical = is_string($packed) ? inet_ntop($packed) : $inner;
-            if (!is_string($canonical) || $canonical === '') {
-                throw new InvalidArgumentException('Provider URL host is invalid.');
-            }
-
-            return '[' . strtolower($canonical) . ']';
-        }
-        if (filter_var($raw, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
-            if (!self::isPublicAddress($raw)) {
-                throw new InvalidArgumentException('Provider URL must use a public destination host.');
-            }
-
-            return $raw;
-        }
-        if (filter_var($raw, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
-            if (!self::isPublicAddress($raw)) {
-                throw new InvalidArgumentException('Provider URL must use a public destination host.');
-            }
-            $packed = inet_pton($raw);
-            $canonical = is_string($packed) ? inet_ntop($packed) : $raw;
-
-            return '[' . strtolower((string) $canonical) . ']';
-        }
         if (strlen($raw) > 253 || $raw === '' || str_ends_with($raw, '.') || str_contains($raw, '*')
             || str_contains($raw, '_') || str_contains($raw, ':') || str_contains($raw, '%')
         ) {
@@ -383,9 +528,13 @@ final class AiProviderPolicy
         }
         if ($raw === 'localhost' || str_ends_with($raw, '.localhost')
             || str_ends_with($raw, '.local') || str_ends_with($raw, '.internal')
-            || str_ends_with($raw, '.home.arpa')
+            || str_ends_with($raw, '.home.arpa') || str_ends_with($raw, '.lan')
+            || str_ends_with($raw, '.home') || str_ends_with($raw, '.localdomain')
+            || str_ends_with($raw, '.intranet') || str_ends_with($raw, '.corp')
         ) {
-            throw new InvalidArgumentException('Provider URL must use a public destination host.');
+            throw new InvalidArgumentException(
+                'Provider URL must use a public hostname or an explicitly allowlisted LAN IP literal; configure private hostnames in config/environment.',
+            );
         }
         $labels = explode('.', $raw);
         if (count($labels) < 2) {
@@ -404,7 +553,61 @@ final class AiProviderPolicy
             }
         }
 
-        return $raw;
+        return [
+            'host' => $raw,
+            'url_host' => $raw,
+            'is_ip' => false,
+            'is_lan' => false,
+        ];
+    }
+
+    /**
+     * Parse a strictly literal IP authority (canonical IPv4 or bracketed
+     * IPv6). Ambiguous/numeric/hostname forms return null.
+     *
+     * @return array{ip: string, url_host: string, is_v6: bool}|null
+     */
+    private static function parseIpLiteralHost(string $hostRaw): ?array
+    {
+        $raw = strtolower($hostRaw);
+        if (str_starts_with($raw, '[') || str_ends_with($raw, ']')) {
+            if (!str_starts_with($raw, '[') || !str_ends_with($raw, ']')) {
+                return null;
+            }
+            $inner = substr($raw, 1, -1);
+            if (filter_var($inner, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+                return null;
+            }
+            $packed = inet_pton($inner);
+            if (!is_string($packed)) {
+                return null;
+            }
+            $canonical = inet_ntop($packed);
+            if (!is_string($canonical) || $canonical === '') {
+                return null;
+            }
+            $canonical = strtolower($canonical);
+
+            return ['ip' => $canonical, 'url_host' => '[' . $canonical . ']', 'is_v6' => true];
+        }
+        if (filter_var($raw, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) === false) {
+            return null;
+        }
+        $packed = inet_pton($raw);
+        if (!is_string($packed)) {
+            return null;
+        }
+        $canonical = inet_ntop($packed);
+        if (!is_string($canonical) || $canonical === '') {
+            return null;
+        }
+
+        return ['ip' => $canonical, 'url_host' => $canonical, 'is_v6' => false];
+    }
+
+    private static function defaultPort(string $scheme): int
+    {
+        return $scheme === 'https' ? 443 : 80;
     }
 
     private static function validPort(mixed $raw): ?int

@@ -393,6 +393,8 @@ final class OpenApiTest extends TestCase
         self::assertStringContainsString('Administrator', (string) $providerCreate['description']);
         self::assertStringContainsString('CSRF', (string) $providerCreate['description']);
         self::assertStringContainsString('No outbound', (string) $providerCreate['description']);
+        self::assertStringContainsString('HTTP and HTTPS', (string) $providerCreate['description']);
+        self::assertStringContainsString('operator-approved origin', (string) $providerCreate['description']);
         $providerDelete = $paths['/api/v2/ai/providers/{id}']['delete'];
         self::assertStringContainsString('CSRF', (string) $providerDelete['description']);
         self::assertStringContainsString('read-only', (string) $providerDelete['description']);
@@ -400,6 +402,8 @@ final class OpenApiTest extends TestCase
         self::assertStringContainsString('CSRF', (string) $models['description']);
         self::assertStringContainsString('zero outbound', strtolower((string) $models['description']));
         self::assertStringContainsString('public', strtolower((string) $models['description']));
+        self::assertStringContainsString('http and https', strtolower((string) $models['description']));
+        self::assertStringContainsString('allowlist', strtolower((string) $models['description']));
         $schemas = $this->spec['components']['schemas'];
         self::assertTrue($schemas['AiModelDiscoveryRequest']['properties']['api_key']['writeOnly']);
         self::assertSame(

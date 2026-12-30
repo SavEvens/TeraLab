@@ -51,6 +51,22 @@ const CREATED = {
   source: 'database',
   read_only: false
 }
+const HTTP_LAN = {
+  id: 'http-lan',
+  label: 'LAN model',
+  url: 'http://192.168.10.5:8000/v1',
+  models: ['lan-static-model'],
+  source: 'database',
+  read_only: false
+}
+const HTTP_CREATED = {
+  id: 'custom-8',
+  label: '192.168.10.5',
+  url: 'http://192.168.10.5:8000/v1',
+  models: [],
+  source: 'database',
+  read_only: false
+}
 
 function settingsState({
   providers = [LOCAL],
@@ -141,6 +157,8 @@ describe('AI & MCP provider setup workflow', () => {
     expect(wrapper.get('select[aria-label="Model provider"]').element.value).toBe(CREATED.id)
     expect(wrapper.text()).toContain('Endpoint: https://api.example.com/v1')
     expect(wrapper.get('[data-test="provider-message"]').text()).toContain('now selected')
+    expect(wrapper.find('[data-test="add-http-warning"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="http-provider-warning"]').exists()).toBe(false)
 
     await wrapper.get('input[aria-label="Provider API key"]').setValue('sk-unsaved-transient')
     await wrapper.get('[data-test="load-models"]').trigger('click')
@@ -352,6 +370,76 @@ describe('AI & MCP provider setup workflow', () => {
     await wrapper.get('select[aria-label="MCP server"]').setValue('peer')
     expect(wrapper.find('[data-test="mcp-token-shortcut"]').exists()).toBe(false)
     expect(wrapper.get('input[aria-label="MCP API token"]').element.value).toBe('')
+  })
+
+  it('warns clearly about unencrypted HTTP on setup and selection and still supports discovery/save', async () => {
+    api.createAiProvider.mockResolvedValue({ data: { provider: HTTP_CREATED } })
+    api.discoverAiModels.mockResolvedValue({
+      data: { provider: HTTP_CREATED.id, models: ['http-discovered'], truncated: false }
+    })
+    api.saveAiSettings.mockResolvedValue(settingsState({
+      providers: [LOCAL, HTTP_CREATED],
+      settings: {
+        provider: HTTP_CREATED.id,
+        endpoint: HTTP_CREATED.url,
+        model: 'http-discovered'
+      }
+    }))
+    const wrapper = mount(AiSettingsPanel)
+    await flushPromises()
+
+    await wrapper.get('input[aria-label="New provider URL"]').setValue('http://192.168.10.5:8000/v1')
+    const addWarning = wrapper.get('[data-test="add-http-warning"]')
+    expect(addWarning.text()).toMatch(/Unencrypted HTTP provider/i)
+    expect(addWarning.text()).toContain('model provider API keys')
+    expect(addWarning.text()).toContain('lab context')
+    expect(addWarning.attributes('role')).toBe('alert')
+
+    await wrapper.get('[data-test="add-provider-form"]').trigger('submit')
+    await flushPromises()
+    expect(api.createAiProvider).toHaveBeenCalledWith({ url: 'http://192.168.10.5:8000/v1' })
+    const selectedWarning = wrapper.get('[data-test="http-provider-warning"]')
+    expect(selectedWarning.text()).toMatch(/Unencrypted HTTP provider selected/i)
+    expect(selectedWarning.text()).toContain('model provider API key')
+    expect(selectedWarning.text()).toContain('lab context')
+    expect(selectedWarning.text()).toContain('read or modified in transit')
+    expect(wrapper.findAll('.ai-provider-item').at(-1).text()).toContain('HTTP · unencrypted')
+
+    await wrapper.get('input[aria-label="Provider API key"]').setValue('sk-http-unsaved')
+    await wrapper.get('[data-test="load-models"]').trigger('click')
+    await flushPromises()
+    expect(api.discoverAiModels).toHaveBeenCalledWith({
+      provider: HTTP_CREATED.id,
+      api_key: 'sk-http-unsaved'
+    })
+    expect(wrapper.get('[data-test="discovery-message"]').text()).toContain('Loaded 1 model')
+    await wrapper.findAll('#ai-model-listbox [role="option"]')[0].trigger('click')
+    await wrapper.get('.ai-settings-form').trigger('submit')
+    await flushPromises()
+    expect(api.saveAiSettings.mock.calls[0][0]).toMatchObject({
+      provider: HTTP_CREATED.id,
+      endpoint: HTTP_CREATED.url,
+      model: 'http-discovered',
+      provider_api_key: 'sk-http-unsaved'
+    })
+    wrapper.unmount()
+
+    // A config/env HTTP provider selected directly also shows the warning.
+    session.user = { id: 'editor1', username: 'editor', role: 'editor' }
+    api.aiSettings.mockResolvedValue(settingsState({
+      providers: [HTTP_LAN],
+      settings: {
+        provider: HTTP_LAN.id,
+        endpoint: HTTP_LAN.url,
+        model: 'lan-static-model'
+      }
+    }))
+    const selected = mount(AiSettingsPanel)
+    await flushPromises()
+    expect(selected.find('[data-test="add-http-warning"]').exists()).toBe(false)
+    expect(selected.get('[data-test="http-provider-warning"]').text()).toContain('Unencrypted HTTP provider selected')
+    expect(selected.text()).not.toContain('Only public HTTPS')
+    selected.unmount()
   })
 
   it('keeps MCP and model connection tests separate from discovery', async () => {

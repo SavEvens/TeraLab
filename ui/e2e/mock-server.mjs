@@ -472,6 +472,8 @@ export function startMockServer(port = 8099) {
       read_only: true
     }
   ]
+  // Synthetic operator allowlist for defensive mock-browser coverage only.
+  const aiProviderLanOrigins = ['http://192.168.50.10:11434']
   const aiAllProviders = () => [...aiConfigProviders, ...aiCreatedProviders]
   const aiSettingsByUser = new Map()
   const aiStateForUser = (username) => {
@@ -2312,17 +2314,31 @@ export function startMockServer(port = 8099) {
       if (!actor) return
       const input = await body(request)
       const rawUrl = typeof input.url === 'string' ? input.url.trim() : ''
-      if (!rawUrl.startsWith('https://')) {
-        return send(response, 422, { message: 'Provider URL must use HTTPS.' })
+      if (!/^https?:\/\//i.test(rawUrl)) {
+        return send(response, 422, { message: 'Provider URL must use HTTP or HTTPS.' })
       }
       let url = rawUrl.replace(/\/+$/, '')
       try {
         const parsed = new URL(url)
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password
+          || parsed.search || parsed.hash) {
+          return send(response, 422, { message: 'Provider URL is not valid.' })
+        }
+        const defaultPort = parsed.protocol === 'https:' ? 443 : 80
+        const port = parsed.port ? Number(parsed.port) : defaultPort
+        const origin = `${parsed.protocol}//${parsed.hostname}:${port}`
+        const privateLan = /^(?:10\.|127\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(parsed.hostname)
+          || parsed.hostname.startsWith('[') && /^\[(?:f[cd]|::1)/i.test(parsed.hostname)
+        if (privateLan && !aiProviderLanOrigins.includes(origin)) {
+          return send(response, 422, {
+            message: 'Provider URL host is not public; private LAN literals require an exact operator-approved origin (scheme, canonical IP literal and port).'
+          })
+        }
         if (parsed.pathname === '' || parsed.pathname === '/') {
-          url = `https://${parsed.hostname}/v1`
+          url = `${parsed.protocol}//${parsed.host}/v1`
         }
       } catch {
-        return send(response, 422, { message: 'Provider URL must be a valid public HTTPS URL.' })
+        return send(response, 422, { message: 'Provider URL must be a valid HTTP or HTTPS URL.' })
       }
       if (aiAllProviders().some((provider) => provider.url === url)) {
         return send(response, 422, { message: 'A model provider with this endpoint already exists.' })

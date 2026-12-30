@@ -3217,7 +3217,8 @@ try {
       .filter({ hasText: 'Local approved model' }).innerText()
     const tokenShortcutHref = await providerPage.locator('[data-test="mcp-token-shortcut"]').getAttribute('href')
 
-    await providerPage.locator('input[aria-label="New provider URL"]').fill('https://provider.example/v1')
+    await providerPage.locator('input[aria-label="New provider URL"]').fill('http://192.168.50.10:11434/v1')
+    const addHttpWarning = (await providerPage.locator('[data-test="add-http-warning"]').innerText()).replace(/\s+/g, ' ').trim()
     await providerPage.locator('input[aria-label="New provider label"]').fill('E2E provider')
     await providerPage.locator('[data-test="add-provider-form"] button[type="submit"]').click()
     await providerPage.waitForFunction(
@@ -3226,6 +3227,7 @@ try {
       { timeout: 10000 }
     )
     const selectedAfterAdd = await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').inputValue()
+    const selectedHttpWarning = (await providerPage.locator('[data-test="http-provider-warning"]').innerText()).replace(/\s+/g, ' ').trim()
     const transientSecret = 'sk_e2e_transient_provider_secret'
     await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill(transientSecret)
     await providerPage.locator('[data-test="load-models"]').click()
@@ -3259,6 +3261,8 @@ try {
       managerVisible,
       configReadOnly: /config\/env · read-only/i.test(configProviderText),
       tokenShortcutHref,
+      addHttpWarning,
+      selectedHttpWarning,
       selectedAfterAdd,
       loadedOptions,
       selectedModel,
@@ -4594,11 +4598,18 @@ try {
   if (!providerSetup || !providerSetup.workflow.managerVisible
     || !providerSetup.workflow.configReadOnly
     || providerSetup.workflow.tokenShortcutHref !== '/ui/system?tab=Tokens'
+    || !/Unencrypted HTTP provider/i.test(providerSetup.workflow.addHttpWarning)
+    || !/model provider API keys/i.test(providerSetup.workflow.addHttpWarning)
+    || !/lab context/i.test(providerSetup.workflow.addHttpWarning)
+    || !/Unencrypted HTTP provider selected/i.test(providerSetup.workflow.selectedHttpWarning)
+    || !/model provider API key/i.test(providerSetup.workflow.selectedHttpWarning)
+    || !/lab context/i.test(providerSetup.workflow.selectedHttpWarning)
     || providerSetup.workflow.selectedAfterAdd !== 'custom-1'
     || !providerSetup.workflow.loadedOptions.includes('custom-1-model')
     || providerSetup.workflow.selectedModel !== 'custom-1-model'
     || providerSetup.workflow.providerCreates !== 1
     || providerSetup.workflow.lastSave?.provider !== 'custom-1'
+    || providerSetup.workflow.lastSave?.endpoint !== 'http://192.168.50.10:11434/v1'
     || providerSetup.workflow.lastSave?.model !== 'custom-1-model'
     || providerSetup.workflow.lastSave?.has_provider_api_key !== true
     || !providerSetup.workflow.keyClearedAfterSave

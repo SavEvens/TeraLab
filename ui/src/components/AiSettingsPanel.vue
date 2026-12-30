@@ -31,10 +31,11 @@
       >
         <h3 id="ai-provider-manager-title">Shared model providers</h3>
         <p class="hint">
-          Administrator-created providers are shared by every user. Only public HTTPS endpoints are accepted; DNS and
-          destination policy are enforced on each discovery and model request. Entries from config/environment are
-          read-only here. Removing a provider revokes new calls immediately and never retargets saved selections or
-          stored keys.
+          Administrator-created providers are shared by every user. HTTP and HTTPS are accepted for public destinations;
+          private LAN IP literals require an exact server-approved origin allowlist (scheme, literal and port). DNS and
+          destination policy are enforced on each discovery and model request; HTTP is unencrypted. Entries from
+          config/environment are read-only here. Removing a provider revokes new calls immediately and never retargets
+          saved selections or stored keys.
         </p>
         <ul class="ai-provider-list" aria-label="Configured model providers">
           <li v-for="provider in state.providers" :key="provider.id" class="ai-provider-item">
@@ -42,6 +43,7 @@
               <strong>{{ provider.label }}</strong>
               <code>{{ provider.url }}</code>
               <span v-if="isReadOnlyProvider(provider)" class="badge">config/env · read-only</span>
+              <span v-if="providerUsesHttp(provider)" class="badge insecure-badge">HTTP · unencrypted</span>
             </div>
             <div v-if="!isReadOnlyProvider(provider)" class="row ai-provider-item-actions">
               <template v-if="removingProviderId === provider.id">
@@ -81,7 +83,7 @@
               maxlength="512"
               autocomplete="off"
               spellcheck="false"
-              placeholder="https://api.example.com/v1"
+              placeholder="https://api.example.com/v1 or http://192.168.10.5:8000/v1"
             />
           </label>
           <label>
@@ -96,6 +98,11 @@
           </label>
           <button type="submit" :disabled="addingProvider">{{ addingProvider ? 'Adding…' : 'Add provider' }}</button>
         </form>
+        <p v-if="addProviderUsesHttp" class="warn ai-http-warning" role="alert" data-test="add-http-warning">
+          Unencrypted HTTP provider: model provider API keys and lab context would be sent without transport
+          encryption. Use HTTP only for a trusted public endpoint or an exact LAN origin approved by the server
+          operator.
+        </p>
         <p v-if="providerError" class="error" role="alert">{{ providerError }}</p>
         <p v-if="providerMessage" class="ok" role="status" data-test="provider-message">{{ providerMessage }}</p>
       </section>
@@ -160,6 +167,11 @@
             </select>
           </label>
           <p class="hint">Endpoint: {{ selectedProvider?.url || form.endpoint || 'not configured' }}</p>
+          <p v-if="selectedEndpointUsesHttp" class="warn ai-http-warning" role="alert" data-test="http-provider-warning">
+            Unencrypted HTTP provider selected: the model provider API key and lab context sent to this endpoint can be
+            read or modified in transit. Use HTTP only for a trusted LAN endpoint explicitly approved by your
+            administrator.
+          </p>
           <label>
             Provider API key (write-only; bound to the selected endpoint; may be blank for self-hosted endpoints)
             <input
@@ -349,6 +361,11 @@ const selectedMcpServer = computed(() => (
 const selectedProvider = computed(() => (
   state.value?.providers?.find((provider) => provider.id === form.provider) || null
 ))
+const addProviderUsesHttp = computed(() => /^http:\/\//i.test(addProviderForm.url.trim()))
+const selectedEndpointUsesHttp = computed(() => {
+  const endpoint = selectedProvider.value?.url || form.endpoint || ''
+  return /^http:\/\//i.test(endpoint)
+})
 const providerKeyConfigured = computed(() => {
   const saved = state.value?.settings
   const configured = state.value?.configured?.provider_api_key === true
@@ -373,6 +390,10 @@ const activeModelOptionId = computed(() => (
     ? `ai-model-option-${Math.min(activeModelIndex.value, modelOptions.value.length - 1)}`
     : undefined
 ))
+
+function providerUsesHttp(provider) {
+  return typeof provider?.url === 'string' && /^http:\/\//i.test(provider.url)
+}
 
 function isReadOnlyProvider(provider) {
   if (!provider || typeof provider !== 'object') return true

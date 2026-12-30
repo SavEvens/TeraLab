@@ -112,6 +112,7 @@ final class OpenAiCompatibleChatClient
                 max(1, min(120, $this->config->aiRequestTimeout)),
                 1048576,
                 $provider['source'] === AiProviderRegistry::SOURCE_DATABASE,
+                $this->config->aiProviderLanOrigins,
             );
         } catch (\Throwable $exception) {
             $reason = $exception->getMessage();

@@ -1159,7 +1159,9 @@ components:
         registry. `source: config` entries come from config/environment and are
         read-only with their legacy IDs/URLs preserved. `source: database`
         entries were created by an administrator through the API/UI; they use
-        stable non-reused IDs and public-HTTPS egress validation. Discovery
+        stable non-reused IDs and strict managed egress validation (HTTP or
+        HTTPS public destinations, plus exact operator-approved private LAN
+        literal origins). Discovery
         never persists a provider's model suggestions; `models` contains only
         static configuration suggestions (empty for database records).
       properties:
@@ -1179,20 +1181,30 @@ components:
       required: [url]
       additionalProperties: false
       description: |
-        Administrator-created shared provider record. The URL must be public
-        HTTPS; loopback/private/link-local/metadata/reserved or ambiguous
-        hosts and embedded credentials/query/fragments are rejected with 422
-        without any outbound DNS/HTTP call. Host-only URLs canonicalize to
-        `/v1`; explicit prefixes are preserved; a legacy `/chat/completions`
-        suffix is normalized to the same base path. Labels default to the
-        hostname and must not collide (case-insensitively) with another
-        provider label; URLs must not collide with any registry URL.
+        Administrator-created shared provider record. The URL may use HTTP or
+        HTTPS. Public hostnames/public IP literals are accepted; private LAN
+        literals are accepted only when the exact canonical origin
+        `scheme://IP-literal:port` is present in the server operator's
+        `ai_provider_lan_origins` / `TERALAB_AI_PROVIDER_LAN_ORIGINS` allowlist
+        (default empty; never accepted from this request). RFC1918 and IPv6
+        ULA literals and exact loopback literals are eligible; wildcard, CIDR
+        and hostname allowlist entries are invalid; link-local, metadata,
+        multicast, reserved, CGNAT, mapped and ambiguous hosts and embedded
+        credentials/query/fragments are rejected with 422 without any outbound
+        DNS/HTTP call. Private hostnames remain config/environment records.
+        Host-only URLs canonicalize to `/v1`; explicit prefixes are preserved;
+        a legacy `/chat/completions` suffix is normalized to the same base
+        path. HTTP is unencrypted and the UI warns that model provider API
+        keys and lab context are sent without transport encryption. Labels
+        default to the hostname and must not collide (case-insensitively)
+        with another provider label; URLs must not collide with any registry
+        URL.
       properties:
         url:
           type: string
           format: uri
           maxLength: 512
-          description: Public HTTPS OpenAI-compatible base URL.
+          description: HTTP or HTTPS OpenAI-compatible base URL (public destination or exact operator-allowlisted private LAN literal origin).
         label:
           type: string
           maxLength: 120
@@ -2196,11 +2208,17 @@ paths:
         Administrator browser session and CSRF required. Creates a shared
         OpenAI-compatible provider record with a stable non-reused ID and
         nonsecret SQLite fields only. No outbound HTTP or DNS request is made
-        on add. Public HTTPS is required; private/link-local/metadata/reserved
-        or ambiguous hosts and URL credentials/query/fragments are rejected.
-        Config/environment providers stay read-only; URL and label collisions
-        are rejected deterministically. Creation is audited with safe metadata
-        (no credentials).
+        on add. HTTP and HTTPS are accepted for public destinations; a private
+        LAN IP literal requires an exact operator-approved origin in
+        `ai_provider_lan_origins` (scheme + canonical literal + port; default
+        empty; never accepted from a user request). Loopback literals are
+        allowed only when explicitly listed; wildcards/CIDRs/hostnames are
+        never approved, and link-local/metadata/multicast/reserved/CGNAT/
+        mapped/ambiguous forms and URL credentials/query/fragments are
+        rejected. Config/environment providers stay read-only; URL and label
+        collisions are rejected deterministically. HTTP is unencrypted and
+        the UI warns about exposed model keys/lab context. Creation is audited
+        with safe metadata (no credentials).
       requestBody:
         required: true
         content:
@@ -2272,12 +2290,19 @@ paths:
         when bound to that exact provider identity, or the request is keyless.
         No lab context, settings, model list or credential is persisted; audit
         rows and errors never include secrets, headers or response bodies.
-        Browser-created providers enforce strict public-HTTPS egress at the
-        transport on every request: private/link-local/metadata/reserved and
-        ambiguous destinations, mixed/rebinding DNS answers and unsafe
-        transport fallbacks/proxies fail closed. Trusted config/env self-hosted
-        endpoints (including loopback HTTP/keyless) keep the existing bounded
-        rules. Returns 409 with zero outbound transport when AI is disabled.
+        Browser-created providers enforce strict managed egress at the actual
+        transport on every request for HTTP and HTTPS: public DNS answers must
+        all be public (never followed into the LAN) and are pinned at cURL;
+        private literals are allowed only while their exact scheme + canonical
+        IP literal + port remains in the current operator allowlist; proxies
+        and redirects are disabled; HTTPS keeps TLS verification; link-local/
+        metadata/multicast/reserved/mapped/ambiguous destinations and unsafe
+        transport fallbacks fail closed. Removing an allowlist origin
+        disables saved providers immediately with no bypass. Trusted
+        config/env provider entries accept HTTP/HTTPS (including private
+        hostnames and loopback/keyless) under the existing bounded rules;
+        remote MCP keeps its unchanged HTTPS policy. Returns 409 with zero outbound
+        transport when AI is disabled.
       requestBody:
         required: true
         content:
@@ -2307,7 +2332,8 @@ paths:
       description: |
         Path-ID spelling of `POST /api/v2/ai/models` with the same session+CSRF,
         bounded GET, transient/target-bound key, no-persistence, no-lab-context,
-        sanitized-error and strict-egress rules. Use the body form for
+        sanitized-error and strict per-request HTTP/HTTPS/LAN-allowlist egress
+        rules. Use the body form for
         URL-shaped config/env provider IDs that contain slashes.
       parameters:
         - name: id

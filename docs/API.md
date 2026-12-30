@@ -28,7 +28,9 @@ The optional read-only editor assistant is disabled by default. See
 [AI-ASSISTANT.md](AI-ASSISTANT.md) for administrator-approved model/MCP
 configuration, the shared admin provider registry
 (`/api/v2/ai/providers`, `/api/v2/ai/models` on-demand model discovery and
-strict public-HTTPS egress), write-only session-scoped credentials, exact
+strict per-request egress for HTTP/HTTPS public endpoints or exact
+operator-allowlisted private LAN literal origins), write-only session-scoped
+credentials, exact
 saved-revision pinning, read-only MCP tool boundaries, context exclusions and
 the API routes `/api/v2/ai/settings`, `/api/v2/ai/test`,
 `/api/v2/labs/{id}/ai/assistant` and `/api/v2/labs/{id}/ai/context`.

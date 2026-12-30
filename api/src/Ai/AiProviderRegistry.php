@@ -18,7 +18,8 @@ use TeraLab\Api\Http\HttpException;
  *
  * Config/env providers are read-only and keep their legacy IDs/URLs.
  * Administrator-created records live in the nonsecret `ai_providers` table
- * with stable, non-reused IDs and strict public-HTTPS egress validation.
+ * with stable, non-reused IDs and strict managed egress validation (HTTP or
+ * HTTPS public destinations, plus exact operator-approved LAN literal origins).
  */
 final class AiProviderRegistry
 {
@@ -232,7 +233,7 @@ final class AiProviderRegistry
             throw new HttpException(422, 'Provider URL is required.');
         }
         try {
-            $url = AiProviderPolicy::normalizeManagedBaseUrl($urlInput);
+            $url = AiProviderPolicy::normalizeManagedBaseUrl($urlInput, $this->config->aiProviderLanOrigins);
         } catch (InvalidArgumentException $exception) {
             throw new HttpException(422, $exception->getMessage());
         }

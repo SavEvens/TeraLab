@@ -100,6 +100,7 @@ final class AiModelDiscoveryService
                     max(1, min(60, $this->config->aiRequestTimeout)),
                     self::MAX_RESPONSE_BYTES,
                     $provider['source'] === AiProviderRegistry::SOURCE_DATABASE,
+                    $this->config->aiProviderLanOrigins,
                 );
             } catch (\Throwable $exception) {
                 throw $this->mapTransportFailure($exception);
