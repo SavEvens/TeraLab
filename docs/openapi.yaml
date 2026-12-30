@@ -1194,10 +1194,12 @@ components:
         Loopback literals are not self-approved in the GUI (operator allowlist
         or config/environment only), and the legacy operator allowlist remains
         compatible for pre-migration rows without auto-grandfathering them.
-        Link-local, metadata, multicast, reserved, CGNAT, mapped, ambiguous
+        Link-local, metadata (including IPv4 169.254.169.254 and the AWS IPv6
+        ULA block fd00:ec2::/32), multicast, reserved, CGNAT, mapped, ambiguous
         and private-hostname hosts, wildcard/CIDR approval and embedded
         credentials/query/fragments are rejected with 422 without any outbound
-        DNS/HTTP call. Host-only URLs canonicalize to `/v1`; explicit prefixes
+        DNS/HTTP call; the shared denial also blocks trusted/non-strict
+        transports before any network call. Host-only URLs canonicalize to `/v1`; explicit prefixes
         are preserved; a legacy `/chat/completions` suffix is normalized to
         the same base path. HTTP is unencrypted and the UI warns that model
         provider API keys and lab context are sent without transport

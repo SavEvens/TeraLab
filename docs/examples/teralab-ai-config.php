@@ -20,7 +20,8 @@ return [
     // this list is only needed for pre-migration GUI records and explicitly
     // operator-approved loopback literals (loopback is never self-approved in
     // the GUI). Wildcards, CIDRs and hostnames are ignored; link-local,
-    // metadata, multicast, reserved and exotic forms are denied even if listed.
+    // metadata (169.254.169.254 and AWS IPv6 ULA fd00:ec2::/32), multicast,
+    // reserved and exotic forms are denied even if listed.
     'ai_provider_lan_origins' => [
         // 'http://192.168.10.5:8000',     // legacy GUI row compatibility
         // 'https://[fd12:3456::10]:8443', // legacy GUI row compatibility

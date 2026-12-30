@@ -198,6 +198,53 @@ describe('System AI & MCP tab and provider manager', () => {
     wrapper.unmount()
   })
 
+  it('wraps Shift+Tab and Tab from the initially focused heading or dialog and Escape restores trigger focus', async () => {
+    const { wrapper } = await mountSystem('/system?tab=Settings')
+    const aiTab = wrapper.findAll('[role="tab"]').find((tab) => tab.text() === 'AI & MCP')
+    await aiTab.trigger('click')
+    await flushPromises()
+    const managerButton = wrapper.get('[data-test="open-provider-manager"]')
+    await managerButton.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('[data-test="provider-manager-dialog"]')
+    const heading = wrapper.get('#ai-provider-manager-title')
+    expect(document.activeElement).toBe(heading.element)
+    const focusable = dialog.findAll('button:not([disabled]), input:not([disabled])')
+    expect(focusable.length).toBeGreaterThan(1)
+    const first = focusable[0].element
+    const last = focusable[focusable.length - 1].element
+
+    await dialog.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last)
+
+    heading.element.focus()
+    await dialog.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(first)
+
+    dialog.element.focus()
+    await dialog.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last)
+
+    dialog.element.focus()
+    await dialog.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(first)
+
+    last.focus()
+    await dialog.trigger('keydown', { key: 'Tab' })
+    expect(document.activeElement).toBe(first)
+
+    first.focus()
+    await dialog.trigger('keydown', { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(last)
+
+    heading.element.focus()
+    await dialog.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('[data-test="provider-manager-dialog"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(managerButton.element)
+    wrapper.unmount()
+  })
+
   it('confirms removal inline, reports errors with focus, and clears the selected provider', async () => {
     session.user = { id: 'admin1', username: 'admin', role: 'admin' }
     api.aiSettings.mockResolvedValue({

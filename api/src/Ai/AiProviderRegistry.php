@@ -425,7 +425,14 @@ final class AiProviderRegistry
             return null;
         }
 
-        return is_string($origin) && $origin !== '' ? $origin : null;
+        if (!is_string($origin) || $origin === '') {
+            return null;
+        }
+        if (AiProviderPolicy::isProtectedMetadataUrl($origin)) {
+            return null;
+        }
+
+        return $origin;
     }
 
     /**

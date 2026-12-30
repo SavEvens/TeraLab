@@ -121,7 +121,7 @@ plus exact operator-approved private LAN literal origins:
   there is no global/CIDR/wildcard/hostname approval. Loopback literals
   (`127.0.0.0/8`, `::1`) are **not** self-approved in the GUI; they remain
   available only through the operator allowlist or trusted config/environment
-  entries. Link-local, metadata (`169.254.169.254`), multicast, reserved,
+  entries. Link-local, metadata (`169.254.169.254` and AWS IPv6 ULA block `fd00:ec2::/32`), multicast, reserved,
   CGNAT, IPv4-mapped and other exotic/ambiguous forms are denied even with
   confirmation. Private hostnames remain config/environment entries.
 - **Operator allowlist compatibility:** `ai_provider_lan_origins` /

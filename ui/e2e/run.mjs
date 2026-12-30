@@ -3236,6 +3236,33 @@ try {
     await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
     const dialog = providerPage.locator('[data-test="provider-manager-dialog"]')
     const modalFocused = await providerPage.evaluate(() => document.activeElement?.id === 'ai-provider-manager-title')
+    // Real keyboard focus trap: Shift+Tab from the initially focused heading
+    // wraps to the last control, Tab wraps back to first, Escape closes and
+    // restores focus to the Manage providers trigger.
+    await providerPage.keyboard.press('Shift+Tab')
+    const shiftTabWrapped = await providerPage.evaluate(() => {
+      const modal = document.querySelector('[data-test="provider-manager-dialog"]')
+      const items = modal ? [...modal.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      )] : []
+      return { inside: !!modal?.contains(document.activeElement), last: document.activeElement === items.at(-1) }
+    })
+    await providerPage.keyboard.press('Tab')
+    const tabWrapped = await providerPage.evaluate(() => {
+      const modal = document.querySelector('[data-test="provider-manager-dialog"]')
+      const items = modal ? [...modal.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      )] : []
+      return { inside: !!modal?.contains(document.activeElement), first: document.activeElement === items[0] }
+    })
+    await providerPage.keyboard.press('Escape')
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
+    const escapeRestoredFocus = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('data-test') === 'open-provider-manager'
+    )
+    const keyboardTrap = { modalFocused, shiftTabWrapped, tabWrapped, escapeRestoredFocus }
+    await managerButton.click()
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 10000 })
     const configProviderText = await dialog.locator('.ai-provider-item')
       .filter({ hasText: 'Local approved model' }).innerText()
 
@@ -3291,6 +3318,7 @@ try {
     const workflow = {
       managerVisible,
       modalFocused,
+      keyboardTrap,
       configReadOnly: /config\/env · read-only/i.test(configProviderText),
       tokenShortcutHref,
       addHttpWarning,
@@ -4661,6 +4689,12 @@ try {
   const providerSetup = shellAcceptance.aiProviderSetup
   if (!providerSetup || !providerSetup.workflow.managerVisible
     || !providerSetup.workflow.modalFocused
+    || !providerSetup.workflow.keyboardTrap?.modalFocused
+    || providerSetup.workflow.keyboardTrap?.shiftTabWrapped?.inside !== true
+    || providerSetup.workflow.keyboardTrap?.shiftTabWrapped?.last !== true
+    || providerSetup.workflow.keyboardTrap?.tabWrapped?.inside !== true
+    || providerSetup.workflow.keyboardTrap?.tabWrapped?.first !== true
+    || providerSetup.workflow.keyboardTrap?.escapeRestoredFocus !== true
     || !providerSetup.workflow.configReadOnly
     || providerSetup.workflow.tokenShortcutHref !== '/ui/system?tab=Tokens'
     || !providerSetup.workflow.addDisabledBeforeConfirm

@@ -299,6 +299,50 @@ final class AiProviderPolicy
     }
 
     /**
+     * Shared protected-metadata denial (AWS IPv6 infrastructure ULA block
+     * fd00:ec2::/32, including its metadata endpoint, plus IPv4 link-local
+     * metadata). Applied to GUI confirmation, operator allowlist eligibility,
+     * persisted/legacy approvals and runtime strict/non-strict transports.
+     */
+    public static function isProtectedMetadataAddress(string $ip): bool
+    {
+        $ip = trim($ip);
+        if ($ip === '' || str_contains($ip, '%')) {
+            return false;
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            return $ip === '169.254.169.254';
+        }
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+            return false;
+        }
+        $binary = inet_pton($ip);
+        if (!is_string($binary) || strlen($binary) !== 16) {
+            return false;
+        }
+
+        return self::ipv6InPrefix($binary, 'fd00:ec2::', 32);
+    }
+
+    public static function isProtectedMetadataUrl(string $url): bool
+    {
+        $parts = parse_url(trim($url));
+        if (!is_array($parts)) {
+            return false;
+        }
+        $hostRaw = (string) ($parts['host'] ?? '');
+        if ($hostRaw === '') {
+            return false;
+        }
+        $literal = self::parseIpLiteralHost($hostRaw);
+        if ($literal === null) {
+            return false;
+        }
+
+        return self::isProtectedMetadataAddress($literal['ip']);
+    }
+
+    /**
      * Operator allowlist eligibility: RFC1918, IPv6 ULA and exact loopback
      * literals. Link-local, metadata, multicast, reserved, CGNAT, mapped and
      * exotic forms are never eligible even if explicitly listed.
@@ -309,8 +353,9 @@ final class AiProviderPolicy
     }
 
     /**
-     * GUI self-service approval scope: RFC1918 literals and IPv6 ULA only.
-     * Loopback is intentionally excluded from self-service approval.
+     * GUI self-service approval scope: RFC1918 literals and IPv6 ULA only,
+     * excluding the protected AWS IPv6 ULA metadata block. Loopback is
+     * intentionally excluded from self-service approval.
      */
     public static function isGuiApprovableLanAddress(string $ip): bool
     {
@@ -345,6 +390,9 @@ final class AiProviderPolicy
         }
         $binary = inet_pton($ip);
         if (!is_string($binary) || strlen($binary) !== 16) {
+            return false;
+        }
+        if (self::isProtectedMetadataAddress($ip)) {
             return false;
         }
 

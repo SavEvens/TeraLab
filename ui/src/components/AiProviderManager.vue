@@ -428,7 +428,7 @@ function focusableElements() {
   if (!root) return []
   return [...root.querySelectorAll(
     'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-  )].filter((element) => element.offsetParent !== null || element === document.activeElement)
+  )].filter((element) => !element.hasAttribute('hidden'))
 }
 
 function trapFocus(event) {
@@ -441,12 +441,16 @@ function trapFocus(event) {
   }
   const first = items[0]
   const last = items[items.length - 1]
-  if (event.shiftKey) {
-    if (document.activeElement === first || !dialogRef.value?.contains(document.activeElement)) {
-      event.preventDefault()
-      last.focus()
-    }
-  } else if (document.activeElement === last) {
+  const activeIndex = items.indexOf(document.activeElement)
+  if (activeIndex === -1) {
+    event.preventDefault()
+    ;(event.shiftKey ? last : first).focus()
+    return
+  }
+  if (event.shiftKey && activeIndex === 0) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && activeIndex === items.length - 1) {
     event.preventDefault()
     first.focus()
   }

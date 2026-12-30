@@ -925,6 +925,148 @@ final class AiProviderHttpLanTest extends TestCase
         self::assertSame(200, $stillOk->getStatusCode(), (string) $stillOk->getBody());
     }
 
+    public function testProtectedAwsIpv6UlaMetadataBlockRejectedByPolicyAndConfig(): void
+    {
+        foreach ([
+            'fd00:ec2::1',
+            'fd00:ec2::254',
+            'fd00:0ec2::1',
+            'fd00:ec2:1::10',
+            'fd00:ec2:ffff:ffff:ffff:ffff:ffff:ffff',
+        ] as $protected) {
+            self::assertFalse(
+                AiProviderPolicy::isGuiApprovableLanAddress($protected),
+                $protected . ' must not be GUI-approvable',
+            );
+            self::assertFalse(
+                AiProviderPolicy::isLanEligibleAddress($protected),
+                $protected . ' must not be operator-allowlist eligible',
+            );
+            self::assertNull(AiProviderPolicy::normalizeLanOrigin('http://[' . $protected . ']:8000'));
+            try {
+                AiProviderPolicy::normalizeManagedBaseUrl(
+                    'http://[' . $protected . ']:8000/v1',
+                    [],
+                    'http://[' . $protected . ']:8000',
+                );
+                self::fail($protected . ' managed URL must be rejected with confirmation');
+            } catch (\InvalidArgumentException) {
+                self::addToAssertionCount(1);
+            }
+        }
+        // Nearby legitimate ULA literals remain unaffected.
+        foreach (['fd12:3456::10', 'fd00:ec3::1', 'fd00:ec1::1', 'fc00::1'] as $allowed) {
+            self::assertTrue(AiProviderPolicy::isGuiApprovableLanAddress($allowed), $allowed . ' must remain app-approvable');
+            self::assertTrue(AiProviderPolicy::isLanEligibleAddress($allowed), $allowed . ' must remain LAN eligible');
+        }
+        $config = Config::forTests(
+            $this->root,
+            $this->root . '/data',
+            aiProviderLanOrigins: [
+                'http://[fd00:ec2::1]:8000',
+                'http://[fd00:ec2::254]:80',
+                'https://[fd00:ec2:1::5]:8443',
+                'https://[fd00:ec3::1]:8443',
+            ],
+        );
+        self::assertSame(['https://[fd00:ec3::1]:8443'], $config->aiProviderLanOrigins);
+    }
+
+    public function testProtectedAwsIpv6UlaMetadataBlockRejectedForGuiConfirmation(): void
+    {
+        $this->rebootConfig([]);
+        foreach ([
+            ['url' => 'http://[fd00:ec2::1]:8000/v1', 'label' => 'Protected block', 'confirm_lan_origin' => 'http://[fd00:ec2::1]:8000'],
+            ['url' => 'https://[fd00:ec2::254]:8443/v1', 'label' => 'Protected metadata', 'confirm_lan_origin' => 'https://[fd00:ec2::254]:8443'],
+            ['url' => 'http://[fd00:0ec2:1::1]:8000/v1', 'label' => 'Protected canonical', 'confirm_lan_origin' => 'http://[fd00:ec2:1::1]:8000'],
+        ] as $body) {
+            $response = $this->adminRequest('POST', '/api/v2/ai/providers', $body);
+            self::assertSame(422, $response->getStatusCode(), (string) $response->getBody());
+        }
+        $this->assertNoOutbound();
+    }
+
+    public function testProtectedAwsIpv6UlaMetadataBlockRejectedForTamperedApprovalAndOperatorAllowlist(): void
+    {
+        $this->rebootConfig(['http://[fd00:ec2::1]:8000']);
+        $pdo = (new Database($this->config))->pdo();
+        $now = time();
+        $pdo->prepare(
+            'INSERT INTO ai_providers (id, label, url, created_at, created_by) '
+            . 'VALUES (:id, :label, :url, :created_at, :created_by)'
+        )->execute([
+            ':id' => 'protected-tampered',
+            ':label' => 'Protected tampered row',
+            ':url' => 'http://[fd00:ec2::1]:8000/v1',
+            ':created_at' => $now,
+            ':created_by' => null,
+        ]);
+        $pdo->prepare(
+            'INSERT INTO ai_provider_lan_approvals (provider_id, origin, approved_by, approved_at) '
+            . 'VALUES (:provider_id, :origin, :approved_by, :approved_at)'
+        )->execute([
+            ':provider_id' => 'protected-tampered',
+            ':origin' => 'http://[fd00:ec2::1]:8000',
+            ':approved_by' => null,
+            ':approved_at' => $now,
+        ]);
+        self::assertNull(
+            (new \TeraLab\Api\Ai\AiProviderRegistry($this->config, $pdo))
+                ->approvedLanOrigin('protected-tampered'),
+        );
+        $this->httpRequests = [];
+        $discovery = $this->adminRequest('POST', '/api/v2/ai/models', [
+            'provider' => 'protected-tampered',
+            'api_key' => 'sk-protected-never-sent',
+        ]);
+        self::assertSame(502, $discovery->getStatusCode(), (string) $discovery->getBody());
+        self::assertStringContainsString('blocked by the outbound security policy', (string) $discovery->getBody());
+        self::assertStringNotContainsString('sk-protected-never-sent', (string) $discovery->getBody());
+
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'provider' => 'protected-tampered',
+            'endpoint' => 'http://[fd00:ec2::1]:8000/v1',
+            'model' => 'protected-model',
+            'provider_api_key' => 'sk-protected-never-sent',
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+        $this->httpRequests = [];
+        $test = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'model']);
+        self::assertSame(502, $test->getStatusCode(), (string) $test->getBody());
+        self::assertSame([], $this->httpRequests, 'protected metadata must never reach transport');
+        self::assertSame(0, $this->resolverCalls);
+    }
+
+    public function testProtectedAwsIpv6UlaMetadataBlockRejectedForTrustedConfigAndNonStrictTransport(): void
+    {
+        $this->rebootConfig([], [
+            [
+                'id' => 'protected-config-provider',
+                'label' => 'Protected config provider',
+                'url' => 'http://[fd00:ec2::1]:8000/v1',
+                'models' => ['protected-model'],
+            ],
+        ]);
+        $this->httpRequests = [];
+        $discovery = $this->adminRequest('POST', '/api/v2/ai/models', ['provider' => 'protected-config-provider']);
+        self::assertSame(502, $discovery->getStatusCode(), (string) $discovery->getBody());
+        self::assertSame([], $this->httpRequests, 'trusted config must not contact protected metadata');
+
+        $calls = 0;
+        $http = new AiHttpClient(function () use (&$calls): array {
+            $calls++;
+
+            return ['status' => 200, 'body' => '{"data":[]}'];
+        });
+        try {
+            $http->request('GET', 'http://[fd00:ec2::254]:8000/v1/models', [], '', 5, 4096);
+            self::fail('non-strict transport must also reject protected metadata');
+        } catch (\RuntimeException $exception) {
+            self::assertSame('egress_blocked', $exception->getMessage());
+        }
+        self::assertSame(0, $calls);
+    }
+
     public function testTrustedConfigEnvAllowsHttpModelProvidersAndKeepsMcpHttpsPolicy(): void
     {
         $this->rebootConfig([], [

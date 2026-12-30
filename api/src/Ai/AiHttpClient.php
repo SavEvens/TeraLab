@@ -118,6 +118,9 @@ final class AiHttpClient
     ): array {
         $timeout = max(1, min(120, $timeoutSeconds));
         $limit = max(512, $maxResponseBytes);
+        if (AiProviderPolicy::isProtectedMetadataUrl($url)) {
+            throw new RuntimeException('egress_blocked');
+        }
         if ($strictManagedEgress) {
             $target = AiProviderPolicy::validateStrictRequestUrl(
                 $url,
