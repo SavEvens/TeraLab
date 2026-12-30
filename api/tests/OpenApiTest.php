@@ -435,6 +435,18 @@ final class OpenApiTest extends TestCase
             self::assertContains($field, $schemas['AiSettingsState']['required']);
             self::assertArrayHasKey($field, $schemas['AiSettingsState']['properties']);
         }
+        self::assertContains('mcp_auth', $schemas['AiSettingsState']['required']);
+        self::assertSame(
+            ['builtin_read_only_automatic', 'automatic_read_only_active', 'manual_token_configured'],
+            $schemas['AiSettingsState']['properties']['mcp_auth']['required'],
+        );
+        $settingsDesc = strtolower((string) $settings['get']['description']);
+        self::assertStringContainsString('never returned', $settingsDesc);
+        self::assertStringContainsString('automatic', $settingsDesc);
+        $testDesc = strtolower((string) $paths['/api/v2/ai/test']['post']['description']);
+        self::assertStringContainsString('automatic read-only', $testDesc);
+        self::assertStringContainsString('remote mcp', $testDesc);
+        self::assertStringContainsString('authorization', $testDesc);
         $update = $schemas['AiSettingsUpdate'];
         self::assertTrue($update['properties']['mcp_token']['writeOnly']);
         self::assertTrue($update['properties']['provider_api_key']['writeOnly']);

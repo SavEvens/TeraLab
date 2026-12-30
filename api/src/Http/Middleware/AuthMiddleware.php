@@ -27,7 +27,10 @@ final class AuthMiddleware implements MiddlewareInterface
     {
         $authorization = $request->getHeaderLine('Authorization');
         if (preg_match('/^Bearer\s+([^\s]+)\z/i', $authorization, $matches) === 1) {
-            $context = $this->tokens->authenticate(trim($matches[1]));
+            $context = $this->tokens->authenticate(
+                trim($matches[1]),
+                $request->getAttribute('teralab.internal_mcp_gateway') === true,
+            );
             if ($context === null) {
                 throw new HttpException(401, 'Invalid or expired API token.');
             }

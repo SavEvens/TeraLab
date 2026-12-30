@@ -43,6 +43,16 @@ including a saved `false` overriding a true default; with no override the
 existing default applies. Disabling leaves settings/provider management
 available but makes every AI operation fail closed with 409 and zero transport,
 without changing MCP enablement, credentials or outbound target policy.
+Model-provider API keys are optional for keyless self-hosted endpoints: absent
+or explicitly cleared keys omit the `Authorization` header entirely, while
+blank input keeps an existing target-bound key until clear or target switch.
+The built-in MCP server grants signed-in non-guest browser sessions a lazy
+automatic read-only session credential for basic assistant/Test MCP without a
+manual token; it is used through the real in-process MCP and REST RBAC path,
+never listed/returned, never accepted by public `/mcp` or ordinary bearer REST,
+never used for remote MCP or Generate a Lab / Inject a Fault write workflows,
+and stops on logout/session revocation/password change/inactivity. Manual
+built-in tokens remain honored and invalid manual tokens are never bypassed.
 
 The Labs list **Generate a Lab** workflow uses the same foundation with a
 write-capable token and editor role: `/api/v2/ai/generate/chat`, proposal

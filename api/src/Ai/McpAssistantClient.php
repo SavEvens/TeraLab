@@ -62,14 +62,20 @@ final class McpAssistantClient
             throw new HttpException(409, 'MCP is disabled on this server. An administrator must enable it.');
         }
         $target = $this->settings->resolveMcpServer($settings);
-        $token = $this->settings->mcpToken($sessionId, $settings);
-        if ($token === null || $token === '') {
-            throw new HttpException(409, 'No MCP API token is configured for this session.');
-        }
+        $manualToken = $this->settings->mcpToken($sessionId, $settings);
         if ($target['builtin']) {
-            $this->settings->verifyOwnedMcpToken($userId, $token);
+            if ($manualToken !== null && $manualToken !== '') {
+                $this->settings->verifyOwnedMcpToken($userId, $manualToken);
+                $token = $manualToken;
+            } else {
+                $token = $this->settings->automaticBuiltinMcpToken($userId, $sessionId);
+            }
         } else {
-            $this->settings->validateRemoteToken($token);
+            if ($manualToken === null || $manualToken === '') {
+                throw new HttpException(409, 'No MCP API token is configured for this session.');
+            }
+            $this->settings->validateRemoteToken($manualToken);
+            $token = $manualToken;
         }
 
         $payload = [
@@ -224,6 +230,7 @@ final class McpAssistantClient
         $request = (new ServerRequestFactory())->createServerRequest('POST', '/mcp', $server)
             ->withHeader('Host', $host)
             ->withAttribute('request_id', $requestId)
+            ->withAttribute('teralab.internal_builtin_mcp', true)
             ->withBody((new StreamFactory())->createStream($encoded));
         foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);

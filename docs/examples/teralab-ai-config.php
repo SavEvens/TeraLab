@@ -6,8 +6,11 @@
 // AI model endpoints may be HTTP or HTTPS; HTTP is unencrypted, so use it only
 // on a trusted LAN or for a deliberately chosen endpoint. Model provider URLs
 // in config/environment are trusted operator configuration (including private
-// hostnames and keyless loopback daemons). Remote MCP servers keep their
-// existing HTTPS-only policy (loopback HTTP is the only exception).
+// hostnames and keyless loopback daemons); provider API keys are optional for
+// keyless self-hosted endpoints. Remote MCP servers keep their existing
+// HTTPS-only policy (loopback HTTP is the only exception) and still require a
+// manually supplied token; the built-in MCP server has an automatic read-only
+// session credential for basic signed-in assistant/test use.
 return [
     // Default only: with no saved override this enables AI. An administrator
     // can toggle the effective server-wide value at the top of System -> AI &

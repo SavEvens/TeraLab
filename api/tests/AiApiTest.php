@@ -816,19 +816,22 @@ final class AiApiTest extends TestCase
         ]);
         self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
 
-        // Missing token fails clearly.
+        // Clearing the manual token falls back to the automatic read-only
+        // built-in credential for assistant/test calls.
         $this->adminRequest('PUT', '/api/v2/ai/settings', ['clear_mcp_token' => true]);
         $missing = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'mcp']);
-        self::assertSame(409, $missing->getStatusCode());
-        self::assertStringContainsString('No MCP API token', (string) $this->json($missing)['message']);
+        self::assertSame(200, $missing->getStatusCode(), (string) $missing->getBody());
+        self::assertSame('list_labs', $this->json($missing)['data']['tool']);
         $chatMissing = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/assistant', [
             'action' => 'explain_topology',
             'revision' => $revision,
         ]);
-        self::assertSame(409, $chatMissing->getStatusCode());
-        self::assertStringContainsString('No MCP API token', (string) $this->json($chatMissing)['message']);
+        self::assertSame(200, $chatMissing->getStatusCode(), (string) $chatMissing->getBody());
+        self::assertStringNotContainsString($readToken, (string) $missing->getBody());
+        self::assertStringNotContainsString($readToken, (string) $chatMissing->getBody());
 
-        // Revoked token fails clearly on the next call.
+        // Revoked token fails clearly on the next call; explicit invalid
+        // tokens are never replaced by the automatic fallback.
         $this->adminRequest('PUT', '/api/v2/ai/settings', ['mcp_token' => $readToken]);
         $tokens = $this->json($this->adminRequest('GET', '/api/v2/system/tokens'))['data'];
         $tokenId = '';
@@ -950,10 +953,12 @@ final class AiApiTest extends TestCase
         self::assertSame(200, $toBuiltin->getStatusCode(), (string) $toBuiltin->getBody());
         self::assertFalse($this->json($toBuiltin)['data']['configured']['mcp_token']);
         $this->httpRequests = [];
-        $noBuiltinToken = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'mcp']);
-        self::assertSame(409, $noBuiltinToken->getStatusCode());
-        self::assertStringContainsString('No MCP API token', (string) $this->json($noBuiltinToken)['message']);
-        self::assertSame([], $this->httpRequests);
+        $builtinAutomatic = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'mcp']);
+        self::assertSame(200, $builtinAutomatic->getStatusCode(), (string) $builtinAutomatic->getBody());
+        self::assertSame('builtin', $this->json($builtinAutomatic)['data']['mcp_server']);
+        self::assertSame('list_labs', $this->json($builtinAutomatic)['data']['tool']);
+        self::assertSame([], $this->httpRequests, 'built-in automatic credential remains in-process');
+        self::assertStringNotContainsString($remoteToken, (string) $builtinAutomatic->getBody());
 
         // A local user-owned read token works for builtin and is cleared when
         // switching back to the remote server, which requires its own token.

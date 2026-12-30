@@ -1302,6 +1302,7 @@ components:
         - ai_enabled
         - ai_enabled_default
         - ai_enabled_override
+        - mcp_auth
         - mcp_enabled
         - starter_actions
         - context_notice
@@ -1343,6 +1344,22 @@ components:
         ai_enabled_override:
           type: [boolean, "null"]
           description: Saved SQLite administrator runtime override, or null when unset.
+        mcp_auth:
+          type: object
+          required: [builtin_read_only_automatic, automatic_read_only_active, manual_token_configured]
+          description: |
+            Metadata for the selected MCP credential mode. It never carries
+            token material and GET does not issue automatic credentials.
+          properties:
+            builtin_read_only_automatic:
+              type: boolean
+              description: True when the built-in server is selected and this is a non-guest signed-in user that can use the lazy automatic read-only credential.
+            automatic_read_only_active:
+              type: boolean
+              description: True when the automatic built-in read-only mode will be used because no manual session token is configured.
+            manual_token_configured:
+              type: boolean
+              description: True when a manual write-only session token is stored for the selected MCP target (used first; clearing it falls back to automatic read-only on built-in only).
         mcp_enabled: { type: boolean }
         starter_actions:
           type: array
@@ -2331,7 +2348,9 @@ paths:
         or saved credentials. Works before a first save and is independent of
         any saved model. A transient `api_key` overrides an exactly
         target-bound stored session key; otherwise the stored key is used only
-        when bound to that exact provider identity, or the request is keyless.
+        when bound to that exact provider identity, or the request is keyless
+        (an absent/cleared key omits the `Authorization` header entirely; an
+        empty `Bearer` header is never sent).
         No lab context, settings, model list or credential is persisted; audit
         rows and errors never include secrets, headers or response bodies.
         Browser-created providers enforce strict managed egress at the actual
@@ -2460,10 +2479,16 @@ paths:
         server lists (config/env entries read-only plus administrator-created
         records), session credential presence flags, effective and default
         runtime AI feature flags (`ai_enabled`, `ai_enabled_default`,
-        `ai_enabled_override`), MCP feature flag, starter actions and the
-        context notice. Write-only MCP tokens and provider API keys are never
-        returned. Preferences persist per user; credentials are session-scoped
-        and are removed when the session logs out or is revoked.
+        `ai_enabled_override`), MCP credential mode metadata (`mcp_auth`),
+        MCP feature flag, starter actions and the context notice. Write-only
+        MCP tokens, automatic internal credentials and provider API keys are
+        never returned. `mcp_auth.builtin_read_only_automatic` advertises the
+        built-in read-only automatic mode before first use without creating a
+        credential during GET; logged-in non-guest users can use basic
+        assistant/MCP test without a manual token, while manual tokens remain
+        honored and Generate a Lab / Inject a Fault require a manual read+write
+        token. Preferences persist per user; manual credentials are
+        session-scoped and are removed when the session logs out or is revoked.
       responses:
         '200':
           description: AI settings state
@@ -2496,7 +2521,11 @@ paths:
         credential unless a new credential is supplied in the same request;
         mismatched/unbound stored credentials are never decrypted or sent.
         Empty token/key fields keep the current session value only while its
-        binding matches; use the clear flags to remove them.
+        binding matches; use the clear flags to remove them. Clearing a
+        provider key makes model calls keyless (no Authorization header);
+        clearing or omitting a built-in MCP token falls back to the automatic
+        read-only session credential, while remote MCP still requires a manual
+        token. Explicit invalid built-in tokens are rejected and never bypassed.
       requestBody:
         required: true
         content:
@@ -2521,16 +2550,23 @@ paths:
       tags: [ai]
       summary: Test the MCP or model connection independently
       description: |
-        Browser session and CSRF required. `target: mcp` verifies the stored
-        MCP token (for builtin `/mcp` ownership and read scope) and performs a
-        read-scoped `list_labs` MCP call without contacting the model provider.
-        `target: model` sends a tiny bounded probe to the selected
-        administrator-approved OpenAI-compatible endpoint without using MCP.
-        When the AI feature is disabled (or MCP is disabled for its target),
-        both targets fail with 409 before any outbound model or MCP call; the
-        failure audit records `http_409`. Secrets are never returned or logged;
-        connection failures answer 502 or 504 and setup/token issues fail
-        clearly with 409/422.
+        Browser session and CSRF required. `target: mcp` verifies an explicitly
+        stored built-in MCP token (for builtin `/mcp` ownership and read scope)
+        and performs a read-scoped `list_labs` MCP call without contacting the
+        model provider. When the built-in target has no manual token, a
+        signed-in non-guest browser session uses a lazy automatic read-only
+        in-process credential (never for guests, remote MCP servers,
+        generation/fault write flows, disabled features or public bearer
+        access); explicit invalid/revoked manual tokens are rejected rather
+        than bypassed. Remote MCP servers always require their own manually
+        supplied token. `target: model` sends a tiny bounded probe to the
+        selected administrator-approved OpenAI-compatible endpoint without
+        using MCP; a keyless provider sends no `Authorization` header at all
+        (never an empty `Bearer`). When the AI feature is disabled (or MCP is
+        disabled for its target), both targets fail with 409 before any
+        outbound model or MCP call; the failure audit records `http_409`.
+        Secrets are never returned or logged; connection failures answer 502 or
+        504 and setup/token issues fail clearly with 409/422.
       requestBody:
         required: true
         content:

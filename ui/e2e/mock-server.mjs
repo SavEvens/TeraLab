@@ -500,12 +500,20 @@ export function startMockServer(port = 8099) {
     const providers = aiAllProviders()
     const selected = providers.find((provider) => provider.id === stored.settings.provider)
     const approved = !!selected && selected.url === stored.settings.endpoint
+    const actor = users.find((user) => user.username === username)
+    const builtinSelected = stored.settings.mcp_server === 'builtin'
+    const automaticBuiltin = builtinSelected && actor?.guest !== true
     return {
       ai_enabled: aiFeature.enabled,
       ai_enabled_default: aiFeature.defaultEnabled,
       ai_enabled_override: aiFeature.override,
       mcp_enabled: aiFeature.mcpEnabled,
       configured: { ...stored.configured },
+      mcp_auth: {
+        builtin_read_only_automatic: automaticBuiltin,
+        automatic_read_only_active: automaticBuiltin && !stored.configured.mcp_token,
+        manual_token_configured: stored.configured.mcp_token === true
+      },
       settings: { ...stored.settings, provider_endpoint_approved: approved },
       providers: providers.map((provider) => ({ ...provider })),
       mcp_servers: [

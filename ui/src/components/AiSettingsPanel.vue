@@ -82,9 +82,36 @@
               ? 'Built-in server: this installation\'s /mcp endpoint, dispatched in-process through the MCP protocol.'
               : 'Approved remote MCP server connection info: ' + (selectedMcpServer?.url || 'not available') }}
           </p>
+          <p
+            v-if="selectedMcpServer?.builtin"
+            class="hint ai-mcp-auto-status"
+            data-test="mcp-automatic-status"
+          >
+            <template v-if="builtinAutomaticAvailable">
+              <template v-if="manualMcpConfigured">
+                Automatic read-only fallback is available: a manual session token is configured and will be used first;
+                clearing it falls back to the automatic read-only credential for basic assistant and MCP test use.
+              </template>
+              <template v-else>
+                Automatic read-only credential: basic assistant chat and Test MCP connection work without creating a
+                token. Generate a Lab and Inject a Fault still require a manual user-owned read+write token.
+              </template>
+            </template>
+            <template v-else-if="manualMcpConfigured">
+              Guest session: a manual MCP token is configured; automatic read-only credentials are not available for
+              guest sessions.
+            </template>
+            <template v-else>
+              Automatic read-only credentials are not available for guest sessions; enter a manual MCP token.
+            </template>
+          </p>
           <p v-if="selectedMcpServer?.builtin" class="hint ai-token-shortcut">
-            Need a read-scoped token for the built-in server?
+            Manual read+write token for Generate a Lab / Inject a Fault:
             <a :href="tokenSettingsUrl" data-test="mcp-token-shortcut">Create or manage an API token</a>
+          </p>
+          <p v-if="selectedMcpServer && !selectedMcpServer.builtin" class="hint" data-test="mcp-remote-token-note">
+            Remote MCP servers require their own manually supplied token; automatic read-only credentials apply only
+            to the built-in server.
           </p>
           <label>
             MCP API token (write-only)
@@ -94,12 +121,12 @@
               autocomplete="off"
               spellcheck="false"
               aria-label="MCP API token"
-              placeholder="Built-in: read token (read+write for generation/faults); remote: bearer token"
+              placeholder="Built-in: optional read+write token for generation/faults; remote: bearer token"
             />
           </label>
-          <div class="secret-meta">
-            <span :class="['badge', { live: state.configured.mcp_token }]">
-              {{ state.configured.mcp_token ? 'Configured for this session' : 'Not configured' }}
+          <div class="secret-meta" data-test="mcp-credential-status">
+            <span :class="['badge', { live: manualMcpConfigured || automaticReadOnlyActive }]">
+              {{ mcpCredentialStatus }}
             </span>
             <label v-if="state.configured.mcp_token" class="check-inline">
               <input v-model="clearMcpToken" type="checkbox" aria-label="Clear MCP API token" />
@@ -108,9 +135,12 @@
           </div>
           <p class="hint">
             Write-only and session-scoped: it is never returned, stored in browser storage, written to chat or logged.
-            The built-in server uses a user-owned token: read scope is enough for assistant chat, while Generate a Lab
-            and Inject a Fault require read+write. An approved remote server accepts its own bearer token, sent only to
-            that server. Changing the selected server clears a stored token unless a new token is saved in the same request.
+            The built-in server uses an automatic read-only credential for basic assistant chat and MCP connection
+            tests when signed in; guest sessions need a manual token. A manually entered built-in token is honored for
+            this session and remains required with read+write scope for Generate a Lab and Inject a Fault. An approved
+            remote server accepts its own manually supplied token, sent only to that server, and never uses the
+            automatic credential. Changing the selected server clears a stored token unless a new token is saved in the
+            same request.
           </p>
         </fieldset>
 
@@ -164,6 +194,15 @@
           <p class="hint">
             Provider keys are bound to the selected provider endpoint. Switching providers or endpoints clears a stored
             key unless a new key is saved in the same request. Switching also clears any unsaved key typed here.
+          </p>
+          <p
+            v-if="providerKeylessWarning"
+            class="warn ai-keyless-warning"
+            role="status"
+            data-test="provider-keyless-warning"
+          >
+            No API key will be sent to this provider. This is fine for keyless self-hosted providers; authenticated
+            providers will require an API key.
           </p>
 
           <div class="row ai-model-load-row">
@@ -352,6 +391,31 @@ const providerKeyConfigured = computed(() => {
   const configured = state.value?.configured?.provider_api_key === true
   if (!configured || !saved || form.provider === '') return false
   return form.provider === saved.provider && form.endpoint === saved.endpoint
+})
+const providerWillSendApiKey = computed(() => {
+  if (clearProviderApiKey.value) return false
+  if (providerApiKey.value.trim() !== '') return true
+  return providerKeyConfigured.value
+})
+const providerKeylessWarning = computed(() => (
+  form.provider !== '' && form.endpoint !== '' && !providerWillSendApiKey.value
+))
+const manualMcpConfigured = computed(() => state.value?.configured?.mcp_token === true)
+const builtinAutomaticAvailable = computed(() => {
+  if (!selectedMcpServer.value?.builtin) return false
+  const auth = state.value?.mcp_auth
+  if (auth && typeof auth.builtin_read_only_automatic === 'boolean') {
+    return auth.builtin_read_only_automatic
+  }
+  return session.user?.guest !== true
+})
+const automaticReadOnlyActive = computed(() => (
+  builtinAutomaticAvailable.value && !manualMcpConfigured.value
+))
+const mcpCredentialStatus = computed(() => {
+  if (manualMcpConfigured.value) return 'Configured for this session'
+  if (automaticReadOnlyActive.value) return 'Automatic read-only'
+  return 'Not configured'
 })
 const modelOptions = computed(() => {
   const staticModels = Array.isArray(selectedProvider.value?.models) ? selectedProvider.value.models : []

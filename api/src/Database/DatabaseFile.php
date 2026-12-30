@@ -44,6 +44,7 @@ final class DatabaseFile
         'jobs',
         'lab_snapshots',
         'api_tokens',
+        'ai_builtin_mcp_tokens',
         'user_ai_settings',
         'ai_session_secrets',
         'ai_generation_proposals',

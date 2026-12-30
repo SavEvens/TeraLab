@@ -23,6 +23,7 @@ final class AiSettingsService
     private readonly AiSecretBox $secrets;
     private readonly AiProviderRegistry $registry;
     private readonly AiRuntimeService $runtime;
+    private readonly AiBuiltinMcpCredentialService $builtinMcp;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -31,10 +32,12 @@ final class AiSettingsService
         ?AiSecretBox $secrets = null,
         ?AiProviderRegistry $registry = null,
         ?AiRuntimeService $runtime = null,
+        ?AiBuiltinMcpCredentialService $builtinMcp = null,
     ) {
         $this->secrets = $secrets ?? new AiSecretBox($config->dataDir . '/ai-secret.key');
         $this->registry = $registry ?? new AiProviderRegistry($config, $pdo);
         $this->runtime = $runtime ?? new AiRuntimeService($pdo, $config);
+        $this->builtinMcp = $builtinMcp ?? new AiBuiltinMcpCredentialService($pdo, $config, $tokens, $this->secrets);
     }
 
     public function aiEnabled(): bool
@@ -146,6 +149,8 @@ final class AiSettingsService
             $settings,
         );
         $runtime = $this->runtime->snapshot();
+        $builtinSelected = $settings['mcp_server'] === 'builtin';
+        $automaticBuiltin = $builtinSelected && $this->builtinMcp->automaticAvailableForUser($userId);
 
         return [
             'settings' => [
@@ -164,6 +169,11 @@ final class AiSettingsService
             'configured' => [
                 'mcp_token' => $secrets['mcp_token'],
                 'provider_api_key' => $secrets['provider_api_key'],
+            ],
+            'mcp_auth' => [
+                'builtin_read_only_automatic' => $automaticBuiltin,
+                'automatic_read_only_active' => $automaticBuiltin && !$secrets['mcp_token'],
+                'manual_token_configured' => $secrets['mcp_token'],
             ],
             'ai_enabled' => $runtime['ai_enabled'],
             'ai_enabled_default' => $runtime['ai_enabled_default'],
@@ -386,6 +396,9 @@ final class AiSettingsService
                 $now,
             );
         }
+        if ($newMcpToken !== null || $mcpTargetChanged) {
+            $this->builtinMcp->revokeSession($sessionId);
+        }
 
         return $this->state($userId, $sessionId);
     }
@@ -435,6 +448,22 @@ final class AiSettingsService
         }
 
         return $entry;
+    }
+
+    /**
+     * Lazy read-only credential for the built-in MCP server. Only available for
+     * an active non-guest browser session while AI and MCP are enabled.
+     */
+    public function automaticBuiltinMcpToken(string $userId, string $sessionId): string
+    {
+        if (!$this->runtime->enabled()) {
+            throw new HttpException(409, 'The AI assistant is disabled by an administrator.');
+        }
+        if (!$this->config->mcpEnabled) {
+            throw new HttpException(409, 'MCP is disabled on this server. An administrator must enable it.');
+        }
+
+        return $this->builtinMcp->tokenForSession($userId, $sessionId);
     }
 
     /**

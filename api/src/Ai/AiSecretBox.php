@@ -59,6 +59,20 @@ final class AiSecretBox
         return $plain;
     }
 
+    /**
+     * Derive a namespaced bearer token from the server credential key without
+     * storing or returning the raw key. Used only for internal session-bound
+     * credentials whose hash is persisted.
+     */
+    public function deriveToken(string $context): string
+    {
+        if (!function_exists('hash_hmac')) {
+            throw new RuntimeException('HMAC support is required for internal AI credentials.');
+        }
+
+        return 'tl_ai_builtin_' . hash_hmac('sha256', $context, $this->key());
+    }
+
     private function key(): string
     {
         if ($this->key !== null) {

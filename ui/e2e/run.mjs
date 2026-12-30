@@ -3538,8 +3538,25 @@ try {
       tokenShortcutHref: document.querySelector('[data-test="mcp-token-shortcut"]')?.getAttribute('href') || '',
       runtimePanel: !!document.querySelector('[data-test="ai-runtime-panel"]'),
       runtimeState: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
-      runtimeToggle: !!document.querySelector('[data-test="ai-runtime-toggle"]')
+      runtimeToggle: !!document.querySelector('[data-test="ai-runtime-toggle"]'),
+      mcpAutomaticStatus: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || '',
+      mcpCredentialStatus: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      manualTokenHint: document.querySelector('[data-test="mcp-token-shortcut"]')?.parentElement?.textContent?.trim() || '',
+      providerKeylessWarning: document.querySelector('[data-test="provider-keyless-warning"]')?.textContent?.trim() || '',
+      mcpTokenInputEmpty: (document.querySelector('#ai-mcp input[aria-label="MCP API token"]')?.value || '') === '',
+      mcpTokenPlaceholder: document.querySelector('#ai-mcp input[aria-label="MCP API token"]')?.getAttribute('placeholder') || ''
     }))
+    const providerKeyInput = viewerPage.locator('#ai-mcp input[aria-label="Provider API key"]')
+    await providerKeyInput.fill('sk_e2e_transient_keyless_check')
+    const keylessWarningHiddenWithKey = (await viewerPage.locator('[data-test="provider-keyless-warning"]').count()) === 0
+    await providerKeyInput.fill('')
+    const keylessWarningRestoredWithoutKey = (await viewerPage.locator('[data-test="provider-keyless-warning"]').count()) === 1
+    await viewerPage.locator('[data-test="test-mcp"]').click()
+    await viewerPage.waitForFunction(
+      () => /MCP: MCP connection succeeded/.test(document.querySelector('#ai-mcp .ai-test-results')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
     await viewerPage.locator('#ai-mcp input[aria-label="Model"]').fill('viewer-model')
     await viewerPage.getByRole('button', { name: 'Save AI settings' }).click()
     await viewerPage.waitForFunction(
@@ -3550,6 +3567,11 @@ try {
     const afterViewerSave = await waitForMockState(
       (state) => state.aiSettingsPuts > beforeViewerSave.aiSettingsPuts
     )
+    const viewerKeylessWarning = {
+      hiddenWithTypedKey: keylessWarningHiddenWithKey,
+      restoredWithoutKey: keylessWarningRestoredWithoutKey,
+      mcpTestWithoutManualToken: afterViewerSave.aiTestRequests.includes('mcp')
+    }
     await mockFetch('/__ai', { ai_enabled: false })
     await viewerPage.reload()
     await viewerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
@@ -3561,6 +3583,7 @@ try {
     await mockFetch('/__ai', { ai_enabled: true })
     shellAcceptance.viewerSettings = {
       access: viewerAccess,
+      keylessWarning: viewerKeylessWarning,
       disabled: viewerDisabled,
       aiSettingsPuts: afterViewerSave.aiSettingsPuts - beforeViewerSave.aiSettingsPuts,
       systemSettingsPuts: afterViewerSave.systemSettingsPuts - beforeViewerSave.systemSettingsPuts
@@ -4789,6 +4812,19 @@ try {
     || viewerSettings.access.tokenShortcutHref !== '/ui/system?tab=Tokens'
     || !viewerSettings.access.runtimePanel || viewerSettings.access.runtimeState !== 'On'
     || viewerSettings.access.runtimeToggle
+    || !/Automatic read-only/i.test(viewerSettings.access.mcpAutomaticStatus)
+    || !/without creating a token/i.test(viewerSettings.access.mcpAutomaticStatus)
+    || !/Automatic read-only/i.test(viewerSettings.access.mcpCredentialStatus)
+    || !/Generate a Lab/.test(viewerSettings.access.manualTokenHint)
+    || !/read\+write/i.test(viewerSettings.access.manualTokenHint)
+    || !/No API key will be sent/i.test(viewerSettings.access.providerKeylessWarning)
+    || !/keyless self-hosted/i.test(viewerSettings.access.providerKeylessWarning)
+    || !/authenticated providers will require an API key/i.test(viewerSettings.access.providerKeylessWarning)
+    || !viewerSettings.access.mcpTokenInputEmpty
+    || !/read\+write/i.test(viewerSettings.access.mcpTokenPlaceholder)
+    || !viewerSettings.keylessWarning?.hiddenWithTypedKey
+    || !viewerSettings.keylessWarning?.restoredWithoutKey
+    || !viewerSettings.keylessWarning?.mcpTestWithoutManualToken
     || viewerSettings.disabled?.state !== 'Off' || viewerSettings.disabled?.toggle
     || !/Ask an administrator/i.test(viewerSettings.disabled?.message || '')
     || JSON.stringify(viewerSettings.access.tabs) !== JSON.stringify(['Settings', 'AI & MCP', 'Tokens', 'About'])

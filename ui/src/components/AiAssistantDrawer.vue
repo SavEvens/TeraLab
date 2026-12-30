@@ -142,6 +142,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { api } from '../api'
+import { session } from '../stores/session'
 
 const props = defineProps({
   labId: { type: String, required: true },
@@ -171,13 +172,27 @@ const refreshNotice = ref('')
 const actions = computed(() => settingsState.value?.starter_actions?.length
   ? settingsState.value.starter_actions
   : DEFAULT_ACTIONS)
+const mcpCredentialAvailable = computed(() => {
+  const state = settingsState.value
+  if (!state) return false
+  if (state.configured?.mcp_token === true) return true
+  const auth = state.mcp_auth
+  if (auth && typeof auth.builtin_read_only_automatic === 'boolean') {
+    return auth.builtin_read_only_automatic && state.mcp_enabled === true && state.ai_enabled === true
+  }
+  return state.settings?.mcp_server === 'builtin'
+    && state.mcp_enabled === true
+    && state.ai_enabled === true
+    && session.user?.guest !== true
+})
+
 const setupWarnings = computed(() => {
   const state = settingsState.value
   if (!state) return []
   const warnings = []
   if (!state.ai_enabled) warnings.push('AI assistant is disabled by an administrator.')
   if (!state.mcp_enabled) warnings.push('MCP is disabled on this server.')
-  if (!state.configured?.mcp_token) warnings.push('No MCP API token is configured for this session.')
+  if (!mcpCredentialAvailable.value) warnings.push('No MCP API token is configured for this session.')
   if (!state.configured?.provider_api_key && !state.settings?.endpoint) {
     warnings.push('Select an approved model provider and model in AI & MCP settings.')
   }

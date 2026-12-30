@@ -79,7 +79,10 @@ final class McpEndpoint
         }
         $bearer = trim($matches[1]);
         try {
-            $context = $this->tokens->authenticate($bearer);
+            $context = $this->tokens->authenticate(
+                $bearer,
+                $request->getAttribute('teralab.internal_builtin_mcp') === true,
+            );
         } catch (HttpException $exception) {
             $response = $this->reject($responseFactory, $streamFactory, $exception->status, $exception->getMessage());
             return $response->withHeader('WWW-Authenticate', 'Bearer');

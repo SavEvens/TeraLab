@@ -110,6 +110,10 @@ final class App
         $container->set(Config::class, $config);
         $container->set(PDO::class, static fn (Config $config): PDO => (new Database($config))->pdo());
         $container->set(
+            TokenService::class,
+            static fn (PDO $pdo, Config $config): TokenService => new TokenService($pdo, $config)
+        );
+        $container->set(
             LoggerInterface::class,
             static function (Config $config): LoggerInterface {
                 $handlers = [new StreamHandler('php://stderr', Logger::WARNING)];

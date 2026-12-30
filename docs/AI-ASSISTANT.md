@@ -109,6 +109,22 @@ credentials, queries or fragments are ignored. The existing MCP enablement
 settings (`TERALAB_MCP_ENABLED`, allowed hosts/origins, disabled tools)
 continue to apply.
 
+### Model-provider API keys (optional for keyless self-hosted endpoints)
+
+A model-provider API key is optional: leave the key field blank or explicitly
+clear it to use a keyless self-hosted OpenAI-compatible endpoint. Keyless
+requests omit the `Authorization` header entirely (the server never sends an
+empty `Bearer` header) for discovery, connection tests and assistant/generation
+inference. Saving a blank key field keeps an existing target-bound session key
+(existing semantics); choose **Clear on save** or switch providers/endpoints to
+remove it. Stored keys stay bound to the exact approved provider identity, URL
+and scheme and are never reused for another provider or recreated endpoint.
+The UI shows a non-blocking warning only when the selected provider will
+actually send no API key: this is fine for keyless self-hosted endpoints, while
+authenticated providers will require a key. Remote MCP tokens remain separate
+and are still manually supplied; the empty-key allowance applies only to
+model-provider API keys.
+
 ### Browser-created provider URL and egress policy
 
 Browser-created providers accept **HTTP or HTTPS** for public destinations,
@@ -173,6 +189,41 @@ plus exact operator-approved private LAN literal origins:
   another endpoint, and stored session keys are bound to the immutable
   non-reused provider ID so they cannot cross to a recreated endpoint.
 
+### Built-in MCP automatic read-only credential
+
+Basic read-only assistant chat, context preview and **Test MCP connection**
+work for a signed-in non-guest browser session without manually creating or
+copying an API token. This applies only to the built-in server (`builtin`,
+`/mcp`) and is lazy: it is issued on the first authorized MCP read use, never
+by `GET /api/v2/ai/settings`, login, disabled features or stale/unneeded
+requests. Settings advertise the known mode (`mcp_auth`) without returning or
+creating credential material.
+
+The automatic credential has `read` scope only and is bound to one browser
+session and user. It is used through the real in-process `McpEndpoint` and
+inner REST kernel, so MCP protocol/auth, inner REST RBAC, lab permissions,
+allowed actions, disabled tools, revision checks and MCP rate/audit behavior
+still apply. It is stored only as a hash in `ai_builtin_mcp_tokens` (migration
+017) with the bearer derived server-side from the credential key; the raw
+value is never returned in settings, audit, API responses or logs, never placed
+in browser storage, never sent to remote servers or model providers, is not
+listed as an ordinary API token, and is rejected by the public network `/mcp`
+route and arbitrary bearer REST paths. At most one row is kept per user/browser
+session; logout, session revocation, password change/reset, user deletion,
+inactivity/expiry or expiry delete/rotate it immediately.
+
+An explicitly stored valid manual built-in token remains honored as before and
+takes precedence; blank input keeps it. A deliberate clear falls back to the
+automatic read-only credential. Explicitly stored invalid/revoked/wrong-scope
+tokens still fail clearly and are never bypassed by automatic fallback.
+Generate a Lab and Inject a Fault (and any write-capable MCP action) keep the
+existing requirement for a manual user-owned read+write token. Approved remote
+MCP servers always require their own manually supplied token and never receive
+the automatic credential. Guest sessions do not get an automatic credential.
+The UI shows the automatic read-only status, keeps the manual read+write path
+for advanced workflows, and explains that basic assistant/MCP test needs no
+token.
+
 When the effective runtime `ai_enabled` is `false` (no saved override and a
 false config/environment default, or a saved `false` override), every AI route
 fails closed with `409` and zero outbound transport or DNS. This covers the
@@ -233,12 +284,15 @@ unrelated query parameters are preserved.
    static config suggestions with discovered IDs; manual typing always works,
    including when discovery returns an empty list or fails.
 5. Save settings, then use **Test model connection** and **Test MCP
-   connection** independently. For the built-in MCP server (the default), use
-   the **Create or manage an API token** shortcut to the existing user-owned
-   token flow in **System → API tokens**, then paste the read-scoped token
-   (or read+write token for Generate a Lab / Inject a Fault) into the write-only
-   field and save. Removal is confirmed inline in the **Manage providers**
-   modal and immediately revokes the provider and its LAN approval.
+   connection** independently. For the built-in MCP server (the default), basic
+   read-only assistant chat and Test MCP connection automatically use the lazy
+   built-in read-only session credential: no token needs to be created or
+   copied for that. A manually entered built-in token is still honored and
+   takes precedence; a deliberate clear falls back to automatic read-only. For
+   Generate a Lab or Inject a Fault, use **Create or manage an API token** to
+   create a manual user-owned read+write token and paste it into the write-only
+   field. Removal is confirmed inline in the **Manage providers** modal and
+   immediately revokes the provider and its LAN approval.
 
 - Nonsecret choices persist per user: selected MCP server/connection info,
   approved provider endpoint and model name.
@@ -247,17 +301,22 @@ unrelated query parameters are preserved.
 - Switching the selected provider clears any unsaved key typed in the panel
   and ignores stale discovery responses; a stored session key stays bound to
   its original target and is never shown or sent to a different provider.
-- Provider API keys and MCP bearer tokens are **write-only and session-scoped**.
-  They are stored encrypted server-side keyed to the current login session,
-  never returned by the API, never placed in browser storage, chat, MCP/tool
-  arguments or logs, and are deleted when that session logs out or is revoked.
-  Logging in again requires re-entering them.
-- For the built-in `/mcp` target, a saved MCP token must belong to the signed-in
-  user, be active and include `read` scope for assistant chat; Generate a Lab
-  and Inject a Fault require a write-capable token with `read` and `write`
-  scopes. Create local tokens in **System → API tokens** and paste them into
-  the settings form. A token for another user is rejected with 403;
-  invalid, expired, revoked or scope-missing tokens are rejected with 422.
+- Model-provider API keys and manual MCP bearer tokens are **write-only and
+  session-scoped**. They are stored encrypted server-side keyed to the current
+  login session, never returned by the API, never placed in browser storage,
+  chat, MCP/tool arguments or logs, and are deleted when that session logs out
+  or is revoked. Logging in again requires re-entering them. A blank provider
+  key keeps an existing target-bound key; explicit clear removes it and
+  keyless requests omit `Authorization` entirely.
+- For the built-in `/mcp` target, basic read-only assistant chat, context
+  preview and Test MCP connection use the automatic built-in read-only session
+  credential when no manual token is stored (non-guest signed-in session). An
+  explicitly saved manual MCP token must belong to the signed-in user, be
+  active and include `read` scope; invalid/revoked/wrong-scope manual tokens
+  are rejected with 422 and are never bypassed by automatic fallback. Generate
+  a Lab and Inject a Fault require a manual write-capable token with `read` and
+  `write` scopes. Create local tokens in **System → API tokens** and paste them
+  into the settings form for those advanced workflows.
 - For an administrator-approved remote MCP server, the saved secret is that
   remote server's bearer token (validated only for bounded token shape, not
   local ownership/scopes) and is sent only to that remote endpoint. Changing
@@ -415,13 +474,13 @@ tokens and keys are never logged.
 
 ## API summary
 
-- `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), effective/default/override runtime flags (`ai_enabled`, `ai_enabled_default`, `ai_enabled_override`), MCP flag, setup flags, no secrets.
+- `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), effective/default/override runtime flags (`ai_enabled`, `ai_enabled_default`, `ai_enabled_override`), `mcp_auth` automatic/manual mode metadata (no token material, no issuance), MCP flag, setup flags, no secrets.
 - `PUT /api/v2/ai/settings` — save per-user preferences and/or write-only session credentials (CSRF); cannot change the server-wide runtime switch.
 - `PUT /api/v2/ai/enabled` — administrator session+CSRF strict boolean `{ "enabled": true|false }` runtime switch; persists in SQLite with precedence over config/env default, applies across requests/sessions/workers and restarts without config edits or reload, makes no outbound call, leaves MCP/provider approvals/settings/credentials unchanged, and audits `ai.runtime.update` with only the safe boolean.
 - `POST /api/v2/ai/providers` — administrator session+CSRF create a shared HTTP/HTTPS public provider record, or an admin-confirmed exact RFC1918/IPv6 ULA literal origin via `confirm_lan_origin` persisted atomically as a target-specific DB approval (nonsecret; no outbound on add; no config edit; operator allowlist remains legacy/loopback-compatible; HTTP warnings in UI).
 - `DELETE /api/v2/ai/providers/{id}` — administrator session+CSRF remove a created provider and its LAN approval atomically (config/env entries are read-only `409`); revokes new calls and never retargets keys or selections.
-- `POST /api/v2/ai/models` — session+CSRF explicit on-demand discovery by approved provider ID with optional transient write-only key; no persistence, no lab context, strict per-request egress for created providers (HTTP/HTTPS public DNS pinned, exact allowlisted LAN literals, proxies/redirects off, TLS verified for HTTPS, fail-closed transport), `409` with zero outbound when AI is disabled.
-- `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF); `409` when AI is disabled with no outbound call.
+- `POST /api/v2/ai/models` — session+CSRF explicit on-demand discovery by approved provider ID with optional transient write-only key; no persistence, no lab context, keyless requests omit `Authorization`, strict per-request egress for created providers (HTTP/HTTPS public DNS pinned, exact allowlisted LAN literals, proxies/redirects off, TLS verified for HTTPS, fail-closed transport), `409` with zero outbound when AI is disabled.
+- `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF); built-in MCP uses a manual token if stored (even invalid is rejected) else lazy automatic read-only session credential for non-guests; remote MCP requires manual token; keyless model sends no Authorization; `409` when AI is disabled with no outbound call.
 - `POST /api/v2/labs/{id}/ai/assistant` — pinned-revision read-only answer (CSRF).
 - `POST /api/v2/labs/{id}/ai/context` — bounded context preview without model call (CSRF).
 - `POST /api/v2/ai/generate/chat` — generate conversation/clarification/proposal (editor + write token).
