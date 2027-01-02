@@ -3415,7 +3415,7 @@ try {
     reset_users: true,
     discover_fail: false,
     discover_empty: false,
-    discover_delay_ms: 0
+    discover_delay_scenario: 'none'
   })
   const providerContext = await browser.newContext()
   try {
@@ -3588,7 +3588,7 @@ try {
     }
 
     // Switching provider clears the unsaved key and suppresses the stale response.
-    await mockFetch('/__ai', { discover_fail: false, discover_delay_ms: 0 })
+    await mockFetch('/__ai', { discover_fail: false, discover_delay_scenario: 'none' })
     await providerPage.locator('[data-test="open-provider-manager"]').click()
     await providerPage.waitForSelector('[data-test="open-add-provider"]', { timeout: 10000 })
     const secondDialog = providerPage.locator('[data-test="provider-manager-dialog"]')
@@ -3610,11 +3610,11 @@ try {
       { timeout: 10000 }
     )
     await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill('sk_e2e_switch_key')
-    await mockFetch('/__ai', { discover_delay_ms: 1000 })
+    await mockFetch('/__ai', { discover_delay_scenario: 'slow' })
     await providerPage.locator('[data-test="load-models"]').click()
     await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').selectOption('custom-1')
     const keyClearedOnSwitch = (await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').inputValue()) === ''
-    await mockFetch('/__ai', { discover_delay_ms: 0 })
+    await mockFetch('/__ai', { discover_delay_scenario: 'none' })
     const discoveryCountBefore = (await readMockState()).aiModelDiscoveries.length
     await providerPage.locator('[data-test="load-models"]').click()
     await providerPage.waitForFunction(

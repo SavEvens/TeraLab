@@ -454,7 +454,7 @@ export function startMockServer(port = 8099) {
   let aiFailLoad = false
   let aiDiscoverFail = false
   let aiDiscoverEmpty = false
-  let aiDiscoverDelayMs = 0
+  let aiDiscoverDelayScenario = 'none'
   let aiProviderCreates = 0
   let aiProviderDeletes = 0
   let aiProviderSeq = 0
@@ -831,8 +831,10 @@ export function startMockServer(port = 8099) {
       if (input.mcp_enabled !== undefined) aiFeature.mcpEnabled = input.mcp_enabled === true
       if (input.discover_fail !== undefined) aiDiscoverFail = input.discover_fail === true
       if (input.discover_empty !== undefined) aiDiscoverEmpty = input.discover_empty === true
-      if (input.discover_delay_ms !== undefined) {
-        aiDiscoverDelayMs = Math.max(0, Math.min(5000, Number(input.discover_delay_ms) || 0))
+      // Explicit test-only latency scenario; raw numeric delays are never
+      // accepted as timer durations. Unknown/malformed values mean no delay.
+      if (input.discover_delay_scenario !== undefined) {
+        aiDiscoverDelayScenario = input.discover_delay_scenario === 'slow' ? 'slow' : 'none'
       }
       if (typeof input.assistant_answer === 'string') aiAssistantAnswer = input.assistant_answer
       if (input.assistant_truncated !== undefined) aiAssistantTruncated = input.assistant_truncated === true
@@ -857,7 +859,7 @@ export function startMockServer(port = 8099) {
         aiRuntimeFail = false
         aiDiscoverFail = false
         aiDiscoverEmpty = false
-        aiDiscoverDelayMs = 0
+        aiDiscoverDelayScenario = 'none'
       }
       return send(response, 200, {
         ok: true,
@@ -869,7 +871,7 @@ export function startMockServer(port = 8099) {
         mcp_enabled: aiFeature.mcpEnabled,
         discover_fail: aiDiscoverFail,
         discover_empty: aiDiscoverEmpty,
-        discover_delay_ms: aiDiscoverDelayMs
+        discover_delay_scenario: aiDiscoverDelayScenario
       })
     }
     if (request.method === 'POST' && path === '/__user-fixture') {
@@ -2537,8 +2539,9 @@ export function startMockServer(port = 8099) {
         provider: providerId,
         has_api_key: typeof input.api_key === 'string' && input.api_key !== ''
       })
-      if (aiDiscoverDelayMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, aiDiscoverDelayMs))
+      if (aiDiscoverDelayScenario === 'slow') {
+        // Fixed trusted test-only latency; never derived from request input.
+        await new Promise((resolve) => setTimeout(resolve, 1000))
       }
       if (aiDiscoverFail) {
         return send(response, 502, { message: 'Model discovery failed (HTTP 500). Check the provider URL and API key.' })
