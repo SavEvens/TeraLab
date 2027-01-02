@@ -650,6 +650,20 @@ import {
 
 const props = defineProps({ id: { type: String, required: true } })
 const router = useRouter()
+
+// Text and picture annotations are canvas objects, not engine nodes. Loaded
+// labs may expose them with graph type `lab`, so classification checks both.
+function isAnnotationKind(value) {
+  const kind = String(value ?? '').toLowerCase()
+
+  return kind === 'text' || kind === 'picture'
+}
+function isAnnotationNode(node) {
+  return Boolean(node) && (isAnnotationKind(node.data?.kind) || isAnnotationKind(node.type))
+}
+function isDeviceNode(node) {
+  return Boolean(node) && node.type === 'lab' && !isAnnotationNode(node)
+}
 const {
   screenToFlowCoordinate, fitView, getSelectedNodes, getViewport, setViewport, viewport,
   zoomIn, zoomOut, setInteractive, nodesDraggable, nodesConnectable, elementsSelectable
@@ -761,7 +775,7 @@ const saveLabel = computed(() => {
   if (dirty.value || ramInvalid.value) return 'Unsaved changes'
   return savedAt.value ? `Saved ${savedAt.value.toLocaleTimeString()}` : 'Saved'
 })
-const linkNodes = computed(() => nodes.value.filter((node) => node.type === 'lab'))
+const linkNodes = computed(() => nodes.value.filter((node) => isDeviceNode(node)))
 const networkNodes = computed(() => nodes.value.filter((node) => node.type === 'network'))
 const deviceNodes = computed(() => nodes.value.filter((node) => node.type !== 'network'))
 // Only the API's runtime state is shown in Table. A running but not-yet-ready
@@ -820,16 +834,16 @@ const labInfoDetail = computed(() => {
   return parts.join(' · ')
 })
 const inspectorNodeState = computed(() => (
-  inspectorNode.value?.type === 'lab'
+  isDeviceNode(inspectorNode.value)
     ? nodeStates.value[String(inspectorNode.value.data.id)] || ''
     : ''
 ))
 const inspectorControls = computed(() => (
-  inspectorNode.value?.type === 'lab' ? nodeControls(inspectorNodeState.value) : null
+  isDeviceNode(inspectorNode.value) ? nodeControls(inspectorNodeState.value) : null
 ))
 const inspectorCapturePorts = computed(() => {
   const node = inspectorNode.value
-  if (!node || node.type !== 'lab' || inspectorNodeState.value !== 'running') return []
+  if (!isDeviceNode(node) || inspectorNodeState.value !== 'running') return []
   const hasZeroNetwork = networkNodes.value.some((network) => String(network.data.id) === '0')
   return (node.data.interfaces || []).map((iface, index) => {
     const connected = isAttachedNetworkId(iface.network_id, hasZeroNetwork)
@@ -1625,8 +1639,8 @@ function isValidLinkConnection(connection) {
   if (!source || !target || source.id === target.id) return false
   if (connection.id && edges.value.some((edge) => edge.id === connection.id)) return true
 
-  return source.type === 'lab'
-    && (target.type === 'lab' || target.type === 'network')
+  return isDeviceNode(source)
+    && (isDeviceNode(target) || target.type === 'network')
 }
 
 function connect(params) {
@@ -1635,12 +1649,12 @@ function connect(params) {
   const target = nodes.value.find((node) => node.id === params.target)
   if (!source || !target || source.id === target.id) return
 
-  if (source.type === 'lab' && target.type === 'lab') {
+  if (isDeviceNode(source) && isDeviceNode(target)) {
     openLinkDialog(source.id, target.id)
     return
   }
 
-  if (source.type === 'lab' && target.type === 'network') {
+  if (isDeviceNode(source) && target.type === 'network') {
     // Network graph ids are prefixed (__network-0); the dialog needs the
     // lab-format network id stored in data.id.
     openAttachDialog({
@@ -1879,7 +1893,7 @@ function updateNode({ key, value }) {
 
 function applyTemplate(templateId) {
   if (!editorReady.value) return
-  if (!selected.value) return
+  if (!selected.value || isAnnotationNode(selected.value)) return
   const template = templates.value.find((item) => item.id === templateId)
   if (!template) return
   record()
@@ -1916,7 +1930,7 @@ function applyTemplate(templateId) {
 
 function updatePorts(count) {
   if (!editorReady.value) return
-  if (!selected.value || selected.value.type === 'network') return
+  if (!selected.value || selected.value.type === 'network' || isAnnotationNode(selected.value)) return
   record()
   const interfaces = selected.value.data.interfaces
   while (interfaces.length > count) interfaces.pop()
@@ -2062,6 +2076,7 @@ function confirmDeleteNode(node) {
 }
 
 function downloadConfig(node) {
+  if (!node || isAnnotationNode(node)) return
   const blob = new Blob([node.data.config || ''], { type: 'text/plain' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
@@ -2174,7 +2189,7 @@ async function runBulk(action = bulkAction.value) {
   const labId = loadedLabId.value
   const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
-    .filter((node) => node.type === 'lab')
+    .filter((node) => isDeviceNode(node))
   if (!candidates.length) return
   const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)])[action])
   if (!nodesToRun.length) {
@@ -2212,7 +2227,7 @@ function confirmLabWipe() {
 }
 
 async function confirmNodeWipe(node) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   const name = node?.data?.name || node?.id || 'node'
   if (!window.confirm(`Wipe node “${name}”? ${WIPE_CONSEQUENCE}`)) return
   await nodeControl('wipe', node)
@@ -2221,7 +2236,7 @@ async function confirmNodeWipe(node) {
 async function confirmBulkWipe() {
   if (!editorReady.value) return
   const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
-    .filter((node) => node.type === 'lab')
+    .filter((node) => isDeviceNode(node))
   const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)]).wipe).length
   if (!nodesToRun) {
     notify('info', 'No matching nodes to wipe')
@@ -2279,7 +2294,7 @@ function openPaneMenu(payload) {
 }
 
 async function nodeControl(action, node) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   const generation = loadGeneration
   const labId = loadedLabId.value
   const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
@@ -2347,7 +2362,7 @@ function openNodeMenu(payload) {
     showContextMenu(event, items)
     return
   }
-  const engine = node.type === 'lab'
+  const engine = isDeviceNode(node)
   const items = []
   if (engine) {
     const controls = nodeControls(nodeStates.value[String(node.data.id)])
@@ -2433,7 +2448,7 @@ function closeContextMenu(detail = {}) {
 }
 
 async function openNodeConsole(node) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   try {
     await openConsole(props.id, { id: node.data.id, name: node.data.name })
   } catch (exception) {
@@ -2442,7 +2457,7 @@ async function openNodeConsole(node) {
 }
 
 function openCaptureDialog(node, index) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   // The canonical stored interface position and its display label travel
   // together; the API never receives an ifname, tap or encoded IOL id.
   captureDialog.value = { node, index, label: portLabel(node, index) }

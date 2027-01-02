@@ -69,8 +69,8 @@
         </div>
       </details>
 
-      <details v-if="isHost || (importedType && canAdmin)" class="inspector-section" data-section="resources" open>
-        <summary>Resources</summary>
+      <details v-if="isHost || (importedType && canAdmin)" class="inspector-section" data-section="host-uplink" open>
+        <summary>Host uplink</summary>
         <div class="inspector-fields">
           <template v-if="isHost">
             <label v-if="canAdmin">Host uplink

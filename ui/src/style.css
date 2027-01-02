@@ -1595,6 +1595,9 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
   border-radius: 0;
   box-shadow: none;
 }
+/* Sections and actions must keep their natural height so the inspector
+   container scrolls instead of shrinking and clipping overflow-hidden rows. */
+.editor .right-workspace .floating-inspector > * { flex: 0 0 auto; }
 .editor .right-workspace .ai-drawer {
   position: static;
   inset: auto;

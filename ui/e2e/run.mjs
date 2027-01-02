@@ -657,6 +657,157 @@ try {
     return evidence
   })
 
+  await recordResponsive('inspectorScrollReachability', async () => {
+    const evidence = {}
+    const measurePane = async (pane, paneSelector, finalSelector, label) => {
+      await pane.evaluate((element) => {
+        element.querySelectorAll('details').forEach((section) => { section.open = true })
+      })
+      await page.waitForTimeout(120)
+      const before = await page.evaluate((selector) => {
+        const element = document.querySelector(selector)
+        const box = (node) => {
+          if (!node) return null
+          const rect = node.getBoundingClientRect()
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+        }
+        return {
+          pane: {
+            box: box(element),
+            clientHeight: element.clientHeight,
+            scrollHeight: element.scrollHeight,
+            scrollTop: element.scrollTop,
+            overflowY: getComputedStyle(element).overflowY
+          },
+          sections: [...element.querySelectorAll('details.inspector-section')].map((section) => ({
+            section: section.dataset.section,
+            open: section.open,
+            clientHeight: section.clientHeight,
+            scrollHeight: section.scrollHeight,
+            box: box(section)
+          })),
+          pageScrollWidth: document.documentElement.scrollWidth,
+          pageClientWidth: document.documentElement.clientWidth,
+          bodyScrollHeight: document.documentElement.scrollHeight,
+          bodyClientHeight: document.documentElement.clientHeight
+        }
+      }, paneSelector)
+      const box = before.pane.box
+      await page.mouse.move(box.left + box.width / 2, box.top + Math.min(box.height / 2, 120))
+      await page.mouse.wheel(0, 6000)
+      await page.waitForTimeout(200)
+      const wheelScrollTop = await pane.evaluate((element) => element.scrollTop)
+
+      const finalControl = pane.locator(finalSelector).last()
+      await finalControl.scrollIntoViewIfNeeded()
+      await page.waitForTimeout(120)
+      const finalState = await finalControl.evaluate((element, paneSel) => {
+        const paneEl = document.querySelector(paneSel)
+        const rect = element.getBoundingClientRect()
+        const paneRect = paneEl.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        return {
+          tag: element.tagName,
+          box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+          insidePane: rect.top >= paneRect.top - 1 && rect.bottom <= paneRect.bottom + 1
+            && rect.left >= paneRect.left - 1 && rect.right <= paneRect.right + 1,
+          hit: Boolean(hit && (hit === element || element.contains(hit) || hit.contains(element))),
+          focusedBefore: document.activeElement === element
+        }
+      }, paneSelector)
+      await finalControl.focus()
+      const focused = await finalControl.evaluate((element) => document.activeElement === element)
+
+      // Header/collapse control must remain usable; scroll back to the top
+      // with a real wheel gesture, then hit-test the header button.
+      await page.mouse.move(box.left + box.width / 2, box.top + Math.min(box.height / 2, 120))
+      await page.mouse.wheel(0, -12000)
+      await page.waitForTimeout(200)
+      const topAfterWheel = await pane.evaluate((element) => element.scrollTop)
+      const collapseButton = pane.locator('button[aria-label="Collapse inspector"]').first()
+      const collapseState = await collapseButton.evaluate((element, paneSel) => {
+        const paneEl = document.querySelector(paneSel)
+        const rect = element.getBoundingClientRect()
+        const paneRect = paneEl.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        return {
+          box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+          insidePane: rect.top >= paneRect.top - 1 && rect.bottom <= paneRect.bottom + 1,
+          hit: Boolean(hit && (hit === element || element.contains(hit) || hit.contains(element)))
+        }
+      }, paneSelector)
+      await collapseButton.focus()
+      const collapseFocused = await collapseButton.evaluate((element) => document.activeElement === element)
+
+      const result = {
+        before,
+        wheelScrollTop,
+        finalState,
+        focused,
+        topAfterWheel,
+        collapseState,
+        collapseFocused
+      }
+      const issues = []
+      if (!before.pane.box || before.pane.overflowY !== 'auto') issues.push(`pane missing/not scrollable: ${JSON.stringify(before.pane)}`)
+      if (before.pane.scrollHeight <= before.pane.clientHeight + 1) {
+        issues.push(`pane content did not overflow/scroll: ${JSON.stringify(before.pane)}`)
+      }
+      if (wheelScrollTop <= 0) issues.push(`wheel did not scroll pane: ${wheelScrollTop}`)
+      if (topAfterWheel !== 0 && topAfterWheel > 2) issues.push(`wheel did not return pane to top: ${topAfterWheel}`)
+      if (before.sections.some((section) => !section.open || section.scrollHeight > section.clientHeight + 1)) {
+        issues.push(`section clipped instead of natural height: ${JSON.stringify(before.sections)}`)
+      }
+      if (!finalState.insidePane || !finalState.hit || !focused) {
+        issues.push(`final control not reachable: ${JSON.stringify(finalState)} focused=${focused}`)
+      }
+      if (!collapseState.insidePane || !collapseState.hit || !collapseFocused) {
+        issues.push(`header collapse control not usable: ${JSON.stringify(collapseState)} focused=${collapseFocused}`)
+      }
+      if (before.pageScrollWidth > before.pageClientWidth + 1 || before.bodyScrollHeight > before.bodyClientHeight + 1) {
+        issues.push(`page overflow: ${before.pageScrollWidth}/${before.pageClientWidth} ${before.bodyScrollHeight}/${before.bodyClientHeight}`)
+      }
+      evidence[label] = result
+      if (issues.length) throw new Error(`${label} inspector scroll failed: ${issues.join('; ')}`)
+    }
+
+    for (const [width, height] of [[1440, 900], [1280, 720], [768, 1024], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+      await page.waitForSelector('.lab-node', { timeout: 15000 })
+      await page.locator('.lab-node').first().click({ button: 'right' })
+      await page.waitForSelector('.context-menu')
+      await page.locator('.context-menu').getByText('Open console', { exact: true }).click()
+      await page.waitForSelector('.console-dock')
+      await page.waitForSelector('.xterm')
+      await page.waitForTimeout(200)
+      const devicePane = page.locator('.floating-inspector:not(.network-inspector)')
+      await devicePane.waitFor({ state: 'visible', timeout: 10000 })
+      await measurePane(
+        devicePane,
+        '.floating-inspector:not(.network-inspector)',
+        'details[data-section="advanced"] label:has-text("Serial ports") input',
+        `device-${width}x${height}`
+      )
+      if (width === 1280 || width === 390) {
+        // Use the same selection path as the other canvas tests when the
+        // short console-open canvas leaves the node partly under the status bar.
+        await page.locator('.network-node').first().evaluate((element) => {
+          element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        })
+        const networkPane = page.locator('.network-inspector')
+        await networkPane.waitFor({ state: 'visible', timeout: 10000 })
+        await measurePane(
+          networkPane,
+          '.network-inspector',
+          '.inspector-actions button.danger',
+          `network-${width}x${height}`
+        )
+      }
+    }
+    return evidence
+  })
+
   await recordResponsive('editorBreakpoints', async () => {
     const sizes = [
       [1920, 1080], [1440, 900], [1366, 768], [1280, 720],
@@ -1671,6 +1822,36 @@ try {
   await page.waitForSelector('.template-picker')
   await page.locator('.picker-special button', { hasText: 'Add picture' }).click()
   await page.waitForSelector('.picture-node')
+
+  // Selecting actual text/picture annotations shows only annotation fields
+  // and actions; no device, console, runtime, capture or link controls leak.
+  const readAnnotationInspector = async (badge) => {
+    await page.waitForFunction((kind) => (
+      document.querySelector('.floating-inspector:not(.network-inspector) .inspector-heading .badge')?.textContent.trim() === kind
+    ), badge, { timeout: 10000 })
+    return page.locator('.floating-inspector:not(.network-inspector)').evaluate((pane) => ({
+      labels: [...pane.querySelectorAll('label')].map((label) => label.firstChild?.textContent?.trim() || ''),
+      buttons: [...pane.querySelectorAll('button')].map((button) => button.textContent.trim()).filter(Boolean),
+      sections: [...pane.querySelectorAll('details[data-section]')].map((section) => section.dataset.section),
+      inputs: [...pane.querySelectorAll('input')].map((input) => input.value)
+    }))
+  }
+  await page.locator('.text-node').evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  const textAnnotationInspector = await readAnnotationInspector('text')
+  if (JSON.stringify(textAnnotationInspector.labels) !== JSON.stringify(['Name'])
+    || JSON.stringify(textAnnotationInspector.buttons) !== JSON.stringify(['Delete'])
+    || JSON.stringify(textAnnotationInspector.sections) !== JSON.stringify(['annotation'])
+    || !/^Text/.test(textAnnotationInspector.inputs[0] || '')) {
+    throw new Error(`text annotation inspector leaked device fields/actions: ${JSON.stringify(textAnnotationInspector)}`)
+  }
+  await page.locator('.picture-node').evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  const pictureAnnotationInspector = await readAnnotationInspector('picture')
+  if (JSON.stringify(pictureAnnotationInspector.labels) !== JSON.stringify(['Name', 'Image'])
+    || JSON.stringify(pictureAnnotationInspector.buttons) !== JSON.stringify(['Delete'])
+    || JSON.stringify(pictureAnnotationInspector.sections) !== JSON.stringify(['annotation'])
+    || !/^Picture/.test(pictureAnnotationInspector.inputs[0] || '')) {
+    throw new Error(`picture annotation inspector leaked device fields/actions: ${JSON.stringify(pictureAnnotationInspector)}`)
+  }
   await page.getByRole('button', { name: 'Table' }).click()
   await page.waitForSelector('.node-table')
   const tableRows = await page.locator('.node-table tbody tr').count()
@@ -1754,6 +1935,27 @@ try {
   const networkNodesBefore = await page.locator('.network-node').count()
   const networkLabelBefore = await page.locator('.network-node .node-label').first().innerText()
   const networkEdgesBefore = await page.locator('.vue-flow__edge').count()
+
+  // A VPCS node receives only its supported engine fields: no store image,
+  // ISO, NIC driver, Serial ports or NVRAM, and only the telnet console.
+  await page.locator('.lab-node').first().evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  await page.waitForFunction(() => (
+    document.querySelector('.floating-inspector:not(.network-inspector) .inspector-heading .badge')?.textContent.trim() === 'vpcs'
+  ), null, { timeout: 10000 })
+  const vpcsInspector = await page.locator('.floating-inspector:not(.network-inspector)').evaluate((pane) => ({
+    labels: [...pane.querySelectorAll('label')].map((label) => label.firstChild?.textContent?.trim() || ''),
+    sections: [...pane.querySelectorAll('details[data-section]')].map((section) => section.dataset.section),
+    fields: [...pane.querySelectorAll('label')].map((label) => ({
+      label: label.firstChild?.textContent?.trim() || '',
+      options: [...label.querySelectorAll('select option')].map((option) => option.value)
+    }))
+  }))
+  const vpcsConsole = vpcsInspector.fields.find((field) => field.label === 'Console')
+  if (vpcsInspector.labels.some((label) => ['Image', 'ISO', 'NIC driver', 'Serial ports', 'NVRAM (KiB)'].includes(label))
+    || vpcsInspector.sections.includes('advanced')
+    || JSON.stringify(vpcsConsole?.options) !== JSON.stringify(['telnet'])) {
+    throw new Error(`VPCS inspector leaked unsupported engine fields: ${JSON.stringify(vpcsInspector)}`)
+  }
 
   await page.locator('.add-network').click()
   await page.waitForSelector('.network-picker')
@@ -2890,6 +3092,10 @@ try {
   const editorReadOnlyBinding = (await hostPage.locator('[data-test="host-uplink-readonly"]').innerText()).replace(/\s+/g, ' ').trim()
   const editorReadOnlyType = await hostPage.locator('.network-inspector select[aria-label="Network type"]').isDisabled()
   const editorDeleteButtons = await hostPage.locator('.network-inspector .delete-network').count()
+  const editorHostUplinkSummary = (await hostPage.locator('.network-inspector details[data-section="host-uplink"] > summary').allTextContents())
+    .map((text) => text.trim()).join('')
+  const editorHostUplinkSectionCount = await hostPage.locator('.network-inspector details[data-section="host-uplink"]').count()
+  const editorHostResourceSectionCount = await hostPage.locator('.network-inspector details[data-section="resources"]').count()
   await hostPage.locator('.network-inspector input[aria-label="Network name"]').fill('WAN-editor')
   await hostPage.keyboard.press('Control+s')
   await waitForEditorIdle(hostPage)
@@ -2943,6 +3149,7 @@ try {
     hostAttachedInterface,
     hostRequestsBeforeAdmin, hostRequestsBeforeEditor, hostRequestsAfterEditorOpen, hostNonAdminRequests,
     editorTypeOptions, editorReadOnlyBinding, editorReadOnlyType, editorDeleteButtons,
+    editorHostUplinkSummary, editorHostUplinkSectionCount, editorHostResourceSectionCount,
     editorSavedHost: editorSavedHost ? { name: editorSavedHost.name, type: editorSavedHost.type, uplink: editorSavedHost.uplink } : null,
     editorAttachedInterface: afterEditorSave.node_list[0]?.interfaces?.[1]?.network_id,
     emptyUplinksError, emptyUplinksAddDisabled, unreachableError, unreachableAddDisabled,
@@ -5158,6 +5365,14 @@ try {
   if (!/br0/.test(host.editorReadOnlyBinding) || !host.editorReadOnlyType || host.editorDeleteButtons !== 0) {
     throw new Error(`editor host inspector is not read-only: ${JSON.stringify({
       binding: host.editorReadOnlyBinding, typeDisabled: host.editorReadOnlyType, deleteButtons: host.editorDeleteButtons
+    })}`)
+  }
+  if (host.editorHostUplinkSectionCount !== 1 || !/^host uplink$/i.test(host.editorHostUplinkSummary)
+    || host.editorHostResourceSectionCount !== 0) {
+    throw new Error(`editor host binding is not in a Host uplink section: ${JSON.stringify({
+      summary: host.editorHostUplinkSummary,
+      sections: host.editorHostUplinkSectionCount,
+      resources: host.editorHostResourceSectionCount
     })}`)
   }
   if (host.editorAttachedInterface !== host.adminAddedHost.id) throw new Error(`editor could not attach to the host network: ${host.editorAttachedInterface}`)
