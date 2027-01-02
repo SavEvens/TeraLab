@@ -175,7 +175,7 @@ function openSubmenu(index, parent) {
   const first = enabledChildren(index, children)[0]
   nextTick(() => {
     if (first) first.element.focus?.()
-    else focusChild(index, 0)
+    else focusParent(index)
   })
 }
 

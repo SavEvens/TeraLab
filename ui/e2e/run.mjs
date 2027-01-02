@@ -558,6 +558,105 @@ try {
     return evidence
   })
 
+  await recordResponsive('compactConsoleStatusActions', async () => {
+    const evidence = {}
+    for (const [width, height] of [[390, 844], [768, 1024]]) {
+      await page.setViewportSize({ width, height })
+      await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+      await page.waitForSelector('.lab-node', { timeout: 15000 })
+      // Select the stopped R2 so Wipe selected is eligible for confirmation.
+      await page.locator('.lab-node').filter({ hasText: 'R2' }).click()
+      await page.waitForFunction(() => {
+        const inspector = document.querySelector('.floating-inspector:not(.network-inspector)')
+        return Boolean(inspector) && inspector.getBoundingClientRect().height > 0
+      }, null, { timeout: 10000 })
+      await page.getByRole('button', { name: 'Console', exact: true }).click()
+      await page.waitForSelector('.console-dock')
+      await page.waitForSelector('.xterm')
+      await page.waitForTimeout(250)
+      const layout = await page.evaluate(() => {
+        const box = (element) => {
+          if (!element) return null
+          const rect = element.getBoundingClientRect()
+          return {
+            left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+            width: rect.width, height: rect.height
+          }
+        }
+        const statusElement = document.querySelector('.ed-status')
+        const dock = box(document.querySelector('.console-dock'))
+        const status = box(statusElement)
+        const statusStyle = statusElement ? getComputedStyle(statusElement) : null
+        const buttons = ['duplicate-selection', 'paste-selection', 'wipe-selected'].map((id) => {
+          const element = document.querySelector(`[data-test="${id}"]`)
+          const rect = box(element)
+          const point = rect
+            ? document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+            : null
+          return {
+            id,
+            box: rect,
+            disabled: element ? element.disabled : null,
+            label: element ? element.textContent.trim() : '',
+            display: element ? getComputedStyle(element).display : null,
+            visibility: element ? getComputedStyle(element).visibility : null,
+            hit: Boolean(element && point && (element.contains(point) || point.contains(element)))
+          }
+        })
+        const hint = document.querySelector('[data-test="duplicate-host-hint"]')
+        return {
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          dock,
+          status,
+          statusDisplay: statusStyle?.display || '',
+          statusVisibility: statusStyle?.visibility || '',
+          buttons,
+          hintText: hint ? hint.textContent.trim() : '',
+          pageScrollWidth: document.documentElement.scrollWidth,
+          pageClientWidth: document.documentElement.clientWidth
+        }
+      })
+      let wipePrompt = ''
+      const dialogPromise = page.waitForEvent('dialog', { timeout: 5000 })
+      const clickPromise = page.locator('[data-test="wipe-selected"]').click({ timeout: 5000 })
+      const dialog = await dialogPromise
+      wipePrompt = dialog.message()
+      await dialog.dismiss()
+      await clickPromise
+      await page.waitForTimeout(150)
+      const after = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+      const evidenceForWidth = { layout, wipePrompt, nodesAfterCancel: after.lab.node_list.length }
+      evidence[`${width}x${height}`] = evidenceForWidth
+      const issues = []
+      if (!layout.dock || !layout.status || layout.statusDisplay === 'none') {
+        issues.push(`status hidden or missing: ${JSON.stringify(layout)}`)
+      }
+      if (layout.status && layout.dock && layout.status.bottom > layout.dock.top + 1) {
+        issues.push(`status overlaps console dock: ${JSON.stringify({ status: layout.status, dock: layout.dock })}`)
+      }
+      if (layout.buttons.length !== 3 || layout.buttons.some((button) => (
+        !button.box || button.box.width <= 0 || button.box.height <= 0
+        || button.display === 'none' || button.visibility === 'hidden' || !button.hit
+      ))) {
+        issues.push(`status actions are not individually hit-testable: ${JSON.stringify(layout.buttons)}`)
+      }
+      if (layout.status && layout.status.left < -1 || layout.status && layout.status.right > layout.viewport.width + 1) {
+        issues.push(`status out of viewport: ${JSON.stringify(layout.status)}`)
+      }
+      if (layout.pageScrollWidth > layout.pageClientWidth + 1) {
+        issues.push(`page overflow with console open: ${layout.pageScrollWidth}/${layout.pageClientWidth}`)
+      }
+      if (!/1 selected node/.test(wipePrompt)) {
+        issues.push(`wipe selected action was not reachable: ${JSON.stringify(wipePrompt)}`)
+      }
+      if (after.lab.node_list.length !== 2) {
+        issues.push(`cancelling wipe changed nodes: ${after.lab.node_list.length}`)
+      }
+      if (issues.length) throw new Error(`compact console status actions failed at ${width}px: ${issues.join('; ')}`)
+    }
+    return evidence
+  })
+
   await recordResponsive('editorBreakpoints', async () => {
     const sizes = [
       [1920, 1080], [1440, 900], [1366, 768], [1280, 720],

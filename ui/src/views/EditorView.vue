@@ -71,7 +71,7 @@
             type="button"
             class="ghost ai-assistant-button"
             data-test="open-assistant"
-            :aria-expanded="assistantOpen ? 'true' : 'false'"
+            :aria-expanded="isAssistantVisible ? 'true' : 'false'"
             aria-controls="ai-assistant-drawer"
             aria-label="AI Assistant"
             title="AI Assistant"
@@ -240,31 +240,35 @@
           }"
           aria-label="Inspector and assistant panels"
         >
-          <div class="right-tabs" role="tablist" aria-label="Workspace panels">
-            <button
-              id="right-tab-inspector"
-              type="button"
-              role="tab"
-              class="right-tab"
-              data-test="right-tab-inspector"
-              :aria-selected="rightTab === 'inspector' && inspectorOpen ? 'true' : 'false'"
-              :tabindex="rightTab === 'inspector' && inspectorOpen ? 0 : -1"
-              aria-controls="right-panel-inspector"
-              title="Inspector panel"
-              @click="activateRightTab('inspector')"
-            ><EditorIcon name="inspector" /><span>Inspector</span></button>
-            <button
-              id="right-tab-ai"
-              type="button"
-              role="tab"
-              class="right-tab"
-              data-test="right-tab-ai"
-              :aria-selected="rightTab === 'ai' && assistantOpen ? 'true' : 'false'"
-              :tabindex="rightTab === 'ai' && assistantOpen ? 0 : -1"
-              aria-controls="right-panel-ai"
-              title="AI Assistant panel"
-              @click="activateRightTab('ai')"
-            ><EditorIcon name="ai" /><span>AI</span></button>
+          <div class="right-workspace-head">
+            <div class="right-tabs" role="tablist" aria-label="Workspace panels">
+              <button
+                id="right-tab-inspector"
+                type="button"
+                role="tab"
+                class="right-tab"
+                data-test="right-tab-inspector"
+                :aria-selected="isInspectorVisible ? 'true' : 'false'"
+                :tabindex="isInspectorVisible ? 0 : -1"
+                aria-controls="right-panel-inspector"
+                title="Inspector panel"
+                @click="activateRightTab('inspector')"
+                @keydown="onRightTabKeydown($event, 'inspector')"
+              ><EditorIcon name="inspector" /><span>Inspector</span></button>
+              <button
+                id="right-tab-ai"
+                type="button"
+                role="tab"
+                class="right-tab"
+                data-test="right-tab-ai"
+                :aria-selected="isAssistantVisible ? 'true' : 'false'"
+                :tabindex="isAssistantVisible ? 0 : -1"
+                aria-controls="right-panel-ai"
+                title="AI Assistant panel"
+                @click="activateRightTab('ai')"
+                @keydown="onRightTabKeydown($event, 'ai')"
+              ><EditorIcon name="ai" /><span>AI</span></button>
+            </div>
             <button
               type="button"
               class="ghost icon right-close"
@@ -340,7 +344,7 @@
               :revision="Number(revision)"
               :dirty="dirty"
               :saving="assistantSaving"
-              @close="closeAssistant"
+              @close="closeAssistant({ restoreFocus: true })"
               @open-settings="assistantSettingsOpen = true"
               @save-and-refresh="saveAndRefreshAssistant"
               @open-fault="faultDialogOpen = true"
@@ -390,6 +394,26 @@
       <button v-if="presentation" type="button" class="presentation-exit" title="Exit presentation (Esc)" @click="presentation = false">
         <EditorIcon name="close" /><span>Exit presentation</span>
       </button>
+    </div>
+
+    <div v-if="editorReady && labInfoOpen" class="modal-backdrop" @click.self="closeLabInfo" @keydown.esc.stop.prevent="closeLabInfo">
+      <div class="modal lab-info-dialog" data-test="lab-info-dialog" role="dialog" aria-modal="true" aria-label="Lab information" tabindex="-1">
+        <div class="row ai-settings-dialog-head">
+          <h2>Lab information</h2>
+          <span class="spacer"></span>
+          <button type="button" class="ghost" @click="closeLabInfo">Close</button>
+        </div>
+        <dl class="lab-info-list">
+          <dt>Lab</dt><dd>{{ labName || 'Untitled lab' }}</dd>
+          <dt>Revision</dt><dd data-test="lab-info-dialog-revision">revision {{ revision }}</dd>
+          <dt>Source</dt><dd>{{ sourceSummary }}</dd>
+          <template v-if="labFormat"><dt>Format</dt><dd>{{ labFormat }}</dd></template>
+        </dl>
+        <p v-if="composeNotice" class="composed-notice" data-test="lab-info-dialog-notice" :title="composeNoticeTitle">{{ composeNotice }}</p>
+        <div class="row">
+          <button type="button" class="ghost" @click="closeLabInfo">Close</button>
+        </div>
+      </div>
     </div>
 
     <div v-if="editorReady && showSnapshots" class="modal-backdrop" @click.self="closeSnapshots" @keydown.esc.stop.prevent="closeSnapshots">
@@ -688,6 +712,7 @@ const showTable = ref(false)
 const showMinimap = ref(true)
 const clipboard = ref(null)
 const showSnapshots = ref(false)
+const labInfoOpen = ref(false)
 const snapshots = ref([])
 const snapshotName = ref('')
 const bulkAction = ref('start')
@@ -732,7 +757,7 @@ const ramInvalid = computed(() => ramInvalidNodeId.value !== ''
   && String(selected.value?.id ?? '') === String(ramInvalidNodeId.value))
 const saveLabel = computed(() => {
   if (saving.value) return 'Saving…'
-  if (conflict.value) return 'Conflict — unsaved changes'
+  if (conflict.value && (dirty.value || ramInvalid.value || conflictOpen.value)) return 'Conflict — unsaved changes'
   if (dirty.value || ramInvalid.value) return 'Unsaved changes'
   return savedAt.value ? `Saved ${savedAt.value.toLocaleTimeString()}` : 'Saved'
 })
@@ -817,6 +842,7 @@ const inspectorCapturePorts = computed(() => {
   })
 })
 const isInspectorVisible = computed(() => inspectorOpen.value && rightTab.value === 'inspector')
+const isAssistantVisible = computed(() => assistantOpen.value && rightTab.value === 'ai')
 const labMenuItems = computed(() => {
   const items = [
     {
@@ -868,13 +894,14 @@ const labMenuItems = computed(() => {
   items.push({
     info: true,
     icon: 'info',
-    label: 'Lab info',
+    label: 'Lab information',
     value: `rev ${revision.value}`,
     detail: labInfoDetail.value,
     notice: composeNotice.value,
     noticeTitle: composeNoticeTitle.value,
     title: `${labName.value} · rev ${revision.value} · ${labInfoDetail.value}`,
-    dataTest: 'lab-info'
+    dataTest: 'lab-info',
+    action: openLabInfo
   })
   items.push({ separator: true })
   items.push({
@@ -1216,6 +1243,7 @@ function resetLoad() {
   projectReplaceOpen.value = false
   projectReplaceRevision.value = 0
   showSnapshots.value = false
+  labInfoOpen.value = false
 }
 
 async function load() {
@@ -1730,6 +1758,46 @@ function activateRightTab(tab) {
   rightTab.value = 'ai'
 }
 
+function focusRightTab(tab) {
+  nextTick(() => {
+    const element = document.getElementById(`right-tab-${tab}`)
+    if (element instanceof HTMLElement && element.isConnected) element.focus({ preventScroll: true })
+  })
+}
+
+function focusRightWorkspaceAfterClose() {
+  nextTick(() => {
+    if (rightWorkspaceOpen.value) {
+      const active = rightTab.value === 'inspector' && inspectorOpen.value
+        ? 'inspector'
+        : (assistantOpen.value ? 'ai' : 'inspector')
+      const element = document.getElementById(`right-tab-${active}`)
+      if (element instanceof HTMLElement) element.focus({ preventScroll: true })
+      return
+    }
+    const fallback = document.querySelector('[data-test="open-assistant"]')
+      || document.querySelector('[data-test="view-menu"]')
+    if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true })
+  })
+}
+
+function onRightTabKeydown(event, current) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  event.stopPropagation()
+  const order = ['inspector', 'ai']
+  let target = current
+  if (event.key === 'Home') target = order[0]
+  else if (event.key === 'End') target = order[order.length - 1]
+  else {
+    const index = order.indexOf(current)
+    const delta = event.key === 'ArrowRight' ? 1 : -1
+    target = order[(index + delta + order.length) % order.length]
+  }
+  activateRightTab(target)
+  focusRightTab(target)
+}
+
 function closeRightPanel() {
   if (rightTab.value === 'inspector') {
     inspectorOpen.value = false
@@ -1738,20 +1806,24 @@ function closeRightPanel() {
     assistantOpen.value = false
     if (inspectorOpen.value) rightTab.value = 'inspector'
   }
+  focusRightWorkspaceAfterClose()
 }
 
 function collapseInspector() {
   inspectorOpen.value = false
-  if (assistantOpen.value) rightTab.value = 'ai'
+  if (assistantOpen.value) {
+    rightTab.value = 'ai'
+    focusRightWorkspaceAfterClose()
+    return
+  }
   nextTick(() => {
     const viewButton = document.querySelector('[data-test="view-menu"]')
     if (viewButton instanceof HTMLElement) viewButton.focus()
-    else document.querySelector('.right-workspace .right-tab')?.focus?.()
   })
 }
 
 function toggleAssistant() {
-  if (assistantOpen.value) {
+  if (isAssistantVisible.value) {
     closeAssistant()
     return
   }
@@ -1759,9 +1831,10 @@ function toggleAssistant() {
   rightTab.value = 'ai'
 }
 
-function closeAssistant() {
+function closeAssistant({ restoreFocus = false } = {}) {
   assistantOpen.value = false
   if (inspectorOpen.value) rightTab.value = 'inspector'
+  if (restoreFocus) focusRightWorkspaceAfterClose()
 }
 
 function selectNode(event) {
@@ -2006,6 +2079,19 @@ async function openSnapshots() {
 
 function closeSnapshots() {
   showSnapshots.value = false
+  restoreFocusAfterClose('[data-test="lab-menu"]')
+}
+
+function openLabInfo() {
+  labInfoOpen.value = true
+  nextTick(() => {
+    const dialog = document.querySelector('[data-test="lab-info-dialog"]')
+    if (dialog instanceof HTMLElement) dialog.focus({ preventScroll: true })
+  })
+}
+
+function closeLabInfo() {
+  labInfoOpen.value = false
   restoreFocusAfterClose('[data-test="lab-menu"]')
 }
 
@@ -2434,10 +2520,6 @@ async function save({ silent = false } = {}) {
     if (!current()) return false
     revision.value = data.revision
     savedAt.value = new Date()
-    // A successful on-demand save resolves a previously dismissed conflict as
-    // well; the retained banner and its pause must not outlive the new revision.
-    conflict.value = null
-    conflictOpen.value = false
     clearRamDraft({ reschedule: false })
     autosavePaused.value = false
     if (!silent) notify('success', 'Lab saved')
@@ -2707,6 +2789,10 @@ function keydown(event) {
     cancelConflict()
     return
   }
+  if (event.key === 'Escape' && labInfoOpen.value) {
+    closeLabInfo()
+    return
+  }
   if (event.key === 'Escape' && assistantSettingsOpen.value) {
     assistantSettingsOpen.value = false
     return
@@ -2716,14 +2802,14 @@ function keydown(event) {
     return
   }
   if (event.key === 'Escape' && assistantOpen.value) {
-    closeAssistant()
+    closeAssistant({ restoreFocus: true })
     return
   }
   const target = event.target
   if (target instanceof HTMLElement) {
     // Menu and panel keystrokes belong to those controls; they must never fall
     // through to canvas shortcuts (Delete/Backspace/arrows/undo/paste).
-    if (target.closest('[role="menu"], .editor-menu, .context-menu, .modal-backdrop, [role="dialog"], .template-picker')) return
+    if (target.closest('.editor-menu-panel, .context-menu, [role="menu"], .modal-backdrop, [role="dialog"][aria-modal="true"], .template-picker')) return
     if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return
     const chromeTarget = target.closest('.right-workspace, .ed-topbar, .ed-palette, .ed-status')
     const shortcutKey = (event.ctrlKey || event.metaKey)

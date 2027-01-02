@@ -861,8 +861,266 @@ describe('Editor overhaul: menus, context menus and coordinated workspace detail
     expect(mobile).toContain('.editor .ed-palette')
     expect(mobile).toContain('order: 3')
     expect(css).toContain('min-height: 44px')
-    expect(css).toContain('.editor .right-workspace.ai-active')
     expect(css).toContain('.editor.has-console { height: calc(100dvh - var(--console-h)); }')
-    expect(css).toContain('width: max(390px, calc(100vw / 3))')
+    const aiRuleStart = css.indexOf('.editor .right-workspace.ai-active {')
+    expect(aiRuleStart).toBeGreaterThan(-1)
+    const aiRule = css.slice(aiRuleStart, css.indexOf('}', aiRuleStart))
+    expect(aiRule).toContain('flex-basis: max(392px, calc(100vw / 3 + 2px))')
+    expect(aiRule).toContain('width: max(392px, calc(100vw / 3 + 2px))')
+    expect(aiRule).toContain('max-width: calc(100vw - 24px)')
+  })
+})
+
+
+function correctionKeydown(target, key, options = {}) {
+  const event = new KeyboardEvent('keydown', {
+    key, bubbles: true, cancelable: true, ...options
+  })
+  target.dispatchEvent(event)
+  return event
+}
+
+describe('Editor correction regressions', () => {
+  it('keeps status action controls visible alongside the console dock (CSS regression)', async () => {
+    const { readFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const css = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8')
+    expect(css).not.toMatch(/\.editor\.has-console\s+\.ed-status\s*\{[^}]*display:\s*none/)
+    expect(css).toMatch(/\.editor\s+\.ed-status\s*\{[^}]*display:\s*flex/)
+  })
+
+  it('keeps the AI toolbar ARIA state and toggle aligned with the visible AI tab and preserves hidden state', async () => {
+    const { wrapper } = await mountEditorWithRouter()
+    const aiButton = wrapper.get('[data-test="open-assistant"]')
+    expect(aiButton.attributes('aria-expanded')).toBe('false')
+    await aiButton.trigger('click')
+    await flushPromises()
+    expect(aiButton.attributes('aria-expanded')).toBe('true')
+    await wrapper.get('[data-test="assistant-action-explain_topology"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="assistant-messages"]').text()).toContain('OK')
+    const settingsCalls = api.aiSettings.mock.calls.length
+
+    await selectNode(wrapper, '1')
+    expect(wrapper.get('#right-panel-ai').isVisible()).toBe(false)
+    expect(aiButton.attributes('aria-expanded')).toBe('false')
+
+    await aiButton.trigger('click')
+    await flushPromises()
+    expect(aiButton.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('#right-panel-ai').isVisible()).toBe(true)
+    expect(wrapper.get('[data-test="assistant-messages"]').text()).toContain('OK')
+    expect(wrapper.get('[data-test="right-tab-ai"]').attributes('aria-selected')).toBe('true')
+    expect(api.aiSettings.mock.calls.length).toBe(settingsCalls)
+
+    await aiButton.trigger('click')
+    await flushPromises()
+    expect(aiButton.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('#ai-assistant-drawer').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('scopes shortcut suppression to open menus and modal dialogs while preserving field shortcuts', async () => {
+    const { wrapper } = await mountEditorWithRouter()
+    const trigger = wrapper.get('[data-test="lab-menu"]').element
+    trigger.focus()
+    const closedSave = correctionKeydown(trigger, 's', { ctrlKey: true })
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(closedSave.defaultPrevented).toBe(true)
+
+    // Undo shortcut also survives on a focused closed menu trigger.
+    await wrapper.find('.ed-palette .add-node').trigger('click')
+    await flushPromises()
+    wrapper.findComponent({ name: 'TemplatePicker' }).vm.$emit('add', {
+      template: { id: 'linux', name: 'Linux', kind: 'qemu', defaults: { ram: 512, ethernet: 2 } },
+      count: 1,
+      image: ''
+    })
+    await flushPromises()
+    const beforeUndo = flowOf(wrapper).props('nodes').length
+    trigger.focus()
+    correctionKeydown(trigger, 'z', { ctrlKey: true })
+    await flushPromises()
+    expect(flowOf(wrapper).props('nodes').length).toBe(beforeUndo - 1)
+
+    // An open menu still isolates its own key events from canvas shortcuts.
+    await wrapper.get('[data-test="lab-menu"]').trigger('click')
+    await flushPromises()
+    const menuSave = wrapper.get('[data-test="lab-save"]')
+    api.saveLab.mockClear()
+    correctionKeydown(menuSave.element, 's', { ctrlKey: true })
+    await flushPromises()
+    expect(api.saveLab).not.toHaveBeenCalled()
+    await wrapper.get('.editor-menu-panel').trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('.editor-menu-panel').exists()).toBe(false)
+
+    // Non-modal AI controls are not a blanket suppression zone.
+    await wrapper.get('[data-test="open-assistant"]').trigger('click')
+    await flushPromises()
+    const aiControl = wrapper.get('[data-test="assistant-open-settings"]')
+    aiControl.element.focus()
+    api.saveLab.mockClear()
+    const aiControlEvent = correctionKeydown(aiControl.element, 's', { ctrlKey: true })
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(1)
+    expect(aiControlEvent.defaultPrevented).toBe(true)
+
+    // Editable fields keep native shortcuts (no save, no preventDefault).
+    api.saveLab.mockClear()
+    const textarea = wrapper.get('textarea[aria-label="Follow-up question"]').element
+    const editableEvent = correctionKeydown(textarea, 's', { ctrlKey: true })
+    await flushPromises()
+    expect(api.saveLab).not.toHaveBeenCalled()
+    expect(editableEvent.defaultPrevented).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('implements keyboard tablist navigation, activation, a separate close control and focus handoff', async () => {
+    const { wrapper } = await mountEditorWithRouter()
+    await selectNode(wrapper, '1')
+    const tabs = wrapper.findAll('.right-tabs [role="tab"]')
+    expect(tabs).toHaveLength(2)
+    expect(wrapper.find('.right-tabs .right-close').exists()).toBe(false)
+    expect(wrapper.find('.right-workspace-head > .right-close').exists()).toBe(true)
+    const inspectorTab = wrapper.get('[data-test="right-tab-inspector"]')
+    const aiTab = wrapper.get('[data-test="right-tab-ai"]')
+    expect(inspectorTab.attributes('aria-selected')).toBe('true')
+    expect(inspectorTab.attributes('tabindex')).toBe('0')
+    expect(aiTab.attributes('tabindex')).toBe('-1')
+    expect(inspectorTab.attributes('aria-controls')).toBe('right-panel-inspector')
+    expect(aiTab.attributes('aria-controls')).toBe('right-panel-ai')
+
+    inspectorTab.element.focus()
+    await inspectorTab.trigger('keydown', { key: 'End' })
+    await flushPromises()
+    expect(aiTab.attributes('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(aiTab.element)
+    expect(wrapper.get('#right-panel-ai').isVisible()).toBe(true)
+
+    await aiTab.trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expect(inspectorTab.attributes('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(inspectorTab.element)
+
+    await inspectorTab.trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(aiTab.attributes('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(aiTab.element)
+
+    await aiTab.trigger('keydown', { key: 'Home' })
+    await flushPromises()
+    expect(inspectorTab.attributes('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(inspectorTab.element)
+
+    // Closing the active panel hands focus to the remaining tab.
+    const close = wrapper.get('.right-workspace-head .right-close')
+    close.element.focus()
+    await close.trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="right-tab-ai"]').attributes('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(wrapper.get('[data-test="right-tab-ai"]').element)
+
+    // Even when the Inspector panel is closed, keyboard navigation reopens it.
+    await wrapper.get('[data-test="right-tab-ai"]').trigger('keydown', { key: 'ArrowLeft' })
+    await flushPromises()
+    expect(wrapper.get('[data-test="right-tab-inspector"]').attributes('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(wrapper.get('[data-test="right-tab-inspector"]').element)
+
+    await wrapper.get('.right-workspace-head .right-close').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="right-tab-ai"]').attributes('aria-selected')).toBe('true')
+    await wrapper.get('.right-workspace-head .right-close').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.right-workspace').isVisible()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('[data-test="open-assistant"]').element)
+    wrapper.unmount()
+  })
+
+  it('exposes lab information as a selectable keyboard menu action with a details dialog and Escape focus return', async () => {
+    api.lab.mockResolvedValue({ data: COMPOSED_LAB })
+    const { wrapper } = await mountEditorWithRouter()
+    const trigger = wrapper.get('[data-test="lab-menu"]')
+    trigger.element.focus()
+    await trigger.trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(wrapper.find('.editor-menu-panel').exists()).toBe(true)
+    expect(wrapper.find('.editor-menu-panel > [role="note"]').exists()).toBe(false)
+    const info = wrapper.get('[data-test="lab-info"]')
+    expect(info.element.tagName).toBe('BUTTON')
+    expect(info.attributes('role')).toBe('menuitem')
+    expect(info.text()).toContain('Lab information')
+    expect(info.text()).toContain('rev 3')
+    expect(info.text()).toContain('Project source')
+    expect(info.text()).toContain('Composed YAML project')
+
+    for (let step = 0; step < 12 && document.activeElement !== info.element; step += 1) {
+      correctionKeydown(document.activeElement, 'ArrowDown')
+      await flushPromises()
+    }
+    expect(document.activeElement).toBe(info.element)
+    await info.trigger('click')
+    await flushPromises()
+    const dialog = wrapper.get('[data-test="lab-info-dialog"]')
+    expect(dialog.attributes('role')).toBe('dialog')
+    expect(dialog.text()).toContain('revision 3')
+    expect(dialog.text()).toContain('Project source')
+    expect(dialog.text()).toContain('Composed YAML project')
+    expect(dialog.element.contains(document.activeElement)).toBe(true)
+    await dialog.trigger('keydown', { key: 'Escape' })
+    await flushPromises()
+    expect(wrapper.find('[data-test="lab-info-dialog"]').exists()).toBe(false)
+    expect(document.activeElement).toBe(trigger.element)
+    wrapper.unmount()
+  })
+
+  it('keeps context-menu focus on the parent when a keyboard-opened submenu has no enabled children', async () => {
+    const items = [{
+      label: 'Capture',
+      icon: 'capture',
+      children: [
+        { label: 'e0/0', hint: 'not connected', disabled: true },
+        { label: 'e0/1', hint: 'not connected', disabled: true }
+      ]
+    }]
+    const wrapper = mount(ContextMenu, {
+      props: { x: 40, y: 40, items },
+      attachTo: document.body
+    })
+    await flushPromises()
+    const parent = wrapper.get('.context-item.has-children')
+    expect(document.activeElement).toBe(parent.element)
+    await parent.trigger('keydown', { key: 'ArrowRight' })
+    await flushPromises()
+    expect(parent.attributes('aria-expanded')).toBe('true')
+    expect(parent.classes()).toContain('submenu-open')
+    expect(document.activeElement).toBe(parent.element)
+    const children = wrapper.findAll('.context-submenu .context-item')
+    expect(children).toHaveLength(2)
+    expect(children.every((child) => child.attributes('aria-disabled') === 'true')).toBe(true)
+    expect(children.every((child) => child.text().includes('not connected'))).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('preserves the retained conflict flow without clearing it on a successful retry save', async () => {
+    const rejected = new ApiError(409, 'The lab was modified by another session.', { revision: 7 })
+    api.saveLab.mockRejectedValueOnce(rejected)
+    const { wrapper } = await mountEditorWithRouter()
+    await wrapper.find('.lab-name').setValue('Retry conflict')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    await wrapper.get('[role="dialog"]').findAll('button').find((button) => button.text() === 'Cancel').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.save-state').text()).toMatch(/conflict/i)
+    expect(wrapper.get('[data-test="conflict-banner"]').exists()).toBe(true)
+
+    api.saveLab.mockResolvedValueOnce({ data: { revision: 8 } })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+    await flushPromises()
+    expect(api.saveLab).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
+    expect(wrapper.get('[data-test="conflict-banner"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

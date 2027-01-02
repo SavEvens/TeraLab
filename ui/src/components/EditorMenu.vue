@@ -34,28 +34,6 @@
     >
       <template v-for="(item, index) in items" :key="`${item.label || 'sep'}-${index}`">
         <div v-if="item.separator" class="editor-menu-separator" role="separator"></div>
-        <div
-          v-else-if="item.info"
-          class="editor-menu-info"
-          :class="item.class"
-          role="note"
-          :data-test="item.dataTest"
-          :title="item.title"
-        >
-          <EditorIcon v-if="item.icon" :name="item.icon" />
-          <div class="editor-menu-info-copy">
-            <span class="editor-menu-info-label">{{ item.label }}</span>
-            <strong v-if="item.value" class="editor-menu-info-value">{{ item.value }}</strong>
-            <span v-if="item.detail" class="editor-menu-info-detail">{{ item.detail }}</span>
-            <span
-              v-if="item.notice"
-              class="composed-notice"
-              data-test="composed-notice"
-              :title="item.noticeTitle"
-            >{{ item.notice }}</span>
-            <slot v-if="item.slot" :name="item.slot"></slot>
-          </div>
-        </div>
         <button
           v-else
           :ref="(element) => setItemRef(index, element)"
@@ -65,6 +43,7 @@
             danger: item.danger,
             disabled: item.disabled,
             checked: item.checked === true,
+            'editor-menu-info-item': item.info,
             [item.class || '']: item.class
           }"
           :role="item.radio ? 'menuitemradio' : (item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem')"
@@ -83,7 +62,16 @@
           <EditorIcon v-if="item.icon" :name="item.icon" />
           <span class="editor-menu-copy">
             <span class="editor-menu-item-label">{{ item.label }}</span>
+            <strong v-if="item.value" class="editor-menu-info-value">{{ item.value }}</strong>
+            <small v-if="item.detail" class="editor-menu-info-detail">{{ item.detail }}</small>
             <small v-if="item.hint" class="editor-menu-hint">{{ item.hint }}</small>
+            <span
+              v-if="item.notice"
+              class="composed-notice"
+              data-test="composed-notice"
+              :title="item.noticeTitle"
+            >{{ item.notice }}</span>
+            <slot v-if="item.slot" :name="item.slot"></slot>
           </span>
           <kbd v-if="item.shortcut" class="editor-menu-shortcut">{{ item.shortcut }}</kbd>
         </button>
