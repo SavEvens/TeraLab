@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
+import * as markdownModule from '../src/markdown'
 import AiMarkdown from '../src/components/AiMarkdown.vue'
 
 describe('AI assistant Markdown renderer', () => {
@@ -96,6 +97,105 @@ describe('AI assistant Markdown renderer', () => {
     expect(wrapper.get('.ai-md-paragraph').text()).toContain('**unclosed emphasis and [partial link](https://example.test')
     expect(wrapper.findAll('strong')).toHaveLength(0)
     expect(wrapper.findAll('a')).toHaveLength(0)
+    wrapper.unmount()
+  })
+
+  it('exposes deterministic work/node bounds and memoizes parsing per content', () => {
+    expect(markdownModule.MARKDOWN_LIMITS).toEqual({
+      workFactor: 12,
+      minWork: 8192,
+      nodeFactor: 2,
+      minNodes: 512,
+      maxNodes: 10000,
+      maxInlineDepth: 6,
+      maxListDepth: 12
+    })
+    const source = '## Heading\n\nR1 uses **bold** and `code` with [docs](https://example.test/docs).'
+    const first = markdownModule.parseAssistantMarkdown(source)
+    const second = markdownModule.parseAssistantMarkdown(source)
+    expect(second).toBe(first)
+    expect(first.some((block) => block.type === 'fallback')).toBe(false)
+  })
+
+  it('keeps substantial valid assistant Markdown in formatted mode below the caps', () => {
+    const lines = []
+    for (let index = 0; index < 260; index += 1) {
+      lines.push(
+        `### Section ${index}`,
+        '',
+        `R${index} is **connected** to \`Net-${index}\` and see [reference](https://example.test/${index}).`,
+        '',
+        '- observation',
+        '- suggestion',
+        ''
+      )
+    }
+    const source = lines.join('\n')
+    expect(source.length).toBeGreaterThan(30000)
+    const blocks = markdownModule.parseAssistantMarkdown(source)
+    expect(blocks.some((block) => block.type === 'fallback')).toBe(false)
+    expect(blocks.some((block) => block.type === 'heading')).toBe(true)
+    expect(blocks.some((block) => block.type === 'list')).toBe(true)
+  })
+
+  it('falls back to exact escaped plain text for repeated-scan and near-cap ambiguous inputs', () => {
+    const unsafeSuffix = '\n\n<script>alert(1)</script> [unsafe](javascript:alert(1)) ![remote](https://images.example.test/markdown-fallback.png)'
+    const unmatchedBackticks = []
+    for (let run = 40; run >= 1; run -= 1) {
+      unmatchedBackticks.push('`'.repeat(run) + 'a'.repeat(120))
+    }
+    const fixtures = [
+      {
+        name: 'unclosed link brackets',
+        source: '[a '.repeat(1800) + unsafeSuffix
+      },
+      {
+        name: 'unclosed image brackets',
+        source: '![a '.repeat(1200) + unsafeSuffix
+      },
+      {
+        name: 'ambiguous spaced emphasis delimiters',
+        source: '*a '.repeat(1800) + unsafeSuffix
+      },
+      {
+        name: 'unclosed underscore emphasis delimiters',
+        source: '_a '.repeat(1800) + unsafeSuffix
+      },
+      {
+        name: 'unmatched descending backtick runs',
+        source: unmatchedBackticks.join('') + unsafeSuffix
+      }
+    ]
+    for (const fixture of fixtures) {
+      const blocks = markdownModule.parseAssistantMarkdown(fixture.source)
+      expect(blocks, fixture.name).toHaveLength(1)
+      expect(blocks[0].type, fixture.name).toBe('fallback')
+      expect(blocks[0].text, fixture.name).toBe(fixture.source)
+    }
+  })
+
+  it('falls back without truncation when the render node bound is exceeded', () => {
+    const source = '**a**'.repeat(6000)
+    const blocks = markdownModule.parseAssistantMarkdown(source)
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0].type).toBe('fallback')
+    expect(blocks[0].text).toBe(source)
+  })
+
+  it('renders fallback answers as full escaped literal text with no links or resources', () => {
+    const suffix = '\n\n<script>alert(1)</script> [unsafe](javascript:alert(1)) ![remote](https://images.example.test/markdown-fallback.png)'
+    const source = '![a '.repeat(1200) + suffix
+    expect(markdownModule.parseAssistantMarkdown(source)).toHaveLength(1)
+    expect(markdownModule.parseAssistantMarkdown(source)[0].type).toBe('fallback')
+    const wrapper = mount(AiMarkdown, { props: { source } })
+
+    const fallback = wrapper.get('[data-md-fallback="true"]')
+    expect(fallback.text()).toBe(source)
+    expect(wrapper.findAll('a')).toHaveLength(0)
+    expect(wrapper.findAll('img')).toHaveLength(0)
+    expect(wrapper.findAll('script')).toHaveLength(0)
+    expect(wrapper.html()).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(fallback.classes()).toContain('ai-md-fallback')
     wrapper.unmount()
   })
 })

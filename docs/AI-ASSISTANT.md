@@ -374,9 +374,16 @@ system prompt asks for clear Markdown (short headings, paragraphs, ordered or
 unordered lists, emphasis, inline/fenced code and safe http(s) links). Assistant
 answers render through a dependency-free, escaped Vue node renderer: raw HTML,
 images, scripts and unsafe link schemes (such as `javascript:`/`data:`) stay
-literal text, while user messages remain plain text. The drawer is at least one
-third of the viewport width on desktop/wide screens and expands to nearly full
-width on narrow/mobile screens without horizontal overflow.
+literal text, while user messages remain plain text. Parsing is memoized per
+answer and bounded deterministically: checked scan work is capped at
+`max(8192, 12 × answer characters)` and render nodes at
+`min(10000, max(512, 2 × answer characters))`, with inline nesting capped at 6
+and list nesting at 12. Pathological or ambiguous delimiter markup that exceeds
+a bound falls back to the **complete** original answer as escaped plain text
+(no formatted links/HTML, long words wrapped) rather than being shortened or
+partially rendered. The drawer is at least one third of the viewport width on
+desktop/wide screens and expands to nearly full width on narrow/mobile screens
+without horizontal overflow.
 
 If there are unsaved canvas edits, the drawer disables sends and offers **Save
 and refresh context**. Saving updates the pinned revision and reports the

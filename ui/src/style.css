@@ -1107,6 +1107,7 @@ label { display: grid; gap: 5px; color: var(--muted); font: 600 10px/1.2 var(--m
 .ai-message-markdown h5.ai-md-heading,
 .ai-message-markdown h6.ai-md-heading { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .ai-message-markdown .ai-md-paragraph { margin: 0; white-space: pre-wrap; }
+.ai-message-markdown .ai-md-fallback { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-message-markdown .ai-md-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
 .ai-message-markdown .ai-md-list .ai-md-list { margin-top: 3px; }
 .ai-message-markdown .ai-md-inline-code {
