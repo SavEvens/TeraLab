@@ -13,7 +13,7 @@
         <button type="button" class="ghost" data-test="assistant-open-settings" @click="$emit('open-settings')">
           AI &amp; MCP settings
         </button>
-        <button type="button" class="ghost icon" aria-label="Close AI Assistant" @click="$emit('close')">✕</button>
+        <button type="button" class="ghost icon" aria-label="Close AI Assistant" title="Close AI Assistant" @click="$emit('close')"><EditorIcon name="close" /></button>
       </div>
     </header>
 
@@ -152,6 +152,7 @@ import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { session } from '../stores/session'
 import AiMarkdown from './AiMarkdown.vue'
+import EditorIcon from './EditorIcon.vue'
 
 const props = defineProps({
   labId: { type: String, required: true },

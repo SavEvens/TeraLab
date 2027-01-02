@@ -237,6 +237,7 @@ async function mountEditorWithRouter() {
   await router.push('/labs/lab1')
   await router.isReady()
   const wrapper = mount({ template: '<router-view />' }, {
+    attachTo: document.body,
     global: {
       plugins: [router],
       stubs: {
@@ -259,23 +260,40 @@ function flowOf(wrapper) {
   return wrapper.findComponent({ name: 'VueFlow' })
 }
 
+async function openLabMenu(wrapper) {
+  await wrapper.find('[data-test="lab-menu"]').trigger('click')
+  await flushPromises()
+}
+
+async function openLabMenuAction(wrapper, matcher) {
+  await openLabMenu(wrapper)
+  const item = typeof matcher === 'string' && !/^[.\[#]/.test(matcher)
+    ? wrapper.findAll('.editor-menu-item').find((candidate) => candidate.text().includes(matcher))
+    : wrapper.find(matcher)
+  if (!item || !item.exists()) throw new Error(`Lab menu item not found: ${matcher}`)
+  await item.trigger('click')
+  await flushPromises()
+}
+
 describe('Editor top bar and inspector', () => {
-  it('leads the action group with Undo and Redo', async () => {
+  it('leads the action group with icon-only Undo and Redo', async () => {
     const wrapper = await mountEditor()
     const buttons = wrapper.findAll('.ed-actions button')
 
     expect(buttons[0].attributes('aria-label')).toBe('Undo')
     expect(buttons[0].attributes('title')).toBe('Undo (Ctrl+Z)')
-    expect(buttons[0].text()).toBe('↶')
+    expect(buttons[0].find('svg').exists()).toBe(true)
+    expect(buttons[0].text()).toBe('')
     expect(buttons[0].element.disabled).toBe(true)
     expect(buttons[1].attributes('aria-label')).toBe('Redo')
     expect(buttons[1].attributes('title')).toBe('Redo (Ctrl+Y)')
-    expect(buttons[1].text()).toBe('↷')
+    expect(buttons[1].find('svg').exists()).toBe(true)
+    expect(buttons[1].text()).toBe('')
     expect(buttons[1].element.disabled).toBe(true)
 
-    const addNodeIndex = buttons.findIndex((button) => button.classes('add-node'))
-    expect(addNodeIndex).toBe(2)
-    expect(buttons[2].text()).toBe('+ Add node')
+    // Add node is a one-click palette action, not a top-bar button.
+    expect(buttons.some((button) => button.classes('add-node'))).toBe(false)
+    expect(wrapper.find('.ed-palette button.add-node').attributes('aria-label')).toBe('Add node')
     wrapper.unmount()
   })
 
@@ -290,16 +308,24 @@ describe('Editor top bar and inspector', () => {
     wrapper.unmount()
   })
 
-  it('drops the inspector toggle and keeps the device inspector present', async () => {
+  it('collapses the inspector by default, opens it contextually, and keeps it in the View menu', async () => {
     const wrapper = await mountEditor()
 
     expect(wrapper.find('.ed-topbar button[title="Toggle inspector"]').exists()).toBe(false)
     expect(wrapper.find('.ed-topbar button[aria-label="Toggle inspector"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('▥')
+    expect(wrapper.find('.right-workspace').isVisible()).toBe(false)
 
+    await openLabMenu(wrapper)
+    expect(wrapper.find('[data-test="lab-info"]').text()).toContain('rev 1')
+    await wrapper.find('[data-test="lab-menu"]').trigger('click')
+    await flushPromises()
+
+    const node = await selectFirstNode(wrapper)
+    expect(wrapper.find('.right-workspace').isVisible()).toBe(true)
     const device = wrapper.find('.floating-inspector:not(.network-inspector)')
     expect(device.isVisible()).toBe(true)
-    expect(device.text()).toContain('Select a node to edit it')
+    expect(device.find('input').element.value).toBe(node.data.name)
     expect(wrapper.find('.network-inspector').isVisible()).toBe(false)
     wrapper.unmount()
   })
@@ -374,7 +400,10 @@ describe('Editor drag-to-link routing', () => {
     const wrapper = await mountEditor()
     // No extensions/source marker on this fixture: the YAML entry point stays
     // hidden while the drag still works.
-    expect(wrapper.find('.ed-actions .yaml-source-button').exists()).toBe(false)
+    await openLabMenu(wrapper)
+    expect(wrapper.find('.yaml-source-button').exists()).toBe(false)
+    await wrapper.find('[data-test="lab-menu"]').trigger('click')
+    await flushPromises()
 
     flowOf(wrapper).vm.$emit('connect', { source: '1', target: '__network-0' })
     await flushPromises()
@@ -464,7 +493,7 @@ describe('Editor direct links', () => {
 
     // Imported types are preserved, not offered as new types, so select the
     // collapsed network through the Table and deliver the inspector update.
-    await wrapper.findAll('.ed-bottom button').find((button) => button.text() === 'Table').trigger('click')
+    await wrapper.find('button.mode-table').trigger('click')
     await flushPromises()
     await wrapper.find('.network-table tbody tr').trigger('click')
     await flushPromises()
@@ -619,8 +648,8 @@ describe('Editor cancelled conflict recovery', () => {
       expect(api.saveLab).toHaveBeenCalledTimes(1)
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(wrapper.get('[data-test="conflict-banner"]').text()).toContain('revision 7')
-      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
-      expect(wrapper.find('.ed-status').text()).toContain('conflict')
+      expect(wrapper.find('.save-state').text()).toMatch(/conflict/i)
+      expect(wrapper.find('.save-state').text()).toMatch(/unsaved/i)
       expect(wrapper.find('.lab-name').element.value).toBe('Conflict Draft')
 
       await wrapper.find('.lab-name').setValue('Conflict Draft Edited')
@@ -630,7 +659,7 @@ describe('Editor cancelled conflict recovery', () => {
 
       expect(api.saveLab).toHaveBeenCalledTimes(1)
       expect(wrapper.find('[data-test="resolve-conflict"]').exists()).toBe(true)
-      expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+      expect(wrapper.find('.save-state').text()).toMatch(/conflict/i)
       wrapper.unmount()
     } finally {
       vi.useRealTimers()
@@ -670,7 +699,6 @@ describe('Editor cancelled conflict recovery', () => {
       expect(wrapper.find('[data-test="conflict-banner"]').exists()).toBe(false)
       expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
       expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
-      expect(wrapper.find('.ed-status').text()).toContain('saved')
       expect(wrapper.find('.lab-name').element.value).toBe('Chrome Lab')
 
       vi.advanceTimersByTime(1500)
@@ -729,7 +757,7 @@ describe('Editor cancelled conflict recovery', () => {
 
     expect(api.saveLab).toHaveBeenCalledTimes(2)
     expect(wrapper.get('[role="dialog"]').text()).toContain('remote revision 12')
-    expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
+    expect(wrapper.find('.save-state').text()).toMatch(/conflict/i)
     wrapper.unmount()
   })
 
@@ -790,7 +818,7 @@ describe('Editor canonical dirty baseline', () => {
 
       expect(api.saveLab).not.toHaveBeenCalled()
       expect(wrapper.find('.save-state').text()).not.toBe('Unsaved changes')
-      expect(wrapper.find('.ed-status').text()).toContain('saved')
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
       wrapper.unmount()
     } finally {
       vi.useRealTimers()
@@ -907,7 +935,7 @@ describe('Editor canonical dirty baseline', () => {
 const ADD_TEMPLATE = { id: 'linux', name: 'Linux', kind: 'qemu', defaults: { ram: 512, ethernet: 2 } }
 
 async function addFromTopBar(wrapper, count = 1) {
-  await wrapper.find('.ed-actions .add-node').trigger('click')
+  await wrapper.find('.ed-palette .add-node').trigger('click')
   await flushPromises()
   wrapper.findComponent({ name: 'TemplatePicker' }).vm.$emit('add', {
     template: ADD_TEMPLATE, count, image: ''
@@ -1002,7 +1030,7 @@ describe('Editor node deletion confirmation', () => {
     expect(confirm.mock.calls[0][0]).toMatch(/networks.*remain/i)
     expect(confirm.mock.calls[0][0]).toMatch(/stopped and wiped.*saved/i)
     expect(flowOf(wrapper).props('nodes').some((candidate) => candidate.id === node.id)).toBe(true)
-    expect(wrapper.find('.ed-status').text()).toContain('saved')
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
     expect(api.saveLab).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('selected R1')
     wrapper.unmount()
@@ -1069,7 +1097,7 @@ describe('Editor wipe confirmation', () => {
     const confirm = vi.fn().mockReturnValue(false)
     vi.stubGlobal('confirm', confirm)
 
-    await wrapper.findAll('.ed-actions button').find((button) => button.text() === 'Wipe lab').trigger('click')
+    await openLabMenuAction(wrapper, 'Wipe lab')
     await flushPromises()
 
     expect(confirm).toHaveBeenCalledTimes(1)
@@ -1087,7 +1115,7 @@ describe('Editor wipe confirmation', () => {
     const wrapper = await mountEditor()
     vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
 
-    await wrapper.findAll('.ed-actions button').find((button) => button.text() === 'Wipe lab').trigger('click')
+    await openLabMenuAction(wrapper, 'Wipe lab')
     await flushPromises()
 
     expect(api.saveLab).toHaveBeenCalledTimes(1)
@@ -1250,7 +1278,7 @@ describe('Editor Docker image policy', () => {
 
 describe('Editor Table state', () => {
   async function openTable(wrapper) {
-    await wrapper.findAll('.ed-bottom button').find((button) => button.text() === 'Table').trigger('click')
+    await wrapper.find('button.mode-table').trigger('click')
     await flushPromises()
   }
 
@@ -1351,7 +1379,7 @@ describe('Editor RAM validation', () => {
     expect(wrapper.find('.error.banner').text()).toMatch(/ram must be between/i)
     expect(wrapper.find('.field-error').text()).toMatch(/ram must be between/i)
     expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
-    expect(wrapper.find('.ed-status').text()).toContain('unsaved')
+    expect(wrapper.find('.save-state').text()).toMatch(/unsaved/i)
     expect(api.saveLab).toHaveBeenCalledTimes(1)
     expect(api.saveLab.mock.calls[0][1].nodes.find((node) => node.id === '1').ram).toBe(1024)
     wrapper.unmount()
@@ -1398,7 +1426,7 @@ describe('Editor RAM validation', () => {
     expect(ramInput(wrapper).element.value).toBe('0')
     expect(wrapper.find('.field-error').text()).toMatch(/64 and 131072/)
     expect(wrapper.find('.save-state').text()).toBe('Unsaved changes')
-    expect(wrapper.find('.ed-status').text()).toContain('unsaved')
+    expect(wrapper.find('.save-state').text()).toMatch(/unsaved/i)
     wrapper.unmount()
   })
 
@@ -1410,7 +1438,7 @@ describe('Editor RAM validation', () => {
     await ramInput(wrapper).setValue('0')
     await ramInput(wrapper).trigger('change')
     await flushPromises()
-    await wrapper.findAll('.ed-actions button').find((button) => button.text() === '▶ Start lab').trigger('click')
+    await wrapper.find('.ed-actions .ed-start-lab').trigger('click')
     await flushPromises()
 
     expect(api.saveLab).not.toHaveBeenCalled()
@@ -1442,7 +1470,7 @@ describe('Editor RAM validation', () => {
     expect(api.saveLab.mock.calls[0][1].nodes.map((node) => node.id)).not.toContain('1')
     expect(wrapper.find('.error.banner').exists()).toBe(false)
     expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
-    expect(wrapper.find('.ed-status').text()).toContain('saved')
+    expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
     wrapper.unmount()
   })
 
@@ -1561,7 +1589,7 @@ describe('Editor RAM validation', () => {
       flowOf(wrapper).vm.$emit('node-click', { node: other })
       await flushPromises()
       expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
-      expect(wrapper.find('.ed-status').text()).toContain('saved')
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
 
       vi.advanceTimersByTime(1500)
       await flushPromises()
@@ -1593,7 +1621,7 @@ describe('Editor RAM validation', () => {
       flowOf(wrapper).vm.$emit('node-click', { node: other })
       await flushPromises()
       expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
-      expect(wrapper.find('.ed-status').text()).toContain('saved')
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
 
       vi.advanceTimersByTime(1500)
       await flushPromises()
@@ -1770,7 +1798,7 @@ describe('Editor host network policy', () => {
   }
 
   async function showTable(wrapper) {
-    await wrapper.findAll('.ed-bottom button').find((button) => button.text() === 'Table').trigger('click')
+    await wrapper.find('button.mode-table').trigger('click')
     await flushPromises()
   }
 
@@ -1780,7 +1808,7 @@ describe('Editor host network policy', () => {
     const wrapper = await mountEditor()
     expect(api.host).toHaveBeenCalledTimes(1)
 
-    await wrapper.find('.ed-actions .add-network').trigger('click')
+    await wrapper.find('.ed-palette .add-network').trigger('click')
     await flushPromises()
     const picker = wrapper.find('.network-picker')
     await picker.find('input[aria-label="Network name"]').setValue('WAN')
@@ -1813,7 +1841,7 @@ describe('Editor host network policy', () => {
 
     expect(api.host).not.toHaveBeenCalled()
     expect(flow.props('nodes').find((node) => node.type === 'network').data.uplink).toBe('br0')
-    await wrapper.find('.ed-actions .add-network').trigger('click')
+    await wrapper.find('.ed-palette .add-network').trigger('click')
     await flushPromises()
     const types = wrapper.find('.network-picker select[aria-label="Network type"]')
       .findAll('option').map((option) => option.element.value)
@@ -1883,8 +1911,7 @@ describe('Editor host network policy', () => {
     session.user = { id: 'user2', username: 'editor', role: 'editor' }
     const wrapper = await mountEditor()
 
-    await wrapper.find('.ed-actions .yaml-source-button').trigger('click')
-    await flushPromises()
+    await openLabMenuAction(wrapper, '.yaml-source-button')
     expect(wrapper.find('.yaml-host-hint').text()).toContain('requires an administrator')
     expect(wrapper.find('.yaml-apply').element.disabled).toBe(true)
     await wrapper.find('.yaml-panel').findAll('button').find((button) => button.text() === 'Close').trigger('click')
@@ -1894,7 +1921,7 @@ describe('Editor host network policy', () => {
     expect(duplicate.element.disabled).toBe(true)
     expect(wrapper.find('[data-test="duplicate-host-hint"]').exists()).toBe(true)
 
-    await wrapper.findAll('.ed-topbar button').find((button) => button.text() === 'Snapshots').trigger('click')
+    await openLabMenuAction(wrapper, 'Snapshots')
     await flushPromises()
     expect(wrapper.find('[data-test="restore-host-hint"]').exists()).toBe(true)
     expect(wrapper.find('[data-test="restore-snapshot"]').element.disabled).toBe(true)
@@ -1902,12 +1929,11 @@ describe('Editor host network policy', () => {
 
     session.user = { id: 'user1', username: 'admin', role: 'admin' }
     const admin = await mountEditor()
-    await admin.find('.ed-actions .yaml-source-button').trigger('click')
-    await flushPromises()
+    await openLabMenuAction(admin, '.yaml-source-button')
     expect(admin.find('.yaml-host-hint').exists()).toBe(false)
     expect(admin.find('[data-test="duplicate-selection"]').element.disabled).toBe(false)
     expect(admin.find('[data-test="duplicate-host-hint"]').exists()).toBe(false)
-    await admin.findAll('.ed-topbar button').find((button) => button.text() === 'Snapshots').trigger('click')
+    await openLabMenuAction(admin, 'Snapshots')
     await flushPromises()
     expect(admin.find('[data-test="restore-snapshot"]').element.disabled).toBe(false)
     admin.unmount()

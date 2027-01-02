@@ -125,7 +125,7 @@ try {
     const accept = (dialog) => dialog.accept()
     page.on('dialog', accept)
     try {
-      await page.getByRole('link', { name: '← Labs' }).click()
+      await page.getByRole('link', { name: 'Back to Labs' }).click()
       await page.waitForURL('**/ui/labs')
     } finally {
       page.off('dialog', accept)
@@ -142,6 +142,27 @@ try {
     } finally {
       page.off('dialog', handler)
     }
+  }
+
+  const openLabMenu = async (target = page) => {
+    await target.locator('[data-test="lab-menu"]').click()
+    await target.waitForSelector('.editor-menu-panel', { timeout: 5000 })
+  }
+  const closeEditorMenu = async (target = page) => {
+    if (await target.locator('.editor-menu-panel').count()) {
+      await target.keyboard.press('Escape')
+      await target.waitForFunction(() => !document.querySelector('.editor-menu-panel'), null, { timeout: 5000 })
+    }
+  }
+  const labMenuAction = async (label, target = page) => {
+    await openLabMenu(target)
+    const item = target.locator('.editor-menu-panel .editor-menu-item').filter({ hasText: label }).first()
+    await item.click()
+    await target.waitForFunction(() => !document.querySelector('.editor-menu-panel'), null, { timeout: 5000 }).catch(() => {})
+  }
+  const labMenuTestIdAction = async (testId, target = page) => {
+    await openLabMenu(target)
+    await target.locator(`[data-test="${testId}"]`).first().click()
   }
 
   // General settle helper: wait until the stored revision and the save label
@@ -283,15 +304,45 @@ try {
   })
 
   await recordResponsive('tabletEditorLayout', async () => {
-    // The top bar wraps differently across 641-820px: its mock height is ~124px
-    // at 700px but only ~83px at 768px. Check both so a panel top that only
-    // clears the wider breakpoint cannot pass the suite.
     const byWidth = {}
-    for (const width of [768, 700]) {
-      await page.setViewportSize({ width, height: 900 })
+    for (const [width, height] of [[768, 1024], [700, 900]]) {
+      await page.setViewportSize({ width, height })
       await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
       await page.waitForSelector('.ed-topbar', { timeout: 15000 })
-      const layout = await page.evaluate(() => {
+      await page.waitForSelector('.ed-palette .add-node', { timeout: 10000 })
+      const initial = await page.evaluate(() => {
+        const box = (selector) => {
+          const element = document.querySelector(selector)
+          if (!element) return null
+          const rect = element.getBoundingClientRect()
+          if (!rect.width || !rect.height) return null
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+        }
+        const topbar = box('.ed-topbar')
+        const palette = box('.ed-palette')
+        const inspector = box('.floating-inspector:not(.network-inspector)')
+        const overlaps = (a, b) => !!(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+        return {
+          topbar, palette, inspector,
+          inspectorDefaultHidden: !inspector,
+          paletteOverlap: overlaps(topbar, palette) || overlaps(topbar, box('.editor-workspace')),
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          paletteActions: [...document.querySelectorAll('.ed-palette .palette-action')].map((button) => {
+            const rect = button.getBoundingClientRect()
+            return { label: button.getAttribute('aria-label'), width: rect.width, height: rect.height }
+          })
+        }
+      })
+      // Open the contextual inspector by selecting a node; it must stay inside
+      // the compact workspace sheet and never overlap the command bar.
+      await page.locator('.lab-node').first().evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+      await page.waitForFunction(() => {
+        const inspector = document.querySelector('.floating-inspector:not(.network-inspector)')
+        return Boolean(inspector) && inspector.getBoundingClientRect().height > 0
+      }, null, { timeout: 10000 })
+      const selected = await page.evaluate(() => {
         const box = (selector) => {
           const element = document.querySelector(selector)
           if (!element) return null
@@ -301,21 +352,47 @@ try {
         }
         const topbar = box('.ed-topbar')
         const inspector = box('.floating-inspector:not(.network-inspector)')
-        const palette = box('.floating-palette')
-        const overlaps = (panel) => !!(topbar && panel
-          && topbar.left < panel.right && topbar.right > panel.left
-          && topbar.top < panel.bottom && topbar.bottom > panel.top)
+        const palette = box('.ed-palette')
+        const status = box('.ed-status')
+        const overlaps = (a, b) => !!(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
         return {
-          topbar, inspector, palette,
-          inspectorOverlap: overlaps(inspector), paletteOverlap: overlaps(palette)
+          inspector,
+          inspectorOverlap: overlaps(topbar, inspector) || overlaps(palette, inspector) || overlaps(status, inspector),
+          inspectorSheet: document.querySelector('.right-workspace')?.classList.contains('right-workspace') === true
         }
       })
+      // View menu must remain usable and clamped at tablet width.
+      await page.locator('[data-test="view-menu"]').click()
+      await page.waitForSelector('.editor-menu-panel')
+      const menu = await page.evaluate(() => {
+        const panel = document.querySelector('.editor-menu-panel')
+        const rect = panel?.getBoundingClientRect()
+        return {
+          text: panel?.innerText || '',
+          rect: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null,
+          viewport: { width: window.innerWidth, height: window.innerHeight }
+        }
+      })
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => !document.querySelector('.editor-menu-panel'), null, { timeout: 5000 })
+      const layout = { ...initial, selected }
       byWidth[width] = layout
-      // The editor only renders the Inspector; the palette panel is optional.
-      if (!layout.topbar || !layout.inspector || layout.inspectorOverlap
-        || (layout.palette && layout.paletteOverlap)) {
-        throw new Error(`tablet editor chrome overlaps at ${width}px: ${JSON.stringify(byWidth)}`)
+      const issues = []
+      if (!initial.topbar || !initial.palette || !initial.inspectorDefaultHidden || initial.paletteOverlap) {
+        issues.push(`layout:${JSON.stringify(layout)}`)
       }
+      if (initial.scrollWidth > initial.clientWidth + 1) issues.push(`page overflow:${JSON.stringify(initial)}`)
+      if (initial.paletteActions.length !== 5 || initial.paletteActions.some((action) => !action.label || action.width < 40 || action.height < 40)) {
+        issues.push(`palette:${JSON.stringify(initial.paletteActions)}`)
+      }
+      if (!selected.inspector || selected.inspectorOverlap) issues.push(`inspector:${JSON.stringify(selected)}`)
+      if (!menu.rect || menu.rect.left < -1 || menu.rect.right > menu.viewport.width + 1 || menu.rect.top < -1 || menu.rect.bottom > menu.viewport.height + 1) {
+        issues.push(`view menu out of viewport:${JSON.stringify(menu)}`)
+      }
+      if (!['Grid', 'Snap', 'Minimap', 'Inspector', 'Presentation', 'Table'].every((label) => menu.text.includes(label))) {
+        issues.push(`view menu missing items:${menu.text}`)
+      }
+      if (issues.length) throw new Error(`tablet editor layout failed at ${width}px: ${issues.join('; ')}`)
     }
     return byWidth
   })
@@ -351,17 +428,82 @@ try {
         return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
       }
       const topbar = box('.ed-topbar')
+      const palette = box('.ed-palette')
       const inspector = box('.floating-inspector:not(.network-inspector)')
-      const overlap = !!(topbar && inspector
-        && topbar.left < inspector.right && topbar.right > inspector.left
-        && topbar.top < inspector.bottom && topbar.bottom > inspector.top)
-      return { topbar, inspector, overlap }
+      const controls = box('.vue-flow__controls')
+      const minimap = box('.vue-flow__minimap')
+      const status = box('.ed-status')
+      const overlaps = (a, b) => !!(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+      return {
+        topbar, palette, controls, minimap, status, inspector,
+        inspectorDefaultHidden: !inspector,
+        overlap: overlaps(topbar, inspector) || overlaps(palette, inspector) || overlaps(status, inspector),
+        controlsOverlap: overlaps(controls, status) || overlaps(minimap, status),
+        paletteActions: [...document.querySelectorAll('.ed-palette .palette-action')].map((button) => {
+          const rect = button.getBoundingClientRect()
+          return {
+            label: button.getAttribute('aria-label'),
+            title: button.getAttribute('title'),
+            width: rect.width,
+            height: rect.height
+          }
+        }),
+        pageScrollWidth: document.documentElement.scrollWidth,
+        pageClientWidth: document.documentElement.clientWidth
+      }
     })
     const controlNames = await page.locator('.vue-flow__controls-button').evaluateAll((buttons) => buttons.map((button) => ({
       ariaLabel: button.getAttribute('aria-label') || '',
       title: button.getAttribute('title') || '',
       text: (button.textContent || '').trim()
     })))
+    // Every former bottom-toolbar command must be reachable via View on a phone.
+    await page.locator('[data-test="view-menu"]').click()
+    await page.waitForSelector('.editor-menu-panel')
+    const viewMenu = await page.evaluate(() => {
+      const panel = document.querySelector('.editor-menu-panel')
+      const rect = panel?.getBoundingClientRect()
+      return {
+        text: panel?.innerText || '',
+        rect: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null,
+        viewport: { width: window.innerWidth, height: window.innerHeight }
+      }
+    })
+    await page.locator('[data-test="view-table"]').click()
+    await page.waitForSelector('.node-table')
+    const tableViaMenu = await page.locator('.node-table').isVisible()
+    await page.locator('[data-test="view-menu"]').click()
+    await page.locator('[data-test="view-canvas"]').click()
+    await page.waitForFunction(() => !document.querySelector('.node-table'), null, { timeout: 5000 })
+    const canvasViaMenu = await page.locator('.vue-flow').isVisible()
+    // Selecting a node opens the compact inspector sheet without colliding.
+    await page.locator('.lab-node').first().click()
+    await page.waitForFunction(() => {
+      const inspector = document.querySelector('.floating-inspector:not(.network-inspector)')
+      return Boolean(inspector) && inspector.getBoundingClientRect().height > 0
+    }, null, { timeout: 10000 })
+    const inspectorEvidence = await page.evaluate(() => {
+      const box = (selector) => {
+        const element = document.querySelector(selector)
+        if (!element) return null
+        const rect = element.getBoundingClientRect()
+        if (!rect.width || !rect.height) return null
+        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+      }
+      const overlaps = (a, b) => !!(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+      const topbar = box('.ed-topbar')
+      const inspector = box('.floating-inspector:not(.network-inspector)')
+      const palette = box('.ed-palette')
+      const status = box('.ed-status')
+      return {
+        inspector,
+        overlap: overlaps(topbar, inspector) || overlaps(palette, inspector) || overlaps(status, inspector),
+        withinViewport: Boolean(inspector) && inspector.left >= -1 && inspector.right <= window.innerWidth + 1
+          && inspector.top >= -1 && inspector.bottom <= window.innerHeight + 1
+      }
+    })
+    await page.locator('.floating-inspector:not(.network-inspector) button[aria-label="Collapse inspector"]').click()
+    await page.waitForFunction(() => !document.querySelector('.right-workspace')?.offsetParent, null, { timeout: 5000 })
     const longName = 'A deliberately long laboratory name for the phone top bar'
     await page.locator('.lab-name').fill(longName)
     const nameEvidence = await page.evaluate(() => {
@@ -376,13 +518,28 @@ try {
         topbarClientWidth: topbar?.clientWidth || 0
       }
     })
-    const evidence = { layout, controlNames, nameEvidence }
+    const evidence = { layout, controlNames, viewMenu, tableViaMenu, canvasViaMenu, inspectorEvidence, nameEvidence }
     const issues = []
-    if (!layout.topbar || !layout.inspector || layout.overlap) {
-      issues.push(`chrome overlap: ${JSON.stringify(layout)}`)
+    if (!layout.topbar || !layout.palette || !layout.controls || !layout.minimap || !layout.inspectorDefaultHidden
+      || layout.controlsOverlap || layout.pageScrollWidth > layout.pageClientWidth + 1) {
+      issues.push(`chrome layout: ${JSON.stringify(layout)}`)
+    }
+    if (layout.paletteActions.length !== 5 || layout.paletteActions.some((action) => (
+      !action.label || !action.title || action.width < 40 || action.height < 40
+    ))) {
+      issues.push(`phone palette actions: ${JSON.stringify(layout.paletteActions)}`)
     }
     if (controlNames.length < 4 || controlNames.some((name) => !name.ariaLabel && !name.title && !name.text)) {
       issues.push(`unnamed canvas controls: ${JSON.stringify(controlNames)}`)
+    }
+    if (!viewMenu.rect || viewMenu.rect.left < -1 || viewMenu.rect.right > viewMenu.viewport.width + 1
+      || viewMenu.rect.top < -1 || viewMenu.rect.bottom > viewMenu.viewport.height + 1
+      || !['Canvas', 'Table', 'Grid', 'Snap', 'Minimap', 'Inspector', 'Presentation'].every((label) => viewMenu.text.includes(label))) {
+      issues.push(`phone view menu: ${JSON.stringify(viewMenu)}`)
+    }
+    if (!tableViaMenu || !canvasViaMenu) issues.push('phone canvas/table switch failed')
+    if (!inspectorEvidence.inspector || inspectorEvidence.overlap || !inspectorEvidence.withinViewport) {
+      issues.push(`phone inspector sheet: ${JSON.stringify(inspectorEvidence)}`)
     }
     if (nameEvidence.value !== longName || nameEvidence.title !== longName) {
       issues.push(`full lab name is not exposed at 390px: ${JSON.stringify(nameEvidence)}`)
@@ -401,10 +558,343 @@ try {
     return evidence
   })
 
+  await recordResponsive('compactConsoleStatusActions', async () => {
+    const evidence = {}
+    for (const [width, height] of [[390, 844], [768, 1024]]) {
+      await page.setViewportSize({ width, height })
+      await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+      await page.waitForSelector('.lab-node', { timeout: 15000 })
+      // Select the stopped R2 so Wipe selected is eligible for confirmation.
+      await page.locator('.lab-node').filter({ hasText: 'R2' }).click()
+      await page.waitForFunction(() => {
+        const inspector = document.querySelector('.floating-inspector:not(.network-inspector)')
+        return Boolean(inspector) && inspector.getBoundingClientRect().height > 0
+      }, null, { timeout: 10000 })
+      await page.getByRole('button', { name: 'Console', exact: true }).click()
+      await page.waitForSelector('.console-dock')
+      await page.waitForSelector('.xterm')
+      await page.waitForTimeout(250)
+      const layout = await page.evaluate(() => {
+        const box = (element) => {
+          if (!element) return null
+          const rect = element.getBoundingClientRect()
+          return {
+            left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom,
+            width: rect.width, height: rect.height
+          }
+        }
+        const statusElement = document.querySelector('.ed-status')
+        const dock = box(document.querySelector('.console-dock'))
+        const status = box(statusElement)
+        const statusStyle = statusElement ? getComputedStyle(statusElement) : null
+        const buttons = ['duplicate-selection', 'paste-selection', 'wipe-selected'].map((id) => {
+          const element = document.querySelector(`[data-test="${id}"]`)
+          const rect = box(element)
+          const point = rect
+            ? document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+            : null
+          return {
+            id,
+            box: rect,
+            disabled: element ? element.disabled : null,
+            label: element ? element.textContent.trim() : '',
+            display: element ? getComputedStyle(element).display : null,
+            visibility: element ? getComputedStyle(element).visibility : null,
+            hit: Boolean(element && point && (element.contains(point) || point.contains(element)))
+          }
+        })
+        const hint = document.querySelector('[data-test="duplicate-host-hint"]')
+        return {
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          dock,
+          status,
+          statusDisplay: statusStyle?.display || '',
+          statusVisibility: statusStyle?.visibility || '',
+          buttons,
+          hintText: hint ? hint.textContent.trim() : '',
+          pageScrollWidth: document.documentElement.scrollWidth,
+          pageClientWidth: document.documentElement.clientWidth
+        }
+      })
+      let wipePrompt = ''
+      const dialogPromise = page.waitForEvent('dialog', { timeout: 5000 })
+      const clickPromise = page.locator('[data-test="wipe-selected"]').click({ timeout: 5000 })
+      const dialog = await dialogPromise
+      wipePrompt = dialog.message()
+      await dialog.dismiss()
+      await clickPromise
+      await page.waitForTimeout(150)
+      const after = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
+      const evidenceForWidth = { layout, wipePrompt, nodesAfterCancel: after.lab.node_list.length }
+      evidence[`${width}x${height}`] = evidenceForWidth
+      const issues = []
+      if (!layout.dock || !layout.status || layout.statusDisplay === 'none') {
+        issues.push(`status hidden or missing: ${JSON.stringify(layout)}`)
+      }
+      if (layout.status && layout.dock && layout.status.bottom > layout.dock.top + 1) {
+        issues.push(`status overlaps console dock: ${JSON.stringify({ status: layout.status, dock: layout.dock })}`)
+      }
+      if (layout.buttons.length !== 3 || layout.buttons.some((button) => (
+        !button.box || button.box.width <= 0 || button.box.height <= 0
+        || button.display === 'none' || button.visibility === 'hidden' || !button.hit
+      ))) {
+        issues.push(`status actions are not individually hit-testable: ${JSON.stringify(layout.buttons)}`)
+      }
+      if (layout.status && layout.status.left < -1 || layout.status && layout.status.right > layout.viewport.width + 1) {
+        issues.push(`status out of viewport: ${JSON.stringify(layout.status)}`)
+      }
+      if (layout.pageScrollWidth > layout.pageClientWidth + 1) {
+        issues.push(`page overflow with console open: ${layout.pageScrollWidth}/${layout.pageClientWidth}`)
+      }
+      if (!/1 selected node/.test(wipePrompt)) {
+        issues.push(`wipe selected action was not reachable: ${JSON.stringify(wipePrompt)}`)
+      }
+      if (after.lab.node_list.length !== 2) {
+        issues.push(`cancelling wipe changed nodes: ${after.lab.node_list.length}`)
+      }
+      if (issues.length) throw new Error(`compact console status actions failed at ${width}px: ${issues.join('; ')}`)
+    }
+    return evidence
+  })
+
+  await recordResponsive('inspectorScrollReachability', async () => {
+    const evidence = {}
+    const measurePane = async (pane, paneSelector, finalSelector, label) => {
+      await pane.evaluate((element) => {
+        element.querySelectorAll('details').forEach((section) => { section.open = true })
+      })
+      await page.waitForTimeout(120)
+      const before = await page.evaluate((selector) => {
+        const element = document.querySelector(selector)
+        const box = (node) => {
+          if (!node) return null
+          const rect = node.getBoundingClientRect()
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+        }
+        return {
+          pane: {
+            box: box(element),
+            clientHeight: element.clientHeight,
+            scrollHeight: element.scrollHeight,
+            scrollTop: element.scrollTop,
+            overflowY: getComputedStyle(element).overflowY
+          },
+          sections: [...element.querySelectorAll('details.inspector-section')].map((section) => ({
+            section: section.dataset.section,
+            open: section.open,
+            clientHeight: section.clientHeight,
+            scrollHeight: section.scrollHeight,
+            box: box(section)
+          })),
+          pageScrollWidth: document.documentElement.scrollWidth,
+          pageClientWidth: document.documentElement.clientWidth,
+          bodyScrollHeight: document.documentElement.scrollHeight,
+          bodyClientHeight: document.documentElement.clientHeight
+        }
+      }, paneSelector)
+      const box = before.pane.box
+      await page.mouse.move(box.left + box.width / 2, box.top + Math.min(box.height / 2, 120))
+      await page.mouse.wheel(0, 6000)
+      await page.waitForTimeout(200)
+      const wheelScrollTop = await pane.evaluate((element) => element.scrollTop)
+
+      const finalControl = pane.locator(finalSelector).last()
+      await finalControl.scrollIntoViewIfNeeded()
+      await page.waitForTimeout(120)
+      const finalState = await finalControl.evaluate((element, paneSel) => {
+        const paneEl = document.querySelector(paneSel)
+        const rect = element.getBoundingClientRect()
+        const paneRect = paneEl.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        return {
+          tag: element.tagName,
+          box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+          insidePane: rect.top >= paneRect.top - 1 && rect.bottom <= paneRect.bottom + 1
+            && rect.left >= paneRect.left - 1 && rect.right <= paneRect.right + 1,
+          hit: Boolean(hit && (hit === element || element.contains(hit) || hit.contains(element))),
+          focusedBefore: document.activeElement === element
+        }
+      }, paneSelector)
+      await finalControl.focus()
+      const focused = await finalControl.evaluate((element) => document.activeElement === element)
+
+      // Header/collapse control must remain usable; scroll back to the top
+      // with a real wheel gesture, then hit-test the header button.
+      await page.mouse.move(box.left + box.width / 2, box.top + Math.min(box.height / 2, 120))
+      await page.mouse.wheel(0, -12000)
+      await page.waitForTimeout(200)
+      const topAfterWheel = await pane.evaluate((element) => element.scrollTop)
+      const collapseButton = pane.locator('button[aria-label="Collapse inspector"]').first()
+      const collapseState = await collapseButton.evaluate((element, paneSel) => {
+        const paneEl = document.querySelector(paneSel)
+        const rect = element.getBoundingClientRect()
+        const paneRect = paneEl.getBoundingClientRect()
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+        return {
+          box: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height },
+          insidePane: rect.top >= paneRect.top - 1 && rect.bottom <= paneRect.bottom + 1,
+          hit: Boolean(hit && (hit === element || element.contains(hit) || hit.contains(element)))
+        }
+      }, paneSelector)
+      await collapseButton.focus()
+      const collapseFocused = await collapseButton.evaluate((element) => document.activeElement === element)
+
+      const result = {
+        before,
+        wheelScrollTop,
+        finalState,
+        focused,
+        topAfterWheel,
+        collapseState,
+        collapseFocused
+      }
+      const issues = []
+      if (!before.pane.box || before.pane.overflowY !== 'auto') issues.push(`pane missing/not scrollable: ${JSON.stringify(before.pane)}`)
+      if (before.pane.scrollHeight <= before.pane.clientHeight + 1) {
+        issues.push(`pane content did not overflow/scroll: ${JSON.stringify(before.pane)}`)
+      }
+      if (wheelScrollTop <= 0) issues.push(`wheel did not scroll pane: ${wheelScrollTop}`)
+      if (topAfterWheel !== 0 && topAfterWheel > 2) issues.push(`wheel did not return pane to top: ${topAfterWheel}`)
+      if (before.sections.some((section) => !section.open || section.scrollHeight > section.clientHeight + 1)) {
+        issues.push(`section clipped instead of natural height: ${JSON.stringify(before.sections)}`)
+      }
+      if (!finalState.insidePane || !finalState.hit || !focused) {
+        issues.push(`final control not reachable: ${JSON.stringify(finalState)} focused=${focused}`)
+      }
+      if (!collapseState.insidePane || !collapseState.hit || !collapseFocused) {
+        issues.push(`header collapse control not usable: ${JSON.stringify(collapseState)} focused=${collapseFocused}`)
+      }
+      if (before.pageScrollWidth > before.pageClientWidth + 1 || before.bodyScrollHeight > before.bodyClientHeight + 1) {
+        issues.push(`page overflow: ${before.pageScrollWidth}/${before.pageClientWidth} ${before.bodyScrollHeight}/${before.bodyClientHeight}`)
+      }
+      evidence[label] = result
+      if (issues.length) throw new Error(`${label} inspector scroll failed: ${issues.join('; ')}`)
+    }
+
+    for (const [width, height] of [[1440, 900], [1280, 720], [768, 1024], [390, 844]]) {
+      await page.setViewportSize({ width, height })
+      await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+      await page.waitForSelector('.lab-node', { timeout: 15000 })
+      await page.locator('.lab-node').first().click({ button: 'right' })
+      await page.waitForSelector('.context-menu')
+      await page.locator('.context-menu').getByText('Open console', { exact: true }).click()
+      await page.waitForSelector('.console-dock')
+      await page.waitForSelector('.xterm')
+      await page.waitForTimeout(200)
+      const devicePane = page.locator('.floating-inspector:not(.network-inspector)')
+      await devicePane.waitFor({ state: 'visible', timeout: 10000 })
+      await measurePane(
+        devicePane,
+        '.floating-inspector:not(.network-inspector)',
+        'details[data-section="advanced"] label:has-text("Serial ports") input',
+        `device-${width}x${height}`
+      )
+      if (width === 1280 || width === 390) {
+        // Use the same selection path as the other canvas tests when the
+        // short console-open canvas leaves the node partly under the status bar.
+        await page.locator('.network-node').first().evaluate((element) => {
+          element.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        })
+        const networkPane = page.locator('.network-inspector')
+        await networkPane.waitFor({ state: 'visible', timeout: 10000 })
+        await measurePane(
+          networkPane,
+          '.network-inspector',
+          '.inspector-actions button.danger',
+          `network-${width}x${height}`
+        )
+      }
+    }
+    return evidence
+  })
+
+  await recordResponsive('editorBreakpoints', async () => {
+    const sizes = [
+      [1920, 1080], [1440, 900], [1366, 768], [1280, 720],
+      [1024, 768], [768, 1024], [390, 844]
+    ]
+    const evidence = {}
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height })
+      await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+      await page.waitForSelector('.ed-topbar', { timeout: 15000 })
+      await page.waitForSelector('.vue-flow__controls-button', { timeout: 15000 })
+      await page.waitForSelector('.ed-palette .add-node', { timeout: 10000 })
+      const layout = await page.evaluate(() => {
+        const box = (selector) => {
+          const element = document.querySelector(selector)
+          if (!element) return null
+          const rect = element.getBoundingClientRect()
+          if (!rect.width || !rect.height) return null
+          return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+        }
+        const overlaps = (a, b) => !!(a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top)
+        const topbar = box('.ed-topbar')
+        const palette = box('.ed-palette')
+        const controls = box('.vue-flow__controls')
+        const minimap = box('.vue-flow__minimap')
+        const status = box('.ed-status')
+        const labMenu = box('[data-test="lab-menu"]')
+        const viewMenu = box('[data-test="view-menu"]')
+        const actions = [...document.querySelectorAll('.ed-palette .palette-action')].map((button) => {
+          const rect = button.getBoundingClientRect()
+          return { label: button.getAttribute('aria-label'), width: rect.width, height: rect.height }
+        })
+        return {
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          topbar, palette, controls, minimap, status, labMenu, viewMenu,
+          modeSwitchVisible: Boolean(box('.mode-switch')),
+          actions,
+          overlap: overlaps(controls, status) || overlaps(minimap, status) || overlaps(topbar, palette),
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          bodyScrollHeight: document.documentElement.scrollHeight,
+          bodyClientHeight: document.documentElement.clientHeight
+        }
+      })
+      await page.locator('[data-test="lab-menu"]').click()
+      await page.waitForSelector('.editor-menu-panel')
+      const labMenu = await page.evaluate(() => {
+        const panel = document.querySelector('.editor-menu-panel')
+        const rect = panel?.getBoundingClientRect()
+        return {
+          text: panel?.innerText || '',
+          rect: rect ? { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } : null,
+          viewport: { width: window.innerWidth, height: window.innerHeight }
+        }
+      })
+      await page.keyboard.press('Escape')
+      await page.waitForFunction(() => !document.querySelector('.editor-menu-panel'), null, { timeout: 5000 })
+      const layoutEvidence = { layout, labMenu }
+      evidence[`${width}x${height}`] = layoutEvidence
+      const issues = []
+      if (!layout.topbar || !layout.palette || !layout.controls || !layout.minimap || !layout.status
+        || !layout.labMenu || !layout.viewMenu) {
+        issues.push(`missing chrome:${JSON.stringify(layout)}`)
+      }
+      if (layout.scrollWidth > layout.clientWidth + 1) issues.push(`horizontal page scroll:${JSON.stringify(layout)}`)
+      if (layout.bodyScrollHeight > layout.bodyClientHeight + 1) issues.push(`vertical page scroll:${JSON.stringify(layout)}`)
+      if (layout.overlap) issues.push(`chrome overlap:${JSON.stringify(layout)}`)
+      if (layout.actions.length !== 5 || layout.actions.some((action) => !action.label || action.width < 40 || action.height < 40)) {
+        issues.push(`palette actions:${JSON.stringify(layout.actions)}`)
+      }
+      if (width >= 1024 && layout.topbar.height > 64) issues.push(`desktop command bar not single-row:${layout.topbar.height}`)
+      if (width >= 1024 && !layout.modeSwitchVisible) issues.push('desktop canvas/table switch hidden')
+      if (width <= 820 && layout.modeSwitchVisible) issues.push('phone/tablet mode switch should live in View menu')
+      if (!labMenu.rect || labMenu.rect.left < -1 || labMenu.rect.right > labMenu.viewport.width + 1
+        || labMenu.rect.top < -1 || labMenu.rect.bottom > labMenu.viewport.height + 1
+        || !['Save', 'Snapshots', 'Lab info', 'Wipe lab'].every((label) => labMenu.text.toLowerCase().includes(label.toLowerCase()))) {
+        issues.push(`lab menu:${JSON.stringify(labMenu)}`)
+      }
+      if (issues.length) throw new Error(`editor breakpoint ${width}x${height} failed: ${issues.join('; ')}`)
+    }
+    return evidence
+  })
+
   await recordResponsive('phoneSnapshotModal', async () => {
     await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
     await page.waitForSelector('.ed-topbar', { timeout: 15000 })
-    await page.getByRole('button', { name: 'Snapshots' }).click()
+    await labMenuAction('Snapshots')
     await page.locator('.snapshot-modal input[aria-label="Snapshot name"]').fill('phone check')
     await page.getByRole('button', { name: 'Create snapshot' }).click()
     await page.waitForFunction(
@@ -707,10 +1197,18 @@ try {
   }
 
   const editorButtons = (await page.locator('.editor button').allTextContents()).map((text) => text.trim())
-  const yamlButtonWithoutMarker = await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).count()
-  const addLinkTop = await page.locator('.ed-actions button').filter({ hasText: '+ Add link' }).count()
-  const addLinkBottom = await page.locator('.ed-bottom button').filter({ hasText: 'Add link' }).count()
-  const addLinkEnabled = await page.locator('.ed-actions button').filter({ hasText: '+ Add link' }).isEnabled()
+  await openLabMenu()
+  const yamlButtonWithoutMarker = await page.locator('.editor-menu-panel .yaml-source-button').count()
+  const labInfoWithoutMarker = (await page.locator('[data-test="lab-info"]').innerText()).replace(/\s+/g, ' ').trim()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('.editor-menu-panel'), null, { timeout: 5000 })
+  const addLinkTop = await page.locator('.ed-palette button.add-link').count()
+  const addLinkBottom = await page.locator('.ed-bottom').count()
+  const addLinkEnabled = await page.locator('.ed-palette button.add-link').isEnabled()
+  const palettePrimaryActions = await page.locator('.ed-palette .palette-action').evaluateAll((buttons) => buttons.map((button) => ({
+    label: button.getAttribute('aria-label'),
+    title: button.getAttribute('title')
+  })))
   const editorChrome = await readChromeLayout()
 
   // Editor refinements: Undo/Redo lead the action group, the inspector toggle
@@ -724,16 +1222,19 @@ try {
   }
   const undoBox = await page.locator('.ed-actions button[aria-label="Undo"]').boundingBox()
   const redoBox = await page.locator('.ed-actions button[aria-label="Redo"]').boundingBox()
-  const addNodeBox = await page.locator('.ed-actions .add-node').boundingBox()
+  const labMenuBox = await page.locator('[data-test="lab-menu"]').boundingBox()
+  const addNodeBox = await page.locator('.ed-palette .add-node').boundingBox()
   const undoRedoLeftOfAddNode = Boolean(
-    undoBox && redoBox && addNodeBox
-    && undoBox.x + undoBox.width <= addNodeBox.x
-    && redoBox.x + redoBox.width <= addNodeBox.x
+    undoBox && redoBox && labMenuBox
+    && undoBox.x + undoBox.width <= labMenuBox.x
+    && redoBox.x + redoBox.width <= labMenuBox.x
   )
+  const paletteAddNodeVisible = Boolean(addNodeBox && addNodeBox.width > 0 && addNodeBox.height > 0)
   const inspectorToggleButtons = await page.locator(
     '.ed-topbar button[title="Toggle inspector"], .ed-topbar button[aria-label="Toggle inspector"]'
   ).count()
-  const floatingInspectorVisible = await page.locator('.floating-inspector').first().isVisible()
+  const floatingInspectorDefaultVisible = await page.locator('.floating-inspector').first().isVisible()
+  let floatingInspectorVisible = false
 
   const deviceTwo = page.locator('.lab-node').nth(1)
   const deviceOne = page.locator('.lab-node').nth(0)
@@ -799,7 +1300,7 @@ try {
   await page.waitForSelector('.attach-network-dialog', { state: 'detached' })
 
   // Snapshot create/list.
-  await page.getByRole('button', { name: 'Snapshots' }).click()
+  await labMenuAction('Snapshots')
   await page.locator('.snapshot-modal input').fill('before changes')
   await page.getByRole('button', { name: 'Create snapshot' }).click()
   await page.waitForFunction(() => document.querySelector('.snapshot-modal tbody')?.textContent.includes('before changes'), null, { timeout: 10000 })
@@ -818,14 +1319,14 @@ try {
   await page.locator('.vue-flow__edge[data-id="e-0-1-0"] .vue-flow__edge-path').click({ button: 'right', force: true })
   await page.waitForSelector('.context-menu')
   const edgeMenu = await page.locator('.context-menu').innerText()
-  await page.getByText('Delete link', { exact: true }).click()
+  await page.locator('.context-menu').getByText('Delete link', { exact: true }).click()
   // A spoke edge owns one interface: the peer stays attached and the network
   // object remains.
   await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 2, null, { timeout: 10000 })
   const networkNodesAfterLinkDelete = await page.locator('.network-node').count()
 
   await page.locator('.lab-node').first().click({ button: 'right' })
-  await page.getByText('Add link…', { exact: true }).click()
+  await page.locator('.context-menu').getByText('Add link…', { exact: true }).click()
   await page.waitForSelector('.link-modal')
   const linkInterfaceOptions = await page.locator('select[aria-label="Interface A"] option').allTextContents()
   await page.getByRole('button', { name: 'Create link' }).click()
@@ -869,7 +1370,7 @@ try {
   const addedImageOptions = (await addedImageSelect.locator('option').allTextContents()).map((text) => text.trim())
 
   // Explicit link dialog with an IOL interface (e0/0, e0/1).
-  await page.locator('.ed-actions button').filter({ hasText: 'Add link' }).click()
+  await page.locator('.ed-palette button.add-link').click()
   await page.waitForSelector('.link-modal')
   await page.locator('select[aria-label="Node A"]').selectOption('3')
   const iolOptions = await page.locator('select[aria-label="Interface A"] option').allTextContents()
@@ -935,8 +1436,13 @@ try {
   await page.waitForSelector('.inspector label:has-text("Image") select')
   const switchedBackImage = await page.locator('.inspector label').filter({ hasText: 'Image' }).locator('select').inputValue()
 
-  // Inspector edit triggers autosave.
+  // Inspector edit triggers autosave; selecting opens the contextual inspector.
   await page.locator('.lab-node').first().click()
+  await page.waitForFunction(() => {
+    const inspector = document.querySelector('.floating-inspector:not(.network-inspector)')
+    return Boolean(inspector) && inspector.getBoundingClientRect().height > 0
+  }, null, { timeout: 10000 })
+  floatingInspectorVisible = await page.locator('.floating-inspector:not(.network-inspector)').isVisible()
   const imageSelect = page.locator('.inspector label').filter({ hasText: 'Image' }).locator('select')
   const imageOptions = await imageSelect.locator('option').allTextContents()
   const nameInput = page.locator('.inspector input').first()
@@ -1148,7 +1654,25 @@ try {
   captureEvidence.exportFilenameValid = /^.+-.+-.+-.+\.pcapng$/.test(filename) && !/[\\/:*?"<>|]/.test(filename)
   captureEvidence.exportMagic = readFileSync(downloadPath).subarray(0, 4).toString('hex')
 
-  await page.getByRole('button', { name: 'Stop capture' }).click()
+  // Regression guard for the live Apache harness: Stop lab, Stop node and
+  // Stop capture coexist here, so the capture stop must be an exact scoped
+  // target rather than a broad /^Stop/i role query.
+  const stopCaptureTarget = page.locator('.console-pane[data-capture="active"]')
+    .getByRole('button', { name: 'Stop capture', exact: true })
+  const stopRoleTargets = {
+    broadStop: await page.getByRole('button', { name: /^Stop/i }).count(),
+    stopLab: await page.getByRole('button', { name: 'Stop lab', exact: true }).count(),
+    stopNode: await page.getByRole('button', { name: 'Stop node', exact: true }).count(),
+    stopCaptureScoped: await stopCaptureTarget.count(),
+    stopCaptureVisible: await stopCaptureTarget.isVisible()
+  }
+  captureEvidence.stopRoleTargets = stopRoleTargets
+  if (stopRoleTargets.broadStop < 3 || stopRoleTargets.stopLab !== 1
+    || stopRoleTargets.stopNode !== 1 || stopRoleTargets.stopCaptureScoped !== 1
+    || !stopRoleTargets.stopCaptureVisible) {
+    throw new Error(`Stop role target evidence is wrong: ${JSON.stringify(stopRoleTargets)}`)
+  }
+  await stopCaptureTarget.click()
   captureEvidence.stoppedStatus = await page.getByTestId('capture-status').innerText()
   captureEvidence.sessionRetained = await page.locator('.capture-view').count()
   const normalCaptureState = await readCaptureState()
@@ -1298,6 +1822,36 @@ try {
   await page.waitForSelector('.template-picker')
   await page.locator('.picker-special button', { hasText: 'Add picture' }).click()
   await page.waitForSelector('.picture-node')
+
+  // Selecting actual text/picture annotations shows only annotation fields
+  // and actions; no device, console, runtime, capture or link controls leak.
+  const readAnnotationInspector = async (badge) => {
+    await page.waitForFunction((kind) => (
+      document.querySelector('.floating-inspector:not(.network-inspector) .inspector-heading .badge')?.textContent.trim() === kind
+    ), badge, { timeout: 10000 })
+    return page.locator('.floating-inspector:not(.network-inspector)').evaluate((pane) => ({
+      labels: [...pane.querySelectorAll('label')].map((label) => label.firstChild?.textContent?.trim() || ''),
+      buttons: [...pane.querySelectorAll('button')].map((button) => button.textContent.trim()).filter(Boolean),
+      sections: [...pane.querySelectorAll('details[data-section]')].map((section) => section.dataset.section),
+      inputs: [...pane.querySelectorAll('input')].map((input) => input.value)
+    }))
+  }
+  await page.locator('.text-node').evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  const textAnnotationInspector = await readAnnotationInspector('text')
+  if (JSON.stringify(textAnnotationInspector.labels) !== JSON.stringify(['Name'])
+    || JSON.stringify(textAnnotationInspector.buttons) !== JSON.stringify(['Delete'])
+    || JSON.stringify(textAnnotationInspector.sections) !== JSON.stringify(['annotation'])
+    || !/^Text/.test(textAnnotationInspector.inputs[0] || '')) {
+    throw new Error(`text annotation inspector leaked device fields/actions: ${JSON.stringify(textAnnotationInspector)}`)
+  }
+  await page.locator('.picture-node').evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  const pictureAnnotationInspector = await readAnnotationInspector('picture')
+  if (JSON.stringify(pictureAnnotationInspector.labels) !== JSON.stringify(['Name', 'Image'])
+    || JSON.stringify(pictureAnnotationInspector.buttons) !== JSON.stringify(['Delete'])
+    || JSON.stringify(pictureAnnotationInspector.sections) !== JSON.stringify(['annotation'])
+    || !/^Picture/.test(pictureAnnotationInspector.inputs[0] || '')) {
+    throw new Error(`picture annotation inspector leaked device fields/actions: ${JSON.stringify(pictureAnnotationInspector)}`)
+  }
   await page.getByRole('button', { name: 'Table' }).click()
   await page.waitForSelector('.node-table')
   const tableRows = await page.locator('.node-table tbody tr').count()
@@ -1382,6 +1936,27 @@ try {
   const networkLabelBefore = await page.locator('.network-node .node-label').first().innerText()
   const networkEdgesBefore = await page.locator('.vue-flow__edge').count()
 
+  // A VPCS node receives only its supported engine fields: no store image,
+  // ISO, NIC driver, Serial ports or NVRAM, and only the telnet console.
+  await page.locator('.lab-node').first().evaluate((element) => element.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+  await page.waitForFunction(() => (
+    document.querySelector('.floating-inspector:not(.network-inspector) .inspector-heading .badge')?.textContent.trim() === 'vpcs'
+  ), null, { timeout: 10000 })
+  const vpcsInspector = await page.locator('.floating-inspector:not(.network-inspector)').evaluate((pane) => ({
+    labels: [...pane.querySelectorAll('label')].map((label) => label.firstChild?.textContent?.trim() || ''),
+    sections: [...pane.querySelectorAll('details[data-section]')].map((section) => section.dataset.section),
+    fields: [...pane.querySelectorAll('label')].map((label) => ({
+      label: label.firstChild?.textContent?.trim() || '',
+      options: [...label.querySelectorAll('select option')].map((option) => option.value)
+    }))
+  }))
+  const vpcsConsole = vpcsInspector.fields.find((field) => field.label === 'Console')
+  if (vpcsInspector.labels.some((label) => ['Image', 'ISO', 'NIC driver', 'Serial ports', 'NVRAM (KiB)'].includes(label))
+    || vpcsInspector.sections.includes('advanced')
+    || JSON.stringify(vpcsConsole?.options) !== JSON.stringify(['telnet'])) {
+    throw new Error(`VPCS inspector leaked unsupported engine fields: ${JSON.stringify(vpcsInspector)}`)
+  }
+
   await page.locator('.add-network').click()
   await page.waitForSelector('.network-picker')
   await page.locator('.network-picker input[aria-label="Network name"]').fill('lan-b')
@@ -1407,7 +1982,7 @@ try {
   // references the new network.
   await page.locator('.lab-node').nth(1).click({ button: 'right' })
   await page.waitForSelector('.context-menu')
-  await page.getByText('Attach to network…', { exact: true }).click()
+  await page.locator('.context-menu').getByText('Attach to network…', { exact: true }).click()
   await page.waitForSelector('.attach-network-dialog')
   await page.locator('.attach-network-dialog select[aria-label="Network"]').selectOption(addedNetwork.id)
   await page.locator('.attach-network-dialog select[aria-label="Node"]').selectOption('2')
@@ -1424,7 +1999,7 @@ try {
   // Delete one link: only that interface detaches; both networks remain.
   await page.locator('.vue-flow__edge-path').first().click({ button: 'right', force: true })
   await page.waitForSelector('.context-menu')
-  await page.getByText('Delete link', { exact: true }).click()
+  await page.locator('.context-menu').getByText('Delete link', { exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('.vue-flow__edge').length === 1, null, { timeout: 10000 })
   const networksAfterLinkDelete = await page.locator('.network-node').count()
   await page.keyboard.press('Control+s')
@@ -1468,7 +2043,7 @@ try {
   await waitForEditorIdle(page)
   const initialFlowCount = await page.locator('.vue-flow__node').count()
   for (let index = 0; index < 3; index += 1) {
-    await page.locator('.ed-actions .add-node').click()
+    await page.locator('.ed-palette .add-node').click()
     await page.waitForSelector('.template-picker')
     await page.locator('.template-picker [data-group="ready"] li')
       .filter({ hasText: 'Linux' }).getByRole('button', { name: 'Add', exact: true }).click()
@@ -1558,7 +2133,7 @@ try {
   const attach = async (nodeIndex, nodeId, portIndex) => {
     await page.locator('.lab-node').nth(nodeIndex).click({ button: 'right' })
     await page.waitForSelector('.context-menu')
-    await page.getByText('Attach to network…', { exact: true }).click()
+    await page.locator('.context-menu').getByText('Attach to network…', { exact: true }).click()
     await page.waitForSelector('.attach-network-dialog')
     await page.locator('.attach-network-dialog select[aria-label="Network"]').selectOption('1')
     await page.locator('.attach-network-dialog select[aria-label="Node"]').selectOption(nodeId)
@@ -1625,7 +2200,10 @@ try {
   await fetch(`http://127.0.0.1:${mockPort}/__yaml`, { method: 'POST' })
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
-  const yamlButtonWithMarker = await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).count()
+  await openLabMenu()
+  const yamlButtonWithMarker = await page.locator('.editor-menu-panel .yaml-source-button').count()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('.editor-menu-panel'), null, { timeout: 5000 })
   const readYamlPanelLayout = () => page.evaluate(() => {
     const rect = (element) => {
       if (!element) return null
@@ -1651,7 +2229,7 @@ try {
     }
   })
   await waitForNoModalBackdrop()
-  await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).click()
+  await labMenuAction('YAML source')
   await page.waitForSelector('.yaml-panel')
   const yamlPanelLayout = await readYamlPanelLayout()
   await page.setViewportSize({ width: 700, height: 900 })
@@ -1669,7 +2247,7 @@ try {
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 2, null, { timeout: 15000 })
   await waitForNoModalBackdrop()
-  await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).click()
+  await labMenuAction('YAML source')
   await page.waitForSelector('.yaml-panel')
   const yamlApplyDisabledUnchanged = await page.locator('.yaml-panel .yaml-apply').isDisabled()
   await page.locator('.yaml-panel textarea[aria-label="Lab YAML source"]').fill(YAML_APPLIED_DOCUMENT)
@@ -1701,7 +2279,7 @@ try {
     staleState = await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json()
   }
   await waitForNoModalBackdrop()
-  await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).click()
+  await labMenuAction('YAML source')
   await page.waitForSelector('.yaml-panel .yaml-stale', { timeout: 10000 })
   const yamlStaleText = (await page.locator('.yaml-panel .yaml-stale').innerText()).trim()
   const yamlReapplyText = (await page.locator('.yaml-panel .yaml-reapply').innerText()).trim()
@@ -1720,7 +2298,7 @@ try {
   const reappliedUnchanged = resolvedState.lastYamlApply?.yaml === staleSource
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 3, null, { timeout: 15000 })
   await waitForNoModalBackdrop()
-  await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).click()
+  await labMenuAction('YAML source')
   await page.waitForSelector('.yaml-panel')
   const yamlStaleAfterReapply = await page.locator('.yaml-panel .yaml-stale').count()
   const yamlReapplyAfterReapply = await page.locator('.yaml-panel .yaml-reapply').count()
@@ -1738,7 +2316,7 @@ try {
   const yamlNetworkCount = await page.locator('.network-node').count()
   const yamlDirectEdgeCount = await page.locator('.vue-flow__edge').count()
   const yamlDirectTags = await page.locator('.link-port-tag').allTextContents()
-  await page.locator('.ed-bottom button').filter({ hasText: 'Table' }).click()
+  await page.locator('button.mode-table').click()
   await page.waitForSelector('.network-table')
   const yamlTableNetworks = (await page.locator('.network-table').innerText()).replace(/\s+/g, ' ').trim()
   await page.keyboard.press('Control+s')
@@ -1757,10 +2335,14 @@ try {
   })
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 15000 })
-  const composedYamlButton = await page.locator('.ed-actions').getByRole('button', { name: 'YAML', exact: true }).count()
+  await openLabMenu()
+  const composedYamlButton = await page.locator('.editor-menu-panel .yaml-source-button').count()
   const composedWorkspaceButton = await page.locator('[data-test="open-project-workspace"]').count()
+  const composedLabInfo = (await page.locator('[data-test="lab-info"]').innerText()).replace(/\s+/g, ' ').trim()
+  await page.keyboard.press('Escape')
+  await page.waitForFunction(() => !document.querySelector('.editor-menu-panel'), null, { timeout: 5000 })
   await waitForNoModalBackdrop()
-  await page.locator('[data-test="open-project-workspace"]').click()
+  await labMenuTestIdAction('open-project-workspace')
   await page.waitForSelector('[data-test="project-workspace"]')
   await page.waitForFunction(() => document.querySelector('[data-test="project-file-lab.yaml"]') && document.querySelector('[data-test="project-file-devices/r1.yaml"]'))
   const readWorkspaceLayout = () => page.evaluate(() => {
@@ -1865,7 +2447,7 @@ try {
   await page.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 1, null, { timeout: 15000 })
   await waitForNoModalBackdrop()
-  await page.locator('[data-test="open-project-workspace"]').click()
+  await labMenuTestIdAction('open-project-workspace')
   await page.waitForSelector('[data-test="project-workspace"]')
   await page.waitForFunction(() => document.querySelector('[data-test="project-saved-revision"]')?.textContent.trim() === '2')
   await page.locator('[data-test="project-validate-saved"]').click()
@@ -1881,7 +2463,7 @@ try {
 
   // Reopen: source and canvas agree; replace the working copy from a folder.
   await waitForNoModalBackdrop()
-  await page.locator('[data-test="open-project-workspace"]').click()
+  await labMenuTestIdAction('open-project-workspace')
   await page.waitForSelector('[data-test="project-workspace"]')
   await page.waitForFunction(() => document.querySelector('[data-test="project-saved-revision"]')?.textContent.trim() === '2')
   const composedAfterApplyStaleness = await page.locator('[data-test="project-staleness"]').getAttribute('data-state')
@@ -2438,7 +3020,7 @@ try {
   const adminAddedHost = afterAdminAdd.network_list.find((network) => network.type === 'host' && network.name !== 'WAN')
 
   await hostPage.locator('.lab-node').first().click({ button: 'right' })
-  await hostPage.getByText('Attach to network…', { exact: true }).click()
+  await hostPage.locator('.context-menu').getByText('Attach to network…', { exact: true }).click()
   await hostPage.waitForSelector('.attach-network-dialog')
   await hostPage.locator('.attach-network-dialog select[aria-label="Network"]').selectOption(adminAddedHost.id)
   await hostPage.locator('.attach-network-dialog select[aria-label="Interface"]').selectOption('0')
@@ -2469,7 +3051,7 @@ try {
   await mockFetch('/__host-uplinks', { uplinks: ['br0'], unreachable: false, bridgeMissing: true })
   await hostPage.reload()
   await hostPage.waitForSelector('.network-node', { timeout: 15000 })
-  await hostPage.getByRole('button', { name: '▶ Start lab' }).click()
+  await hostPage.getByRole('button', { name: 'Start lab' }).click()
   await hostPage.waitForFunction(() => [...document.querySelectorAll('.toast')]
     .some((toast) => /not an available Linux bridge/i.test(toast.textContent || '')), null, { timeout: 15000 })
   const startHostError = (await hostPage.locator('.toast').first().innerText()).replace(/\s+/g, ' ').trim()
@@ -2498,7 +3080,7 @@ try {
 
   // An editor may attach a node interface to the admin-provided uplink.
   await hostPage.locator('.lab-node').first().click({ button: 'right' })
-  await hostPage.getByText('Attach to network…', { exact: true }).click()
+  await hostPage.locator('.context-menu').getByText('Attach to network…', { exact: true }).click()
   await hostPage.waitForSelector('.attach-network-dialog')
   await hostPage.locator('.attach-network-dialog select[aria-label="Network"]').selectOption(adminAddedHost.id)
   await hostPage.locator('.attach-network-dialog select[aria-label="Interface"]').selectOption('1')
@@ -2510,6 +3092,10 @@ try {
   const editorReadOnlyBinding = (await hostPage.locator('[data-test="host-uplink-readonly"]').innerText()).replace(/\s+/g, ' ').trim()
   const editorReadOnlyType = await hostPage.locator('.network-inspector select[aria-label="Network type"]').isDisabled()
   const editorDeleteButtons = await hostPage.locator('.network-inspector .delete-network').count()
+  const editorHostUplinkSummary = (await hostPage.locator('.network-inspector details[data-section="host-uplink"] > summary').allTextContents())
+    .map((text) => text.trim()).join('')
+  const editorHostUplinkSectionCount = await hostPage.locator('.network-inspector details[data-section="host-uplink"]').count()
+  const editorHostResourceSectionCount = await hostPage.locator('.network-inspector details[data-section="resources"]').count()
   await hostPage.locator('.network-inspector input[aria-label="Network name"]').fill('WAN-editor')
   await hostPage.keyboard.press('Control+s')
   await waitForEditorIdle(hostPage)
@@ -2534,14 +3120,14 @@ try {
   const editorDeleteStatus = await putAsEditor(currentLab.network_list.filter((network) => network.type !== 'host'))
   const editorDeleteBody = await editorDeleteStatus.json()
 
-  await hostPage.locator('.ed-actions .yaml-source-button').click()
+  await labMenuAction('YAML source', hostPage)
   await hostPage.waitForSelector('.yaml-host-hint')
   const editorYamlHint = (await hostPage.locator('.yaml-host-hint').innerText()).replace(/\s+/g, ' ').trim()
   const editorYamlApplyDisabled = await hostPage.locator('.yaml-apply').isDisabled()
   await hostPage.locator('.yaml-panel').getByRole('button', { name: 'Close' }).click()
   const editorDuplicateDisabled = await hostPage.locator('[data-test="duplicate-selection"]').isDisabled()
   const editorDuplicateHint = await hostPage.locator('[data-test="duplicate-host-hint"]').count()
-  await hostPage.getByRole('button', { name: 'Snapshots' }).click()
+  await labMenuAction('Snapshots', hostPage)
   await hostPage.waitForSelector('[data-test="restore-host-hint"]')
   const editorRestoreHint = (await hostPage.locator('[data-test="restore-host-hint"]').innerText()).replace(/\s+/g, ' ').trim()
   const editorRestoreDisabled = await hostPage.locator('[data-test="restore-snapshot"]').isDisabled()
@@ -2563,6 +3149,7 @@ try {
     hostAttachedInterface,
     hostRequestsBeforeAdmin, hostRequestsBeforeEditor, hostRequestsAfterEditorOpen, hostNonAdminRequests,
     editorTypeOptions, editorReadOnlyBinding, editorReadOnlyType, editorDeleteButtons,
+    editorHostUplinkSummary, editorHostUplinkSectionCount, editorHostResourceSectionCount,
     editorSavedHost: editorSavedHost ? { name: editorSavedHost.name, type: editorSavedHost.type, uplink: editorSavedHost.uplink } : null,
     editorAttachedInterface: afterEditorSave.node_list[0]?.interfaces?.[1]?.network_id,
     emptyUplinksError, emptyUplinksAddDisabled, unreachableError, unreachableAddDisabled,
@@ -3916,6 +4503,12 @@ try {
     systemVersionBadges,
     systemPayloadCards,
     editorButtons,
+    yamlButtonWithoutMarker,
+    labInfoWithoutMarker,
+    palettePrimaryActions,
+    paletteAddNodeVisible,
+    floatingInspectorDefaultVisible,
+    composedLabInfo,
     addLinkTop,
     addLinkBottom,
     addLinkEnabled,
@@ -4199,9 +4792,7 @@ try {
   if (yamlStaleAfterReapply !== 0 || yamlReapplyAfterReapply !== 0) {
     throw new Error(`staleness warning did not clear after re-apply: ${yamlStaleAfterReapply}/${yamlReapplyAfterReapply}`)
   }
-  if (composedYamlButton !== 0 || composedWorkspaceButton !== 1) {
-    throw new Error(`composed editor source controls are wrong: yaml=${composedYamlButton} workspace=${composedWorkspaceButton}`)
-  }
+
   const ws = composedWorkspaceLayout
   const wsRatio = ws?.dialog?.width / ws?.backdrop?.width
   if (!(Math.abs(wsRatio - 0.8) <= 0.015)) {
@@ -4267,18 +4858,31 @@ try {
   if (composedReplacedRevision !== 3 || composedReplaceLabRevision !== 3 || composedReplacedStaleness !== 'source_newer') {
     throw new Error(`folder replace did not advance only the source draft: ${composedReplacedRevision}/${composedReplaceLabRevision}/${composedReplacedStaleness}`)
   }
-  if (!editorButtons.includes('+ Add link')) throw new Error(`top bar missing + Add link: ${editorButtons}`)
   if (editorButtons.includes('Save') || editorButtons.includes('Validate') || editorButtons.some((text) => /^Align/.test(text))) {
     throw new Error(`removed editor controls still present: ${editorButtons}`)
   }
-  if (addLinkTop !== 1 || addLinkBottom !== 0) throw new Error(`+ Add link is not in the top bar only: top=${addLinkTop} bottom=${addLinkBottom}`)
-  if (!addLinkEnabled) throw new Error('+ Add link is disabled')
+  if (addLinkTop !== 1 || addLinkBottom !== 0) throw new Error(`Add link is not a one-click palette action only: palette=${addLinkTop} oldBottom=${addLinkBottom}`)
+  if (!addLinkEnabled) throw new Error('Add link palette action is disabled')
+  const expectedPalette = ['Add node', 'Add link', 'Add network', 'Add text annotation', 'Add picture annotation']
+  if (JSON.stringify(palettePrimaryActions.map((action) => action.label)) !== JSON.stringify(expectedPalette)
+    || palettePrimaryActions.some((action) => !action.title)) {
+    throw new Error(`palette primary actions are incomplete: ${JSON.stringify(palettePrimaryActions)}`)
+  }
+  if (!paletteAddNodeVisible) throw new Error('Add node palette action is not visible')
   if (editorTopActions[0] !== 'Undo' || editorTopActions[1] !== 'Redo') {
     throw new Error(`Undo/Redo do not lead the top-bar actions: ${JSON.stringify(editorTopActions)}`)
   }
-  if (!undoRedoLeftOfAddNode) throw new Error('Undo/Redo are not rendered left of + Add node')
+  if (!undoRedoLeftOfAddNode) throw new Error('Undo/Redo are not rendered before the Lab/View menus')
   if (inspectorToggleButtons !== 0) throw new Error('Toggle inspector button is still present')
-  if (!floatingInspectorVisible) throw new Error('floating inspector is not visible without a selection')
+  if (floatingInspectorDefaultVisible) throw new Error('floating inspector is visible without a selection')
+  if (!floatingInspectorVisible) throw new Error('inspector did not open contextually after selecting a node')
+  if (!/rev \d+/i.test(labInfoWithoutMarker) || !/No external source/i.test(labInfoWithoutMarker)) {
+    throw new Error(`Lab info is missing revision/source for a canvas lab: ${labInfoWithoutMarker}`)
+  }
+  if (yamlButtonWithoutMarker !== 0) throw new Error('YAML entry is shown for a lab without a source marker')
+  if (composedYamlButton !== 0 || composedWorkspaceButton !== 1 || !/Project source/.test(composedLabInfo)) {
+    throw new Error(`composed lab source entries are wrong: yaml=${composedYamlButton} workspace=${composedWorkspaceButton} info=${composedLabInfo}`)
+  }
   if (linkBadgeBeforeHover !== '0') throw new Error(`link badge is visible before hover: ${linkBadgeBeforeHover}`)
   if (linkBadgeAfterHover !== '1') throw new Error(`link badge did not appear on hover: ${linkBadgeAfterHover}`)
   if (!linkDragPreview) throw new Error('device-to-device drag did not show the connection preview')
@@ -4324,6 +4928,11 @@ try {
   if (!consoleReconnect.buttonReady) throw new Error('Reconnect button did not return to a usable state after the successful refresh')
 
   const cap = captureEvidence
+  if (!cap.stopRoleTargets || cap.stopRoleTargets.broadStop < 3
+    || cap.stopRoleTargets.stopLab !== 1 || cap.stopRoleTargets.stopNode !== 1
+    || cap.stopRoleTargets.stopCaptureScoped !== 1 || !cap.stopRoleTargets.stopCaptureVisible) {
+    throw new Error(`Stop role target evidence is wrong: ${JSON.stringify(cap.stopRoleTargets)}`)
+  }
   if (!cap.submenuHasPorts) throw new Error('Capture submenu did not list canonical interfaces')
   if (!cap.helperAbsentDisabled || !cap.helperAbsentGuidance || !cap.browserStillEnabled) {
     throw new Error(`absent-helper fallback is wrong: ${JSON.stringify(cap)}`)
@@ -4756,6 +5365,14 @@ try {
   if (!/br0/.test(host.editorReadOnlyBinding) || !host.editorReadOnlyType || host.editorDeleteButtons !== 0) {
     throw new Error(`editor host inspector is not read-only: ${JSON.stringify({
       binding: host.editorReadOnlyBinding, typeDisabled: host.editorReadOnlyType, deleteButtons: host.editorDeleteButtons
+    })}`)
+  }
+  if (host.editorHostUplinkSectionCount !== 1 || !/^host uplink$/i.test(host.editorHostUplinkSummary)
+    || host.editorHostResourceSectionCount !== 0) {
+    throw new Error(`editor host binding is not in a Host uplink section: ${JSON.stringify({
+      summary: host.editorHostUplinkSummary,
+      sections: host.editorHostUplinkSectionCount,
+      resources: host.editorHostResourceSectionCount
     })}`)
   }
   if (host.editorAttachedInterface !== host.adminAddedHost.id) throw new Error(`editor could not attach to the host network: ${host.editorAttachedInterface}`)

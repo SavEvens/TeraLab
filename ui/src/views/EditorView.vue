@@ -12,7 +12,114 @@
       </div>
     </div>
 
-    <div v-if="editorReady" class="canvas">
+    <div v-if="editorReady" class="editor-frame">
+      <header v-if="!presentation" class="ed-topbar" aria-label="Editor command bar">
+        <router-link to="/labs" class="ed-back" aria-label="Back to Labs">
+          <EditorIcon name="arrow-left" />
+          <span>Back to Labs</span>
+        </router-link>
+        <div class="ed-title">
+          <input v-model="labName" class="lab-name" aria-label="Lab name" :title="labName" @input="dirty = true" />
+          <span :class="['save-state', { dirty: dirty || ramInvalid, conflict: Boolean(conflict), saving }]" role="status" aria-live="polite">{{ saveLabel }}</span>
+        </div>
+        <div class="ed-actions" role="toolbar" aria-label="Editor actions">
+          <button type="button" class="ghost icon" :disabled="!canUndo" aria-label="Undo" title="Undo (Ctrl+Z)" @click="undo"><EditorIcon name="undo" /></button>
+          <button type="button" class="ghost icon" :disabled="!canRedo" aria-label="Redo" title="Redo (Ctrl+Y)" @click="redo"><EditorIcon name="redo" /></button>
+          <div class="mode-switch" role="group" aria-label="Workspace view">
+            <button
+              type="button"
+              class="ghost mode-canvas"
+              :class="{ active: !showTable }"
+              :aria-pressed="!showTable ? 'true' : 'false'"
+              aria-label="Canvas"
+              title="Canvas view"
+              @click="showTable = false"
+            ><EditorIcon name="view" /><span>Canvas</span></button>
+            <button
+              type="button"
+              class="ghost mode-table"
+              :class="{ active: showTable }"
+              :aria-pressed="showTable ? 'true' : 'false'"
+              aria-label="Table"
+              title="Table view"
+              @click="showTable = true"
+            ><EditorIcon name="grid" /><span>Table</span></button>
+          </div>
+          <EditorMenu
+            label="Lab"
+            aria-label="Lab actions"
+            title="Lab actions: save, snapshots, source, apply, info and wipe"
+            icon="lab"
+            data-test="lab-menu"
+            :items="labMenuItems"
+          />
+          <EditorMenu
+            label="View"
+            aria-label="View options"
+            title="View options: canvas or table, grid, snap, minimap, inspector, presentation"
+            icon="view"
+            data-test="view-menu"
+            :items="viewMenuItems"
+          />
+          <button type="button" class="ed-start-lab" title="Save and start the lab" @click="run('start')">
+            <EditorIcon name="play" /><span>Start lab</span>
+          </button>
+          <button type="button" class="ghost ed-stop-lab" title="Save and stop the lab" @click="run('stop')">
+            <EditorIcon name="stop" /><span>Stop lab</span>
+          </button>
+          <button
+            type="button"
+            class="ghost ai-assistant-button"
+            data-test="open-assistant"
+            :aria-expanded="isAssistantVisible ? 'true' : 'false'"
+            aria-controls="ai-assistant-drawer"
+            aria-label="AI Assistant"
+            title="AI Assistant"
+            @click="toggleAssistant"
+          ><EditorIcon name="ai" /><span>AI</span></button>
+        </div>
+      </header>
+
+      <div class="editor-workspace">
+        <nav v-if="!presentation" class="ed-palette" aria-label="Add objects">
+          <button
+            type="button"
+            class="palette-action add-node"
+            aria-label="Add node"
+            title="Add node from templates"
+            @click="openTemplatePicker()"
+          ><EditorIcon name="node" /><span>Node</span></button>
+          <button
+            type="button"
+            class="palette-action add-link"
+            aria-label="Add link"
+            title="Add a link between two interfaces"
+            @click="openLinkDialog()"
+          ><EditorIcon name="link" /><span>Link</span></button>
+          <button
+            type="button"
+            class="palette-action add-network"
+            aria-label="Add network"
+            title="Add a network object"
+            @click="openNetworkPicker()"
+          ><EditorIcon name="network" /><span>Network</span></button>
+          <button
+            type="button"
+            class="palette-action add-text"
+            aria-label="Add text annotation"
+            title="Add a text annotation at the canvas centre"
+            @click="addAnnotation('text')"
+          ><EditorIcon name="text" /><span>Text</span></button>
+          <button
+            type="button"
+            class="palette-action add-picture"
+            aria-label="Add picture annotation"
+            title="Add a picture annotation at the canvas centre"
+            @click="addAnnotation('picture')"
+          ><EditorIcon name="image" /><span>Picture</span></button>
+        </nav>
+
+        <div class="canvas">
       <VueFlow
         v-show="!showTable"
         v-model:nodes="nodes"
@@ -37,51 +144,46 @@
         @edge-context-menu="openEdgeMenu"
         @node-click="selectNode"
         @node-drag-stop="onNodeDragStop"
-        @pane-click="selected = null"
+        @pane-click="clearSelectionFromPane"
         @edges-change="edgesChanged"
         @move-end="saveViewport"
       >
-        <Background v-if="showGrid" variant="lines" pattern-color="#22346a" :gap="26" />
-        <!-- The library's default control buttons have no accessible name.
-             These slots keep its icons and layout but label every action. -->
-        <Controls position="bottom-left">
-          <template #control-zoom-in>
-            <ControlButton class="vue-flow__controls-zoomin" aria-label="Zoom in" title="Zoom in" @click="zoomIn()">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" aria-hidden="true">
-                <path d="M32 18.133H18.133V32h-4.266V18.133H0v-4.266h13.867V0h4.266v13.867H32z" />
-              </svg>
-            </ControlButton>
-          </template>
-          <template #control-zoom-out>
-            <ControlButton class="vue-flow__controls-zoomout" aria-label="Zoom out" title="Zoom out" @click="zoomOut()">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 5" aria-hidden="true">
-                <path d="M0 0h32v4.2H0z" />
-              </svg>
-            </ControlButton>
-          </template>
-          <template #control-fit-view>
-            <ControlButton class="vue-flow__controls-fitview" aria-label="Fit view" title="Fit view" @click="fitView()">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 30" aria-hidden="true">
-                <path d="M3.692 4.63c0-.53.4-.938.939-.938h5.215V0H4.708C2.13 0 0 2.054 0 4.63v5.216h3.692V4.631zM27.354 0h-5.2v3.692h5.17c.53 0 .984.4.984.939v5.215H32V4.631A4.624 4.624 0 0 0 27.354 0zm.954 24.83c0 .532-.4.94-.939.94h-5.215v3.768h5.215c2.577 0 4.631-2.13 4.631-4.707v-5.139h-3.692v5.139zm-23.677.94a.919.919 0 0 1-.939-.94v-5.138H0v5.139c0 2.577 2.13 4.707 4.708 4.707h5.138V25.77H4.631z" />
-              </svg>
-            </ControlButton>
-          </template>
-          <template #control-interactive>
-            <ControlButton
-              class="vue-flow__controls-interactive"
-              :aria-label="interactive ? 'Disable canvas interaction' : 'Enable canvas interaction'"
-              :title="interactive ? 'Disable canvas interaction' : 'Enable canvas interaction'"
-              @click="toggleInteractive"
-            >
-              <svg v-if="interactive" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 32" aria-hidden="true">
-                <path d="M21.333 10.667H19.81V7.619C19.81 3.429 16.38 0 12.19 0c-4.114 1.828-1.37 2.133.305 2.438 1.676.305 4.42 2.59 4.42 5.181v3.048H3.047A3.056 3.056 0 0 0 0 13.714v15.238A3.056 3.056 0 0 0 3.048 32h18.285a3.056 3.056 0 0 0 3.048-3.048V13.714a3.056 3.056 0 0 0-3.048-3.047zM12.19 24.533a3.056 3.056 0 0 1-3.047-3.047 3.056 3.056 0 0 1 3.047-3.048 3.056 3.056 0 0 1 3.048 3.048 3.056 3.056 0 0 1-3.048 3.047zm4.724-13.866H7.467V7.619c0-2.59 2.133-4.724 4.723-4.724 2.591 0 4.724 2.133 4.724 4.724v3.048z" />
-              </svg>
-              <svg v-else xmlns="http://www.w3.org/2000/svg" viewBox="0 0 25 32" aria-hidden="true">
-                <path d="M21.333 10.667H19.81V7.619C19.81 3.429 16.38 0 12.19 0 8 0 4.571 3.429 4.571 7.619v3.048H3.048A3.056 3.056 0 0 0 0 13.714v15.238A3.056 3.056 0 0 0 3.048 32h18.285a3.056 3.056 0 0 0 3.048-3.048V13.714a3.056 3.056 0 0 0-3.048-3.047zM12.19 24.533a3.056 3.056 0 0 1-3.047-3.047 3.056 3.056 0 0 1 3.047-3.048 3.056 3.056 0 0 1 3.048 3.048 3.056 3.056 0 0 1-3.048 3.047zm4.724-13.866H7.467V7.619c0-2.59 2.133-4.724 4.723-4.724 2.591 0 4.724 2.133 4.724 4.724v3.048z" />
-              </svg>
-            </ControlButton>
-          </template>
-        </Controls>
+        <Background v-if="showGrid" variant="lines" pattern-color="#1c2b55" :gap="26" />
+        <!-- One unified viewport group: zoom in/out, current percentage,
+             the single persistent Fit (existing 0.15 padding), and the
+             interaction lock. -->
+        <div class="viewport-controls vue-flow__controls vue-flow__panel" role="toolbar" aria-label="Canvas viewport">
+          <button
+            type="button"
+            class="vue-flow__controls-button viewport-zoom-in"
+            aria-label="Zoom in"
+            title="Zoom in"
+            @click="zoomIn()"
+          ><EditorIcon name="zoom-in" /></button>
+          <button
+            type="button"
+            class="vue-flow__controls-button viewport-zoom-out"
+            aria-label="Zoom out"
+            title="Zoom out"
+            @click="zoomOut()"
+          ><EditorIcon name="zoom-out" /></button>
+          <output class="viewport-zoom" aria-label="Zoom level" data-test="zoom-level">{{ zoom }}%</output>
+          <button
+            type="button"
+            class="vue-flow__controls-button viewport-fit"
+            aria-label="Fit view"
+            title="Fit view to the canvas with padding"
+            @click="fit()"
+          ><EditorIcon name="fit" /></button>
+          <button
+            type="button"
+            class="vue-flow__controls-button viewport-lock"
+            :aria-label="interactive ? 'Disable canvas interaction' : 'Enable canvas interaction'"
+            :title="interactive ? 'Disable canvas interaction' : 'Enable canvas interaction'"
+            :aria-pressed="interactive ? 'false' : 'true'"
+            @click="toggleInteractive"
+          ><EditorIcon :name="interactive ? 'lock' : 'unlock'" /></button>
+        </div>
         <MiniMap v-if="showMinimap" position="bottom-right" :pannable="true" :zoomable="true" />
       </VueFlow>
 
@@ -89,7 +191,7 @@
         <table class="device-table">
           <thead><tr><th>Name</th><th>Type</th><th>Image</th><th>Ports</th><th>State</th></tr></thead>
           <tbody>
-            <tr v-for="node in deviceNodes" :key="node.id" @click="selected = node">
+            <tr v-for="node in deviceNodes" :key="node.id" @click="selectFromTable(node)">
               <td>{{ node.data.name }}</td><td>{{ node.data.kind }}</td>
               <td>{{ node.data.image || '—' }}</td><td>{{ (node.data.interfaces || []).length }}</td>
               <td>
@@ -103,7 +205,7 @@
         <table class="network-table">
           <thead><tr><th>Network</th><th>Type</th><th>Attachments</th></tr></thead>
           <tbody>
-            <tr v-for="network in networkNodes" :key="network.id" @click="selected = network">
+            <tr v-for="network in networkNodes" :key="network.id" @click="selectFromTable(network)">
               <td>
                 {{ network.data.name }}
                 <span
@@ -127,130 +229,194 @@
         <button data-test="resolve-conflict" @click="openConflict">Resolve conflict</button>
       </div>
 
-      <template v-if="!presentation">
-        <div class="ed-topbar">
-          <router-link to="/labs" class="ed-back">← Labs</router-link>
-          <div class="ed-title">
-            <input v-model="labName" class="lab-name" aria-label="Lab name" :title="labName" @input="dirty = true" />
-            <span class="badge">rev {{ revision }}</span>
-            <span :class="['save-state', { dirty }]">{{ saveLabel }}</span>
-            <span v-if="composeNotice" class="composed-notice" data-test="composed-notice" :title="composeNoticeTitle">{{ composeNotice }}</span>
-          </div>
-          <div class="spacer"></div>
-          <div class="ed-actions">
-            <button class="ghost" :disabled="!canUndo" aria-label="Undo" title="Undo (Ctrl+Z)" @click="undo">↶</button>
-            <button class="ghost" :disabled="!canRedo" aria-label="Redo" title="Redo (Ctrl+Y)" @click="redo">↷</button>
-            <button class="add-node" title="Add node" @click="openTemplatePicker()">+ Add node</button>
-            <button class="add-link" title="Add link" @click="openLinkDialog()">+ Add link</button>
-            <button class="add-network" title="Add network" @click="openNetworkPicker()">+ Add network</button>
-            <button class="ghost" @click="openSnapshots">Snapshots</button>
+        </div>
+
+        <aside
+          v-show="!presentation && rightWorkspaceOpen"
+          class="right-workspace"
+          :class="{
+            'ai-active': rightTab === 'ai' && assistantOpen,
+            'inspector-active': rightTab === 'inspector' && inspectorOpen
+          }"
+          aria-label="Inspector and assistant panels"
+        >
+          <div class="right-workspace-head">
+            <div class="right-tabs" role="tablist" aria-label="Workspace panels">
+              <button
+                id="right-tab-inspector"
+                type="button"
+                role="tab"
+                class="right-tab"
+                data-test="right-tab-inspector"
+                :aria-selected="isInspectorVisible ? 'true' : 'false'"
+                :tabindex="isInspectorVisible ? 0 : -1"
+                aria-controls="right-panel-inspector"
+                title="Inspector panel"
+                @click="activateRightTab('inspector')"
+                @keydown="onRightTabKeydown($event, 'inspector')"
+              ><EditorIcon name="inspector" /><span>Inspector</span></button>
+              <button
+                id="right-tab-ai"
+                type="button"
+                role="tab"
+                class="right-tab"
+                data-test="right-tab-ai"
+                :aria-selected="isAssistantVisible ? 'true' : 'false'"
+                :tabindex="isAssistantVisible ? 0 : -1"
+                aria-controls="right-panel-ai"
+                title="AI Assistant panel"
+                @click="activateRightTab('ai')"
+                @keydown="onRightTabKeydown($event, 'ai')"
+              ><EditorIcon name="ai" /><span>AI</span></button>
+            </div>
             <button
-              v-if="yamlSource?.text && !composeMetadata"
-              class="ghost yaml-source-button"
-              title="Edit YAML source"
-              @click="yamlPanelOpen = true"
-            >YAML</button>
-            <button
-              v-if="composeMetadata"
-              class="ghost project-workspace-button"
-              data-test="open-project-workspace"
-              title="View or edit the stored project source"
-              @click="projectWorkspaceOpen = true"
-            >Project source</button>
-            <button
-              v-if="!isGuest"
-              class="ghost project-apply-button"
-              data-test="open-project-apply"
-              title="Upload a project folder and apply it"
-              @click="projectApplyOpen = true"
-            >Apply project</button>
-            <button class="ghost" @click="run('start')">▶ Start lab</button>
-            <button class="ghost" @click="run('stop')">■ Stop lab</button>
-            <button class="danger" @click="confirmLabWipe">Wipe lab</button>
-            <button
-              class="ghost ai-assistant-button"
               type="button"
-              data-test="open-assistant"
-              :aria-expanded="assistantOpen"
-              aria-controls="ai-assistant-drawer"
-              @click="assistantOpen = !assistantOpen"
-            >AI Assistant</button>
+              class="ghost icon right-close"
+              aria-label="Close panel"
+              title="Close active panel"
+              @click="closeRightPanel"
+            ><EditorIcon name="close" /></button>
           </div>
-        </div>
+          <div
+            id="right-panel-inspector"
+            v-show="rightTab === 'inspector' && inspectorOpen"
+            class="right-panel"
+            role="tabpanel"
+            aria-labelledby="right-tab-inspector"
+          >
+            <Inspector
+              v-show="!selectedNetwork"
+              class="floating-inspector"
+              :node="inspectorNode"
+              :templates="templates"
+              :images="images"
+              :docker-images="dockerImages"
+              :docker-image-editable="canAdmin"
+              :docker-image-suggestions="canListDockerImages"
+              :ram-error="ramError"
+              :collapsible="true"
+              :controls="inspectorControls"
+              :capture-ports="inspectorCapturePorts"
+              :add-link-enabled="linkNodes.length >= 2"
+              :attach-enabled="networkNodes.length > 0 && (inspectorNode?.data?.interfaces || []).length > 0"
+              @update="updateNode"
+              @delete="confirmDeleteNode"
+              @ram-invalid="onRamInvalid"
+              @ram-valid="onRamValid"
+              @console="openNodeConsole"
+              @config="downloadConfig"
+              @ports="updatePorts"
+              @template="applyTemplate"
+              @collapse="collapseInspector"
+              @start="nodeControl('start', inspectorNode)"
+              @stop="nodeControl('stop', inspectorNode)"
+              @wipe="confirmNodeWipe(inspectorNode)"
+              @capture="(index) => openCaptureDialog(inspectorNode, index)"
+              @add-link="openLinkDialog(inspectorNode?.id || '')"
+              @attach="openAttachDialog({ nodeId: inspectorNode?.data?.id || '' })"
+            />
+            <NetworkInspector
+              v-show="selectedNetwork"
+              class="floating-inspector"
+              :node="selectedNetwork"
+              :can-admin="canAdmin"
+              :uplinks="hostUplinks"
+              :collapsible="true"
+              :attach-enabled="linkNodes.length > 0"
+              @update="updateNetwork"
+              @bind="bindHostUplink"
+              @delete="deleteNetwork"
+              @collapse="collapseInspector"
+              @attach="openAttachDialog({ networkId: selectedNetwork?.data?.id || '' })"
+            />
+          </div>
+          <div
+            id="right-panel-ai"
+            v-show="rightTab === 'ai' && assistantOpen"
+            class="right-panel"
+            role="tabpanel"
+            aria-labelledby="right-tab-ai"
+          >
+            <AiAssistantDrawer
+              v-if="editorReady && assistantOpen"
+              :lab-id="id"
+              :lab-name="labName"
+              :revision="Number(revision)"
+              :dirty="dirty"
+              :saving="assistantSaving"
+              @close="closeAssistant({ restoreFocus: true })"
+              @open-settings="assistantSettingsOpen = true"
+              @save-and-refresh="saveAndRefreshAssistant"
+              @open-fault="faultDialogOpen = true"
+            />
+          </div>
+        </aside>
+      </div>
 
-        <Inspector
-          v-show="!selectedNetwork"
-          class="floating-inspector"
-          :node="inspectorNode"
-          :templates="templates"
-          :images="images"
-          :docker-images="dockerImages"
-          :docker-image-editable="canAdmin"
-          :docker-image-suggestions="canListDockerImages"
-          :ram-error="ramError"
-          @update="updateNode"
-          @delete="confirmDeleteNode"
-          @ram-invalid="onRamInvalid"
-          @ram-valid="onRamValid"
-          @console="openNodeConsole"
-          @config="downloadConfig"
-          @ports="updatePorts"
-          @template="applyTemplate"
-        />
-
-        <NetworkInspector
-          v-show="selectedNetwork"
-          class="floating-inspector"
-          :node="selectedNetwork"
-          :can-admin="canAdmin"
-          :uplinks="hostUplinks"
-          @update="updateNetwork"
-          @bind="bindHostUplink"
-          @delete="deleteNetwork"
-        />
-
-        <div class="ed-bottom" role="toolbar" aria-label="Topology tools">
-          <button
-            class="ghost duplicate-selection"
-            data-test="duplicate-selection"
-            :disabled="hostActionRestricted"
-            :title="hostActionRestricted ? 'Duplicating a lab with a host network requires an administrator.' : undefined"
-            @click="duplicateSelected"
-          >Duplicate</button>
-          <span v-if="hostActionRestricted" class="host-action-hint" data-test="duplicate-host-hint">
-            A lab with a host network can only be duplicated by an administrator.
-          </span>
-          <button class="ghost" @click="fit">Fit</button>
-          <button class="ghost" :class="{ active: snap }" @click="snap = !snap">Snap</button>
-          <button class="ghost" :class="{ active: showGrid }" @click="showGrid = !showGrid">Grid</button>
-          <button class="ghost" @click="showTable = !showTable">{{ showTable ? 'Canvas' : 'Table' }}</button>
-          <button class="ghost" :class="{ active: showMinimap }" @click="showMinimap = !showMinimap">Map</button>
-          <button
-            class="ghost bulk-wipe"
-            data-test="wipe-selected"
-            :disabled="!selectionCount"
-            @click="confirmBulkWipe"
-          >Wipe selected</button>
-          <button class="ghost" @click="presentation = true">Presentation</button>
-        </div>
-
-        <div class="ed-status">
+      <footer v-if="!presentation" class="ed-status" aria-label="Workspace status">
+        <div class="status-counts">
           <span><strong>{{ deviceNodes.length }}</strong> nodes</span>
           <span><strong>{{ networkNodes.length }}</strong> networks</span>
           <span><strong>{{ edges.length }}</strong> links</span>
-          <span>zoom <strong>{{ zoom }}%</strong></span>
-          <span v-if="selected">selected <strong>{{ selected.data.name }}</strong></span>
-          <span class="spacer"></span>
-          <span v-if="conflict" class="err">conflict</span>
-          <span v-else-if="dirty" class="warn">unsaved</span>
-          <span v-else class="ok">saved</span>
+          <span v-if="selectionCount">selected <strong>{{ selectionLabel }}</strong></span>
         </div>
-      </template>
+        <div class="status-selection-actions" data-test="selection-actions">
+          <button
+            type="button"
+            class="ghost duplicate-selection"
+            data-test="duplicate-selection"
+            :disabled="hostActionRestricted"
+            :title="hostActionRestricted ? 'Duplicating a lab with a host network requires an administrator.' : 'Duplicate selected nodes'"
+            @click="duplicateSelected"
+          ><EditorIcon name="duplicate" /><span>Duplicate</span></button>
+          <span v-if="hostActionRestricted" class="host-action-hint" data-test="duplicate-host-hint">
+            A lab with a host network can only be duplicated by an administrator.
+          </span>
+          <button
+            type="button"
+            class="ghost paste-selection"
+            data-test="paste-selection"
+            :disabled="!clipboard?.length"
+            title="Paste copied nodes"
+            @click="pasteSelection"
+          ><EditorIcon name="paste" /><span>Paste</span></button>
+          <button
+            type="button"
+            class="ghost bulk-wipe"
+            data-test="wipe-selected"
+            :disabled="!selectionCount"
+            title="Wipe the selected nodes' runtime state"
+            @click="confirmBulkWipe"
+          ><EditorIcon name="trash" /><span>Wipe selected</span></button>
+        </div>
+      </footer>
 
-      <button v-else class="presentation-exit" @click="presentation = false">Exit presentation</button>
+      <button v-if="presentation" type="button" class="presentation-exit" title="Exit presentation (Esc)" @click="presentation = false">
+        <EditorIcon name="close" /><span>Exit presentation</span>
+      </button>
     </div>
 
-    <div v-if="editorReady && showSnapshots" class="modal-backdrop" @click.self="showSnapshots = false">
+    <div v-if="editorReady && labInfoOpen" class="modal-backdrop" @click.self="closeLabInfo" @keydown.esc.stop.prevent="closeLabInfo">
+      <div class="modal lab-info-dialog" data-test="lab-info-dialog" role="dialog" aria-modal="true" aria-label="Lab information" tabindex="-1">
+        <div class="row ai-settings-dialog-head">
+          <h2>Lab information</h2>
+          <span class="spacer"></span>
+          <button type="button" class="ghost" @click="closeLabInfo">Close</button>
+        </div>
+        <dl class="lab-info-list">
+          <dt>Lab</dt><dd>{{ labName || 'Untitled lab' }}</dd>
+          <dt>Revision</dt><dd data-test="lab-info-dialog-revision">revision {{ revision }}</dd>
+          <dt>Source</dt><dd>{{ sourceSummary }}</dd>
+          <template v-if="labFormat"><dt>Format</dt><dd>{{ labFormat }}</dd></template>
+        </dl>
+        <p v-if="composeNotice" class="composed-notice" data-test="lab-info-dialog-notice" :title="composeNoticeTitle">{{ composeNotice }}</p>
+        <div class="row">
+          <button type="button" class="ghost" @click="closeLabInfo">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="editorReady && showSnapshots" class="modal-backdrop" @click.self="closeSnapshots" @keydown.esc.stop.prevent="closeSnapshots">
       <div class="modal snapshot-modal" role="dialog" aria-modal="true" aria-label="Lab snapshots">
         <h2>Lab snapshots</h2>
         <p class="hint">Topology and configuration checkpoints. Runtime state is not included.</p>
@@ -260,7 +426,7 @@
         <form class="row" @submit.prevent="createSnapshot">
           <input v-model="snapshotName" placeholder="Snapshot name" aria-label="Snapshot name" required />
           <button type="submit">Create snapshot</button>
-          <button type="button" class="ghost" @click="showSnapshots = false">Close</button>
+          <button type="button" class="ghost" @click="closeSnapshots">Close</button>
         </form>
         <table class="lab-table">
           <thead><tr><th>Name</th><th>Revision</th><th>Created</th><th></th></tr></thead>
@@ -295,7 +461,7 @@
       :engines="engines"
       :allowed-templates="allowedTemplates"
       @add="addFromPicker"
-      @close="templatePickerOpen = false"
+      @close="closeTemplatePicker"
     />
 
     <AddLinkDialog
@@ -305,7 +471,7 @@
       :initial-source="linkDialog.source"
       :initial-target="linkDialog.target"
       @create="createLink"
-      @close="linkDialog = null"
+      @close="closeLinkDialog"
     />
 
     <NetworkPicker
@@ -324,15 +490,16 @@
       :initial-network="attachDialog.networkId"
       :initial-node="attachDialog.nodeId"
       @attach="attachInterface"
-      @close="attachDialog = null"
+      @close="closeAttachDialog"
     />
 
     <ContextMenu
       v-if="editorReady && contextMenu"
+      :key="contextMenu.id"
       :x="contextMenu.x"
       :y="contextMenu.y"
       :items="contextMenu.items"
-      @close="contextMenu = null"
+      @close="closeContextMenu"
     />
 
     <CaptureStartDialog
@@ -342,7 +509,7 @@
       :index="captureDialog.index"
       :label="captureDialog.label"
       @start="startCaptureFromDialog"
-      @close="captureDialog = null"
+      @close="closeCaptureDialog"
     />
 
     <ProjectImportDialog
@@ -382,19 +549,6 @@
       @close="projectWorkspaceOpen = false"
     />
 
-    <AiAssistantDrawer
-      v-if="editorReady && assistantOpen"
-      :lab-id="id"
-      :lab-name="labName"
-      :revision="Number(revision)"
-      :dirty="dirty"
-      :saving="assistantSaving"
-      @close="assistantOpen = false"
-      @open-settings="assistantSettingsOpen = true"
-      @save-and-refresh="saveAndRefreshAssistant"
-      @open-fault="faultDialogOpen = true"
-    />
-
     <AiFaultChallengeDialog
       v-if="editorReady && faultDialogOpen"
       :open="faultDialogOpen"
@@ -427,7 +581,7 @@
       @replaced="onProjectReplaced"
     />
 
-    <div v-if="editorReady && conflict && conflictOpen" class="modal-backdrop">
+    <div v-if="editorReady && conflict && conflictOpen" class="modal-backdrop" @keydown.esc.stop.prevent="cancelConflict">
       <div class="modal" role="dialog" aria-modal="true">
         <h2>Save conflict</h2>
         <p>The lab was changed elsewhere (remote revision {{ conflict.revision }}).</p>
@@ -446,8 +600,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router'
 import { VueFlow, useVueFlow } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
-import { ControlButton, Controls } from '@vue-flow/controls'
 import { MiniMap } from '@vue-flow/minimap'
+import EditorIcon from '../components/EditorIcon.vue'
+import EditorMenu from '../components/EditorMenu.vue'
 import Inspector from '../components/Inspector.vue'
 import LabNode from '../components/LabNode.vue'
 import LinkEdge from '../components/LinkEdge.vue'
@@ -495,6 +650,20 @@ import {
 
 const props = defineProps({ id: { type: String, required: true } })
 const router = useRouter()
+
+// Text and picture annotations are canvas objects, not engine nodes. Loaded
+// labs may expose them with graph type `lab`, so classification checks both.
+function isAnnotationKind(value) {
+  const kind = String(value ?? '').toLowerCase()
+
+  return kind === 'text' || kind === 'picture'
+}
+function isAnnotationNode(node) {
+  return Boolean(node) && (isAnnotationKind(node.data?.kind) || isAnnotationKind(node.type))
+}
+function isDeviceNode(node) {
+  return Boolean(node) && node.type === 'lab' && !isAnnotationNode(node)
+}
 const {
   screenToFlowCoordinate, fitView, getSelectedNodes, getViewport, setViewport, viewport,
   zoomIn, zoomOut, setInteractive, nodesDraggable, nodesConnectable, elementsSelectable
@@ -511,6 +680,7 @@ const allowedTemplates = ref(null)
 const dockerImages = ref([])
 const selected = ref(null)
 const revision = ref(1)
+const labFormat = ref('')
 const labExtensions = ref({})
 const yamlPanelOpen = ref(false)
 const projectApplyOpen = ref(false)
@@ -534,6 +704,8 @@ const conflict = ref(null)
 const conflictOpen = ref(false)
 const autosavePaused = ref(false)
 const presentation = ref(false)
+const inspectorOpen = ref(false)
+const rightTab = ref('inspector')
 const templatePickerOpen = ref(false)
 const pickerPosition = ref(null)
 const networkPickerOpen = ref(false)
@@ -554,6 +726,7 @@ const showTable = ref(false)
 const showMinimap = ref(true)
 const clipboard = ref(null)
 const showSnapshots = ref(false)
+const labInfoOpen = ref(false)
 const snapshots = ref([])
 const snapshotName = ref('')
 const bulkAction = ref('start')
@@ -569,6 +742,7 @@ const zoom = computed(() => Math.round(((viewport.value?.zoom ?? 1)) * 100))
 // button mirrors that state so its name describes the action it will perform.
 const interactive = computed(() => nodesDraggable.value || nodesConnectable.value || elementsSelectable.value)
 function toggleInteractive() { setInteractive(!interactive.value) }
+const rightWorkspaceOpen = computed(() => inspectorOpen.value || assistantOpen.value)
 // Capture tabs share the console dock and its canvas offset.
 const consoleOpen = computed(() => consoleState.tabs.length > 0 || captureState.tabs.length > 0)
 const editorReady = computed(() => loadState.value === 'ready' && loadedLabId.value === props.id)
@@ -583,6 +757,13 @@ const canListDockerImages = canAdmin
 const hostUplinks = ref([])
 const hostState = ref('')
 const selectionCount = computed(() => getSelectedNodes.value.length || (selected.value ? 1 : 0))
+const selectionLabel = computed(() => {
+  const selectedNodes = getSelectedNodes.value.length
+    ? getSelectedNodes.value
+    : (selected.value ? [selected.value] : [])
+  if (selectedNodes.length === 1) return selectedNodes[0]?.data?.name || selectedNodes[0]?.id || ''
+  return selectedNodes.length ? `${selectedNodes.length} selected` : ''
+})
 const canUndo = computed(() => history.value.length > 0)
 const canRedo = computed(() => future.value.length > 0)
 // The block is live only while the node holding the invalid draft is selected.
@@ -590,10 +771,11 @@ const ramInvalid = computed(() => ramInvalidNodeId.value !== ''
   && String(selected.value?.id ?? '') === String(ramInvalidNodeId.value))
 const saveLabel = computed(() => {
   if (saving.value) return 'Saving…'
+  if (conflict.value && (dirty.value || ramInvalid.value || conflictOpen.value)) return 'Conflict — unsaved changes'
   if (dirty.value || ramInvalid.value) return 'Unsaved changes'
   return savedAt.value ? `Saved ${savedAt.value.toLocaleTimeString()}` : 'Saved'
 })
-const linkNodes = computed(() => nodes.value.filter((node) => node.type === 'lab'))
+const linkNodes = computed(() => nodes.value.filter((node) => isDeviceNode(node)))
 const networkNodes = computed(() => nodes.value.filter((node) => node.type === 'network'))
 const deviceNodes = computed(() => nodes.value.filter((node) => node.type !== 'network'))
 // Only the API's runtime state is shown in Table. A running but not-yet-ready
@@ -636,6 +818,144 @@ const composeNoticeTitle = computed(() => {
   if (!composeNotice.value) return ''
   return `${composeNotice.value} · EVE-NG exports strip allocation history; keep teralab.lock.yaml in the project to restore exact allocations.`
 })
+const sourceSummary = computed(() => {
+  const compose = composeMetadata.value
+  if (compose) {
+    const root = compose.root || compose.source?.name || compose.definition_id || 'project'
+    return `Project source · ${root}`
+  }
+  if (yamlSource.value) return `YAML source · ${yamlSource.value.name || 'lab.yaml'}`
+  return 'No external source (canvas lab)'
+})
+const labInfoDetail = computed(() => {
+  const parts = [sourceSummary.value]
+  if (labFormat.value) parts.push(`format ${labFormat.value}`)
+  if (composeNotice.value) parts.push(composeNotice.value)
+  return parts.join(' · ')
+})
+const inspectorNodeState = computed(() => (
+  isDeviceNode(inspectorNode.value)
+    ? nodeStates.value[String(inspectorNode.value.data.id)] || ''
+    : ''
+))
+const inspectorControls = computed(() => (
+  isDeviceNode(inspectorNode.value) ? nodeControls(inspectorNodeState.value) : null
+))
+const inspectorCapturePorts = computed(() => {
+  const node = inspectorNode.value
+  if (!isDeviceNode(node) || inspectorNodeState.value !== 'running') return []
+  const hasZeroNetwork = networkNodes.value.some((network) => String(network.data.id) === '0')
+  return (node.data.interfaces || []).map((iface, index) => {
+    const connected = isAttachedNetworkId(iface.network_id, hasZeroNetwork)
+    return {
+      index,
+      label: portLabel(node, index),
+      disabled: !connected,
+      hint: connected ? `Capture traffic on ${portLabel(node, index)}` : 'not connected'
+    }
+  })
+})
+const isInspectorVisible = computed(() => inspectorOpen.value && rightTab.value === 'inspector')
+const isAssistantVisible = computed(() => assistantOpen.value && rightTab.value === 'ai')
+const labMenuItems = computed(() => {
+  const items = [
+    {
+      label: 'Save',
+      icon: 'save',
+      shortcut: 'Ctrl+S',
+      dataTest: 'lab-save',
+      action: () => { save().catch(() => {}) }
+    },
+    { separator: true },
+    {
+      label: 'Snapshots',
+      icon: 'snapshots',
+      dataTest: 'lab-snapshots',
+      action: () => { void openSnapshots() }
+    }
+  ]
+  if (yamlSource.value?.text && !composeMetadata.value) {
+    items.push({
+      label: 'YAML source',
+      icon: 'code',
+      class: 'yaml-source-button',
+      dataTest: 'lab-yaml-source',
+      title: 'Edit YAML source',
+      action: () => { yamlPanelOpen.value = true }
+    })
+  }
+  if (composeMetadata.value) {
+    items.push({
+      label: 'Project source',
+      icon: 'folder',
+      class: 'project-workspace-button',
+      dataTest: 'open-project-workspace',
+      title: 'View or edit the stored project source',
+      action: () => { projectWorkspaceOpen.value = true }
+    })
+  }
+  if (!isGuest.value) {
+    items.push({
+      label: 'Apply project',
+      icon: 'upload',
+      class: 'project-apply-button',
+      dataTest: 'open-project-apply',
+      title: 'Upload a project folder and apply it',
+      action: () => { projectApplyOpen.value = true }
+    })
+  }
+  items.push({ separator: true })
+  items.push({
+    info: true,
+    icon: 'info',
+    label: 'Lab information',
+    value: `rev ${revision.value}`,
+    detail: labInfoDetail.value,
+    notice: composeNotice.value,
+    noticeTitle: composeNoticeTitle.value,
+    title: `${labName.value} · rev ${revision.value} · ${labInfoDetail.value}`,
+    dataTest: 'lab-info',
+    action: openLabInfo
+  })
+  items.push({ separator: true })
+  items.push({
+    label: 'Wipe lab',
+    icon: 'trash',
+    danger: true,
+    class: 'lab-wipe',
+    dataTest: 'wipe-lab',
+    title: 'Stop and wipe the lab runtime state and disks',
+    action: confirmLabWipe
+  })
+  return items
+})
+const viewMenuItems = computed(() => [
+  { label: 'Canvas', icon: 'view', radio: true, checked: !showTable.value, dataTest: 'view-canvas', action: () => { showTable.value = false } },
+  { label: 'Table', icon: 'grid', radio: true, checked: showTable.value, dataTest: 'view-table', action: () => { showTable.value = true } },
+  { separator: true },
+  { label: 'Grid', icon: 'grid', checked: showGrid.value, dataTest: 'view-grid', action: () => { showGrid.value = !showGrid.value } },
+  { label: 'Snap', icon: 'snap', checked: snap.value, dataTest: 'view-snap', action: () => { snap.value = !snap.value } },
+  { label: 'Minimap', icon: 'map', checked: showMinimap.value, dataTest: 'view-minimap', action: () => { showMinimap.value = !showMinimap.value } },
+  {
+    label: 'Inspector',
+    icon: 'inspector',
+    checked: isInspectorVisible.value,
+    dataTest: 'view-inspector',
+    action: () => {
+      if (isInspectorVisible.value) {
+        inspectorOpen.value = false
+        if (assistantOpen.value) rightTab.value = 'ai'
+      } else {
+        inspectorOpen.value = true
+        rightTab.value = 'inspector'
+      }
+    }
+  },
+  { separator: true },
+  { label: 'Presentation', icon: 'presentation', dataTest: 'view-presentation', action: () => { presentation.value = true } }
+])
+let contextMenuReturnFocus = null
+let contextMenuSeq = 0
 let autosaveTimer = null
 let suppressWatch = true
 let loadGeneration = 0
@@ -894,6 +1214,7 @@ function resetLoad() {
   edges.value = []
   selected.value = null
   revision.value = 1
+  labFormat.value = ''
   labName.value = ''
   labExtensions.value = {}
   templates.value = []
@@ -923,6 +1244,9 @@ function resetLoad() {
   attachDialog.value = null
   captureDialog.value = null
   contextMenu.value = null
+  contextMenuReturnFocus = null
+  inspectorOpen.value = false
+  rightTab.value = 'inspector'
   assistantOpen.value = false
   assistantSettingsOpen.value = false
   assistantSaving.value = false
@@ -933,6 +1257,7 @@ function resetLoad() {
   projectReplaceOpen.value = false
   projectReplaceRevision.value = 0
   showSnapshots.value = false
+  labInfoOpen.value = false
 }
 
 async function load() {
@@ -947,6 +1272,7 @@ async function load() {
     if (!current()) return
     labName.value = data.name
     revision.value = data.revision || 1
+    labFormat.value = data.format || ''
     labExtensions.value = data.extensions && typeof data.extensions === 'object' ? data.extensions : {}
     const graph = (data.node_list || []).map(nodeFromLab)
     const occupied = graph.map((node) => node.id)
@@ -1078,6 +1404,26 @@ function addTemplate(template, position = null) {
   appendTemplate(template, position)
 }
 
+function addAnnotation(kind) {
+  if (!editorReady.value) return
+  if (kind === 'text') addTemplate({ id: '__text', name: 'Text', kind: 'text' }, viewportCenter())
+  else if (kind === 'picture') addTemplate({ id: '__picture', name: 'Picture', kind: 'picture' }, viewportCenter())
+}
+
+function restoreFocusAfterClose(selector) {
+  nextTick(() => {
+    if (document.querySelector('.modal-backdrop, .context-menu, .editor-menu-panel, [role="dialog"][aria-modal="true"]')) return
+    const target = document.querySelector(selector)
+    if (target instanceof HTMLElement && target.isConnected) target.focus({ preventScroll: true })
+  })
+}
+
+function closeTemplatePicker() {
+  templatePickerOpen.value = false
+  pickerPosition.value = null
+  restoreFocusAfterClose('.ed-palette .add-node')
+}
+
 function openTemplatePicker(position = null) {
   if (!editorReady.value) return
   pickerPosition.value = position
@@ -1130,6 +1476,11 @@ function openLinkDialog(source = '', target = '') {
   linkDialog.value = { source, target }
 }
 
+function closeLinkDialog() {
+  linkDialog.value = null
+  restoreFocusAfterClose('.ed-palette .add-link')
+}
+
 function openNetworkPicker(position = null) {
   if (!editorReady.value) return
   networkPickerPosition.value = position
@@ -1139,6 +1490,7 @@ function openNetworkPicker(position = null) {
 function closeNetworkPicker() {
   networkPickerOpen.value = false
   networkPickerPosition.value = null
+  restoreFocusAfterClose('.ed-palette .add-network')
 }
 
 // Add one or more network objects at the click point or viewport centre.
@@ -1178,6 +1530,11 @@ function addNetworks({ name = '', count = 1, type = 'bridge', uplink = '' } = {}
 
 function openAttachDialog({ networkId = '', nodeId = '' } = {}) {
   attachDialog.value = { networkId: String(networkId || ''), nodeId: String(nodeId || '') }
+}
+
+function closeAttachDialog() {
+  attachDialog.value = null
+  restoreFocusAfterClose('.inspector-attach-network, .ed-palette .add-network')
 }
 
 // Assign the chosen interface to exactly one network. Moving an interface that
@@ -1263,6 +1620,7 @@ function createLink({ sourceId, sourceIndex, targetId, targetIndex }) {
   rebuildEdges()
   dirty.value = true
   linkDialog.value = null
+  restoreFocusAfterClose('.ed-palette .add-link')
 }
 
 // Only a device can start a drag-created link, and only another device or an
@@ -1281,8 +1639,8 @@ function isValidLinkConnection(connection) {
   if (!source || !target || source.id === target.id) return false
   if (connection.id && edges.value.some((edge) => edge.id === connection.id)) return true
 
-  return source.type === 'lab'
-    && (target.type === 'lab' || target.type === 'network')
+  return isDeviceNode(source)
+    && (isDeviceNode(target) || target.type === 'network')
 }
 
 function connect(params) {
@@ -1291,12 +1649,12 @@ function connect(params) {
   const target = nodes.value.find((node) => node.id === params.target)
   if (!source || !target || source.id === target.id) return
 
-  if (source.type === 'lab' && target.type === 'lab') {
+  if (isDeviceNode(source) && isDeviceNode(target)) {
     openLinkDialog(source.id, target.id)
     return
   }
 
-  if (source.type === 'lab' && target.type === 'network') {
+  if (isDeviceNode(source) && target.type === 'network') {
     // Network graph ids are prefixed (__network-0); the dialog needs the
     // lab-format network id stored in data.id.
     openAttachDialog({
@@ -1399,9 +1757,116 @@ function sanitizeLinks() {
   rebuildEdges()
 }
 
+function openInspector() {
+  inspectorOpen.value = true
+  rightTab.value = 'inspector'
+}
+
+function activateRightTab(tab) {
+  if (tab === 'inspector') {
+    inspectorOpen.value = true
+    rightTab.value = 'inspector'
+    return
+  }
+  assistantOpen.value = true
+  rightTab.value = 'ai'
+}
+
+function focusRightTab(tab) {
+  nextTick(() => {
+    const element = document.getElementById(`right-tab-${tab}`)
+    if (element instanceof HTMLElement && element.isConnected) element.focus({ preventScroll: true })
+  })
+}
+
+function focusRightWorkspaceAfterClose() {
+  nextTick(() => {
+    if (rightWorkspaceOpen.value) {
+      const active = rightTab.value === 'inspector' && inspectorOpen.value
+        ? 'inspector'
+        : (assistantOpen.value ? 'ai' : 'inspector')
+      const element = document.getElementById(`right-tab-${active}`)
+      if (element instanceof HTMLElement) element.focus({ preventScroll: true })
+      return
+    }
+    const fallback = document.querySelector('[data-test="open-assistant"]')
+      || document.querySelector('[data-test="view-menu"]')
+    if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true })
+  })
+}
+
+function onRightTabKeydown(event, current) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  event.stopPropagation()
+  const order = ['inspector', 'ai']
+  let target = current
+  if (event.key === 'Home') target = order[0]
+  else if (event.key === 'End') target = order[order.length - 1]
+  else {
+    const index = order.indexOf(current)
+    const delta = event.key === 'ArrowRight' ? 1 : -1
+    target = order[(index + delta + order.length) % order.length]
+  }
+  activateRightTab(target)
+  focusRightTab(target)
+}
+
+function closeRightPanel() {
+  if (rightTab.value === 'inspector') {
+    inspectorOpen.value = false
+    if (assistantOpen.value) rightTab.value = 'ai'
+  } else {
+    assistantOpen.value = false
+    if (inspectorOpen.value) rightTab.value = 'inspector'
+  }
+  focusRightWorkspaceAfterClose()
+}
+
+function collapseInspector() {
+  inspectorOpen.value = false
+  if (assistantOpen.value) {
+    rightTab.value = 'ai'
+    focusRightWorkspaceAfterClose()
+    return
+  }
+  nextTick(() => {
+    const viewButton = document.querySelector('[data-test="view-menu"]')
+    if (viewButton instanceof HTMLElement) viewButton.focus()
+  })
+}
+
+function toggleAssistant() {
+  if (isAssistantVisible.value) {
+    closeAssistant()
+    return
+  }
+  assistantOpen.value = true
+  rightTab.value = 'ai'
+}
+
+function closeAssistant({ restoreFocus = false } = {}) {
+  assistantOpen.value = false
+  if (inspectorOpen.value) rightTab.value = 'inspector'
+  if (restoreFocus) focusRightWorkspaceAfterClose()
+}
+
 function selectNode(event) {
   if (!editorReady.value) return
   selected.value = event.node
+  openInspector()
+}
+
+function selectFromTable(node) {
+  if (!editorReady.value) return
+  selected.value = node
+  openInspector()
+}
+
+function clearSelectionFromPane() {
+  selected.value = null
+  inspectorOpen.value = false
+  if (assistantOpen.value) rightTab.value = 'ai'
 }
 
 function updateNode({ key, value }) {
@@ -1428,7 +1893,7 @@ function updateNode({ key, value }) {
 
 function applyTemplate(templateId) {
   if (!editorReady.value) return
-  if (!selected.value) return
+  if (!selected.value || isAnnotationNode(selected.value)) return
   const template = templates.value.find((item) => item.id === templateId)
   if (!template) return
   record()
@@ -1465,7 +1930,7 @@ function applyTemplate(templateId) {
 
 function updatePorts(count) {
   if (!editorReady.value) return
-  if (!selected.value || selected.value.type === 'network') return
+  if (!selected.value || selected.value.type === 'network' || isAnnotationNode(selected.value)) return
   record()
   const interfaces = selected.value.data.interfaces
   while (interfaces.length > count) interfaces.pop()
@@ -1611,6 +2076,7 @@ function confirmDeleteNode(node) {
 }
 
 function downloadConfig(node) {
+  if (!node || isAnnotationNode(node)) return
   const blob = new Blob([node.data.config || ''], { type: 'text/plain' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
@@ -1624,6 +2090,24 @@ async function openSnapshots() {
   if (!editorReady.value) return
   showSnapshots.value = true
   await loadSnapshots()
+}
+
+function closeSnapshots() {
+  showSnapshots.value = false
+  restoreFocusAfterClose('[data-test="lab-menu"]')
+}
+
+function openLabInfo() {
+  labInfoOpen.value = true
+  nextTick(() => {
+    const dialog = document.querySelector('[data-test="lab-info-dialog"]')
+    if (dialog instanceof HTMLElement) dialog.focus({ preventScroll: true })
+  })
+}
+
+function closeLabInfo() {
+  labInfoOpen.value = false
+  restoreFocusAfterClose('[data-test="lab-menu"]')
 }
 
 async function loadSnapshots() {
@@ -1705,7 +2189,7 @@ async function runBulk(action = bulkAction.value) {
   const labId = loadedLabId.value
   const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
   const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
-    .filter((node) => node.type === 'lab')
+    .filter((node) => isDeviceNode(node))
   if (!candidates.length) return
   const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)])[action])
   if (!nodesToRun.length) {
@@ -1743,7 +2227,7 @@ function confirmLabWipe() {
 }
 
 async function confirmNodeWipe(node) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   const name = node?.data?.name || node?.id || 'node'
   if (!window.confirm(`Wipe node “${name}”? ${WIPE_CONSEQUENCE}`)) return
   await nodeControl('wipe', node)
@@ -1752,7 +2236,7 @@ async function confirmNodeWipe(node) {
 async function confirmBulkWipe() {
   if (!editorReady.value) return
   const candidates = (getSelectedNodes.value.length ? getSelectedNodes.value : (selected.value ? [selected.value] : []))
-    .filter((node) => node.type === 'lab')
+    .filter((node) => isDeviceNode(node))
   const nodesToRun = candidates.filter((node) => nodeControls(nodeStates.value[String(node.data.id)]).wipe).length
   if (!nodesToRun) {
     notify('info', 'No matching nodes to wipe')
@@ -1764,12 +2248,30 @@ async function confirmBulkWipe() {
 }
 
 function menuPosition(event) {
-  const width = 250
-  const height = 420
+  const viewportWidth = window.innerWidth || 1024
+  const viewportHeight = window.innerHeight || 768
+  const width = Math.min(260, viewportWidth - 16)
+  const height = Math.min(420, viewportHeight - 16)
+  const x = Number.isFinite(event?.clientX) ? event.clientX : 16
+  const y = Number.isFinite(event?.clientY) ? event.clientY : 16
   return {
-    x: Math.max(8, Math.min(event.clientX, window.innerWidth - width)),
-    y: Math.max(8, Math.min(event.clientY, window.innerHeight - height))
+    x: Math.max(8, Math.min(x, viewportWidth - width - 8)),
+    y: Math.max(8, Math.min(y, viewportHeight - height - 8))
   }
+}
+
+function rememberContextTrigger(event) {
+  const target = event?.target
+  if (target instanceof HTMLElement && target.isConnected) contextMenuReturnFocus = target
+  else if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+    contextMenuReturnFocus = document.activeElement
+  } else contextMenuReturnFocus = null
+}
+
+function showContextMenu(event, items) {
+  rememberContextTrigger(event)
+  contextMenuSeq += 1
+  contextMenu.value = { id: contextMenuSeq, ...menuPosition(event), items }
 }
 
 function openPaneMenu(payload) {
@@ -1778,21 +2280,21 @@ function openPaneMenu(payload) {
   event?.preventDefault?.()
   const flowPosition = screenToFlowCoordinate({ x: event.clientX, y: event.clientY })
   const items = [
-    { label: 'Add node', action: () => openTemplatePicker(flowPosition) },
-    { label: 'Add link', action: () => openLinkDialog() },
-    { label: 'Add network', action: () => openNetworkPicker(flowPosition) },
-    { label: 'Add text', action: () => addTemplate({ id: '__text', name: 'Text', kind: 'text' }, flowPosition) },
-    { label: 'Add picture', action: () => addTemplate({ id: '__picture', name: 'Picture', kind: 'picture' }, flowPosition) },
+    { label: 'Add node', icon: 'node', action: () => openTemplatePicker(flowPosition) },
+    { label: 'Add link', icon: 'link', action: () => openLinkDialog() },
+    { label: 'Add network', icon: 'network', action: () => openNetworkPicker(flowPosition) },
+    { label: 'Add text', icon: 'text', action: () => addTemplate({ id: '__text', name: 'Text', kind: 'text' }, flowPosition) },
+    { label: 'Add picture', icon: 'image', action: () => addTemplate({ id: '__picture', name: 'Picture', kind: 'picture' }, flowPosition) },
     { separator: true },
-    { label: 'Paste', disabled: !clipboard.value?.length, action: pasteSelection },
-    { label: 'Fit view', action: fit },
-    { label: 'Presentation mode', action: () => { presentation.value = true } }
+    { label: 'Paste', icon: 'duplicate', disabled: !clipboard.value?.length, action: pasteSelection },
+    { label: 'Fit view', icon: 'fit', action: fit },
+    { label: 'Presentation mode', icon: 'presentation', action: () => { presentation.value = true } }
   ]
-  contextMenu.value = { ...menuPosition(event), items }
+  showContextMenu(event, items)
 }
 
 async function nodeControl(action, node) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   const generation = loadGeneration
   const labId = loadedLabId.value
   const current = () => generation === loadGeneration && props.id === labId && loadedLabId.value === labId
@@ -1836,30 +2338,41 @@ function openNodeMenu(payload) {
   if (!event || !node) return
   event.preventDefault?.()
   selected.value = node
+  openInspector()
   if (node.type === 'network') {
     const items = [
       {
         label: 'Attach node…',
+        icon: 'attach',
         disabled: linkNodes.value.length === 0,
         action: () => openAttachDialog({ networkId: node.data.id })
       },
-      { label: 'Edit network', action: () => { selected.value = node } },
+      { label: 'Edit network', icon: 'edit', action: () => { selected.value = node; openInspector() } },
       { separator: true },
       (!isHostNetwork(node) || canAdmin.value)
-        ? { label: 'Delete network', danger: true, action: () => deleteNetwork(node) }
-        : { label: 'Delete network (admin only)', danger: true, disabled: true }
+        ? { label: 'Delete network', icon: 'trash', danger: true, action: () => deleteNetwork(node) }
+        : {
+            label: 'Delete network (admin only)',
+            icon: 'trash',
+            danger: true,
+            disabled: true,
+            title: 'Only an administrator can delete a host network.'
+          }
     ]
-    contextMenu.value = { ...menuPosition(event), items }
+    showContextMenu(event, items)
     return
   }
-  const engine = node.type === 'lab'
+  const engine = isDeviceNode(node)
   const items = []
   if (engine) {
     const controls = nodeControls(nodeStates.value[String(node.data.id)])
-    items.push({ label: 'Open console', action: () => openNodeConsole(node) })
-    if (controls.start) items.push({ label: 'Start node', action: () => nodeControl('start', node) })
-    if (controls.stop) items.push({ label: 'Stop node', action: () => nodeControl('stop', node) })
-    if (controls.wipe) items.push({ label: 'Wipe node', action: () => confirmNodeWipe(node) })
+    items.push({ label: 'Open console', icon: 'terminal', action: () => openNodeConsole(node) })
+    if (controls.start) items.push({ label: 'Start node', icon: 'play', action: () => nodeControl('start', node) })
+    if (controls.stop) items.push({ label: 'Stop node', icon: 'stop', action: () => nodeControl('stop', node) })
+    if (controls.wipe) {
+      items.push({ separator: true })
+      items.push({ label: 'Wipe node', icon: 'trash', danger: true, action: () => confirmNodeWipe(node) })
+    }
     if (nodeStates.value[String(node.data.id)] === 'running') {
       const hasZeroNetwork = networkNodes.value.some((network) => String(network.data.id) === '0')
       const children = (node.data.interfaces || []).map((iface, index) => {
@@ -1871,24 +2384,30 @@ function openNodeMenu(payload) {
           action: () => openCaptureDialog(node, index)
         }
       })
-      if (children.length) items.push({ label: 'Capture', children })
+      if (children.length) items.push({ label: 'Capture', icon: 'capture', children })
     }
-    items.push({ label: 'Add link…', action: () => openLinkDialog(node.id), disabled: linkNodes.value.length < 2 })
+    items.push({ label: 'Add link…', icon: 'link', action: () => openLinkDialog(node.id), disabled: linkNodes.value.length < 2 })
     items.push({
       label: 'Attach to network…',
+      icon: 'attach',
       action: () => openAttachDialog({ nodeId: node.id }),
       disabled: networkNodes.value.length === 0 || !(node.data.interfaces || []).length
     })
     items.push({ separator: true })
   }
-  items.push({ label: 'Configure', action: () => { selected.value = node } })
+  items.push({ label: 'Configure', icon: 'edit', action: () => { selected.value = node; openInspector() } })
   items.push({
     label: 'Duplicate',
+    icon: 'duplicate',
     disabled: hostActionRestricted.value,
+    title: hostActionRestricted.value
+      ? 'Duplicating a lab with a host network requires an administrator.'
+      : 'Duplicate this node',
     action: () => duplicateNode(node)
   })
-  items.push({ label: 'Delete', danger: true, action: () => confirmDeleteNode(node) })
-  contextMenu.value = { ...menuPosition(event), items }
+  items.push({ separator: true })
+  items.push({ label: 'Delete', icon: 'trash', danger: true, action: () => confirmDeleteNode(node) })
+  showContextMenu(event, items)
 }
 
 function openEdgeMenu(payload) {
@@ -1899,8 +2418,7 @@ function openEdgeMenu(payload) {
   event.preventDefault?.()
   const networkId = edge?.data?.networkId || edgeMetadata.get(edge?.id)?.networkId
   const items = [
-    { label: 'Delete link', danger: true, action: () => removeEdge(edge) },
-    { label: 'Rename network', action: () => {
+    { label: 'Rename network', icon: 'edit', action: () => {
       const network = networkNodes.value.find((item) => String(item.data.id) === String(networkId))
       if (!network) return
       const name = window.prompt('Network name', network.data.name)
@@ -1908,17 +2426,29 @@ function openEdgeMenu(payload) {
       network.data.name = name.trim()
       rebuildEdges()
       dirty.value = true
-    } }
+    } },
+    { separator: true },
+    { label: 'Delete link', icon: 'trash', danger: true, action: () => removeEdge(edge) }
   ]
-  contextMenu.value = { ...menuPosition(event), items }
+  showContextMenu(event, items)
 }
 
-function closeContextMenu() {
+function closeContextMenu(detail = {}) {
+  const hadMenu = Boolean(contextMenu.value)
   contextMenu.value = null
+  if (!hadMenu) return
+  const target = contextMenuReturnFocus
+  contextMenuReturnFocus = null
+  if (!detail?.restoreFocus || !target || !target.isConnected) return
+  nextTick(() => {
+    if (document.querySelector('.modal-backdrop, .context-menu, [role="dialog"][aria-modal="true"]')) return
+    if (!target.isConnected) return
+    target.focus?.({ preventScroll: true })
+  })
 }
 
 async function openNodeConsole(node) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   try {
     await openConsole(props.id, { id: node.data.id, name: node.data.name })
   } catch (exception) {
@@ -1927,10 +2457,15 @@ async function openNodeConsole(node) {
 }
 
 function openCaptureDialog(node, index) {
-  if (!editorReady.value) return
+  if (!editorReady.value || !isDeviceNode(node)) return
   // The canonical stored interface position and its display label travel
   // together; the API never receives an ifname, tap or encoded IOL id.
   captureDialog.value = { node, index, label: portLabel(node, index) }
+}
+
+function closeCaptureDialog() {
+  captureDialog.value = null
+  restoreFocusAfterClose('.inspector .capture-port, .ed-palette .add-node')
 }
 
 async function startCaptureFromDialog(options) {
@@ -1949,6 +2484,7 @@ async function startCaptureFromDialog(options) {
       options
     })
     captureDialog.value = null
+    restoreFocusAfterClose('.inspector .capture-port, .ed-palette .add-node')
   } catch (exception) {
     notify('error', exception.message)
   }
@@ -2101,6 +2637,7 @@ async function onYamlApplied() {
 function cancelConflict() {
   conflictOpen.value = false
   autosavePaused.value = true
+  restoreFocusAfterClose('[data-test="resolve-conflict"]')
 }
 
 function openConflict() {
@@ -2254,24 +2791,45 @@ function restoreViewport() {
 
 function keydown(event) {
   if (!editorReady.value) return
+  if (event.key === 'Escape' && presentation.value) {
+    presentation.value = false
+    return
+  }
   if (event.key === 'Escape' && faultDialogOpen.value) return
+  if (event.key === 'Escape' && showSnapshots.value) {
+    closeSnapshots()
+    return
+  }
+  if (event.key === 'Escape' && conflictOpen.value) {
+    cancelConflict()
+    return
+  }
+  if (event.key === 'Escape' && labInfoOpen.value) {
+    closeLabInfo()
+    return
+  }
   if (event.key === 'Escape' && assistantSettingsOpen.value) {
     assistantSettingsOpen.value = false
     return
   }
-  if (event.key === 'Escape' && assistantOpen.value) {
-    assistantOpen.value = false
+  if (event.key === 'Escape' && contextMenu.value) {
+    closeContextMenu({ restoreFocus: true })
+    return
+  }
+  if (event.key === 'Escape' && isAssistantVisible.value) {
+    closeAssistant({ restoreFocus: true })
     return
   }
   const target = event.target
-  if (target instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-  if (event.key === 'Escape' && contextMenu.value) {
-    contextMenu.value = null
-    return
-  }
-  if (event.key === 'Escape' && presentation.value) {
-    presentation.value = false
-    return
+  if (target instanceof HTMLElement) {
+    // Menu and panel keystrokes belong to those controls; they must never fall
+    // through to canvas shortcuts (Delete/Backspace/arrows/undo/paste).
+    if (target.closest('.editor-menu-panel, .context-menu, [role="menu"], .modal-backdrop, [role="dialog"][aria-modal="true"], .template-picker')) return
+    if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return
+    const chromeTarget = target.closest('.right-workspace, .ed-topbar, .ed-palette, .ed-status')
+    const shortcutKey = (event.ctrlKey || event.metaKey)
+      && ['s', 'z', 'y', 'c', 'v'].includes(event.key.toLowerCase())
+    if (chromeTarget && !shortcutKey) return
   }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
     event.preventDefault()

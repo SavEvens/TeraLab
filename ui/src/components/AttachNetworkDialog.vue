@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
-  <div class="modal-backdrop" @click.self="$emit('close')">
+  <div class="modal-backdrop" @click.self="$emit('close')" @keydown.esc.stop.prevent="$emit('close')">
     <div class="modal link-modal attach-network-dialog" role="dialog" aria-modal="true" aria-label="Attach to network">
       <div class="picker-head">
         <h2>Attach to network</h2>
-        <button class="ghost" aria-label="Close" @click="$emit('close')">✕</button>
+        <button class="ghost icon" aria-label="Close" title="Close" @click="$emit('close')"><EditorIcon name="close" /></button>
       </div>
       <p class="hint">
         Pick the network, node and interface. An interface can belong to only
@@ -18,7 +18,7 @@
         <fieldset class="link-end">
           <legend>Network</legend>
           <label>Network
-            <select v-model="networkId" aria-label="Network">
+            <select ref="networkSelect" v-model="networkId" aria-label="Network">
               <option v-for="network in networks" :key="network.id" :value="String(network.id)">
                 {{ network.name || `Net-${network.id}` }} · {{ network.type || 'bridge' }}{{ network.collapsed ? ' · direct link (2)' : '' }}
               </option>
@@ -54,8 +54,9 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { attachmentIndex, isAttachedNetworkId, portLabel } from '../topology'
+import EditorIcon from './EditorIcon.vue'
 
 const props = defineProps({
   networks: { type: Array, default: () => [] },
@@ -68,6 +69,7 @@ const emit = defineEmits(['attach', 'close'])
 const hasZeroNetwork = computed(() => props.networks.some((network) => String(network.id) === '0'))
 const nodeById = (id) => props.nodes.find((node) => String(node.id) === String(id)) || null
 
+const networkSelect = ref(null)
 const initialNodeId = String(nodeById(props.initialNode)?.id ?? props.nodes[0]?.id ?? '')
 const networkId = ref(String(
   props.networks.find((network) => String(network.id) === String(props.initialNetwork))?.id
@@ -119,4 +121,9 @@ function submit() {
     portIndex: portIndex.value
   })
 }
+
+onMounted(async () => {
+  await nextTick()
+  networkSelect.value?.focus?.()
+})
 </script>

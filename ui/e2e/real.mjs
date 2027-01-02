@@ -140,7 +140,7 @@ try {
   await page.screenshot({ path: `${outDir}/vnc-real.png`, fullPage: true })
 
   // 100-node interaction FPS and open time.
-  await page.getByRole('link', { name: '← Labs' }).click()
+  await page.getByRole('link', { name: 'Back to Labs', exact: true }).click()
   const largeStart = Date.now()
   await page.getByRole('link', { name: new RegExp(big.name) }).click()
   await page.waitForFunction(() => document.querySelectorAll('.lab-node').length === 100, null, { timeout: 20000 })

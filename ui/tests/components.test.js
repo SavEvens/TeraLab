@@ -1054,18 +1054,17 @@ describe('Inspector', () => {
     dynamips.unmount()
   })
 
-  it('shows a server-side RAM error inline and leaves text/picture objects alone', async () => {
+  it('shows a server-side RAM error inline and hides engine resources for text/picture objects', async () => {
     const wrapper = mount(Inspector, { props: { node: ramNode(), ramError: 'ram must be between 64 and 131072 MiB.' } })
     expect(ramInput(wrapper).attributes('aria-invalid')).toBe('true')
     expect(wrapper.find('.field-error').text()).toContain('ram must be between 64 and 131072')
     wrapper.unmount()
 
     const text = mount(Inspector, { props: { node: ramNode('qemu', 'text') } })
-    expect(ramInput(text).attributes('min')).toBeUndefined()
-    expect(ramInput(text).attributes('max')).toBeUndefined()
-    await ramInput(text).setValue('0')
-    await ramInput(text).trigger('change')
-    expect(text.find('.field-error').exists()).toBe(false)
+    expect(text.find('details[data-section="resources"]').exists()).toBe(false)
+    expect(text.findAll('label').some((label) => label.text().includes('RAM (MiB)'))).toBe(false)
+    expect(text.findAll('label').some((label) => label.text().includes('CPU'))).toBe(false)
+    expect(text.text()).not.toContain('CPU')
     expect(text.emitted('ram-invalid')).toBeUndefined()
     text.unmount()
   })

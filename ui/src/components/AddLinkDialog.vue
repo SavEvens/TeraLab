@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
-  <div class="modal-backdrop" @click.self="$emit('close')">
+  <div class="modal-backdrop" @click.self="$emit('close')" @keydown.esc.stop.prevent="$emit('close')">
     <div class="modal link-modal" role="dialog" aria-modal="true" aria-label="Add link">
       <div class="picker-head">
         <h2>Add link</h2>
-        <button class="ghost" aria-label="Close" @click="$emit('close')">✕</button>
+        <button class="ghost icon" aria-label="Close" title="Close" @click="$emit('close')"><EditorIcon name="close" /></button>
       </div>
       <p class="hint">Pick the interface on each node that this link connects to.</p>
 
@@ -14,7 +14,7 @@
         <fieldset class="link-end">
           <legend>End A</legend>
           <label>Node
-            <select v-model="sourceId" aria-label="Node A" @change="sourceChanged">
+            <select ref="sourceSelect" v-model="sourceId" aria-label="Node A" @change="sourceChanged">
               <option v-for="node in nodes" :key="node.id" :value="node.id">{{ node.data.name }}</option>
             </select>
           </label>
@@ -55,8 +55,9 @@
 </template>
 
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { attachmentIndex, isAttachedNetworkId, portLabel } from '../topology'
+import EditorIcon from './EditorIcon.vue'
 
 const props = defineProps({
   nodes: { type: Array, default: () => [] },
@@ -76,6 +77,7 @@ function nodeById(id) {
   return props.nodes.find((node) => node.id === id) || null
 }
 
+const sourceSelect = ref(null)
 const initialSourceId = props.initialSource || props.nodes[0]?.id || ''
 const initialTargetId = props.initialTarget || props.nodes.find((node) => node.id !== initialSourceId)?.id || ''
 const sourceId = ref(initialSourceId)
@@ -192,4 +194,9 @@ function submit() {
     targetIndex: targetIndex.value
   })
 }
+
+onMounted(async () => {
+  await nextTick()
+  sourceSelect.value?.focus?.()
+})
 </script>
