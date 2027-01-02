@@ -12,7 +12,7 @@
         <label class="picker-count">Count
           <input v-model.number="count" type="number" min="1" max="20" step="1" aria-label="Count" @change="count = clampCount(count)" />
         </label>
-        <button class="ghost" aria-label="Close" @click="$emit('close')">✕</button>
+        <button class="ghost icon" aria-label="Close" title="Close" @click="$emit('close')"><EditorIcon name="close" /></button>
       </div>
 
       <p class="hint">Templates are grouped by whether they still need an image.</p>
@@ -85,6 +85,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { safeIconSrc } from '../media'
+import EditorIcon from './EditorIcon.vue'
 
 const props = defineProps({
   templates: { type: Array, default: () => [] },

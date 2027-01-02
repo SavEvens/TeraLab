@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
-  <div class="modal-backdrop" @click.self="emit('close')">
+  <div class="modal-backdrop" @click.self="emit('close')" @keydown.esc.stop.prevent="emit('close')">
     <div class="modal capture-start" role="dialog" aria-modal="true" aria-label="Start packet capture">
       <h2>Start packet capture</h2>
       <p class="hint">
@@ -11,7 +11,7 @@
       <form class="capture-form" @submit.prevent="startBrowser">
         <label>
           BPF capture filter
-          <input v-model="filter" type="text" maxlength="1024" aria-label="Capture filter" placeholder="icmp" />
+          <input ref="filterInput" v-model="filter" type="text" maxlength="1024" aria-label="Capture filter" placeholder="icmp" />
           <small>Optional. Examples: <code>icmp</code>, <code>tcp port 443</code>, <code>host 192.0.2.10</code>. Use numeric addresses.</small>
         </label>
         <label>
@@ -53,7 +53,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import {
   HELPER_GUIDANCE,
   desktopState,
@@ -62,6 +62,7 @@ import {
 } from '../desktopCapture'
 import { notify } from '../stores/toasts'
 
+const filterInput = ref(null)
 const props = defineProps({
   labId: { type: String, required: true },
   node: { type: Object, default: null },
@@ -153,6 +154,7 @@ async function startDesktop() {
 }
 
 onMounted(() => {
+  nextTick(() => filterInput.value?.focus?.())
   // A dialog open is one bounded detection, never a poll. A fresh probe makes
   // a helper installed since the last dialog visible without a page reload.
   probeDesktopHelper({ force: true }).catch(() => {})

@@ -573,9 +573,21 @@ describe('EditorView YAML entry point', () => {
     wrapper.unmount()
   })
 
-  it('hides the YAML button when the lab has no source marker', async () => {
+  async function openLabMenu(wrapper) {
+    await wrapper.find('[data-test="lab-menu"]').trigger('click')
+    await flushPromises()
+  }
+
+  async function openYamlSource(wrapper) {
+    await openLabMenu(wrapper)
+    await wrapper.find('.yaml-source-button').trigger('click')
+    await flushPromises()
+  }
+
+  it('hides the YAML source entry when the lab has no source marker', async () => {
     const wrapper = await mountEditor()
-    expect(wrapper.find('.ed-actions .yaml-source-button').exists()).toBe(false)
+    await openLabMenu(wrapper)
+    expect(wrapper.find('.yaml-source-button').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -693,7 +705,7 @@ describe('EditorView YAML entry point', () => {
     wrapper.unmount()
   })
 
-  it('shows the YAML button when the lab carries a source marker', async () => {
+  it('shows the YAML source entry when the lab carries a source marker', async () => {
     api.lab.mockResolvedValue({
       data: {
         name: 'YAML Lab',
@@ -706,9 +718,11 @@ describe('EditorView YAML entry point', () => {
       }
     })
     const wrapper = await mountEditor()
-    const button = wrapper.find('.ed-actions .yaml-source-button')
+    await openLabMenu(wrapper)
+    const button = wrapper.find('.yaml-source-button')
     expect(button.exists()).toBe(true)
-    expect(button.text()).toBe('YAML')
+    expect(button.text()).toContain('YAML source')
+    expect(wrapper.find('[data-test="lab-info"]').text()).toContain('triangle.yaml')
 
     await button.trigger('click')
     await flushPromises()
@@ -717,8 +731,7 @@ describe('EditorView YAML entry point', () => {
   })
 
   async function showTable(wrapper) {
-    const button = wrapper.findAll('.ed-bottom button').find((item) => item.text() === 'Table')
-    await button.trigger('click')
+    await wrapper.find('button.mode-table').trigger('click')
     await flushPromises()
   }
 
@@ -735,7 +748,7 @@ describe('EditorView YAML entry point', () => {
     api.saveLab.mockResolvedValue({ data: { revision: 2 } })
     const wrapper = await mountEditor()
 
-    await wrapper.find('.ed-actions .add-network').trigger('click')
+    await wrapper.find('.ed-palette .add-network').trigger('click')
     await flushPromises()
     const picker = wrapper.find('.network-picker')
     expect(picker.exists()).toBe(true)

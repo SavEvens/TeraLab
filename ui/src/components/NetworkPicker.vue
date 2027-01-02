@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
-  <div class="modal-backdrop" @click.self="$emit('close')">
+  <div class="modal-backdrop" @click.self="$emit('close')" @keydown.esc.stop.prevent="$emit('close')">
     <div class="modal network-picker" role="dialog" aria-modal="true" aria-label="Add network">
       <div class="picker-head">
         <h2>Add network</h2>
-        <button class="ghost" aria-label="Close" @click="$emit('close')">✕</button>
+        <button class="ghost icon" aria-label="Close" title="Close" @click="$emit('close')"><EditorIcon name="close" /></button>
       </div>
 
       <p class="hint">
@@ -13,6 +13,7 @@
       </p>
       <label>Name
         <input
+          ref="nameInput"
           v-model="name"
           aria-label="Network name"
           placeholder="Leave empty for Net-N"
@@ -74,10 +75,11 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { session } from '../stores/session'
 import { hostUplinksFrom, HOST_UPLINK_SECURITY_HINT } from '../host-network'
+import EditorIcon from './EditorIcon.vue'
 
 const props = defineProps({
   // Explicit for reuse outside the editor; otherwise the authenticated role is
@@ -89,6 +91,7 @@ const props = defineProps({
 const emit = defineEmits(['add', 'close'])
 
 const name = ref('')
+const nameInput = ref(null)
 const count = ref(1)
 const type = ref('bridge')
 const uplink = ref('')
@@ -125,6 +128,8 @@ watch(hostOptions, (options) => {
 })
 
 onMounted(async () => {
+  await nextTick()
+  nameInput.value?.focus?.()
   if (!isAdmin.value || Array.isArray(props.uplinks)) return
   try {
     fetchedUplinks.value = hostUplinksFrom((await api.host())?.data)

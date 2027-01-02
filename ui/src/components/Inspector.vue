@@ -1,134 +1,202 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <template>
   <aside class="inspector" aria-label="Node inspector">
-    <div class="palette-head">
-      <h2>Inspector</h2>
-      <span v-if="node" class="badge">{{ node.data.kind }}</span>
+    <div class="palette-head inspector-head">
+      <div class="inspector-heading">
+        <h2>Inspector</h2>
+        <span v-if="node" class="badge">{{ node.data.kind }}</span>
+      </div>
+      <button
+        v-if="collapsible"
+        type="button"
+        class="ghost icon inspector-collapse"
+        aria-label="Collapse inspector"
+        title="Collapse inspector"
+        @click="$emit('collapse')"
+      ><EditorIcon name="collapse" /></button>
     </div>
     <template v-if="node">
-      <label>Name <input :value="node.data.name" @input="update('name', $event.target.value)" /></label>
-      <label v-if="templates.length">Apply template
-        <select :value="node.data.template" @change="$emit('template', $event.target.value)">
-          <option value="">—</option>
-          <option v-for="template in templates" :key="template.id" :value="template.id">{{ template.name || template.id }}</option>
-        </select>
-      </label>
-      <div class="field-grid">
-        <label>Type
-          <select :value="node.data.kind" @change="update('kind', $event.target.value)">
-            <option value="qemu">qemu</option>
-            <option value="vpcs">vpcs</option>
-            <option value="iol">iol</option>
-            <option value="dynamips">dynamips</option>
-            <option value="docker">docker</option>
-          </select>
-        </label>
-        <label>Console
-          <select :value="node.data.console" @change="update('console', $event.target.value)">
-            <option value="telnet">telnet</option>
-            <option v-if="!isDocker" value="vnc">vnc</option>
-            <!-- Older labs may still store vnc for a docker node: keep the
-                 value visible so it can be switched to telnet, never rewrite it. -->
-            <option v-else-if="node.data.console === 'vnc'" value="vnc">vnc (docker uses telnet)</option>
-          </select>
-        </label>
-        <label>CPU <input type="number" min="1" :value="node.data.cpu" @input="update('cpu', Number($event.target.value))" /></label>
-        <label>
-          RAM (MiB)
-          <input
-            type="number"
-            :min="isEngineNode ? 64 : undefined"
-            :max="isEngineNode ? ramMax : undefined"
-            :aria-invalid="Boolean(ramErrorText)"
-            :value="ramDraft"
-            @input="onRamInput"
-            @change="commitRam"
-            @blur="commitRam"
-          />
-          <span v-if="ramErrorText" class="error field-error" role="alert">{{ ramErrorText }}</span>
-        </label>
-        <label v-if="!isDocker">NIC driver
-          <select :value="canonicalNic(node.data.nic)" @change="update('nic', $event.target.value)">
-            <option value="virtio">virtio</option>
-            <option value="vmxnet3">vmxnet3</option>
-            <option value="e1000">e1000</option>
-            <option value="rtl8139">rtl8139</option>
-          </select>
-        </label>
-        <label>Ethernet
-          <input type="number" min="0" :value="node.data.interfaces.length" @change="updatePorts(Number($event.target.value))" />
-        </label>
-        <label v-if="!isDocker">Serial ports
-          <input type="number" min="0" max="8" :value="node.data.serial || 0" @input="update('serial', Number($event.target.value))" />
-        </label>
-        <label v-if="node.data.kind === 'iol'">NVRAM (KiB)
-          <input type="number" min="64" max="4096" :value="node.data.nvram || 512" @input="update('nvram', Number($event.target.value))" />
-        </label>
-      </div>
-      <template v-if="isDocker && dockerImageEditable">
-        <label>Image
-          <input :value="node.data.image" list="docker-image-options" :placeholder="dockerImagePlaceholder" @input="update('image', $event.target.value)" />
-        </label>
-        <p class="hint">{{ dockerImageHint }}</p>
-      </template>
-      <template v-else-if="isDocker">
-        <!-- Non-admins inherit the administrator's template image. Existing
-             non-default values stay visible, never silently cleared; the API
-             explains any refusal in the editor's existing error banner. -->
-        <label>Image
-          <output class="docker-image-readonly" data-test="docker-image-value">{{ dockerImageValue || '—' }}</output>
-        </label>
-        <p class="hint">{{ dockerImageReadOnlyHint }}</p>
-      </template>
-      <label v-else>Image
-        <select :value="node.data.image" @change="update('image', $event.target.value)">
-          <option value="">—</option>
-          <option v-if="node.data.image && !hasNodeImage(node)" :value="node.data.image">
-            ⚠ {{ node.data.image }} (not mapped to this template)
-          </option>
-          <option v-for="image in imagesForNode(node)" :key="image.id" :value="image.reference">
-            {{ image.name }} ({{ image.format || image.kind }})
-          </option>
-        </select>
-      </label>
-      <datalist v-if="isDocker && dockerImageEditable && dockerImageSuggestions" id="docker-image-options">
-        <option v-for="image in dockerImages" :key="image.reference" :value="image.reference">
-          {{ image.size ? `${image.reference} (${image.size})` : image.reference }}
-        </option>
-      </datalist>
-      <label v-if="node.data.kind === 'qemu'">ISO
-        <select :value="node.data.iso" @change="update('iso', $event.target.value)">
-          <option value="">—</option>
-          <option v-if="node.data.iso && !hasReference(node.data.iso, 'iso')" :value="node.data.iso">
-            ⚠ {{ node.data.iso }} (unmapped)
-          </option>
-          <option v-for="image in imagesFor('iso')" :key="image.id" :value="image.reference">
-            {{ image.name }} ({{ image.format || image.kind }})
-          </option>
-        </select>
-      </label>
-      <label v-if="!isDocker">{{ configLabel }}
-        <textarea :value="node.data.config || ''" rows="6" :placeholder="configPlaceholder" @input="update('config', $event.target.value)" />
-      </label>
-      <p v-if="isVpcs" class="hint">VPCS does not consume a startup config.</p>
-      <div class="row">
-        <button @click="$emit('console', node)">Console</button>
-        <button
-          class="ghost"
-          :disabled="!node.data.config"
-          aria-label="Download config"
-          title="Download the stored config as a .cfg file"
-          @click="$emit('config', node)"
-        >Download config</button>
-        <button class="danger" @click="$emit('delete', node)">Delete</button>
+      <details class="inspector-section" data-section="general" open>
+        <summary>General</summary>
+        <div class="inspector-fields">
+          <label>Name <input :value="node.data.name" @input="update('name', $event.target.value)" /></label>
+          <label v-if="templates.length">Apply template
+            <select :value="node.data.template" @change="$emit('template', $event.target.value)">
+              <option value="">—</option>
+              <option v-for="template in templates" :key="template.id" :value="template.id">{{ template.name || template.id }}</option>
+            </select>
+          </label>
+          <div class="field-grid">
+            <label>Type
+              <select :value="node.data.kind" @change="update('kind', $event.target.value)">
+                <option value="qemu">qemu</option>
+                <option value="vpcs">vpcs</option>
+                <option value="iol">iol</option>
+                <option value="dynamips">dynamips</option>
+                <option value="docker">docker</option>
+              </select>
+            </label>
+          </div>
+          <template v-if="isDocker && dockerImageEditable">
+            <label>Image
+              <input :value="node.data.image" list="docker-image-options" :placeholder="dockerImagePlaceholder" @input="update('image', $event.target.value)" />
+            </label>
+            <p class="hint">{{ dockerImageHint }}</p>
+          </template>
+          <template v-else-if="isDocker">
+            <!-- Non-admins inherit the administrator's template image. Existing
+                 non-default values stay visible, never silently cleared; the API
+                 explains any refusal in the editor's existing error banner. -->
+            <label>Image
+              <output class="docker-image-readonly" data-test="docker-image-value">{{ dockerImageValue || '—' }}</output>
+            </label>
+            <p class="hint">{{ dockerImageReadOnlyHint }}</p>
+          </template>
+          <label v-else>Image
+            <select :value="node.data.image" @change="update('image', $event.target.value)">
+              <option value="">—</option>
+              <option v-if="node.data.image && !hasNodeImage(node)" :value="node.data.image">
+                ⚠ {{ node.data.image }} (not mapped to this template)
+              </option>
+              <option v-for="image in imagesForNode(node)" :key="image.id" :value="image.reference">
+                {{ image.name }} ({{ image.format || image.kind }})
+              </option>
+            </select>
+          </label>
+          <datalist v-if="isDocker && dockerImageEditable && dockerImageSuggestions" id="docker-image-options">
+            <option v-for="image in dockerImages" :key="image.reference" :value="image.reference">
+              {{ image.size ? `${image.reference} (${image.size})` : image.reference }}
+            </option>
+          </datalist>
+          <label v-if="node.data.kind === 'qemu'">ISO
+            <select :value="node.data.iso" @change="update('iso', $event.target.value)">
+              <option value="">—</option>
+              <option v-if="node.data.iso && !hasReference(node.data.iso, 'iso')" :value="node.data.iso">
+                ⚠ {{ node.data.iso }} (unmapped)
+              </option>
+              <option v-for="image in imagesFor('iso')" :key="image.id" :value="image.reference">
+                {{ image.name }} ({{ image.format || image.kind }})
+              </option>
+            </select>
+          </label>
+        </div>
+      </details>
+
+      <details class="inspector-section" data-section="resources" open>
+        <summary>Resources</summary>
+        <div class="inspector-fields field-grid">
+          <label>CPU <input type="number" min="1" :value="node.data.cpu" @input="update('cpu', Number($event.target.value))" /></label>
+          <label>
+            RAM (MiB)
+            <input
+              type="number"
+              :min="isEngineNode ? 64 : undefined"
+              :max="isEngineNode ? ramMax : undefined"
+              :aria-invalid="Boolean(ramErrorText)"
+              :value="ramDraft"
+              @input="onRamInput"
+              @change="commitRam"
+              @blur="commitRam"
+            />
+            <span v-if="ramErrorText" class="error field-error" role="alert">{{ ramErrorText }}</span>
+          </label>
+        </div>
+      </details>
+
+      <details class="inspector-section" data-section="interfaces" open>
+        <summary>Interfaces</summary>
+        <div class="inspector-fields">
+          <div class="field-grid">
+            <label>Ethernet
+              <input type="number" min="0" :value="node.data.interfaces.length" @change="updatePorts(Number($event.target.value))" />
+            </label>
+          </div>
+          <div v-if="capturePorts.length" class="capture-ports" role="group" aria-label="Capture interfaces">
+            <button
+              v-for="port in capturePorts"
+              :key="port.index"
+              type="button"
+              class="ghost capture-port"
+              :disabled="port.disabled"
+              :title="port.hint || `Capture traffic on ${port.label}`"
+              @click="$emit('capture', port.index)"
+            >Capture {{ port.label }}</button>
+          </div>
+          <div class="row inspector-interface-actions" role="group" aria-label="Link and network actions">
+            <button type="button" class="ghost inspector-add-link" :disabled="!addLinkEnabled" @click="$emit('add-link', node)">Add link…</button>
+            <button type="button" class="ghost inspector-attach-network" :disabled="!attachEnabled" @click="$emit('attach', node)">Attach to network…</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="inspector-section" data-section="console" open>
+        <summary>Console</summary>
+        <div class="inspector-fields">
+          <div class="field-grid">
+            <label>Console
+              <select :value="node.data.console" @change="update('console', $event.target.value)">
+                <option value="telnet">telnet</option>
+                <option v-if="!isDocker" value="vnc">vnc</option>
+                <!-- Older labs may still store vnc for a docker node: keep the
+                     value visible so it can be switched to telnet, never rewrite it. -->
+                <option v-else-if="node.data.console === 'vnc'" value="vnc">vnc (docker uses telnet)</option>
+              </select>
+            </label>
+          </div>
+          <label v-if="!isDocker">{{ configLabel }}
+            <textarea :value="node.data.config || ''" rows="6" :placeholder="configPlaceholder" @input="update('config', $event.target.value)" />
+          </label>
+          <p v-if="isVpcs" class="hint">VPCS does not consume a startup config.</p>
+          <div class="row inspector-console-actions">
+            <button type="button" @click="$emit('console', node)">Console</button>
+            <button
+              type="button"
+              class="ghost"
+              :disabled="!node.data.config"
+              aria-label="Download config"
+              title="Download the stored config as a .cfg file"
+              @click="$emit('config', node)"
+            >Download config</button>
+          </div>
+          <div v-if="controls" class="row inspector-runtime-actions" role="group" aria-label="Node runtime actions">
+            <button type="button" class="ghost node-start" :disabled="!controls.start" @click="$emit('start', node)">Start node</button>
+            <button type="button" class="ghost node-stop" :disabled="!controls.stop" @click="$emit('stop', node)">Stop node</button>
+            <button type="button" class="ghost node-wipe" :disabled="!controls.wipe" @click="$emit('wipe', node)">Wipe node</button>
+          </div>
+        </div>
+      </details>
+
+      <details v-if="!isDocker || isIol" class="inspector-section" data-section="advanced" open>
+        <summary>Advanced</summary>
+        <div class="inspector-fields field-grid">
+          <label v-if="!isDocker">NIC driver
+            <select :value="canonicalNic(node.data.nic)" @change="update('nic', $event.target.value)">
+              <option value="virtio">virtio</option>
+              <option value="vmxnet3">vmxnet3</option>
+              <option value="e1000">e1000</option>
+              <option value="rtl8139">rtl8139</option>
+            </select>
+          </label>
+          <label v-if="!isDocker">Serial ports
+            <input type="number" min="0" max="8" :value="node.data.serial || 0" @input="update('serial', Number($event.target.value))" />
+          </label>
+          <label v-if="node.data.kind === 'iol'">NVRAM (KiB)
+            <input type="number" min="64" max="4096" :value="node.data.nvram || 512" @input="update('nvram', Number($event.target.value))" />
+          </label>
+        </div>
+      </details>
+
+      <div class="row inspector-actions">
+        <button type="button" class="danger" @click="$emit('delete', node)">Delete</button>
       </div>
     </template>
-    <p v-else class="hint">Select a node to edit it, or use “+ Add node” to place a template.</p>
+    <p v-else class="hint">Select a node to edit it, or use “Add node” to place a template.</p>
   </aside>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
+import EditorIcon from './EditorIcon.vue'
 
 const props = defineProps({
   node: { type: Object, default: null },
@@ -141,11 +209,18 @@ const props = defineProps({
   dockerImageSuggestions: { type: Boolean, default: true },
   // Server-side rejection is passed back for inline display; local validation
   // errors never rewrite the visible draft.
-  ramError: { type: String, default: '' }
+  ramError: { type: String, default: '' },
+  // Optional workspace affordances. Standalone consumers keep the original
+  // minimal field set unless they pass these.
+  collapsible: { type: Boolean, default: false },
+  controls: { type: Object, default: null },
+  capturePorts: { type: Array, default: () => [] },
+  addLinkEnabled: { type: Boolean, default: false },
+  attachEnabled: { type: Boolean, default: false }
 })
 const emit = defineEmits([
   'update', 'delete', 'console', 'config', 'ports', 'template',
-  'ram-valid', 'ram-invalid'
+  'ram-valid', 'ram-invalid', 'collapse', 'start', 'stop', 'wipe', 'capture', 'add-link', 'attach'
 ])
 
 // Docker nodes start a container reference, not an image-store file, so the

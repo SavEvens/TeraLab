@@ -326,7 +326,7 @@ describe('HIGH-14 dirty same-record lab route update', () => {
 
       expect(wrapper.find('.lab-name').element.value).toBe('Lab B')
       expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
-      expect(wrapper.find('.ed-status').text()).toContain('saved')
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
 
       api.saveLab.mockResolvedValueOnce({ data: { revision: 6 } })
       await dirtyName(wrapper, 'Lab B Draft')
@@ -404,7 +404,7 @@ describe('HIGH-14 dirty same-record lab route update', () => {
       await flushPromises()
       expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
       expect(wrapper.find('.lab-name').element.value).toBe('Lab B Save Draft')
-      expect(wrapper.find('.ed-status').text()).toContain('saved')
+      expect(wrapper.find('.save-state').text()).toMatch(/^saved/i)
     } finally {
       wrapper.unmount()
     }
@@ -570,7 +570,7 @@ describe('MED-16 guarded async lab loads', () => {
       statusA.resolve({ data: { nodes: [{ node_id: '1', state: 'stopped' }] } })
       await flushPromises()
 
-      await wrapper.findAll('.ed-bottom button').find((button) => button.text() === 'Table').trigger('click')
+      await wrapper.find('button.mode-table').trigger('click')
       await flushPromises()
       expect(wrapper.find('[data-node-state="9"]').text()).toContain('running')
     } finally {
@@ -627,7 +627,9 @@ describe('HIGH-13 history invalidation on graph replacement', () => {
       expect(undoButton(wrapper).element.disabled).toBe(false)
       vi.stubGlobal('confirm', vi.fn().mockReturnValue(true))
 
-      await wrapper.findAll('button').find((button) => button.text() === 'Snapshots').trigger('click')
+      await wrapper.find('[data-test="lab-menu"]').trigger('click')
+      await flushPromises()
+      await wrapper.findAll('.editor-menu-item').find((button) => button.text().includes('Snapshots')).trigger('click')
       await flushPromises()
       api.lab.mockResolvedValueOnce({
         data: { ...LAB_A, name: 'Restored Lab', revision: 3, node_list: [{ ...LAB_A.node_list[0], id: '41', name: 'Restored Node' }] }

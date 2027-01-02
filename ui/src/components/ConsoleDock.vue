@@ -21,14 +21,17 @@
         :aria-selected="tab.key === activeDock"
         :class="{ active: tab.key === activeDock, capture: tab.capture, 'capture-tab': tab.capture }"
         :data-capture="tab.capture ? (tab.key === activeDock ? 'active' : 'inactive') : undefined"
+        :title="`${tab.name} · ${tab.kind}`"
         @click="activateDock(tab)"
       >
-        <span class="led" :class="tab.kind"></span>{{ tab.name }} <span class="kind">{{ tab.kind }}</span>
+        <span class="led" :class="tab.kind" aria-hidden="true"></span>
+        <EditorIcon :name="tab.capture ? 'capture' : (tab.kind === 'vnc' ? 'monitor' : 'terminal')" />
+        <span class="dock-tab-label">{{ tab.name }}</span> <span class="kind">{{ tab.kind }}</span>
       </button>
-      <button class="ghost" :aria-label="collapsed ? 'Show consoles' : 'Hide consoles'" @click="collapsed = !collapsed">
+      <button class="ghost dock-toggle" :aria-label="collapsed ? 'Show consoles' : 'Hide consoles'" @click="collapsed = !collapsed">
         {{ collapsed ? 'Show' : 'Hide' }}
       </button>
-      <button class="ghost" aria-label="Close all consoles" @click="closeAll">Close all</button>
+      <button class="ghost dock-close-all" aria-label="Close all consoles" @click="closeAll">Close all</button>
     </div>
     <div v-show="!collapsed" class="console-body">
       <template v-for="tab in dockTabs" :key="tab.key">
@@ -37,7 +40,7 @@
           class="console-pane"
           :data-capture="tab.capture ? (tab.key === activeDock ? 'active' : 'inactive') : undefined"
         >
-          <button class="ghost close" :aria-label="tab.capture ? 'Close capture' : 'Close console'" @click="closeDock(tab)">×</button>
+          <button class="ghost icon close" :aria-label="tab.capture ? 'Close capture' : 'Close console'" :title="tab.capture ? 'Close capture' : 'Close console'" @click="closeDock(tab)"><EditorIcon name="close" /></button>
           <CaptureView v-if="tab.capture" :tab="tab.record" />
           <TelnetConsole
             v-else-if="tab.record.kind !== 'vnc'"
@@ -70,6 +73,7 @@ import { session } from '../stores/session'
 import TelnetConsole from '../consoles/TelnetConsole.vue'
 import VncConsole from '../consoles/VncConsole.vue'
 import CaptureView from '../captures/CaptureView.vue'
+import EditorIcon from './EditorIcon.vue'
 
 const DEFAULT_HEIGHT = 332
 const MIN_HEIGHT = 140
