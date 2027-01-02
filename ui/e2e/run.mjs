@@ -1503,7 +1503,25 @@ try {
   captureEvidence.exportFilenameValid = /^.+-.+-.+-.+\.pcapng$/.test(filename) && !/[\\/:*?"<>|]/.test(filename)
   captureEvidence.exportMagic = readFileSync(downloadPath).subarray(0, 4).toString('hex')
 
-  await page.getByRole('button', { name: 'Stop capture' }).click()
+  // Regression guard for the live Apache harness: Stop lab, Stop node and
+  // Stop capture coexist here, so the capture stop must be an exact scoped
+  // target rather than a broad /^Stop/i role query.
+  const stopCaptureTarget = page.locator('.console-pane[data-capture="active"]')
+    .getByRole('button', { name: 'Stop capture', exact: true })
+  const stopRoleTargets = {
+    broadStop: await page.getByRole('button', { name: /^Stop/i }).count(),
+    stopLab: await page.getByRole('button', { name: 'Stop lab', exact: true }).count(),
+    stopNode: await page.getByRole('button', { name: 'Stop node', exact: true }).count(),
+    stopCaptureScoped: await stopCaptureTarget.count(),
+    stopCaptureVisible: await stopCaptureTarget.isVisible()
+  }
+  captureEvidence.stopRoleTargets = stopRoleTargets
+  if (stopRoleTargets.broadStop < 3 || stopRoleTargets.stopLab !== 1
+    || stopRoleTargets.stopNode !== 1 || stopRoleTargets.stopCaptureScoped !== 1
+    || !stopRoleTargets.stopCaptureVisible) {
+    throw new Error(`Stop role target evidence is wrong: ${JSON.stringify(stopRoleTargets)}`)
+  }
+  await stopCaptureTarget.click()
   captureEvidence.stoppedStatus = await page.getByTestId('capture-status').innerText()
   captureEvidence.sessionRetained = await page.locator('.capture-view').count()
   const normalCaptureState = await readCaptureState()
@@ -4703,6 +4721,11 @@ try {
   if (!consoleReconnect.buttonReady) throw new Error('Reconnect button did not return to a usable state after the successful refresh')
 
   const cap = captureEvidence
+  if (!cap.stopRoleTargets || cap.stopRoleTargets.broadStop < 3
+    || cap.stopRoleTargets.stopLab !== 1 || cap.stopRoleTargets.stopNode !== 1
+    || cap.stopRoleTargets.stopCaptureScoped !== 1 || !cap.stopRoleTargets.stopCaptureVisible) {
+    throw new Error(`Stop role target evidence is wrong: ${JSON.stringify(cap.stopRoleTargets)}`)
+  }
   if (!cap.submenuHasPorts) throw new Error('Capture submenu did not list canonical interfaces')
   if (!cap.helperAbsentDisabled || !cap.helperAbsentGuidance || !cap.browserStillEnabled) {
     throw new Error(`absent-helper fallback is wrong: ${JSON.stringify(cap)}`)

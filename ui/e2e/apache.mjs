@@ -424,7 +424,11 @@ try {
   try { ws.close() } catch {}
   try { pc2Ws.close() } catch {}
 
-  await page.getByRole('button', { name: /^Stop/i }).click()
+  // The editor now exposes Stop lab, Stop node and Stop capture in the same
+  // viewport. This step stops only the active browser capture; keep the target
+  // scoped to the active capture pane and use the exact accessible name.
+  const activeCapturePane = page.locator('.console-pane[data-capture="active"]')
+  await activeCapturePane.getByRole('button', { name: 'Stop capture', exact: true }).click()
   await page.waitForFunction(() => {
     const body = document.body?.textContent || ''
     return /stopped|complete/i.test(body)
