@@ -62,6 +62,14 @@ The shipped Apache configuration maps the exact path `/mcp` to the existing
 API front controller, so no new service or port is opened. Reload Apache and
 PHP-FPM after changing configuration.
 
+The browser assistant's built-in MCP calls do not cross a network socket: they
+use an explicit server-only in-process invocation and therefore are not subject
+to the public `Host`/`Origin`/HTTPS transport allowlists above. They still run
+the same MCP protocol/auth/scope/tool-policy/rate-limit/inner-REST RBAC path and
+record the resolved browser client address in audit/rate limits. External
+`/mcp` clients and the public route retain all transport, token and role checks
+described here; remote MCP servers keep their own configured transport policy.
+
 ## Tokens
 
 Create a token in **System → API tokens** or with the REST API, for example:

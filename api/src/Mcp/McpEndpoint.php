@@ -40,11 +40,33 @@ final class McpEndpoint
 
     public function handle(ServerRequestInterface $request): ResponseInterface
     {
+        return $this->dispatch($request, null);
+    }
+
+    /**
+     * Explicit server-only entry point for the built-in in-process MCP client.
+     *
+     * The synthetic request never crosses a network socket, so public network
+     * transport checks (HTTPS, Host, Origin) do not apply. Token protocol auth,
+     * scopes, rate limiting, audit attribution and inner REST RBAC still run
+     * exactly as for the public endpoint.
+     */
+    public function handleInternal(
+        ServerRequestInterface $request,
+        InternalMcpInvocation $invocation,
+    ): ResponseInterface {
+        return $this->dispatch($request, $invocation);
+    }
+
+    private function dispatch(
+        ServerRequestInterface $request,
+        ?InternalMcpInvocation $internal,
+    ): ResponseInterface {
         $method = strtoupper($request->getMethod());
         $responseFactory = new ResponseFactory();
         $streamFactory = new StreamFactory();
 
-        if ($method === 'OPTIONS') {
+        if ($internal === null && $method === 'OPTIONS') {
             return $this->preflight($request, $responseFactory);
         }
 
@@ -57,19 +79,23 @@ final class McpEndpoint
                 ->withBody($streamFactory->createStream(json_encode($error, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)));
         }
 
-        $clientIp = RequestIp::resolve($request->getServerParams(), $this->config->trustedProxies);
-        $secure = Config::requestIsHttps($request->getServerParams(), $this->config->trustedProxies);
-        if (!$secure && !in_array($clientIp, ['127.0.0.1', '::1'], true)) {
-            return $this->reject($responseFactory, $streamFactory, 403, 'MCP requires HTTPS except on loopback development addresses.');
-        }
+        if ($internal === null) {
+            $clientIp = RequestIp::resolve($request->getServerParams(), $this->config->trustedProxies);
+            $secure = Config::requestIsHttps($request->getServerParams(), $this->config->trustedProxies);
+            if (!$secure && !in_array($clientIp, ['127.0.0.1', '::1'], true)) {
+                return $this->reject($responseFactory, $streamFactory, 403, 'MCP requires HTTPS except on loopback development addresses.');
+            }
 
-        $originError = $this->checkOrigin($request);
-        if ($originError !== null) {
-            return $this->reject($responseFactory, $streamFactory, 403, $originError);
-        }
-        $hostError = $this->checkHost($request);
-        if ($hostError !== null) {
-            return $this->reject($responseFactory, $streamFactory, 403, $hostError);
+            $originError = $this->checkOrigin($request);
+            if ($originError !== null) {
+                return $this->reject($responseFactory, $streamFactory, 403, $originError);
+            }
+            $hostError = $this->checkHost($request);
+            if ($hostError !== null) {
+                return $this->reject($responseFactory, $streamFactory, 403, $hostError);
+            }
+        } else {
+            $clientIp = $internal->clientIp;
         }
 
         $authorization = $request->getHeader('Authorization');
@@ -81,7 +107,7 @@ final class McpEndpoint
         try {
             $context = $this->tokens->authenticate(
                 $bearer,
-                $request->getAttribute('teralab.internal_builtin_mcp') === true,
+                $internal !== null && $internal->allowInternalBuiltinCredential,
             );
         } catch (HttpException $exception) {
             $response = $this->reject($responseFactory, $streamFactory, $exception->status, $exception->getMessage());
@@ -93,7 +119,10 @@ final class McpEndpoint
         }
 
         $caller = new McpCaller($context['user'], $context['scopes'], $context['token_id']);
-        $requestId = $request->getAttribute('request_id');
+        $requestId = $internal !== null ? $internal->requestId : null;
+        if (!is_string($requestId) || $requestId === '') {
+            $requestId = $request->getAttribute('request_id');
+        }
         $requestId = is_string($requestId) && $requestId !== '' ? $requestId : bin2hex(random_bytes(8));
         $gateway = new InternalRestGateway(
             $this->kernelFactory,

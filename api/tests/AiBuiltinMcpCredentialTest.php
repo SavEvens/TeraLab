@@ -19,6 +19,8 @@ use TeraLab\Api\App;
 use TeraLab\Api\Auth\TokenService;
 use TeraLab\Api\Config;
 use TeraLab\Api\Database\Database;
+use TeraLab\Api\Mcp\InternalMcpInvocation;
+use TeraLab\Api\Mcp\McpEndpoint;
 use TeraLab\Api\Tests\Support\SetupToken;
 
 final class AiBuiltinMcpCredentialTest extends TestCase
@@ -40,6 +42,7 @@ final class AiBuiltinMcpCredentialTest extends TestCase
     private string $adminId = '';
     /** @var list<array{method: string, url: string, headers: array<string, string>, body: string}> */
     private array $httpRequests = [];
+    private ?string $modelContent = null;
 
     protected function setUp(): void
     {
@@ -84,11 +87,15 @@ final class AiBuiltinMcpCredentialTest extends TestCase
         $this->remove($this->root);
     }
 
-    private function testConfig(bool $aiEnabled = true, bool $mcpEnabled = true): Config
+    /**
+     * @param list<string> $trustedProxies
+     */
+    private function testConfig(bool $aiEnabled = true, bool $mcpEnabled = true, array $trustedProxies = []): Config
     {
         return Config::forTests(
             $this->root,
             $this->root . '/data',
+            trustedProxies: $trustedProxies,
             mcpEnabled: $mcpEnabled,
             mcpAllowedHosts: ['localhost'],
             aiEnabled: $aiEnabled,
@@ -164,7 +171,7 @@ final class AiBuiltinMcpCredentialTest extends TestCase
                     'model' => is_array($payload) ? ($payload['model'] ?? 'test-model') : 'test-model',
                     'choices' => [[
                         'index' => 0,
-                        'message' => ['role' => 'assistant', 'content' => 'Automatic built-in test answer.'],
+                        'message' => ['role' => 'assistant', 'content' => $this->modelContent ?? 'Automatic built-in test answer.'],
                         'finish_reason' => 'stop',
                     ]],
                 ], JSON_THROW_ON_ERROR),
@@ -174,9 +181,12 @@ final class AiBuiltinMcpCredentialTest extends TestCase
         return (new App($config, $this->agent, null, null, $http))->create();
     }
 
-    private function switchApp(bool $aiEnabled = true, bool $mcpEnabled = true): void
+    /**
+     * @param list<string> $trustedProxies
+     */
+    private function switchApp(bool $aiEnabled = true, bool $mcpEnabled = true, array $trustedProxies = []): void
     {
-        $this->config = $this->testConfig($aiEnabled, $mcpEnabled);
+        $this->config = $this->testConfig($aiEnabled, $mcpEnabled, $trustedProxies);
         $this->app = $this->makeApp($this->config);
     }
 
@@ -786,6 +796,303 @@ final class AiBuiltinMcpCredentialTest extends TestCase
         self::assertStringNotContainsString($firstKey, json_encode($this->httpRequest(0), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
     }
 
+    public function testBuiltinManualTokenWorksForNonLoopbackPlainHttpAndAuditsBrowserIp(): void
+    {
+        $createdToken = $this->adminRequest('POST', '/api/v2/system/tokens', [
+            'name' => 'plain-http-manual-read',
+            'scopes' => ['read'],
+        ]);
+        self::assertSame(201, $createdToken->getStatusCode(), (string) $createdToken->getBody());
+        $manualToken = (string) $this->json($createdToken)['data']['token'];
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $manualToken,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+        $lab = $this->createLab('Plain HTTP Manual Lab');
+        $plainServer = ['REMOTE_ADDR' => '203.0.113.10'];
+
+        $this->httpRequests = [];
+        $test = $this->requestWithSession(
+            'POST',
+            '/api/v2/ai/test',
+            ['target' => 'mcp'],
+            $this->cookie,
+            $this->csrf,
+            $plainServer,
+        );
+        self::assertSame(200, $test->getStatusCode(), 'valid manual built-in MCP token must not be rejected by public transport checks from the in-process call: ' . (string) $test->getBody());
+        self::assertSame([], $this->httpRequests);
+
+        $chat = $this->requestWithSession(
+            'POST',
+            '/api/v2/labs/' . (string) $lab['id'] . '/ai/assistant',
+            ['action' => 'explain_topology', 'revision' => (int) $lab['revision']],
+            $this->cookie,
+            $this->csrf,
+            $plainServer,
+        );
+        self::assertSame(200, $chat->getStatusCode(), (string) $chat->getBody());
+        self::assertCount(1, $this->httpRequests);
+        self::assertArrayNotHasKey('Authorization', $this->httpRequest(0)['headers']);
+
+        $rows = $this->pdo()->query(
+            "SELECT ip, details_json FROM audit_log WHERE action = 'mcp.tool' ORDER BY rowid"
+        )->fetchAll();
+        self::assertNotEmpty($rows);
+        foreach ($rows as $row) {
+            self::assertSame('203.0.113.10', (string) $row['ip']);
+            $details = json_decode((string) $row['details_json'], true, 512, JSON_THROW_ON_ERROR);
+            self::assertSame('success', $details['outcome']);
+            self::assertContains($details['tool'], ['list_labs', 'get_lab', 'get_lab_topology']);
+        }
+        $aiTestAudit = $this->pdo()->query("SELECT ip FROM audit_log WHERE action = 'ai.test'")->fetchAll();
+        self::assertNotEmpty($aiTestAudit);
+        self::assertSame('203.0.113.10', (string) $aiTestAudit[0]['ip']);
+        self::assertStringNotContainsString($manualToken, (string) $test->getBody() . (string) $chat->getBody());
+    }
+
+    public function testAutomaticBuiltinExplainTopologyWorksForNonLoopbackPlainHttpWithBrowserIp(): void
+    {
+        $lab = $this->createLab('Plain HTTP Auto Lab');
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+        self::assertFalse($this->json($save)['data']['configured']['mcp_token']);
+
+        $this->httpRequests = [];
+        $chat = $this->requestWithSession(
+            'POST',
+            '/api/v2/labs/' . (string) $lab['id'] . '/ai/assistant',
+            ['action' => 'explain_topology', 'revision' => (int) $lab['revision']],
+            $this->cookie,
+            $this->csrf,
+            ['REMOTE_ADDR' => '203.0.113.20'],
+        );
+        self::assertSame(200, $chat->getStatusCode(), (string) $chat->getBody());
+        self::assertCount(1, $this->httpRequests);
+        self::assertArrayNotHasKey('Authorization', $this->httpRequest(0)['headers']);
+        $rows = $this->pdo()->query(
+            "SELECT ip, details_json FROM audit_log WHERE action = 'mcp.tool' ORDER BY rowid"
+        )->fetchAll();
+        self::assertNotEmpty($rows);
+        foreach ($rows as $row) {
+            self::assertSame('203.0.113.20', (string) $row['ip']);
+        }
+        $internal = $this->pdo()->query('SELECT scopes FROM ai_builtin_mcp_tokens')->fetchAll();
+        self::assertCount(1, $internal);
+        self::assertSame('read', (string) $internal[0]['scopes']);
+        $assistantAudit = $this->pdo()->query("SELECT ip FROM audit_log WHERE action = 'ai.assistant'")->fetchAll();
+        self::assertNotEmpty($assistantAudit);
+        self::assertSame('203.0.113.20', (string) $assistantAudit[0]['ip']);
+    }
+
+    public function testUntrustedProxyHeadersDoNotBypassExternalMcpOrSpoofInternalClientIp(): void
+    {
+        $createdToken = $this->adminRequest('POST', '/api/v2/system/tokens', [
+            'name' => 'untrusted-proxy-read',
+            'scopes' => ['read'],
+        ]);
+        self::assertSame(201, $createdToken->getStatusCode(), (string) $createdToken->getBody());
+        $manualToken = (string) $this->json($createdToken)['data']['token'];
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $manualToken,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+
+        $untrustedServer = [
+            'REMOTE_ADDR' => '198.51.100.7',
+            'HTTP_X_FORWARDED_PROTO' => 'https',
+            'HTTP_X_FORWARDED_FOR' => '203.0.113.30',
+        ];
+        $test = $this->requestWithSession(
+            'POST',
+            '/api/v2/ai/test',
+            ['target' => 'mcp'],
+            $this->cookie,
+            $this->csrf,
+            $untrustedServer,
+            ['X-TeraLab-Internal-Mcp' => '1', 'X-Internal-Mcp' => '1'],
+        );
+        self::assertSame(200, $test->getStatusCode(), (string) $test->getBody());
+        $rows = $this->pdo()->query("SELECT ip, details_json FROM audit_log WHERE action = 'mcp.tool'")->fetchAll();
+        self::assertNotEmpty($rows);
+        self::assertSame('198.51.100.7', (string) $rows[0]['ip'], 'untrusted forwarded headers must not spoof the client address');
+
+        // The same spoofed headers and a legitimate bearer token still cannot
+        // make public /mcp accept non-loopback plain HTTP.
+        $publicBody = json_encode([
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'tools/list',
+            'params' => ['_meta' => [
+                'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities' => new \stdClass(),
+            ]],
+        ], JSON_THROW_ON_ERROR);
+        $public = $this->rawRequestWithHeaders(
+            'POST',
+            '/mcp',
+            $publicBody,
+            [],
+            [
+                'Host' => 'localhost',
+                'Authorization' => 'Bearer ' . $manualToken,
+                'Accept' => 'application/json, text/event-stream',
+                'MCP-Protocol-Version' => '2026-07-28',
+                'Mcp-Method' => 'tools/list',
+                'X-Forwarded-Proto' => 'https',
+                'X-TeraLab-Internal-Mcp' => '1',
+            ],
+            true,
+            ['REMOTE_ADDR' => '198.51.100.7', 'HTTP_X_FORWARDED_PROTO' => 'https', 'HTTP_X_FORWARDED_FOR' => '203.0.113.30'],
+        );
+        self::assertSame(403, $public->getStatusCode(), (string) $public->getBody());
+        self::assertStringContainsString('MCP requires HTTPS except on loopback development addresses.', (string) $public->getBody());
+    }
+
+    public function testTrustedProxyClientIpAndSecureStateCarryIntoInternalMcpAudit(): void
+    {
+        $this->switchApp(aiEnabled: true, mcpEnabled: true, trustedProxies: ['10.0.0.5/32']);
+        $createdToken = $this->adminRequest('POST', '/api/v2/system/tokens', [
+            'name' => 'trusted-proxy-read',
+            'scopes' => ['read'],
+        ]);
+        self::assertSame(201, $createdToken->getStatusCode(), (string) $createdToken->getBody());
+        $manualToken = (string) $this->json($createdToken)['data']['token'];
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $manualToken,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+        $test = $this->requestWithSession(
+            'POST',
+            '/api/v2/ai/test',
+            ['target' => 'mcp'],
+            $this->cookie,
+            $this->csrf,
+            [
+                'REMOTE_ADDR' => '10.0.0.5',
+                'HTTP_X_FORWARDED_PROTO' => 'https',
+                'HTTP_X_FORWARDED_FOR' => '203.0.113.40',
+            ],
+        );
+        self::assertSame(200, $test->getStatusCode(), (string) $test->getBody());
+        $rows = $this->pdo()->query("SELECT ip, details_json FROM audit_log WHERE action = 'mcp.tool'")->fetchAll();
+        self::assertNotEmpty($rows);
+        self::assertSame('203.0.113.40', (string) $rows[0]['ip']);
+    }
+
+    public function testBuiltinProjectWorkflowInternalDispatchStillRequiresManualWriteTokenUnderPlainHttp(): void
+    {
+        $createdToken = $this->adminRequest('POST', '/api/v2/system/tokens', [
+            'name' => 'plain-http-rw',
+            'scopes' => ['read', 'write'],
+        ]);
+        self::assertSame(201, $createdToken->getStatusCode(), (string) $createdToken->getBody());
+        $manualToken = (string) $this->json($createdToken)['data']['token'];
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $manualToken,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+        $this->modelContent = json_encode([
+            'type' => 'question',
+            'question' => 'Which protocol should the lab focus on?',
+        ], JSON_THROW_ON_ERROR);
+        $plainServer = ['REMOTE_ADDR' => '203.0.113.50'];
+        $this->httpRequests = [];
+        $generation = $this->requestWithSession(
+            'POST',
+            '/api/v2/ai/generate/chat',
+            ['messages' => [['role' => 'user', 'content' => 'Topic: routed lab. Type: routers. Difficulty: beginner. Scale: small.']]],
+            $this->cookie,
+            $this->csrf,
+            $plainServer,
+        );
+        self::assertSame(200, $generation->getStatusCode(), (string) $generation->getBody());
+        self::assertSame('question', $this->json($generation)['data']['type']);
+        self::assertCount(1, $this->httpRequests);
+        $mcpRows = $this->pdo()->query("SELECT ip FROM audit_log WHERE action = 'mcp.tool'")->fetchAll();
+        self::assertNotEmpty($mcpRows);
+        foreach ($mcpRows as $row) {
+            self::assertSame('203.0.113.50', (string) $row['ip']);
+        }
+
+        $clear = $this->adminRequest('PUT', '/api/v2/ai/settings', ['clear_mcp_token' => true]);
+        self::assertSame(200, $clear->getStatusCode(), (string) $clear->getBody());
+        $this->httpRequests = [];
+        $denied = $this->requestWithSession(
+            'POST',
+            '/api/v2/ai/generate/chat',
+            ['messages' => [['role' => 'user', 'content' => 'Topic: routed lab. Type: routers. Difficulty: beginner. Scale: small.']]],
+            $this->cookie,
+            $this->csrf,
+            $plainServer,
+        );
+        self::assertSame(409, $denied->getStatusCode(), (string) $denied->getBody());
+        self::assertStringContainsString('No MCP API token', (string) $this->json($denied)['message']);
+        self::assertSame([], $this->httpRequests);
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+    }
+
+    public function testInternalInvocationRetainsMcpProtocolAuthAndNoHeaderSpoof(): void
+    {
+        $createdToken = $this->adminRequest('POST', '/api/v2/system/tokens', [
+            'name' => 'internal-protocol-read',
+            'scopes' => ['read'],
+        ]);
+        self::assertSame(201, $createdToken->getStatusCode(), (string) $createdToken->getBody());
+        $manualToken = (string) $this->json($createdToken)['data']['token'];
+        $body = json_encode([
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'tools/list',
+            'params' => ['_meta' => [
+                'io.modelcontextprotocol/protocolVersion' => '2026-07-28',
+                'io.modelcontextprotocol/clientCapabilities' => new \stdClass(),
+            ]],
+        ], JSON_THROW_ON_ERROR);
+        $request = (new ServerRequestFactory())->createServerRequest('POST', '/mcp', ['REMOTE_ADDR' => '198.51.100.9'])
+            ->withHeader('Authorization', 'Bearer ' . $manualToken)
+            ->withHeader('Accept', 'application/json, text/event-stream')
+            ->withHeader('Content-Type', 'application/json')
+            ->withHeader('MCP-Protocol-Version', '2026-07-28')
+            ->withHeader('Mcp-Method', 'tools/list')
+            ->withBody((new StreamFactory())->createStream($body));
+        /** @var McpEndpoint $endpoint */
+        $endpoint = $this->app->getContainer()->get(McpEndpoint::class);
+        $invocation = InternalMcpInvocation::builtinReadWorkflow('203.0.113.60', 'req-internal');
+
+        $missingAuth = $endpoint->handleInternal($request->withoutHeader('Authorization'), $invocation);
+        self::assertSame(401, $missingAuth->getStatusCode(), (string) $missingAuth->getBody());
+
+        $missingProtocol = $endpoint->handleInternal($request->withoutHeader('MCP-Protocol-Version'), $invocation);
+        self::assertSame(400, $missingProtocol->getStatusCode(), (string) $missingProtocol->getBody());
+        self::assertSame(-32020, $this->json($missingProtocol)['error']['code'] ?? null);
+
+        $ok = $endpoint->handleInternal($request, $invocation);
+        self::assertSame(200, $ok->getStatusCode(), (string) $ok->getBody());
+        self::assertArrayHasKey('result', $this->json($ok));
+    }
+
     /**
      * @param array<string, mixed> $body
      */
@@ -797,14 +1104,21 @@ final class AiBuiltinMcpCredentialTest extends TestCase
     /**
      * @param array<string, mixed> $body
      */
+    /**
+     * @param array<string, mixed> $body
+     * @param array<string, mixed> $server
+     * @param array<string, string> $extraHeaders
+     */
     private function requestWithSession(
         string $method,
         string $path,
         array $body,
         string $cookie,
         string $csrf,
+        array $server = [],
+        array $extraHeaders = [],
     ): ResponseInterface {
-        $headers = [];
+        $headers = $extraHeaders;
         if ($csrf !== '') {
             $headers['X-CSRF-Token'] = $csrf;
         }
@@ -819,12 +1133,14 @@ final class AiBuiltinMcpCredentialTest extends TestCase
             $cookie === '' ? [] : [Config::COOKIE_NAME => $cookie],
             $headers,
             $body !== [] || !in_array($method, ['GET', 'HEAD', 'OPTIONS'], true),
+            $server,
         );
     }
 
     /**
      * @param array<string, string> $cookies
      * @param array<string, string> $headers
+     * @param array<string, mixed> $server
      */
     private function rawRequestWithHeaders(
         string $method,
@@ -833,11 +1149,11 @@ final class AiBuiltinMcpCredentialTest extends TestCase
         array $cookies = [],
         array $headers = [],
         bool $withJsonContentType = true,
+        array $server = [],
     ): ResponseInterface {
-        $request = (new ServerRequestFactory())->createServerRequest($method, $path, [
-            'REMOTE_ADDR' => '127.0.0.1',
-            'HTTPS' => 'on',
-        ]);
+        $request = (new ServerRequestFactory())->createServerRequest($method, $path, $server === []
+            ? ['REMOTE_ADDR' => '127.0.0.1', 'HTTPS' => 'on']
+            : $server);
         if ($cookies !== []) {
             $request = $request->withCookieParams($cookies);
         }

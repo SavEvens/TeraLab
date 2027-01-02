@@ -224,6 +224,19 @@ The UI shows the automatic read-only status, keeps the manual read+write path
 for advanced workflows, and explains that basic assistant/MCP test needs no
 token.
 
+**Built-in in-process dispatch vs external `/mcp`:** the built-in server is
+reached through an explicit server-only in-process invocation, not a socket.
+Public transport gates (HTTPS, Host and Origin allowlists) therefore do not
+apply to that internal call, so a browser using plain HTTP on a non-loopback
+address or a TLS-terminating proxy that is not trusted does not break built-in
+assistant or generation/fault tool dispatch. Real
+token authentication, ownership/scope checks, enabled/disabled tool policy,
+MCP protocol validation, rate limits, audit attribution (using the resolved
+browser client address) and inner REST RBAC all still run. External `/mcp`
+keeps its HTTPS/Host/Origin policy, bearer-token checks and loopback-only HTTP
+development exemption unchanged, and remote MCP servers use their own
+configured endpoint/TLS policy and manually supplied token.
+
 When the effective runtime `ai_enabled` is `false` (no saved override and a
 false config/environment default, or a saved `false` override), every AI route
 fails closed with `409` and zero outbound transport or DNS. This covers the
