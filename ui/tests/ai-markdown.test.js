@@ -119,7 +119,7 @@ describe('AI assistant Markdown renderer', () => {
 
   it('keeps substantial valid assistant Markdown in formatted mode below the caps', () => {
     const lines = []
-    for (let index = 0; index < 260; index += 1) {
+    for (let index = 0; index < 500; index += 1) {
       lines.push(
         `### Section ${index}`,
         '',
@@ -131,7 +131,8 @@ describe('AI assistant Markdown renderer', () => {
       )
     }
     const source = lines.join('\n')
-    expect(source.length).toBeGreaterThan(30000)
+    expect(source.length).toBeGreaterThan(60000)
+    expect(source.length).toBeLessThanOrEqual(65536)
     const blocks = markdownModule.parseAssistantMarkdown(source)
     expect(blocks.some((block) => block.type === 'fallback')).toBe(false)
     expect(blocks.some((block) => block.type === 'heading')).toBe(true)
@@ -197,5 +198,76 @@ describe('AI assistant Markdown renderer', () => {
     expect(wrapper.html()).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
     expect(fallback.classes()).toContain('ai-md-fallback')
     wrapper.unmount()
+  })
+
+  it('preserves long valid ATX headings, trailing trim, code fences and inline code exactly', () => {
+    markdownModule.clearMarkdownParseCache()
+    const headingText = 'Heading-' + 'a'.repeat(30000)
+    const headingLine = `# ${headingText}  ##  `
+    const codeLine = 'const backtick = "`";'
+    const codeBlockSource = ['', '```text', codeLine.repeat(1200), '```', ''].join('\n')
+    const inlineCodeRun = '`'.repeat(30000)
+    const inlineCodeSource = `${inlineCodeRun} code ${inlineCodeRun}`
+
+    const headingBlocks = markdownModule.parseAssistantMarkdown(headingLine)
+    expect(headingBlocks).toHaveLength(1)
+    expect(headingBlocks[0].type).toBe('heading')
+    expect(headingBlocks[0].tokens.map((token) => token.text).join('')).toBe(headingText)
+
+    const codeBlocks = markdownModule.parseAssistantMarkdown(codeBlockSource)
+    expect(codeBlocks).toHaveLength(1)
+    expect(codeBlocks[0].type).toBe('code')
+    expect(codeBlocks[0].text).toBe(codeLine.repeat(1200))
+
+    const inlineBlocks = markdownModule.parseAssistantMarkdown(inlineCodeSource)
+    expect(inlineBlocks).toHaveLength(1)
+    expect(inlineBlocks[0].type).toBe('paragraph')
+    expect(inlineBlocks[0].tokens).toHaveLength(1)
+    expect(inlineBlocks[0].tokens[0].type).toBe('code')
+    expect(inlineBlocks[0].tokens[0].text).toBe(' code ')
+  })
+
+  it('keeps unusual trailing-hash ATX heading content exact without superlinear matching', () => {
+    markdownModule.clearMarkdownParseCache()
+    const content = 'a'.repeat(16000)
+    const firstHashRun = '#'.repeat(15000)
+    const closingHashRun = '#'.repeat(14000)
+    const source = `# ${content} ${firstHashRun} ${closingHashRun}`
+    expect(source.length).toBeGreaterThan(44000)
+    const started = performance.now()
+    const blocks = markdownModule.parseAssistantMarkdown(source)
+    const elapsed = performance.now() - started
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0].type).toBe('heading')
+    expect(blocks[0].tokens.map((token) => token.text).join('')).toBe(`${content} ${firstHashRun}`)
+    expect(elapsed).toBeLessThan(1000)
+  })
+
+  it('scans long backtick needles without prefix-comparison blowup', () => {
+    markdownModule.clearMarkdownParseCache()
+    const runLength = 6000
+    const block = '`'.repeat(runLength - 1) + 'a'
+    const source = '`'.repeat(runLength) + block.repeat(8)
+    expect(source.length).toBeGreaterThan(50000)
+    const started = performance.now()
+    const blocks = markdownModule.parseAssistantMarkdown(source)
+    const elapsed = performance.now() - started
+    expect(blocks).not.toHaveLength(0)
+    expect(blocks[0].type).toBe('paragraph')
+    expect(blocks.some((blockItem) => blockItem.type === 'fallback')).toBe(false)
+    expect(elapsed).toBeLessThan(300)
+  })
+
+  it('falls back safely for excessive nested lists without losing text', () => {
+    markdownModule.clearMarkdownParseCache()
+    const listLines = []
+    for (let depth = 0; depth < 16; depth += 1) {
+      listLines.push(`${'  '.repeat(depth)}- level ${depth}`)
+    }
+    const listSource = listLines.join('\n')
+    const listBlocks = markdownModule.parseAssistantMarkdown(listSource)
+    expect(listBlocks).toHaveLength(1)
+    expect(listBlocks[0].type).toBe('fallback')
+    expect(listBlocks[0].text).toBe(listSource)
   })
 })

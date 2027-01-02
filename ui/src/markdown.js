@@ -6,10 +6,10 @@
 // model text cannot inject markup, scripts, images or unsafe link schemes.
 //
 // A deterministic work and render-node budget bounds every scanning path
-// (including unmatched delimiters, brackets, images and backtick runs). If a
-// hostile or pathological answer exceeds the budget, the full original answer
-// is returned as one escaped literal-text fallback block instead of being
-// truncated or partially interpreted.
+// (including unmatched delimiters, brackets, images, backtick runs and
+// line/block classifiers). If a hostile or pathological answer exceeds the
+// budget, the full original answer is returned as one escaped literal-text
+// fallback block instead of being truncated or partially interpreted.
 
 export const MARKDOWN_LIMITS = Object.freeze({
   workFactor: 12,
@@ -23,6 +23,7 @@ export const MARKDOWN_LIMITS = Object.freeze({
 
 const PARSE_CACHE_MAX_ENTRIES = 32
 const parseCache = new Map()
+const ESCAPABLE_CHARS = '\\`*_{}[]()#+-.!>'
 
 class MarkdownLimitExceeded extends Error {}
 
@@ -31,7 +32,18 @@ export function clearMarkdownParseCache() {
 }
 
 function normalizeSource(source) {
-  return String(source ?? '').replace(/\r\n?/g, '\n')
+  const parts = []
+  let start = 0
+  for (let index = 0; index < source.length; index += 1) {
+    if (source.charCodeAt(index) !== 13) continue
+    parts.push(source.slice(start, index))
+    parts.push('\n')
+    if (index + 1 < source.length && source.charCodeAt(index + 1) === 10) index += 1
+    start = index + 1
+  }
+  if (parts.length === 0) return source
+  parts.push(source.slice(start))
+  return parts.join('')
 }
 
 function createBudget(length) {
@@ -57,7 +69,7 @@ function chargeNode(budget) {
   if (budget.nodes > budget.nodeLimit) throw new MarkdownLimitExceeded()
 }
 
-// Every potentially repeated scan charges the characters it inspects so
+// Every scanning path charges the characters it inspects (or copies) so
 // ambiguous/unclosed delimiter patterns hit a deterministic ceiling.
 
 function findCharWithin(text, char, fromIndex, budget) {
@@ -68,53 +80,299 @@ function findCharWithin(text, char, fromIndex, budget) {
   return -1
 }
 
-function findTextWithin(text, needle, fromIndex, budget) {
-  const lastStart = text.length - needle.length
-  for (let index = Math.max(0, fromIndex); index <= lastStart; index += 1) {
-    chargeWork(budget, 1)
-    if (text.startsWith(needle, index)) return index
+// Linear run-index scanner for inline backtick delimiters. It never compares
+// a potentially long delimiter prefix at every candidate position: each
+// character in the scanned range is visited and charged exactly once.
+function findBacktickRun(text, runLength, fromIndex, budget) {
+  let index = Math.max(0, fromIndex)
+  while (index < text.length) {
+    if (text[index] === '`') {
+      const start = index
+      while (index < text.length && text[index] === '`') {
+        chargeWork(budget, 1)
+        index += 1
+      }
+      if (index - start >= runLength) return start
+    } else {
+      chargeWork(budget, 1)
+      index += 1
+    }
   }
   return -1
 }
 
-function indentWidth(raw) {
+function isMarkdownSpace(char) {
+  return char === ' ' || char === '\t' || char === '\r' || char === '\f' || char === '\v'
+}
+
+function isWordChar(char) {
+  if (typeof char !== 'string' || char.length !== 1) return false
+  const code = char.charCodeAt(0)
+  return (code >= 48 && code <= 57)
+    || (code >= 65 && code <= 90)
+    || (code >= 97 && code <= 122)
+}
+
+function isEscapable(char) {
+  return typeof char === 'string' && ESCAPABLE_CHARS.includes(char)
+}
+
+function isBlankLine(line, budget) {
+  for (let index = 0; index < line.length; index += 1) {
+    chargeWork(budget, 1)
+    if (!isMarkdownSpace(line[index])) return false
+  }
+  return true
+}
+
+function trimLine(line, budget) {
+  let start = 0
+  let end = line.length
+  while (start < end) {
+    chargeWork(budget, 1)
+    if (!isMarkdownSpace(line[start])) break
+    start += 1
+  }
+  while (end > start) {
+    chargeWork(budget, 1)
+    if (!isMarkdownSpace(line[end - 1])) break
+    end -= 1
+  }
+  if (start === 0 && end === line.length) return line
+  const trimmed = line.slice(start, end)
+  chargeWork(budget, trimmed.length)
+  return trimmed
+}
+
+function leadingIndentWidth(line, budget) {
+  let index = 0
   let width = 0
-  for (const char of raw) width += char === '\t' ? 4 : 1
+  while (index < line.length) {
+    chargeWork(budget, 1)
+    const char = line[index]
+    if (char === ' ') {
+      width += 1
+      index += 1
+      continue
+    }
+    if (char === '\t') {
+      width += 4
+      index += 1
+      continue
+    }
+    break
+  }
   return width
 }
 
-function parseListMarker(line) {
-  const match = /^([ \t]*)([-+*]|(\d{1,9})[.)])[ \t]+(.*)$/.exec(line)
-  if (!match) return null
-  return {
-    indent: indentWidth(match[1]),
-    ordered: Boolean(match[3]),
-    start: match[3] ? Number(match[3]) : 1,
-    text: match[4]
+// Manual linear ATX heading scanner. No regex backtracking is involved; all
+// inspected characters and trailing trim passes are budget-accounted.
+function scanHeading(line, budget) {
+  let pos = 0
+  while (pos < line.length && pos < 3) {
+    chargeWork(budget, 1)
+    if (line[pos] !== ' ') break
+    pos += 1
   }
+  if (pos >= line.length) return null
+  if (line[pos] !== '#') {
+    chargeWork(budget, 1)
+    return null
+  }
+  let level = 0
+  while (pos < line.length && level <= 6) {
+    if (line[pos] !== '#') break
+    chargeWork(budget, 1)
+    level += 1
+    pos += 1
+  }
+  if (level === 0 || level > 6) return null
+  if (pos >= line.length) return null
+  if (line[pos] !== ' ' && line[pos] !== '\t') {
+    chargeWork(budget, 1)
+    return null
+  }
+  while (pos < line.length) {
+    chargeWork(budget, 1)
+    if (line[pos] !== ' ' && line[pos] !== '\t') break
+    pos += 1
+  }
+  if (pos >= line.length) return null
+
+  let end = line.length
+  while (end > pos) {
+    chargeWork(budget, 1)
+    const char = line[end - 1]
+    if (char === ' ' || char === '\t') {
+      end -= 1
+      continue
+    }
+    break
+  }
+  let hashStart = end
+  while (hashStart > pos) {
+    chargeWork(budget, 1)
+    if (line[hashStart - 1] !== '#') break
+    hashStart -= 1
+  }
+  if (hashStart < end) {
+    let before = hashStart
+    while (before > pos) {
+      chargeWork(budget, 1)
+      const char = line[before - 1]
+      if (char === ' ' || char === '\t') {
+        before -= 1
+        continue
+      }
+      break
+    }
+    end = before
+    // Preserve the lazy-group contract for lines such as "# ###".
+    if (end <= pos) end = pos + 1
+  } else {
+    end = hashStart
+  }
+  if (end <= pos) return null
+  return { level, start: pos, end }
 }
 
-const HEADING_RE = /^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$/
-
-function isHeadingLine(line) {
-  return HEADING_RE.test(line)
+function isHeadingLine(line, budget) {
+  return scanHeading(line, budget) !== null
 }
 
 function parseHeading(line, budget) {
-  const match = HEADING_RE.exec(line)
-  if (!match) return null
-  return { type: 'heading', level: match[1].length, tokens: parseInline(match[2], 0, budget) }
+  const heading = scanHeading(line, budget)
+  if (heading === null) return null
+  const text = line.slice(heading.start, heading.end)
+  chargeWork(budget, text.length)
+  return { type: 'heading', level: heading.level, tokens: parseInline(text, 0, budget) }
 }
 
-function parseFenceStart(line) {
-  const match = /^ {0,3}(`{3,})[ \t]*([A-Za-z0-9_+.-]*)[ \t]*$/.exec(line)
-  if (!match) return null
-  return { marker: match[1], lang: match[2] || '' }
+function parseListMarker(line, budget) {
+  let pos = 0
+  let indent = 0
+  while (pos < line.length) {
+    const char = line[pos]
+    if (char !== ' ' && char !== '\t') break
+    chargeWork(budget, 1)
+    indent += char === '\t' ? 4 : 1
+    pos += 1
+  }
+  if (pos >= line.length) return null
+  chargeWork(budget, 1)
+  const marker = line[pos]
+  let ordered = false
+  let start = 1
+  if (marker === '-' || marker === '+' || marker === '*') {
+    pos += 1
+  } else if (marker >= '0' && marker <= '9') {
+    let digits = 1
+    let value = marker.charCodeAt(0) - 48
+    pos += 1
+    while (pos < line.length && digits < 9) {
+      const char = line[pos]
+      if (char < '0' || char > '9') break
+      chargeWork(budget, 1)
+      value = value * 10 + (char.charCodeAt(0) - 48)
+      digits += 1
+      pos += 1
+    }
+    if (pos >= line.length || (line[pos] !== '.' && line[pos] !== ')')) {
+      if (pos < line.length) chargeWork(budget, 1)
+      return null
+    }
+    chargeWork(budget, 1)
+    pos += 1
+    ordered = true
+    start = value
+  } else {
+    return null
+  }
+  let whitespace = 0
+  while (pos < line.length) {
+    const char = line[pos]
+    if (char !== ' ' && char !== '\t') break
+    chargeWork(budget, 1)
+    whitespace += 1
+    pos += 1
+  }
+  if (whitespace === 0) return null
+  const text = line.slice(pos)
+  chargeWork(budget, text.length)
+  return { indent, ordered, start, text }
 }
 
-function isFenceClose(line, marker) {
-  const match = /^ {0,3}(`{3,})[ \t]*$/.exec(line)
-  return Boolean(match) && match[1].length >= marker.length
+function parseFenceStart(line, budget) {
+  let pos = 0
+  while (pos < line.length && pos < 3) {
+    chargeWork(budget, 1)
+    if (line[pos] !== ' ') break
+    pos += 1
+  }
+  if (pos >= line.length) return null
+  if (line[pos] !== '`') {
+    chargeWork(budget, 1)
+    return null
+  }
+  let markerLength = 0
+  while (pos < line.length && line[pos] === '`') {
+    chargeWork(budget, 1)
+    markerLength += 1
+    pos += 1
+  }
+  if (markerLength < 3) return null
+  while (pos < line.length) {
+    chargeWork(budget, 1)
+    if (line[pos] !== ' ' && line[pos] !== '\t') break
+    pos += 1
+  }
+  const langStart = pos
+  while (pos < line.length) {
+    const char = line[pos]
+    const code = char.charCodeAt(0)
+    const valid = (code >= 48 && code <= 57)
+      || (code >= 65 && code <= 90)
+      || (code >= 97 && code <= 122)
+      || char === '_' || char === '+' || char === '.' || char === '-'
+    if (!valid) break
+    chargeWork(budget, 1)
+    pos += 1
+  }
+  const lang = line.slice(langStart, pos)
+  chargeWork(budget, lang.length)
+  while (pos < line.length) {
+    chargeWork(budget, 1)
+    if (line[pos] !== ' ' && line[pos] !== '\t') return null
+    pos += 1
+  }
+  return { markerLength, lang }
+}
+
+function isFenceClose(line, markerLength, budget) {
+  let pos = 0
+  while (pos < line.length && pos < 3) {
+    chargeWork(budget, 1)
+    if (line[pos] !== ' ') break
+    pos += 1
+  }
+  if (pos >= line.length) return false
+  if (line[pos] !== '`') {
+    chargeWork(budget, 1)
+    return false
+  }
+  let count = 0
+  while (pos < line.length && line[pos] === '`') {
+    chargeWork(budget, 1)
+    count += 1
+    pos += 1
+  }
+  if (count < 3) return false
+  while (pos < line.length) {
+    chargeWork(budget, 1)
+    if (line[pos] !== ' ' && line[pos] !== '\t') return false
+    pos += 1
+  }
+  return count >= markerLength
 }
 
 function parseList(lines, start, baseIndent, ordered, budget, listDepth) {
@@ -125,17 +383,17 @@ function parseList(lines, start, baseIndent, ordered, budget, listDepth) {
   let index = start
   while (index < lines.length) {
     const line = lines[index]
-    if (line.trim() === '') {
+    if (isBlankLine(line, budget)) {
       let look = index + 1
-      while (look < lines.length && lines[look].trim() === '') look += 1
-      const nextMarker = look < lines.length ? parseListMarker(lines[look]) : null
+      while (look < lines.length && isBlankLine(lines[look], budget)) look += 1
+      const nextMarker = look < lines.length ? parseListMarker(lines[look], budget) : null
       if (nextMarker && nextMarker.indent === baseIndent && nextMarker.ordered === ordered) {
         index = look
         continue
       }
       break
     }
-    const marker = parseListMarker(line)
+    const marker = parseListMarker(line, budget)
     if (!marker || marker.indent !== baseIndent || marker.ordered !== ordered) break
     if (items.length === 0 && marker.ordered) startNumber = marker.start
     const parts = [marker.text]
@@ -143,8 +401,8 @@ function parseList(lines, start, baseIndent, ordered, budget, listDepth) {
     index += 1
     while (index < lines.length) {
       const current = lines[index]
-      if (current.trim() === '') break
-      const currentMarker = parseListMarker(current)
+      if (isBlankLine(current, budget)) break
+      const currentMarker = parseListMarker(current, budget)
       if (currentMarker) {
         if (currentMarker.indent > baseIndent) {
           const nested = parseList(
@@ -162,17 +420,19 @@ function parseList(lines, start, baseIndent, ordered, budget, listDepth) {
         }
         break
       }
-      if (isHeadingLine(current) || parseFenceStart(current)) break
-      const indent = indentWidth(/^[ \t]*/.exec(current)?.[0] || '')
+      if (isHeadingLine(current, budget) || parseFenceStart(current, budget)) break
+      const indent = leadingIndentWidth(current, budget)
       if (indent > baseIndent + 1) {
-        parts.push(current.trim())
+        parts.push(trimLine(current, budget))
         index += 1
         continue
       }
       break
     }
+    const itemText = parts.join('\n')
+    chargeWork(budget, itemText.length)
     chargeNode(budget)
-    items.push({ tokens: parseInline(parts.join('\n'), 0, budget), children })
+    items.push({ tokens: parseInline(itemText, 0, budget), children })
   }
 
   return {
@@ -187,21 +447,25 @@ function parseBlocks(source, budget) {
   let index = 0
   while (index < lines.length) {
     const line = lines[index]
-    if (line.trim() === '') {
+    if (isBlankLine(line, budget)) {
       index += 1
       continue
     }
-    const fence = parseFenceStart(line)
+    const fence = parseFenceStart(line, budget)
     if (fence) {
       index += 1
       const code = []
-      while (index < lines.length && !isFenceClose(lines[index], fence.marker)) {
-        code.push(lines[index])
+      while (index < lines.length && !isFenceClose(lines[index], fence.markerLength, budget)) {
+        const codeLine = lines[index]
+        code.push(codeLine)
+        chargeWork(budget, codeLine.length)
         index += 1
       }
       if (index < lines.length) index += 1
+      const codeText = code.join('\n')
+      chargeWork(budget, codeText.length)
       chargeNode(budget)
-      blocks.push({ type: 'code', lang: fence.lang, text: code.join('\n') })
+      blocks.push({ type: 'code', lang: fence.lang, text: codeText })
       continue
     }
     const heading = parseHeading(line, budget)
@@ -211,7 +475,7 @@ function parseBlocks(source, budget) {
       index += 1
       continue
     }
-    const marker = parseListMarker(line)
+    const marker = parseListMarker(line, budget)
     if (marker) {
       const parsed = parseList(lines, index, marker.indent, marker.ordered, budget, 1)
       if (parsed.next > index) {
@@ -223,13 +487,19 @@ function parseBlocks(source, budget) {
     const paragraph = []
     while (index < lines.length) {
       const current = lines[index]
-      if (current.trim() === '' || parseFenceStart(current) || isHeadingLine(current) || parseListMarker(current)) break
-      paragraph.push(current.trim())
+      if (isBlankLine(current, budget)
+        || parseFenceStart(current, budget)
+        || isHeadingLine(current, budget)
+        || parseListMarker(current, budget)
+      ) break
+      paragraph.push(trimLine(current, budget))
       index += 1
     }
     if (paragraph.length) {
+      const paragraphText = paragraph.join('\n')
+      chargeWork(budget, paragraphText.length)
       chargeNode(budget)
-      blocks.push({ type: 'paragraph', tokens: parseInline(paragraph.join('\n'), 0, budget) })
+      blocks.push({ type: 'paragraph', tokens: parseInline(paragraphText, 0, budget) })
     } else {
       index += 1
     }
@@ -238,22 +508,44 @@ function parseBlocks(source, budget) {
   return blocks
 }
 
-function isWordChar(char) {
-  return typeof char === 'string' && /[A-Za-z0-9]/.test(char)
-}
-
 function safeHref(raw, budget) {
   chargeWork(budget, raw.length)
-  const href = raw.trim()
-  if (!/^https?:\/\/[^\s<>"']+$/i.test(href)) return null
+  if (raw.length < 7) return null
+  const lowerPrefix = raw.slice(0, 8).toLowerCase()
+  if (!lowerPrefix.startsWith('http://') && !lowerPrefix.startsWith('https://')) return null
+  for (let index = 0; index < raw.length; index += 1) {
+    const code = raw.charCodeAt(index)
+    if (code <= 32 || code === 127 || code === 60 || code === 62 || code === 34 || code === 39) {
+      return null
+    }
+  }
   try {
-    const parsed = new URL(href)
+    const parsed = new URL(raw)
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
     if (!parsed.hostname) return null
   } catch {
     return null
   }
-  return href
+  return raw
+}
+
+function trimSliceWhitespace(value, budget) {
+  let start = 0
+  let end = value.length
+  while (start < end) {
+    chargeWork(budget, 1)
+    if (!isMarkdownSpace(value[start])) break
+    start += 1
+  }
+  while (end > start) {
+    chargeWork(budget, 1)
+    if (!isMarkdownSpace(value[end - 1])) break
+    end -= 1
+  }
+  if (start === 0 && end === value.length) return value
+  const trimmed = value.slice(start, end)
+  chargeWork(budget, trimmed.length)
+  return trimmed
 }
 
 function matchLink(text, bracketIndex, budget) {
@@ -262,26 +554,31 @@ function matchLink(text, bracketIndex, budget) {
   if (closeLabel < 0 || text[closeLabel + 1] !== '(') return null
   const closeUrl = findCharWithin(text, ')', closeLabel + 2, budget)
   if (closeUrl < 0) return null
+  const labelLength = closeLabel - bracketIndex - 1
+  const urlLength = closeUrl - closeLabel - 1
+  chargeWork(budget, labelLength + urlLength)
   const label = text.slice(bracketIndex + 1, closeLabel)
-  const url = text.slice(closeLabel + 2, closeUrl).trim()
+  const rawUrl = text.slice(closeLabel + 2, closeUrl)
+  const url = trimSliceWhitespace(rawUrl, budget)
   if (!label || !url) return null
   return { label, url, end: closeUrl + 1 }
 }
 
-function findDoubleClose(text, start, delimiter, budget) {
+function findDoubleClose(text, start, marker, budget) {
   let index = start
-  const lastStart = text.length - delimiter.length
-  while (index <= lastStart) {
-    chargeWork(budget, 1)
+  while (index + 1 < text.length) {
     if (text[index] === '\\') {
+      chargeWork(budget, 2)
       index += 2
-      chargeWork(budget, 1)
       continue
     }
-    if (text.startsWith(delimiter, index)) {
-      if (index > start
-        && (delimiter[0] !== '_' || !isWordChar(text[index + delimiter.length]))) {
-        return index
+    chargeWork(budget, 1)
+    if (text[index] === marker) {
+      chargeWork(budget, 1)
+      if (text[index + 1] === marker) {
+        if (index > start && (marker !== '_' || !isWordChar(text[index + 2]))) {
+          return index
+        }
       }
     }
     index += 1
@@ -340,22 +637,34 @@ function parseInline(text, depth, budget) {
   }
   while (index < text.length) {
     const char = text[index]
-    if (char === '\\' && index + 1 < text.length && /[\\`*_{}\[\]()#+\-.!>]/.test(text[index + 1])) {
+    if (char === '\\' && index + 1 < text.length && isEscapable(text[index + 1])) {
+      chargeWork(budget, 2)
       buffer += text[index + 1]
       index += 2
       continue
     }
     if (char === '`') {
+      chargeWork(budget, 1)
       let run = 1
-      while (text[index + run] === '`') run += 1
-      const delimiter = '`'.repeat(run)
-      const close = findTextWithin(text, delimiter, index + run, budget)
+      while (text[index + run] === '`') {
+        chargeWork(budget, 1)
+        run += 1
+      }
+      const close = findBacktickRun(text, run, index + run, budget)
       if (close > index + run) {
+        const codeLength = close - (index + run)
+        chargeWork(budget, codeLength)
+        const rawCode = text.slice(index + run, close)
+        chargeWork(budget, rawCode.length)
+        const codeText = rawCode.includes('\n') ? rawCode.split('\n').join(' ') : rawCode
+        chargeWork(budget, codeText.length)
         flush()
-        pushToken({ type: 'code', text: text.slice(index + run, close).replace(/\n/g, ' ') })
+        pushToken({ type: 'code', text: codeText })
         index = close + run
         continue
       }
+      const delimiter = '`'.repeat(run)
+      chargeWork(budget, run)
       buffer += delimiter
       index += run
       continue
@@ -363,6 +672,7 @@ function parseInline(text, depth, budget) {
     if (char === '!' && text[index + 1] === '[') {
       const image = matchLink(text, index + 1, budget)
       if (image) {
+        chargeWork(budget, image.end - index)
         flush()
         pushToken({ type: 'text', text: text.slice(index, image.end) })
         index = image.end
@@ -381,6 +691,7 @@ function parseInline(text, depth, budget) {
             children: parseInline(link.label, depth + 1, budget)
           })
         } else {
+          chargeWork(budget, link.end - index)
           pushToken({ type: 'text', text: text.slice(index, link.end) })
         }
         index = link.end
@@ -395,8 +706,10 @@ function parseInline(text, depth, budget) {
           index += 1
           continue
         }
-        const close = findDoubleClose(text, index + 2, char + char, budget)
+        const close = findDoubleClose(text, index + 2, char, budget)
         if (close > index + 2) {
+          const innerLength = close - (index + 2)
+          chargeWork(budget, innerLength)
           flush()
           pushToken({
             type: 'strong',
@@ -417,6 +730,8 @@ function parseInline(text, depth, budget) {
       if (text[index + 1] !== ' ' && text[index + 1] !== undefined) {
         const close = findSingleClose(text, index + 1, char, budget)
         if (close > index + 1) {
+          const innerLength = close - (index + 1)
+          chargeWork(budget, innerLength)
           flush()
           pushToken({
             type: 'em',
