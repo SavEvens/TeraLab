@@ -87,8 +87,14 @@
             class="hint ai-mcp-auto-status"
             data-test="mcp-automatic-status"
           >
-            <template v-if="builtinAutomaticAvailable">
-              <template v-if="manualMcpConfigured">
+            <template v-if="builtinAutomaticEligible">
+              <template v-if="!automaticReadOnlyAvailable">
+                {{ automaticDisabledCopy }}
+                <template v-if="manualMcpConfigured">
+                  Your manual session token remains configured for this session.
+                </template>
+              </template>
+              <template v-else-if="manualMcpConfigured">
                 Automatic read-only fallback is available: a manual session token is configured and will be used first;
                 clearing it falls back to the automatic read-only credential for basic assistant and MCP test use.
               </template>
@@ -401,20 +407,40 @@ const providerKeylessWarning = computed(() => (
   form.provider !== '' && form.endpoint !== '' && !providerWillSendApiKey.value
 ))
 const manualMcpConfigured = computed(() => state.value?.configured?.mcp_token === true)
-const builtinAutomaticAvailable = computed(() => {
+const builtinAutomaticEligible = computed(() => {
   if (!selectedMcpServer.value?.builtin) return false
   const auth = state.value?.mcp_auth
-  if (auth && typeof auth.builtin_read_only_automatic === 'boolean') {
-    return auth.builtin_read_only_automatic
+  if (auth && typeof auth.builtin_read_only_eligible === 'boolean') {
+    return auth.builtin_read_only_eligible
   }
   return session.user?.guest !== true
 })
+const automaticReadOnlyAvailable = computed(() => (
+  builtinAutomaticEligible.value
+  && state.value?.ai_enabled === true
+  && state.value?.mcp_enabled === true
+))
+const automaticDisabledCopy = computed(() => {
+  const aiOff = state.value?.ai_enabled !== true
+  const mcpOff = state.value?.mcp_enabled !== true
+  if (aiOff && mcpOff) {
+    return 'Automatic read-only credentials are unavailable while the AI assistant and MCP are disabled.'
+  }
+  if (aiOff) {
+    return 'Automatic read-only credentials are unavailable while the AI assistant is disabled. Enable it above to use the built-in read-only credential.'
+  }
+  if (mcpOff) {
+    return 'Automatic read-only credentials are unavailable while MCP is disabled on this server. An administrator must enable MCP.'
+  }
+  return ''
+})
 const automaticReadOnlyActive = computed(() => (
-  builtinAutomaticAvailable.value && !manualMcpConfigured.value
+  automaticReadOnlyAvailable.value && !manualMcpConfigured.value
 ))
 const mcpCredentialStatus = computed(() => {
   if (manualMcpConfigured.value) return 'Configured for this session'
   if (automaticReadOnlyActive.value) return 'Automatic read-only'
+  if (builtinAutomaticEligible.value && !automaticReadOnlyAvailable.value) return 'Unavailable'
   return 'Not configured'
 })
 const modelOptions = computed(() => {

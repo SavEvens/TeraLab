@@ -437,8 +437,26 @@ final class OpenApiTest extends TestCase
         }
         self::assertContains('mcp_auth', $schemas['AiSettingsState']['required']);
         self::assertSame(
-            ['builtin_read_only_automatic', 'automatic_read_only_active', 'manual_token_configured'],
+            [
+                'builtin_read_only_eligible',
+                'builtin_read_only_automatic',
+                'automatic_read_only_active',
+                'manual_token_configured',
+            ],
             $schemas['AiSettingsState']['properties']['mcp_auth']['required'],
+        );
+        $mcpAuthProps = $schemas['AiSettingsState']['properties']['mcp_auth']['properties'];
+        self::assertStringContainsString(
+            'independent of AI/MCP enablement',
+            (string) $mcpAuthProps['builtin_read_only_eligible']['description'],
+        );
+        self::assertStringContainsString(
+            'both runtime AI and MCP are enabled',
+            (string) $mcpAuthProps['builtin_read_only_automatic']['description'],
+        );
+        self::assertStringContainsString(
+            'no manual session token',
+            (string) $mcpAuthProps['automatic_read_only_active']['description'],
         );
         $settingsDesc = strtolower((string) $settings['get']['description']);
         self::assertStringContainsString('never returned', $settingsDesc);

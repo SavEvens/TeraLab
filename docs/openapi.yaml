@@ -1346,17 +1346,30 @@ components:
           description: Saved SQLite administrator runtime override, or null when unset.
         mcp_auth:
           type: object
-          required: [builtin_read_only_automatic, automatic_read_only_active, manual_token_configured]
+          required: [builtin_read_only_eligible, builtin_read_only_automatic, automatic_read_only_active, manual_token_configured]
           description: |
             Metadata for the selected MCP credential mode. It never carries
             token material and GET does not issue automatic credentials.
+            `builtin_read_only_eligible` is the stable selection/identity
+            eligibility (built-in selected and non-guest signed-in user),
+            independent of the AI/MCP enabled gates. The effective
+            `builtin_read_only_automatic` and `automatic_read_only_active`
+            fields are true only when BOTH effective runtime `ai_enabled` and
+            `mcp_enabled` are true; they are false while either feature is
+            disabled so clients never advertise a ready/no-token-use state
+            that cannot be used. Inline runtime AI toggles can recompute
+            effective readiness from the stable eligibility field without
+            refetching or losing drafts.
           properties:
+            builtin_read_only_eligible:
+              type: boolean
+              description: Stable true when the built-in server is selected and the signed-in user is not a guest; independent of AI/MCP enablement gates.
             builtin_read_only_automatic:
               type: boolean
-              description: True when the built-in server is selected and this is a non-guest signed-in user that can use the lazy automatic read-only credential.
+              description: Effective availability of the automatic built-in read-only credential; true only when eligibility is true and both runtime AI and MCP are enabled.
             automatic_read_only_active:
               type: boolean
-              description: True when the automatic built-in read-only mode will be used because no manual session token is configured.
+              description: True only when effective automatic availability is true and no manual session token is configured.
             manual_token_configured:
               type: boolean
               description: True when a manual write-only session token is stored for the selected MCP target (used first; clearing it falls back to automatic read-only on built-in only).
@@ -2482,13 +2495,18 @@ paths:
         `ai_enabled_override`), MCP credential mode metadata (`mcp_auth`),
         MCP feature flag, starter actions and the context notice. Write-only
         MCP tokens, automatic internal credentials and provider API keys are
-        never returned. `mcp_auth.builtin_read_only_automatic` advertises the
-        built-in read-only automatic mode before first use without creating a
-        credential during GET; logged-in non-guest users can use basic
-        assistant/MCP test without a manual token, while manual tokens remain
-        honored and Generate a Lab / Inject a Fault require a manual read+write
-        token. Preferences persist per user; manual credentials are
-        session-scoped and are removed when the session logs out or is revoked.
+        never returned. `mcp_auth.builtin_read_only_eligible` is the stable
+        built-in/non-guest identity eligibility; effective
+        `mcp_auth.builtin_read_only_automatic` and
+        `mcp_auth.automatic_read_only_active` are true only while BOTH effective
+        runtime AI and MCP are enabled, and advertise the ready mode before
+        first use without creating a credential during GET. Disabled AI/MCP
+        metadata never reports the automatic credential as available/active.
+        Logged-in non-guest users can use basic assistant/MCP test without a
+        manual token while enabled, while manual tokens remain honored and
+        Generate a Lab / Inject a Fault require a manual read+write token.
+        Preferences persist per user; manual credentials are session-scoped and
+        are removed when the session logs out or is revoked.
       responses:
         '200':
           description: AI settings state

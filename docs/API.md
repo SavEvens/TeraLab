@@ -53,6 +53,10 @@ never listed/returned, never accepted by public `/mcp` or ordinary bearer REST,
 never used for remote MCP or Generate a Lab / Inject a Fault write workflows,
 and stops on logout/session revocation/password change/inactivity. Manual
 built-in tokens remain honored and invalid manual tokens are never bypassed.
+`mcp_auth.builtin_read_only_eligible` records stable built-in/non-guest
+identity eligibility, while `builtin_read_only_automatic` and
+`automatic_read_only_active` are true only when both effective runtime AI and
+MCP are enabled; disabled features report unavailability and issue no token.
 
 The Labs list **Generate a Lab** workflow uses the same foundation with a
 write-capable token and editor role: `/api/v2/ai/generate/chat`, proposal

@@ -652,6 +652,54 @@ final class AiBuiltinMcpCredentialTest extends TestCase
         self::assertSame([], $this->httpRequests);
     }
 
+    public function testAutomaticMetadataHonorsEffectiveAiAndMcpGatesWithoutIssuingCredentials(): void
+    {
+        $this->switchApp(aiEnabled: false, mcpEnabled: true);
+        $aiOff = $this->adminRequest('GET', '/api/v2/ai/settings');
+        self::assertSame(200, $aiOff->getStatusCode(), (string) $aiOff->getBody());
+        $aiOffMeta = $this->json($aiOff)['data']['mcp_auth'];
+        self::assertTrue($aiOffMeta['builtin_read_only_eligible']);
+        self::assertFalse($aiOffMeta['builtin_read_only_automatic']);
+        self::assertFalse($aiOffMeta['automatic_read_only_active']);
+        self::assertFalse($aiOffMeta['manual_token_configured']);
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+        $disabledAttempt = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'mcp']);
+        self::assertSame(409, $disabledAttempt->getStatusCode(), (string) $disabledAttempt->getBody());
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+
+        $enabled = $this->adminRequest('PUT', '/api/v2/ai/enabled', ['enabled' => true]);
+        self::assertSame(200, $enabled->getStatusCode(), (string) $enabled->getBody());
+        $aiOn = $this->adminRequest('GET', '/api/v2/ai/settings');
+        $aiOnMeta = $this->json($aiOn)['data']['mcp_auth'];
+        self::assertTrue($aiOnMeta['builtin_read_only_eligible']);
+        self::assertTrue($aiOnMeta['builtin_read_only_automatic']);
+        self::assertTrue($aiOnMeta['automatic_read_only_active']);
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+
+        $disabledAgain = $this->adminRequest('PUT', '/api/v2/ai/enabled', ['enabled' => false]);
+        self::assertSame(200, $disabledAgain->getStatusCode(), (string) $disabledAgain->getBody());
+        $aiOffAgain = $this->adminRequest('GET', '/api/v2/ai/settings');
+        $aiOffAgainMeta = $this->json($aiOffAgain)['data']['mcp_auth'];
+        self::assertTrue($aiOffAgainMeta['builtin_read_only_eligible']);
+        self::assertFalse($aiOffAgainMeta['builtin_read_only_automatic']);
+        self::assertFalse($aiOffAgainMeta['automatic_read_only_active']);
+
+        // MCP disabled independently suppresses effective availability/active
+        // while retaining stable built-in selection eligibility.
+        $this->pdo()->exec("DELETE FROM settings WHERE key = 'ai_enabled'");
+        $this->switchApp(aiEnabled: true, mcpEnabled: false);
+        $mcpOff = $this->adminRequest('GET', '/api/v2/ai/settings');
+        self::assertSame(200, $mcpOff->getStatusCode(), (string) $mcpOff->getBody());
+        $mcpOffMeta = $this->json($mcpOff)['data']['mcp_auth'];
+        self::assertTrue($mcpOffMeta['builtin_read_only_eligible']);
+        self::assertFalse($mcpOffMeta['builtin_read_only_automatic']);
+        self::assertFalse($mcpOffMeta['automatic_read_only_active']);
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+        $mcpDisabledAttempt = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'mcp']);
+        self::assertSame(409, $mcpDisabledAttempt->getStatusCode(), (string) $mcpDisabledAttempt->getBody());
+        self::assertSame(0, (int) $this->pdo()->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+    }
+
     public function testGuestAnonymousBearerAndDisabledFeaturesNeverIssueAutomaticCredentials(): void
     {
         // Disabled MCP / AI gates return before issuance.

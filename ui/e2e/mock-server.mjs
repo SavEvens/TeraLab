@@ -502,7 +502,8 @@ export function startMockServer(port = 8099) {
     const approved = !!selected && selected.url === stored.settings.endpoint
     const actor = users.find((user) => user.username === username)
     const builtinSelected = stored.settings.mcp_server === 'builtin'
-    const automaticBuiltin = builtinSelected && actor?.guest !== true
+    const automaticBuiltinEligible = builtinSelected && actor?.guest !== true
+    const automaticBuiltinAvailable = automaticBuiltinEligible && aiFeature.enabled && aiFeature.mcpEnabled
     return {
       ai_enabled: aiFeature.enabled,
       ai_enabled_default: aiFeature.defaultEnabled,
@@ -510,8 +511,9 @@ export function startMockServer(port = 8099) {
       mcp_enabled: aiFeature.mcpEnabled,
       configured: { ...stored.configured },
       mcp_auth: {
-        builtin_read_only_automatic: automaticBuiltin,
-        automatic_read_only_active: automaticBuiltin && !stored.configured.mcp_token,
+        builtin_read_only_eligible: automaticBuiltinEligible,
+        builtin_read_only_automatic: automaticBuiltinAvailable,
+        automatic_read_only_active: automaticBuiltinAvailable && !stored.configured.mcp_token,
         manual_token_configured: stored.configured.mcp_token === true
       },
       settings: { ...stored.settings, provider_endpoint_approved: approved },

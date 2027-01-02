@@ -212,6 +212,18 @@ route and arbitrary bearer REST paths. At most one row is kept per user/browser
 session; logout, session revocation, password change/reset, user deletion,
 inactivity/expiry or expiry delete/rotate it immediately.
 
+Settings report a stable `mcp_auth.builtin_read_only_eligible` flag for the
+built-in/non-guest selection identity, while effective
+`mcp_auth.builtin_read_only_automatic` and
+`mcp_auth.automatic_read_only_active` are true only while **both** runtime AI
+and MCP are enabled. When either feature is off, the API reports the
+automatic credential as unavailable/not active (never ready) and still issues
+nothing; the UI shows explicit non-guest unavailable copy rather than guest
+wording or a no-token-use claim. Using the inline runtime AI toggle refreshes
+these indicators immediately in both directions without reloading or
+discarding unsaved settings/keys drafts. Remote/manual credential states remain
+unchanged.
+
 An explicitly stored valid manual built-in token remains honored as before and
 takes precedence; blank input keeps it. A deliberate clear falls back to the
 automatic read-only credential. Explicitly stored invalid/revoked/wrong-scope
@@ -487,7 +499,7 @@ tokens and keys are never logged.
 
 ## API summary
 
-- `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), effective/default/override runtime flags (`ai_enabled`, `ai_enabled_default`, `ai_enabled_override`), `mcp_auth` automatic/manual mode metadata (no token material, no issuance), MCP flag, setup flags, no secrets.
+- `GET /api/v2/ai/settings` — nonsecret settings, shared provider/MCP lists (including read-only config entries), effective/default/override runtime flags (`ai_enabled`, `ai_enabled_default`, `ai_enabled_override`), `mcp_auth` metadata with stable `builtin_read_only_eligible` identity eligibility and effective `builtin_read_only_automatic`/`automatic_read_only_active` gated true only when both runtime AI and MCP are enabled (no token material, no issuance), MCP flag, setup flags, no secrets.
 - `PUT /api/v2/ai/settings` — save per-user preferences and/or write-only session credentials (CSRF); cannot change the server-wide runtime switch.
 - `PUT /api/v2/ai/enabled` — administrator session+CSRF strict boolean `{ "enabled": true|false }` runtime switch; persists in SQLite with precedence over config/env default, applies across requests/sessions/workers and restarts without config edits or reload, makes no outbound call, leaves MCP/provider approvals/settings/credentials unchanged, and audits `ai.runtime.update` with only the safe boolean.
 - `POST /api/v2/ai/providers` — administrator session+CSRF create a shared HTTP/HTTPS public provider record, or an admin-confirmed exact RFC1918/IPv6 ULA literal origin via `confirm_lan_origin` persisted atomically as a target-specific DB approval (nonsecret; no outbound on add; no config edit; operator allowlist remains legacy/loopback-compatible; HTTP warnings in UI).

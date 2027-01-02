@@ -177,13 +177,13 @@ const mcpCredentialAvailable = computed(() => {
   if (!state) return false
   if (state.configured?.mcp_token === true) return true
   const auth = state.mcp_auth
-  if (auth && typeof auth.builtin_read_only_automatic === 'boolean') {
-    return auth.builtin_read_only_automatic && state.mcp_enabled === true && state.ai_enabled === true
+  let eligible = state.settings?.mcp_server === 'builtin' && session.user?.guest !== true
+  if (auth && typeof auth.builtin_read_only_eligible === 'boolean') {
+    eligible = auth.builtin_read_only_eligible
+  } else if (auth && typeof auth.builtin_read_only_automatic === 'boolean') {
+    eligible = auth.builtin_read_only_automatic
   }
-  return state.settings?.mcp_server === 'builtin'
-    && state.mcp_enabled === true
-    && state.ai_enabled === true
-    && session.user?.guest !== true
+  return eligible && state.mcp_enabled === true && state.ai_enabled === true
 })
 
 const setupWarnings = computed(() => {

@@ -51,15 +51,17 @@ function settingsState({
     { id: 'peer', label: 'Peer server', url: 'https://peer.example/mcp', builtin: false }
   ],
   mcpAuth = null,
-  mcpEnabled = true
+  mcpEnabled = true,
+  aiEnabled = true
 } = {}) {
   const selectedServer = settings.mcp_server || 'builtin'
   const builtin = selectedServer === 'builtin'
-  const automatic = builtin && !session.user?.guest
+  const eligible = builtin && !session.user?.guest
+  const automatic = eligible && aiEnabled && mcpEnabled
   return {
     data: {
-      ai_enabled: true,
-      ai_enabled_default: true,
+      ai_enabled: aiEnabled,
+      ai_enabled_default: aiEnabled,
       ai_enabled_override: null,
       mcp_enabled: mcpEnabled,
       configured,
@@ -75,6 +77,7 @@ function settingsState({
         ...settings
       },
       mcp_auth: mcpAuth || {
+        builtin_read_only_eligible: eligible,
         builtin_read_only_automatic: automatic,
         automatic_read_only_active: automatic && !configured.mcp_token,
         manual_token_configured: configured.mcp_token === true
@@ -213,6 +216,68 @@ describe('Keyless model provider and automatic built-in MCP credentials', () => 
     expect(guest.get('[data-test="mcp-automatic-status"]').text())
       .toContain('not available for guest sessions')
     guest.unmount()
+  })
+
+  it('shows truthful unavailable non-guest copy while AI is disabled and updates live on runtime toggle without losing drafts', async () => {
+    session.user = { id: 'admin1', username: 'admin', role: 'admin', guest: false }
+    api.aiSettings.mockResolvedValue(settingsState({ aiEnabled: false, mcpEnabled: true }))
+    const wrapper = mount(AiSettingsPanel, { props: { embedded: true, providerManagement: true } })
+    await flushPromises()
+    expect(wrapper.get('[data-test="ai-runtime-state"]').text()).toBe('Off')
+    expect(wrapper.get('[data-test="mcp-credential-status"]').text()).toContain('Unavailable')
+    expect(wrapper.get('[data-test="mcp-credential-status"] .badge').classes()).not.toContain('live')
+    let automatic = wrapper.get('[data-test="mcp-automatic-status"]').text()
+    expect(automatic).toContain('AI assistant is disabled')
+    expect(automatic).not.toContain('guest sessions')
+    expect(automatic).not.toContain('without creating a token')
+
+    await wrapper.get('input[aria-label="Model"]').setValue('draft-model')
+    await wrapper.get('input[aria-label="Provider API key"]').setValue('sk-draft-key')
+    expect(wrapper.find('[data-test="provider-keyless-warning"]').exists()).toBe(false)
+
+    api.setAiEnabled.mockResolvedValueOnce({
+      data: { ai_enabled: true, ai_enabled_default: true, ai_enabled_override: true }
+    })
+    const toggle = wrapper.get('[data-test="ai-runtime-toggle"]')
+    await toggle.setValue(true)
+    await flushPromises()
+    expect(wrapper.get('[data-test="ai-runtime-state"]').text()).toBe('On')
+    expect(wrapper.get('[data-test="mcp-credential-status"]').text()).toContain('Automatic read-only')
+    expect(wrapper.get('[data-test="mcp-credential-status"] .badge').classes()).toContain('live')
+    automatic = wrapper.get('[data-test="mcp-automatic-status"]').text()
+    expect(automatic).toContain('without creating a token')
+    expect(automatic).not.toContain('guest sessions')
+    expect(wrapper.get('input[aria-label="Model"]').element.value).toBe('draft-model')
+    expect(wrapper.get('input[aria-label="Provider API key"]').element.value).toBe('sk-draft-key')
+
+    api.setAiEnabled.mockResolvedValueOnce({
+      data: { ai_enabled: false, ai_enabled_default: true, ai_enabled_override: false }
+    })
+    await toggle.setValue(false)
+    await flushPromises()
+    expect(wrapper.get('[data-test="ai-runtime-state"]').text()).toBe('Off')
+    expect(wrapper.get('[data-test="mcp-credential-status"]').text()).toContain('Unavailable')
+    expect(wrapper.get('[data-test="mcp-credential-status"] .badge').classes()).not.toContain('live')
+    automatic = wrapper.get('[data-test="mcp-automatic-status"]').text()
+    expect(automatic).toContain('AI assistant is disabled')
+    expect(automatic).not.toContain('guest sessions')
+    expect(automatic).not.toContain('without creating a token')
+    expect(wrapper.get('input[aria-label="Model"]').element.value).toBe('draft-model')
+    expect(wrapper.get('input[aria-label="Provider API key"]').element.value).toBe('sk-draft-key')
+    wrapper.unmount()
+  })
+
+  it('shows MCP-disabled non-guest status rather than guest copy or ready claim', async () => {
+    api.aiSettings.mockResolvedValue(settingsState({ aiEnabled: true, mcpEnabled: false }))
+    const wrapper = mount(AiSettingsPanel)
+    await flushPromises()
+    expect(wrapper.get('[data-test="mcp-credential-status"]').text()).toContain('Unavailable')
+    expect(wrapper.get('[data-test="mcp-credential-status"] .badge').classes()).not.toContain('live')
+    const automatic = wrapper.get('[data-test="mcp-automatic-status"]').text()
+    expect(automatic).toContain('MCP is disabled')
+    expect(automatic).not.toContain('guest sessions')
+    expect(automatic).not.toContain('without creating a token')
+    wrapper.unmount()
   })
 
   it('lets the assistant drawer run with the automatic built-in credential without a token warning', async () => {

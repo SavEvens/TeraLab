@@ -149,8 +149,10 @@ final class AiSettingsService
             $settings,
         );
         $runtime = $this->runtime->snapshot();
+        $mcpEnabled = $this->config->mcpEnabled;
         $builtinSelected = $settings['mcp_server'] === 'builtin';
-        $automaticBuiltin = $builtinSelected && $this->builtinMcp->automaticAvailableForUser($userId);
+        $automaticBuiltinEligible = $builtinSelected && $this->builtinMcp->automaticAvailableForUser($userId);
+        $automaticBuiltinAvailable = $automaticBuiltinEligible && $runtime['ai_enabled'] && $mcpEnabled;
 
         return [
             'settings' => [
@@ -171,14 +173,15 @@ final class AiSettingsService
                 'provider_api_key' => $secrets['provider_api_key'],
             ],
             'mcp_auth' => [
-                'builtin_read_only_automatic' => $automaticBuiltin,
-                'automatic_read_only_active' => $automaticBuiltin && !$secrets['mcp_token'],
+                'builtin_read_only_eligible' => $automaticBuiltinEligible,
+                'builtin_read_only_automatic' => $automaticBuiltinAvailable,
+                'automatic_read_only_active' => $automaticBuiltinAvailable && !$secrets['mcp_token'],
                 'manual_token_configured' => $secrets['mcp_token'],
             ],
             'ai_enabled' => $runtime['ai_enabled'],
             'ai_enabled_default' => $runtime['ai_enabled_default'],
             'ai_enabled_override' => $runtime['ai_enabled_override'],
-            'mcp_enabled' => $this->config->mcpEnabled,
+            'mcp_enabled' => $mcpEnabled,
             'starter_actions' => AssistantService::starterActions(),
             'context_notice' => 'Only the saved lab name, revision, bounded topology summaries and runtime/node status '
                 . 'fetched through read-only MCP tools are sent to the selected external model. Node configurations, '

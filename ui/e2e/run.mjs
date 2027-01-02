@@ -3179,6 +3179,64 @@ try {
       lastRuntime: runtimeStateAfterToggleMock.aiLastRuntime
     }
 
+    // Built-in automatic readiness reflects both effective AI and MCP gates
+    // and updates in-place in both directions without discarding drafts.
+    await mockFetch('/__ai', { ai_enabled: false, mcp_enabled: true, reset_users: true })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await adminPage.waitForFunction(
+      () => /unavailable while the AI assistant is disabled/i.test(
+        document.querySelector('[data-test="mcp-automatic-status"]')?.textContent || ''
+      ),
+      null,
+      { timeout: 10000 }
+    )
+    const automaticGateBefore = await adminPage.evaluate(() => ({
+      runtime: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      credential: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      badgeLive: document.querySelector('[data-test="mcp-credential-status"] .badge')?.classList.contains('live') === true,
+      automatic: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || ''
+    }))
+    await adminPage.locator('#ai-mcp input[aria-label="Model"]').fill('draft-e2e-model')
+    await adminPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill('sk_e2e_draft_guard')
+    await adminPage.locator('[data-test="ai-runtime-toggle"]').click()
+    await adminPage.waitForFunction(
+      () => document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() === 'On'
+        && /without creating a token/i.test(document.querySelector('[data-test="mcp-automatic-status"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const automaticGateOn = await adminPage.evaluate(() => ({
+      runtime: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      credential: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      badgeLive: document.querySelector('[data-test="mcp-credential-status"] .badge')?.classList.contains('live') === true,
+      automatic: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || '',
+      model: document.querySelector('#ai-mcp input[aria-label="Model"]')?.value || '',
+      key: document.querySelector('#ai-mcp input[aria-label="Provider API key"]')?.value || ''
+    }))
+    await adminPage.locator('[data-test="ai-runtime-toggle"]').click()
+    await adminPage.waitForFunction(
+      () => document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() === 'Off'
+        && /unavailable while the AI assistant is disabled/i.test(
+          document.querySelector('[data-test="mcp-automatic-status"]')?.textContent || ''
+        ),
+      null,
+      { timeout: 10000 }
+    )
+    const automaticGateAfter = await adminPage.evaluate(() => ({
+      runtime: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      credential: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      badgeLive: document.querySelector('[data-test="mcp-credential-status"] .badge')?.classList.contains('live') === true,
+      automatic: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || '',
+      model: document.querySelector('#ai-mcp input[aria-label="Model"]')?.value || '',
+      key: document.querySelector('#ai-mcp input[aria-label="Provider API key"]')?.value || ''
+    }))
+    const automaticGateEvidence = {
+      before: automaticGateBefore,
+      on: automaticGateOn,
+      after: automaticGateAfter
+    }
+
     // Generation setup failure links to the same Settings section; tabs still work.
     await mockFetch('/__ai', { ai_enabled: true, mcp_enabled: true, reset_users: true })
     await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
@@ -3244,6 +3302,7 @@ try {
       failedLoad,
       disabledMessages: disabledMessages.slice(0, 1200),
       runtime: runtimeEvidence,
+      automaticGate: automaticGateEvidence,
       shortcut
     }
     shellAcceptance.editor = { bare: editorBare, dialog: editorDialog }
@@ -4786,6 +4845,24 @@ try {
     || runtime.stateAfterToggle !== 'On' || !runtime.checkedAfterToggle
     || runtime.updates !== 1 || runtime.lastRuntime?.enabled !== true) {
     throw new Error(`AI runtime toggle behavior failed: ${JSON.stringify(runtime)}`)
+  }
+  const gate = adminSettings.automaticGate
+  if (!gate || gate.before.runtime !== 'Off'
+    || !/Unavailable/i.test(gate.before.credential) || gate.before.badgeLive
+    || !/unavailable while the AI assistant is disabled/i.test(gate.before.automatic)
+    || /guest sessions/i.test(gate.before.automatic)
+    || /without creating a token/i.test(gate.before.automatic)
+    || gate.on.runtime !== 'On'
+    || !/Automatic read-only/i.test(gate.on.credential) || !gate.on.badgeLive
+    || !/without creating a token/i.test(gate.on.automatic)
+    || gate.on.model !== 'draft-e2e-model' || gate.on.key !== 'sk_e2e_draft_guard'
+    || gate.after.runtime !== 'Off'
+    || !/Unavailable/i.test(gate.after.credential) || gate.after.badgeLive
+    || !/unavailable while the AI assistant is disabled/i.test(gate.after.automatic)
+    || /guest sessions/i.test(gate.after.automatic)
+    || /without creating a token/i.test(gate.after.automatic)
+    || gate.after.model !== 'draft-e2e-model' || gate.after.key !== 'sk_e2e_draft_guard') {
+    throw new Error(`automatic MCP readiness gate behavior failed: ${JSON.stringify(gate)}`)
   }
   const shortcutUrl = new URL(adminSettings.shortcut.url)
   if (!adminSettings.shortcut.dialogClosed || shortcutUrl.pathname !== '/ui/system'
