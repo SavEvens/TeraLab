@@ -250,6 +250,118 @@ CHILD;
         $pdo = null;
     }
 
+    public function testFreshMigrationIncludesProviderLanApprovalsTable(): void
+    {
+        (new Migrator($this->pdo, $this->config->migrationsDir()))->migrate();
+        $table = $this->pdo->query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_provider_lan_approvals'"
+        )->fetchColumn();
+        self::assertSame(1, (int) $table);
+        self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM ai_provider_lan_approvals')->fetchColumn());
+    }
+
+    public function testProviderLanApprovalMigrationPreservesExistingRowsWithoutBackfill(): void
+    {
+        $partial = $this->root . '/migrations-before-016';
+        mkdir($partial, 0770, true);
+        foreach (glob($this->config->migrationsDir() . '/*') ?: [] as $file) {
+            $name = basename($file);
+            if ($name === '016_ai_provider_lan_approvals.sql') {
+                continue;
+            }
+            copy($file, $partial . '/' . $name);
+        }
+        $database = $this->root . '/data/lan-upgrade.sdb';
+        $pdo = new PDO('sqlite:' . $database, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+        try {
+            $pdo->exec('PRAGMA foreign_keys = ON');
+            (new Migrator($pdo, $partial))->migrate();
+            self::assertSame(0, (int) $pdo->query(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_provider_lan_approvals'"
+            )->fetchColumn());
+            $pdo->exec(
+                "INSERT INTO ai_providers (id, label, url, created_at, created_by) "
+                . "VALUES ('preexisting-lan', 'Preexisting LAN', 'http://192.168.55.5:8000/v1', 1700000000, NULL)"
+            );
+
+            (new Migrator($pdo, $this->config->migrationsDir()))->migrate();
+
+            self::assertSame(1, (int) $pdo->query(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_provider_lan_approvals'"
+            )->fetchColumn());
+            self::assertSame(1, (int) $pdo->query(
+                "SELECT COUNT(*) FROM ai_providers WHERE id = 'preexisting-lan' AND url = 'http://192.168.55.5:8000/v1'"
+            )->fetchColumn());
+            self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM ai_provider_lan_approvals')->fetchColumn());
+            self::assertSame(1, (int) $pdo->query(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = '016_ai_provider_lan_approvals.sql'"
+            )->fetchColumn());
+        } finally {
+            $pdo = null;
+        }
+    }
+
+    public function testFreshMigrationIncludesBuiltinMcpTokensTable(): void
+    {
+        (new Migrator($this->pdo, $this->config->migrationsDir()))->migrate();
+        self::assertSame(1, (int) $this->pdo->query(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_builtin_mcp_tokens'"
+        )->fetchColumn());
+        self::assertSame(0, (int) $this->pdo->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+    }
+
+    public function testBuiltinMcpTokenMigrationUpgradesExistingDatabaseWithoutTouchingSessionsOrTokens(): void
+    {
+        $partial = $this->root . '/migrations-before-017';
+        mkdir($partial, 0770, true);
+        foreach (glob($this->config->migrationsDir() . '/*') ?: [] as $file) {
+            $name = basename($file);
+            if ($name === '017_ai_builtin_mcp_tokens.sql') {
+                continue;
+            }
+            copy($file, $partial . '/' . $name);
+        }
+        $database = $this->root . '/data/builtin-upgrade.sdb';
+        $pdo = new PDO('sqlite:' . $database, null, null, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+        try {
+            $pdo->exec('PRAGMA foreign_keys = ON');
+            (new Migrator($pdo, $partial))->migrate();
+            self::assertSame(0, (int) $pdo->query(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_builtin_mcp_tokens'"
+            )->fetchColumn());
+            $pdo->exec(
+                "INSERT INTO users (id, username, password_hash, role, created_at, updated_at) "
+                . "VALUES ('upgrade-user', 'upgrade-user', 'hash', 'user', 1, 1)"
+            );
+            $pdo->exec(
+                "INSERT INTO sessions (id_hash, user_id, csrf_hash, created_at, last_seen_at, expires_at) "
+                . "VALUES ('upgrade-session', 'upgrade-user', 'csrf', 1, 1, 9999999999)"
+            );
+            $pdo->exec(
+                "INSERT INTO api_tokens (id, user_id, name, token_hash, scopes, created_at) "
+                . "VALUES ('upgrade-token', 'upgrade-user', 'name', 'hash', 'read', 1)"
+            );
+            (new Migrator($pdo, $this->config->migrationsDir()))->migrate();
+            self::assertSame(1, (int) $pdo->query(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ai_builtin_mcp_tokens'"
+            )->fetchColumn());
+            self::assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM sessions WHERE id_hash = 'upgrade-session'")->fetchColumn());
+            self::assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM api_tokens WHERE id = 'upgrade-token'")->fetchColumn());
+            self::assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM ai_builtin_mcp_tokens')->fetchColumn());
+            self::assertSame(1, (int) $pdo->query(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = '017_ai_builtin_mcp_tokens.sql'"
+            )->fetchColumn());
+        } finally {
+            $pdo = null;
+        }
+    }
+
     private function buildOldMigrations(string $directory): void
     {
         $initial = (string) file_get_contents($this->config->migrationsDir() . '/001_initial.sql');

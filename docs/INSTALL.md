@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TeraLab contributors -->
 
-# Installing TeraLab v1.6.0
+# Installing TeraLab v1.7-dev
 
 TeraLab targets Debian 13 with PHP 8.4 and QEMU 10. QEMU, Dynamips, IOL, and
 the kernel remain separate components with their own licences.
@@ -820,7 +820,7 @@ settings.
 Deleting a user keeps that user's labs by default; they become ownerless and
 admin-only. Choose “also delete labs” to move them to the 30-day lab trash
 instead; with that option, deletion is refused while any owned lab has running
-nodes. Every user can change their own password from the top bar.
+nodes. Every signed-in user can change their own password from **System → Settings → Account**.
 
 There are no default accounts, no telemetry, and no `setcap` usage.
 

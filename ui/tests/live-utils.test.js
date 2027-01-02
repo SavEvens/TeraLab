@@ -67,7 +67,7 @@ describe('adminPassword', () => {
 
 describe('expectedVersion', () => {
   it('prefers and trims TERALAB_EXPECT_VERSION', () => {
-    expect(expectedVersion({ TERALAB_EXPECT_VERSION: ' 1.6.0\n' }, '/nonexistent')).toBe('1.6.0')
+    expect(expectedVersion({ TERALAB_EXPECT_VERSION: ' 1.7-dev\n' }, '/nonexistent')).toBe('1.7-dev')
   })
 
   it('reads the repository version file when the environment is silent', () => {

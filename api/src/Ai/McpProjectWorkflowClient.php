@@ -10,6 +10,7 @@ use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Factory\StreamFactory;
 use TeraLab\Api\Config;
 use TeraLab\Api\Http\HttpException;
+use TeraLab\Api\Mcp\InternalMcpInvocation;
 use TeraLab\Api\Mcp\McpEndpoint;
 use TeraLab\Api\Mcp\McpLimits;
 
@@ -317,26 +318,19 @@ final class McpProjectWorkflowClient
             $headers['Mcp-Name'] = $toolName;
         }
         if ($target['builtin']) {
-            $host = 'localhost';
-            if ($this->config->mcpAllowedHosts !== []) {
-                $candidate = trim((string) $this->config->mcpAllowedHosts[0]);
-                if ($candidate !== '' && $candidate !== '*') {
-                    $host = $candidate;
-                }
-            }
-            $server = ['REMOTE_ADDR' => $clientIp];
-            if ($secure) {
-                $server['HTTPS'] = 'on';
-            }
-            $request = (new ServerRequestFactory())->createServerRequest('POST', '/mcp', $server)
-                ->withHeader('Host', $host)
-                ->withAttribute('request_id', $requestId)
-                ->withBody((new StreamFactory())->createStream($encoded));
+            $request = (new ServerRequestFactory())->createServerRequest(
+                'POST',
+                '/mcp',
+                ['REMOTE_ADDR' => $clientIp],
+            )->withBody((new StreamFactory())->createStream($encoded));
             foreach ($headers as $name => $value) {
                 $request = $request->withHeader($name, $value);
             }
             try {
-                $response = $this->mcpEndpoint->handle($request);
+                $response = $this->mcpEndpoint->handleInternal(
+                    $request,
+                    InternalMcpInvocation::builtinProjectWorkflow($clientIp, $requestId),
+                );
             } catch (\Throwable) {
                 throw new HttpException(502, 'The MCP request failed.');
             }

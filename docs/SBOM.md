@@ -1,11 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 <!-- Copyright (C) 2026 TeraLab contributors -->
 
-# TeraLab v1.6.0 software bill of materials
+# TeraLab v1.7-dev software bill of materials
 
 This inventory covers distributed TeraLab code and its direct dependencies,
-including the v1.7 remote MCP server dependency graph. `TERALAB_VERSION` is
-unchanged until an assigned version bump.
+including the v1.7 remote MCP server dependency graph.
 
 QEMU, Dynamips, IOL/IOUtools, VPCS, Open vSwitch, Docker, and the kernel are
 separate programs; none is linked into the AGPLv3 TeraLab code.
@@ -83,8 +82,8 @@ bundled with the helper, and no Wireshark artwork or logo is imported.
 | jsdom 27.4.0 (upgraded from 26.1.0; range `^27.1.0`) with parse5 8.1.1 | MIT; updated test-only transitive graph also uses MIT-0, BSD-2-Clause, BSD-3-Clause, BlueOak-1.0.0 and CC0-1.0 | Patched test-only DOM for Vitest for GHSA-wp8c-jm64-5g84; not shipped |
 | vitest 5.1.2 (upgraded from 3.2.0) | MIT | Unit test runner (dev/test only) |
 | playwright-core | Apache-2.0 | Browser E2E (dev/test only) |
-| ws | MIT | Mock WebSocket in E2E (dev/test only) |
-| js-beautify 2.0.3 (transitive, dev/test) with `editorconfig` 4.0.1, `glob` 14.0.6 and `minimatch` 11.0.10 overrides | MIT | Patched transitive test-tool graph for GHSA-3924-r96c-gp9w; not shipped |
+| ws 8.23.4 (patched from 8.23.0; range `^8.18.0`) | MIT | Mock WebSocket in E2E (dev/test only); current dev advisories fixed |
+| js-beautify 2.0.3 (transitive, dev/test) with `editorconfig` 4.0.1, `glob` 15.0.21 and `minimatch` 11.0.33 overrides | MIT | Patched transitive test-tool graph (including `minimatch` GHSA-p9q2-3w37-w9wr and current `glob` advisories); `@isaacs/nonrecursive-glob-match` 1.1.15 and `path-scurry` 4.1.8 are BlueOak-1.0.0, `brace-expansion` 5.1.6 is MIT; `minipass` removed; not shipped |
 
 The jsdom 27.4.0 update adds the test-only transitive packages
 `@acemir/cssom` (MIT), `@asamuzakjp/dom-selector` and

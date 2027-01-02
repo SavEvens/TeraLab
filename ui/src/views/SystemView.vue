@@ -59,7 +59,7 @@
           <button type="button" @click="passwordOpen = true">Change password</button>
         </div>
       </div>
-      <form v-if="canAdmin" @submit.prevent="saveSettings">
+      <form v-if="canAdmin" data-test="instance-settings-form" @submit.prevent="saveSettings">
         <div class="field-grid">
           <label>Timezone
             <select v-model="settingsForm.timezone">
@@ -203,6 +203,18 @@
           </button>
           <span class="hint">Runs immediately and reports what it removed.</span>
         </div>
+      </div>
+    </section>
+
+    <section v-show="active === 'AI & MCP'" class="panel settings-panel ai-mcp-panel">
+      <div id="ai-mcp" class="account-block ai-mcp-block" aria-labelledby="ai-mcp-title">
+        <h2 id="ai-mcp-title" ref="aiHeading" tabindex="-1">AI &amp; MCP</h2>
+        <p class="hint">
+          Configure the read-only editor assistant's MCP server and administrator-approved model provider. The switch
+          above controls the server-wide AI runtime setting immediately; model provider endpoints are managed from the
+          dedicated dialog below, and config/environment entries remain read-only.
+        </p>
+        <AiSettingsPanel v-if="active === 'AI & MCP'" embedded provider-management />
       </div>
     </section>
 
@@ -658,11 +670,12 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import { session } from '../stores/session'
 import { notify } from '../stores/toasts'
+import AiSettingsPanel from '../components/AiSettingsPanel.vue'
 import PasswordChangeDialog from '../components/PasswordChangeDialog.vue'
 import TurnstileTestKeyNotice from '../components/TurnstileTestKeyNotice.vue'
 import AboutView from './AboutView.vue'
@@ -759,10 +772,12 @@ const sweeping = ref(false)
 const maintenanceRunning = ref(false)
 const canAdmin = computed(() => session.user?.role === 'admin')
 const passwordOpen = ref(false)
+const AI_TAB = 'AI & MCP'
 const tabs = computed(() => {
   const list = []
   if (canAdmin.value) list.push('Host')
   list.push('Settings')
+  list.push(AI_TAB)
   if (canAdmin.value) list.push('Logs', 'Backup')
   list.push('Tokens')
   if (canAdmin.value) {
@@ -776,22 +791,55 @@ const tabs = computed(() => {
 const defaultTab = computed(() => (canAdmin.value ? 'Host' : 'Settings'))
 
 function matchTab(value) {
-  const wanted = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  const wanted = typeof value === 'string' ? value.trim().toLowerCase().replace(/\s+/g, ' ') : ''
+  if (['ai-mcp', 'ai', 'aimcp'].includes(wanted)) {
+    return tabs.value.includes(AI_TAB) ? AI_TAB : defaultTab.value
+  }
   return tabs.value.find((tab) => tab.toLowerCase() === wanted) || defaultTab.value
 }
 
-const active = ref(matchTab(route.query.tab))
+const active = ref(route.hash === '#ai-mcp' ? AI_TAB : matchTab(route.query.tab))
+const aiHeading = ref(null)
+let aiRevealGeneration = 0
+
+// Canonical deep links to the dedicated AI & MCP tab scroll/focus its heading.
+// Legacy #ai-mcp fragments and tab aliases are normalized to the canonical
+// query-only URL while preserving unrelated query parameters.
+async function normalizeLegacyAiRoute(reveal = true) {
+  const hashAi = route.hash === '#ai-mcp'
+  const rawTab = typeof route.query.tab === 'string' ? route.query.tab.trim().toLowerCase() : ''
+  const alias = ['ai-mcp', 'ai', 'aimcp'].includes(rawTab)
+  if (!hashAi && !alias) return false
+  active.value = AI_TAB
+  if (route.hash !== '' || route.query.tab !== AI_TAB) {
+    await router.replace({ query: { ...route.query, tab: AI_TAB }, hash: '' })
+  }
+  if (reveal) await revealAiSection()
+  return true
+}
+
+async function revealAiSection() {
+  if (active.value !== AI_TAB) return
+  const generation = ++aiRevealGeneration
+  await nextTick()
+  if (generation !== aiRevealGeneration) return
+  const heading = aiHeading.value
+  if (!heading) return
+  heading.focus({ preventScroll: true })
+  if (typeof heading.scrollIntoView === 'function') heading.scrollIntoView({ block: 'start' })
+}
 
 function selectTab(tab) {
   active.value = tab
-  if (route.query.tab === tab) return
-  router.replace({ query: { ...route.query, tab } })
+  if (route.query.tab === tab && route.hash === '') return
+  router.replace({ query: { ...route.query, tab }, hash: '' })
 }
 
-watch(() => route.query.tab, (value) => {
-  const next = matchTab(value)
+watch(() => [route.query.tab, route.hash], async () => {
+  if (await normalizeLegacyAiRoute()) return
+  const next = matchTab(route.query.tab)
   if (next !== active.value) active.value = next
-})
+}, { flush: 'post' })
 const cpuUsage = computed(() => {
   const value = host.value?.cpu_usage_percent
   return value === null || value === undefined ? '—' : `${Number(value).toFixed(1)}%`
@@ -1338,5 +1386,10 @@ watch(active, (tab) => {
   }
 })
 
-onMounted(loadAll)
+onMounted(async () => {
+  const directAi = route.hash === '#ai-mcp' || matchTab(route.query.tab) === AI_TAB
+  const legacyAi = await normalizeLegacyAiRoute(false)
+  await loadAll()
+  if (legacyAi || directAi) await revealAiSection()
+})
 </script>

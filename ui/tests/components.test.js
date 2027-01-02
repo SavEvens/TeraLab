@@ -44,6 +44,12 @@ vi.mock('../src/api', () => ({
     health: vi.fn(),
     settings: vi.fn(),
     saveSettings: vi.fn(),
+    aiSettings: vi.fn(),
+    saveAiSettings: vi.fn(),
+    aiTest: vi.fn(),
+    createAiProvider: vi.fn(),
+    deleteAiProvider: vi.fn(),
+    discoverAiModels: vi.fn(),
     demoStatus: vi.fn(),
     demoSweep: vi.fn(),
     maintenance: vi.fn(),
@@ -71,6 +77,9 @@ beforeEach(() => {
   api.trash.mockResolvedValue({ data: [] })
   api.images.mockResolvedValue({ data: [] })
   api.templates.mockResolvedValue({ data: [{ id: 'csr1000v', name: 'CSR1000V', kind: 'qemu' }] })
+  api.aiSettings.mockResolvedValue({ data: aiSettingsFixture() })
+  api.saveAiSettings.mockResolvedValue({ data: aiSettingsFixture() })
+  api.aiTest.mockResolvedValue({ data: { ok: true, target: 'mcp', message: 'MCP connection succeeded.' } })
   session.user = null
 })
 
@@ -1646,6 +1655,30 @@ describe('TemplatesView', () => {
   })
 })
 
+function aiSettingsFixture() {
+  return {
+    ai_enabled: true,
+    mcp_enabled: true,
+    configured: { mcp_token: false, provider_api_key: false },
+    settings: {
+      mcp_server: 'builtin',
+      mcp_server_url: '/mcp',
+      mcp_server_approved: true,
+      provider: 'local',
+      model: 'test-model',
+      endpoint: 'https://model.example.test/v1',
+      provider_endpoint_approved: true,
+      updated_at: 1
+    },
+    providers: [
+      { id: 'local', label: 'Local test model', url: 'https://model.example.test/v1', models: ['test-model'] }
+    ],
+    mcp_servers: [{ id: 'builtin', label: 'This TeraLab server', url: '/mcp', builtin: true }],
+    starter_actions: [],
+    context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.'
+  }
+}
+
 const settingsFixture = () => ({
   timezone: 'UTC',
   console_default: 'telnet',
@@ -1743,7 +1776,7 @@ describe('SystemView users', () => {
     api.logs.mockResolvedValue({ data: { lines: [] } })
     api.tokens.mockResolvedValue({ data: [] })
     api.users.mockResolvedValue({ data: usersFixture() })
-    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.7-dev', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
   })
 
   it('hides the Users and Demo tabs from non-admins', async () => {
@@ -1974,7 +2007,7 @@ describe('SystemView demo', () => {
     api.tokens.mockResolvedValue({ data: [] })
     api.users.mockResolvedValue({ data: usersFixture() })
     api.health.mockResolvedValue({ turnstile: { enabled: false, site_key: '', test_keys: false } })
-    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.7-dev', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
     api.templates.mockResolvedValue({
       data: [
         { id: 'vpcs', name: 'VPCS', kind: 'vpcs' },
@@ -2195,7 +2228,7 @@ describe('SystemView demo', () => {
     const wrapper = mount(SystemView, { global: { plugins: [router] } })
     await flushPromises()
 
-    const settingsSave = wrapper.find('.settings-panel:not(.demo-panel) button[type="submit"]')
+    const settingsSave = wrapper.find('[data-test="instance-settings-form"] button[type="submit"]')
     const demoSave = wrapper.find('.demo-panel button[type="submit"]')
     expect(settingsSave.element.disabled).toBe(true)
     expect(demoSave.element.disabled).toBe(true)
@@ -2402,7 +2435,7 @@ describe('SystemView account settings', () => {
     api.logs.mockResolvedValue({ data: { lines: [] } })
     api.tokens.mockResolvedValue({ data: [] })
     api.users.mockResolvedValue({ data: usersFixture() })
-    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.6.0', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
+    api.version.mockResolvedValue({ product: 'TeraLab', version: '1.7-dev', license: 'AGPL-3.0-or-later', source: 'https://example.test', components: [] })
   })
 
   it('offers the password dialog from Settings to non-admins', async () => {
@@ -2414,7 +2447,8 @@ describe('SystemView account settings', () => {
     expect(account.exists()).toBe(true)
     expect(account.text()).toContain('Account')
     expect(account.text()).toContain('Change the password for your own account.')
-    expect(wrapper.find('.settings-panel:not(.demo-panel) form').exists()).toBe(false)
+    expect(wrapper.find('[data-test="instance-settings-form"]').exists()).toBe(false)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
 
     const changePassword = account.findAll('button').find((button) => button.text() === 'Change password')
     expect(changePassword).toBeTruthy()
@@ -2427,13 +2461,19 @@ describe('SystemView account settings', () => {
     wrapper.unmount()
   })
 
-  it('shows regular users only the Account block on Settings', async () => {
+  it('shows regular users Account in Settings and AI & MCP in its own tab without the privileged instance form', async () => {
     session.user = { id: 'user3', username: 'viewer', role: 'user' }
     const wrapper = await mountSystemApp()
     await openSystemTab(wrapper, 'Settings')
 
     expect(wrapper.find('.account-block').exists()).toBe(true)
-    expect(wrapper.find('.settings-panel:not(.demo-panel) form').exists()).toBe(false)
+    expect(wrapper.find('[data-test="instance-settings-form"]').exists()).toBe(false)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
+    const aiSection = wrapper.get('#ai-mcp')
+    expect(aiSection.get('h2').text()).toBe('AI & MCP')
+    expect(aiSection.find('.ai-settings-form').exists()).toBe(true)
+    expect(aiSection.find('[data-test="open-provider-manager"]').exists()).toBe(false)
     expect(wrapper.find('.settings-panel:not(.demo-panel)').text()).not.toContain('Retention and limits')
     expect(wrapper.text()).not.toContain('Session TTL (seconds)')
     expect(wrapper.text()).not.toContain('Max upload (bytes)')
@@ -2452,7 +2492,91 @@ describe('SystemView account settings', () => {
     const account = wrapper.find('.account-block')
     expect(account.exists()).toBe(true)
     expect(account.findAll('button').some((button) => button.text() === 'Change password')).toBe(true)
-    expect(wrapper.find('.settings-panel form button[type="submit"]').element.disabled).toBe(false)
+    expect(wrapper.find('[data-test="instance-settings-form"] button[type="submit"]').element.disabled).toBe(false)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+    expect(wrapper.find('[data-test="open-provider-manager"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('orders Settings sections and keeps the AI form independent from instance settings and maintenance', async () => {
+    api.saveSettings.mockResolvedValue({ data: settingsFixture() })
+    const wrapper = await mountSystemApp()
+    await openSystemTab(wrapper, 'Settings')
+
+    const panel = wrapper.get('.settings-panel')
+    const order = [...panel.element.querySelectorAll('.account-block, [data-test="instance-settings-form"]')]
+      .map((element) => {
+        if (element.id === 'ai-mcp') return 'ai'
+        if (element.matches('[data-test="instance-settings-form"]')) return 'instance'
+        if (element.classList.contains('maintenance-block')) return 'maintenance'
+        return 'account'
+      })
+    expect(order).toEqual(['account', 'instance', 'maintenance'])
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
+    expect(wrapper.get('#ai-mcp h2').text()).toBe('AI & MCP')
+    expect(wrapper.get('#ai-mcp').element.closest('form')).toBe(null)
+    expect(wrapper.findAll('form').every((form) => form.element.querySelector('form') === null)).toBe(true)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+
+    const syntheticSecret = 'tl_synthetic_independent_secret'
+    await wrapper.get('#ai-mcp input[aria-label="MCP API token"]').setValue(syntheticSecret)
+    await wrapper.get('#ai-mcp input[aria-label="Model"]').setValue('independent-model')
+    await wrapper.get('#ai-mcp form.ai-settings-form').trigger('submit')
+    await flushPromises()
+    expect(api.saveAiSettings).toHaveBeenCalledTimes(1)
+    expect(api.saveAiSettings.mock.calls[0][0]).toMatchObject({
+      model: 'independent-model',
+      mcp_token: syntheticSecret
+    })
+    expect(api.saveSettings).not.toHaveBeenCalled()
+    expect(api.maintenance).not.toHaveBeenCalled()
+
+    await openSystemTab(wrapper, 'Settings')
+    await wrapper.get('[data-test="instance-settings-form"]').trigger('submit')
+    await flushPromises()
+    expect(api.saveSettings).toHaveBeenCalledTimes(1)
+    expect(api.saveAiSettings).toHaveBeenCalledTimes(1)
+    expect(api.maintenance).not.toHaveBeenCalled()
+
+    await openSystemTab(wrapper, 'AI & MCP')
+    await wrapper.get('[data-test="test-mcp"]').trigger('click')
+    await wrapper.get('[data-test="test-model"]').trigger('click')
+    await flushPromises()
+    expect(api.aiTest).toHaveBeenCalledWith({ target: 'mcp' })
+    expect(api.aiTest).toHaveBeenCalledWith({ target: 'model' })
+    expect(api.saveSettings).toHaveBeenCalledTimes(1)
+    expect(api.maintenance).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps AI save, clear and connection tests independent for non-admins', async () => {
+    session.user = { id: 'user3', username: 'viewer', role: 'user' }
+    api.aiSettings.mockResolvedValue({ data: { ...aiSettingsFixture(), configured: { mcp_token: true, provider_api_key: true } } })
+    const wrapper = await mountSystemApp()
+    await openSystemTab(wrapper, 'Settings')
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
+
+    await wrapper.get('#ai-mcp input[aria-label="Clear MCP API token"]').setValue(true)
+    await wrapper.get('#ai-mcp input[aria-label="Clear provider API key"]').setValue(true)
+    await wrapper.get('#ai-mcp form.ai-settings-form').trigger('submit')
+    await flushPromises()
+    expect(api.saveAiSettings).toHaveBeenCalledTimes(1)
+    expect(api.saveAiSettings.mock.calls[0][0]).toMatchObject({
+      clear_mcp_token: true,
+      clear_provider_api_key: true
+    })
+    expect(api.saveSettings).not.toHaveBeenCalled()
+    expect(api.maintenance).not.toHaveBeenCalled()
+
+    await wrapper.get('[data-test="test-mcp"]').trigger('click')
+    await flushPromises()
+    expect(api.aiTest).toHaveBeenCalledWith({ target: 'mcp' })
+    expect(api.saveSettings).not.toHaveBeenCalled()
+    expect(api.maintenance).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -2567,7 +2691,7 @@ describe('SystemView account settings', () => {
     await wrapper.find('input[aria-label="Max backup entries"]').setValue('20000')
     await wrapper.find('input[aria-label="Max uncompressed backup (bytes)"]').setValue('1073741824')
     await wrapper.find('input[aria-label="Max backup database (bytes)"]').setValue('268435456')
-    await wrapper.find('.settings-panel:not(.demo-panel) form').trigger('submit')
+    await wrapper.find('[data-test="instance-settings-form"]').trigger('submit')
     await flushPromises()
 
     expect(api.saveSettings).toHaveBeenCalledTimes(1)
@@ -2598,9 +2722,9 @@ describe('SystemView account settings', () => {
     const wrapper = await mountSystemApp()
     await openSystemTab(wrapper, 'Settings')
 
-    const save = wrapper.find('.settings-panel:not(.demo-panel) form button[type="submit"]')
+    const save = wrapper.find('[data-test="instance-settings-form"] button[type="submit"]')
     await wrapper.find('input[aria-label="Finished job retention (days)"]').setValue('0')
-    await wrapper.find('.settings-panel:not(.demo-panel) form').trigger('submit')
+    await wrapper.find('[data-test="instance-settings-form"]').trigger('submit')
     await flushPromises()
 
     expect(api.saveSettings).not.toHaveBeenCalled()

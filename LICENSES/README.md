@@ -1,6 +1,6 @@
 # Licence map
 
-- `LICENSE` — GNU AGPLv3 for TeraLab original code (v1.6.0).
+- `LICENSE` — GNU AGPLv3 for TeraLab original code (v1.7-dev).
 - `BSD-3-Clause.txt` — exact UNetLab 1.0.2-2 BSD-3-Clause text.
 - `MIT.txt` — MIT licence text for the vendored Bootstrap, jQuery,
   bootstrap-select and EJS snapshot in the legacy theme. It is not a

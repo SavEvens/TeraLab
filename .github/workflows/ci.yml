@@ -7,6 +7,7 @@ on:
     branches:
       - main
       - "v1.6-dev"
+      - "v1.7-dev"
       - "release/**"
       - "feat/**"
       - "fix/**"

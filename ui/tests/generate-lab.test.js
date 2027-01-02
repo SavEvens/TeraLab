@@ -18,6 +18,9 @@ vi.mock('../src/api', () => ({
     restoreLab: vi.fn(),
     purgeLab: vi.fn(),
     aiSettings: vi.fn(),
+    createAiProvider: vi.fn(),
+    deleteAiProvider: vi.fn(),
+    discoverAiModels: vi.fn(),
     aiGenerateChat: vi.fn(),
     aiGenerateProposal: vi.fn(),
     aiGenerateFile: vi.fn(),
@@ -143,7 +146,12 @@ async function mountLabs() {
     routes: [
       { path: '/labs', name: 'labs', component: LabsView },
       { path: '/labs/:id', name: 'editor', component: { template: '<div class="editor-stub">Editor</div>' } },
-      { path: '/ai-settings', name: 'ai-settings', component: { template: '<div>AI settings</div>' } }
+      { path: '/system', name: 'system', component: { template: '<div class="system-settings-stub">System Settings</div>' } },
+      {
+        path: '/ai-settings',
+        name: 'ai-settings',
+        redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'Settings' }, hash: '#ai-mcp' })
+      }
     ]
   })
   await router.push('/labs')
@@ -412,14 +420,17 @@ describe('Labs Generate a Lab availability, cancellation and accessibility', () 
     wrapper.unmount()
   })
 
-  it('links to AI & MCP settings from an unavailable setup state', async () => {
+  it('links to AI & MCP settings from an unavailable setup state through the named route', async () => {
     api.aiSettings.mockResolvedValue(settingsState({ aiEnabled: false, mcpToken: false }))
     const { wrapper, router } = await mountLabs()
     await openGenerate(wrapper)
     await wrapper.get('[data-test="generate-open-settings"]').trigger('click')
     await flushPromises()
     expect(api.aiGenerateDiscard).not.toHaveBeenCalled()
-    expect(router.currentRoute.value.name).toBe('ai-settings')
+    expect(router.currentRoute.value.name).toBe('system')
+    expect(router.currentRoute.value.path).toBe('/system')
+    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
     expect(wrapper.find('[data-test="generate-lab-dialog"]').exists()).toBe(false)
     wrapper.unmount()
   })

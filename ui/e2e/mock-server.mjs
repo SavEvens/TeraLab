@@ -446,6 +446,93 @@ export function startMockServer(port = 8099) {
     turnstile_hostname: '',
     turnstile_secret_key: '1x0000000000000000000000000000000AA'
   }
+  // Synthetic per-user AI/MCP settings fixture. Credentials are tracked only
+  // as configured booleans: secret values are never stored, logged or echoed.
+  let aiSettingsPuts = 0
+  let systemSettingsPuts = 0
+  let aiTestRequests = []
+  let aiFailLoad = false
+  let aiDiscoverFail = false
+  let aiDiscoverEmpty = false
+  let aiDiscoverDelayScenario = 'none'
+  let aiProviderCreates = 0
+  let aiProviderDeletes = 0
+  let aiProviderSeq = 0
+  let aiCreatedProviders = []
+  let aiModelDiscoveries = []
+  let aiLastSave = null
+  let aiLastProviderAdd = null
+  let aiRuntimeUpdates = 0
+  let aiLastRuntime = null
+  let aiRuntimeFail = false
+  let aiAssistantAnswer = ''
+  let aiAssistantTruncated = false
+  let aiAssistantTruncationReason = null
+  const aiAssistantRequests = []
+  const aiFeature = { enabled: true, defaultEnabled: true, override: null, mcpEnabled: true }
+  const aiConfigProviders = [
+    {
+      id: 'local',
+      label: 'Local approved model',
+      url: 'https://model.example.test/v1',
+      models: ['test-model', 'e2e-model'],
+      source: 'config',
+      read_only: true
+    }
+  ]
+  // Empty operator allowlist: GUI self-service confirmation is required.
+  const aiProviderLanOrigins = []
+  const aiAllProviders = () => [...aiConfigProviders, ...aiCreatedProviders]
+  const aiSettingsByUser = new Map()
+  const aiStateForUser = (username) => {
+    if (!aiSettingsByUser.has(username)) {
+      aiSettingsByUser.set(username, {
+        configured: { mcp_token: false, provider_api_key: false },
+        settings: {
+          mcp_server: 'builtin',
+          mcp_server_url: '/mcp',
+          mcp_server_approved: true,
+          provider: 'local',
+          model: 'test-model',
+          endpoint: 'https://model.example.test/v1',
+          provider_endpoint_approved: true,
+          updated_at: 1
+        }
+      })
+    }
+    const stored = aiSettingsByUser.get(username)
+    const providers = aiAllProviders()
+    const selected = providers.find((provider) => provider.id === stored.settings.provider)
+    const approved = !!selected && selected.url === stored.settings.endpoint
+    const actor = users.find((user) => user.username === username)
+    const builtinSelected = stored.settings.mcp_server === 'builtin'
+    const automaticBuiltinEligible = builtinSelected && actor?.guest !== true
+    const automaticBuiltinAvailable = automaticBuiltinEligible && aiFeature.enabled && aiFeature.mcpEnabled
+    return {
+      ai_enabled: aiFeature.enabled,
+      ai_enabled_default: aiFeature.defaultEnabled,
+      ai_enabled_override: aiFeature.override,
+      mcp_enabled: aiFeature.mcpEnabled,
+      configured: { ...stored.configured },
+      mcp_auth: {
+        builtin_read_only_eligible: automaticBuiltinEligible,
+        builtin_read_only_automatic: automaticBuiltinAvailable,
+        automatic_read_only_active: automaticBuiltinAvailable && !stored.configured.mcp_token,
+        manual_token_configured: stored.configured.mcp_token === true
+      },
+      settings: { ...stored.settings, provider_endpoint_approved: approved },
+      providers: providers.map((provider) => ({ ...provider })),
+      mcp_servers: [
+        { id: 'builtin', label: 'This TeraLab server', url: '/mcp', builtin: true }
+      ],
+      starter_actions: [
+        { id: 'explain_topology', label: 'Explain the lab topology' },
+        { id: 'suggest_improvements', label: 'Suggest improvements to the network' },
+        { id: 'troubleshoot_topology', label: 'Troubleshoot the topology' }
+      ],
+      context_notice: 'Only saved lab data is sent; node configurations, console output and secrets are excluded.'
+    }
+  }
   let lab = {
     id: 'lab1',
     name: 'Editor Lab',
@@ -562,6 +649,24 @@ export function startMockServer(port = 8099) {
         lastValidate,
         lastYamlApply,
         lastDemoSweep,
+        aiSettingsPuts,
+        systemSettingsPuts,
+        aiTestRequests: [...aiTestRequests],
+        aiProviderCreates,
+        aiProviderDeletes,
+        aiProviders: aiAllProviders().map((provider) => ({
+          id: provider.id,
+          label: provider.label,
+          url: provider.url,
+          source: provider.source,
+          read_only: provider.read_only
+        })),
+        aiModelDiscoveries: [...aiModelDiscoveries],
+        aiLastSave,
+        aiLastProviderAdd,
+        aiRuntimeUpdates,
+        aiLastRuntime,
+        aiAssistantRequests: [...aiAssistantRequests],
         labPutCount: lab1PutCount,
         lab2: {
           name: lab2.name,
@@ -713,6 +818,86 @@ export function startMockServer(port = 8099) {
         demo: { enabled: !!settings.demo_enabled, landing: settings.demo_landing, max_guests: settings.demo_max_guests },
         turnstile: { enabled: !!settings.turnstile_enabled }
       })
+    }
+    if (request.method === 'POST' && path === '/__ai') {
+      const input = await body(request)
+      if (input.fail_load !== undefined) aiFailLoad = input.fail_load === true
+      if (input.ai_runtime_fail !== undefined) aiRuntimeFail = input.ai_runtime_fail === true
+      if (input.ai_enabled !== undefined) {
+        aiFeature.defaultEnabled = input.ai_enabled === true
+        aiFeature.enabled = aiFeature.defaultEnabled
+        aiFeature.override = null
+      }
+      if (input.mcp_enabled !== undefined) aiFeature.mcpEnabled = input.mcp_enabled === true
+      if (input.discover_fail !== undefined) aiDiscoverFail = input.discover_fail === true
+      if (input.discover_empty !== undefined) aiDiscoverEmpty = input.discover_empty === true
+      // Explicit test-only latency scenario; raw numeric delays are never
+      // accepted as timer durations. Unknown/malformed values mean no delay.
+      if (input.discover_delay_scenario !== undefined) {
+        aiDiscoverDelayScenario = input.discover_delay_scenario === 'slow' ? 'slow' : 'none'
+      }
+      if (typeof input.assistant_answer === 'string') aiAssistantAnswer = input.assistant_answer
+      if (input.assistant_truncated !== undefined) aiAssistantTruncated = input.assistant_truncated === true
+      if (input.assistant_truncation_reason !== undefined) {
+        aiAssistantTruncationReason = typeof input.assistant_truncation_reason === 'string'
+          ? input.assistant_truncation_reason
+          : null
+      }
+      if (input.reset_users === true) {
+        aiSettingsByUser.clear()
+        aiSettingsPuts = 0
+        aiTestRequests = []
+        aiProviderCreates = 0
+        aiProviderDeletes = 0
+        aiProviderSeq = 0
+        aiCreatedProviders = []
+        aiModelDiscoveries = []
+        aiLastSave = null
+        aiLastProviderAdd = null
+        aiRuntimeUpdates = 0
+        aiLastRuntime = null
+        aiRuntimeFail = false
+        aiDiscoverFail = false
+        aiDiscoverEmpty = false
+        aiDiscoverDelayScenario = 'none'
+      }
+      return send(response, 200, {
+        ok: true,
+        fail_load: aiFailLoad,
+        ai_enabled: aiFeature.enabled,
+        ai_enabled_default: aiFeature.defaultEnabled,
+        ai_enabled_override: aiFeature.override,
+        ai_runtime_fail: aiRuntimeFail,
+        mcp_enabled: aiFeature.mcpEnabled,
+        discover_fail: aiDiscoverFail,
+        discover_empty: aiDiscoverEmpty,
+        discover_delay_scenario: aiDiscoverDelayScenario
+      })
+    }
+    if (request.method === 'POST' && path === '/__user-fixture') {
+      const input = await body(request)
+      const username = typeof input.username === 'string' ? input.username.trim() : ''
+      if (input.action === 'remove') {
+        users = users.filter((user) => user.username !== username)
+        return send(response, 200, { ok: true, users: users.length })
+      }
+      if (!username || users.some((user) => user.username === username)) {
+        return send(response, 422, { message: 'A synthetic fixture username is required.' })
+      }
+      users = [...users, {
+        id: `fixture-${users.length + 1}`,
+        username,
+        email: '',
+        name: '',
+        role: input.role === 'admin' ? 'admin' : (input.role === 'editor' ? 'editor' : 'user'),
+        expiration: -1,
+        created_at: usersNow,
+        updated_at: usersNow,
+        session_count: 0,
+        last_seen_at: null,
+        lab_count: 0
+      }]
+      return send(response, 201, { ok: true, user: { username, role: input.role || 'user' } })
     }
     // Enable real-API CSRF rotation for the session-recovery scenario. Tokens
     // are issued by login/guest and rotated by GET /auth/me while this is on.
@@ -975,7 +1160,7 @@ export function startMockServer(port = 8099) {
     if (path === '/api/v2/health') {
       return send(response, 200, {
         status: 'ok',
-        version: '1.6.0',
+        version: '1.7-dev',
         setup: { required: setupRequired },
         demo: {
           enabled: !!settings.demo_enabled,
@@ -989,7 +1174,7 @@ export function startMockServer(port = 8099) {
         turnstile: { enabled: !!settings.turnstile_enabled, site_key: settings.turnstile_site_key, test_keys: false }
       })
     }
-    if (path === '/api/v2/version') return send(response, 200, { product: 'TeraLab', version: '1.6.0', license: 'AGPL-3.0-or-later', source: 'https://github.com/SavEvens/TeraLab', components: [{ name: 'TeraLab', license: 'AGPL-3.0-or-later', separate: false }, { name: 'QEMU', license: 'GPL-2.0', separate: true }] })
+    if (path === '/api/v2/version') return send(response, 200, { product: 'TeraLab', version: '1.7-dev', license: 'AGPL-3.0-or-later', source: 'https://github.com/SavEvens/TeraLab', components: [{ name: 'TeraLab', license: 'AGPL-3.0-or-later', separate: false }, { name: 'QEMU', license: 'GPL-2.0', separate: true }] })
     if (path === '/api/v2/setup') return send(response, 409, { message: 'Setup has already been completed.' })
     if (path === '/api/v2/auth/guest' && request.method === 'POST') {
       if (!settings.demo_enabled) return send(response, 404, { message: 'Demo mode is disabled.' })
@@ -2120,6 +2305,293 @@ export function startMockServer(port = 8099) {
         }
       })
     }
+    const assistantMatch = /^\/api\/v2\/labs\/([^/]+)\/ai\/assistant$/.exec(path)
+    if (assistantMatch && request.method === 'POST') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      if (!aiFeature.enabled) {
+        return send(response, 409, { message: 'The AI assistant is disabled by an administrator.' })
+      }
+      const input = await body(request)
+      const labId = decodeURIComponent(assistantMatch[1])
+      const action = typeof input.action === 'string' && input.action !== '' ? input.action : 'followup'
+      const revision = Number.isInteger(input.revision) ? input.revision : 1
+      aiAssistantRequests.push({
+        lab_id: labId,
+        action,
+        revision,
+        message: typeof input.message === 'string' ? input.message : ''
+      })
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          lab_id: labId,
+          revision,
+          action,
+          answer: aiAssistantAnswer || 'R1 is connected to Net-1 at the saved revision.',
+          truncated: aiAssistantTruncated,
+          truncation_reason: aiAssistantTruncated ? aiAssistantTruncationReason : null,
+          model: 'test-model',
+          provider: 'local',
+          provider_label: 'Local approved model',
+          evidence: [
+            {
+              tool: 'get_lab_topology',
+              summary: 'Topology: 1 node, 1 network',
+              revision,
+              counts: { nodes: 1, networks: 1, links: 1 }
+            }
+          ],
+          warnings: [],
+          context: {
+            bytes: 420,
+            truncated: false,
+            includes_node_configs: false,
+            includes_console_output: false,
+            sent_to_external_model: true
+          }
+        }
+      })
+    }
+    if (path === '/api/v2/ai/enabled' && request.method === 'PUT') {
+      const actor = requireAdmin(request, response)
+      if (!actor) return
+      if (aiRuntimeFail) return send(response, 500, { message: 'AI runtime update failed.' })
+      const input = await body(request)
+      if (Object.keys(input).some((key) => key !== 'enabled') || typeof input.enabled !== 'boolean') {
+        return send(response, 422, { message: 'enabled must be a boolean.' })
+      }
+      aiFeature.override = input.enabled
+      aiFeature.enabled = input.enabled
+      aiRuntimeUpdates += 1
+      aiLastRuntime = { enabled: input.enabled, default_enabled: aiFeature.defaultEnabled }
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          ai_enabled: aiFeature.enabled,
+          ai_enabled_default: aiFeature.defaultEnabled,
+          ai_enabled_override: aiFeature.override
+        }
+      })
+    }
+    if (path === '/api/v2/ai/settings' && request.method === 'GET') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      if (aiFailLoad) return send(response, 500, { message: 'AI settings are temporarily unavailable.' })
+      return send(response, 200, { data: aiStateForUser(actor.username) })
+    }
+    if (path === '/api/v2/ai/settings' && request.method === 'PUT') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      if (aiFailLoad) return send(response, 500, { message: 'AI settings are temporarily unavailable.' })
+      const input = await body(request)
+      aiStateForUser(actor.username)
+      const stored = aiSettingsByUser.get(actor.username)
+      if (typeof input.mcp_server === 'string') {
+        stored.settings.mcp_server = input.mcp_server
+        stored.settings.mcp_server_url = input.mcp_server === 'builtin' ? '/mcp' : stored.settings.mcp_server_url
+        stored.settings.mcp_server_approved = input.mcp_server !== ''
+      }
+      const previousProvider = stored.settings.provider
+      const previousEndpoint = stored.settings.endpoint
+      if (typeof input.provider === 'string') {
+        const selected = aiAllProviders().find((provider) => provider.id === input.provider)
+        stored.settings.provider = input.provider
+        stored.settings.endpoint = input.provider
+          ? (typeof input.endpoint === 'string' && input.endpoint !== '' ? input.endpoint : (selected?.url || ''))
+          : ''
+        stored.settings.provider_endpoint_approved = !!selected && selected.url === stored.settings.endpoint
+      }
+      const targetChanged = stored.settings.provider !== previousProvider
+        || stored.settings.endpoint !== previousEndpoint
+      if (typeof input.model === 'string') stored.settings.model = input.model
+      if (typeof input.mcp_token === 'string' && input.mcp_token !== '') stored.configured.mcp_token = true
+      if (input.clear_mcp_token === true) stored.configured.mcp_token = false
+      if (targetChanged) {
+        stored.configured.provider_api_key = false
+      }
+      if (typeof input.provider_api_key === 'string' && input.provider_api_key !== '') stored.configured.provider_api_key = true
+      if (input.clear_provider_api_key === true) stored.configured.provider_api_key = false
+      stored.settings.updated_at = Math.floor(Date.now() / 1000)
+      aiSettingsPuts += 1
+      aiLastSave = {
+        provider: stored.settings.provider,
+        endpoint: stored.settings.endpoint,
+        model: stored.settings.model,
+        has_provider_api_key: typeof input.provider_api_key === 'string' && input.provider_api_key !== '',
+        has_mcp_token: typeof input.mcp_token === 'string' && input.mcp_token !== ''
+      }
+      return send(response, 200, { status: 'success', data: aiStateForUser(actor.username) })
+    }
+    if (path === '/api/v2/ai/providers' && request.method === 'POST') {
+      const actor = requireAdmin(request, response)
+      if (!actor) return
+      const input = await body(request)
+      const rawUrl = typeof input.url === 'string' ? input.url.trim() : ''
+      if (!/^https?:\/\//i.test(rawUrl)) {
+        return send(response, 422, { message: 'Provider URL must use HTTP or HTTPS.' })
+      }
+      let url = rawUrl.replace(/\/+$/, '')
+      try {
+        const parsed = new URL(url)
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password
+          || parsed.search || parsed.hash) {
+          return send(response, 422, { message: 'Provider URL is not valid.' })
+        }
+        const defaultPort = parsed.protocol === 'https:' ? 443 : 80
+        const port = parsed.port ? Number(parsed.port) : defaultPort
+        const origin = `${parsed.protocol}//${parsed.hostname}:${port}`
+        const hostname = parsed.hostname.toLowerCase()
+        const ipv4Loopback = /^127\./.test(hostname)
+        const ipv4Private = /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(hostname)
+        const ipv6Private = hostname.startsWith('[') && /^\[f[cd]/i.test(hostname)
+        const ipv6Loopback = hostname === '[::1]'
+        const ineligible = /^(?:169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|0\.|22[4-9]\.|2[3-5]\d\.)/.test(hostname)
+          || hostname.startsWith('[') && /^\[(?:fe80|ff|2001:db8|::ffff)/i.test(hostname)
+          || /\.(?:local|localhost|internal|lan|home|home\.arpa)$/i.test(hostname)
+        if (ineligible) {
+          return send(response, 422, { message: 'Provider URL destination is not eligible for model provider access.' })
+        }
+        if (ipv4Loopback || ipv6Loopback) {
+          if (!aiProviderLanOrigins.includes(origin)) {
+            return send(response, 422, {
+              message: 'Provider URL host is not public; loopback literals require the operator allowlist or a config/environment provider entry.'
+            })
+          }
+        } else if (ipv4Private || ipv6Private) {
+          if (typeof input.confirm_lan_origin === 'string' && input.confirm_lan_origin !== ''
+            && input.confirm_lan_origin !== origin) {
+            return send(response, 422, { message: `LAN confirmation must exactly match the canonical origin ${origin}.` })
+          }
+          if (input.confirm_lan_origin !== origin) {
+            return send(response, 422, {
+              message: `Provider URL is a private LAN endpoint; confirm the exact origin ${origin} to approve this managed provider.`
+            })
+          }
+        }
+        if (parsed.pathname === '' || parsed.pathname === '/') {
+          url = `${parsed.protocol}//${parsed.host}/v1`
+        }
+      } catch {
+        return send(response, 422, { message: 'Provider URL must be a valid HTTP or HTTPS URL.' })
+      }
+      if (aiAllProviders().some((provider) => provider.url === url)) {
+        return send(response, 422, { message: 'A model provider with this endpoint already exists.' })
+      }
+      const labelRaw = typeof input.label === 'string' ? input.label.trim() : ''
+      let label = labelRaw
+      if (label === '') {
+        try { label = new URL(url).hostname } catch { label = 'model-provider' }
+      }
+      if (aiAllProviders().some((provider) => provider.label.toLowerCase() === label.toLowerCase())) {
+        return send(response, 422, { message: 'A model provider with this label already exists; choose a distinct label.' })
+      }
+      const provider = {
+        id: `custom-${++aiProviderSeq}`,
+        label,
+        url,
+        models: [],
+        source: 'database',
+        read_only: false
+      }
+      aiCreatedProviders.push(provider)
+      aiProviderCreates += 1
+      aiLastProviderAdd = {
+        url,
+        label,
+        has_lan_confirmation: typeof input.confirm_lan_origin === 'string' && input.confirm_lan_origin !== '',
+        confirm_lan_origin: typeof input.confirm_lan_origin === 'string' ? input.confirm_lan_origin : ''
+      }
+      return send(response, 201, { status: 'success', data: { provider: { ...provider } } })
+    }
+    if (path.startsWith('/api/v2/ai/providers/') && request.method === 'DELETE') {
+      const actor = requireAdmin(request, response)
+      if (!actor) return
+      const id = decodeURIComponent(path.slice('/api/v2/ai/providers/'.length))
+      if (aiConfigProviders.some((provider) => provider.id === id)) {
+        return send(response, 409, { message: 'Configuration-defined model providers are read-only.' })
+      }
+      const index = aiCreatedProviders.findIndex((provider) => provider.id === id)
+      if (index < 0) return send(response, 404, { message: 'Model provider not found.' })
+      aiCreatedProviders.splice(index, 1)
+      for (const stored of aiSettingsByUser.values()) {
+        if (stored.settings.provider === id) {
+          stored.settings.provider_endpoint_approved = false
+          stored.configured.provider_api_key = false
+        }
+      }
+      aiProviderDeletes += 1
+      return send(response, 200, { status: 'success', data: { removed: id } })
+    }
+    if (path === '/api/v2/ai/models' && request.method === 'POST') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      if (!aiFeature.enabled) {
+        return send(response, 409, { message: 'The AI assistant is disabled by an administrator.' })
+      }
+      const input = await body(request)
+      const providerId = typeof input.provider === 'string' ? input.provider.trim() : ''
+      const provider = aiAllProviders().find((candidate) => candidate.id === providerId)
+      if (!provider) {
+        return send(response, 422, { message: 'The selected model provider is not approved by an administrator.' })
+      }
+      aiModelDiscoveries.push({
+        provider: providerId,
+        has_api_key: typeof input.api_key === 'string' && input.api_key !== ''
+      })
+      if (aiDiscoverDelayScenario === 'slow') {
+        // Fixed trusted test-only latency; never derived from request input.
+        await new Promise((resolve) => setTimeout(resolve, 1000))
+      }
+      if (aiDiscoverFail) {
+        return send(response, 502, { message: 'Model discovery failed (HTTP 500). Check the provider URL and API key.' })
+      }
+      if (aiDiscoverEmpty) {
+        return send(response, 200, {
+          status: 'success',
+          data: {
+            provider: provider.id,
+            label: provider.label,
+            url: provider.url,
+            source: provider.source,
+            models: [],
+            truncated: false
+          }
+        })
+      }
+      const models = provider.source === 'config'
+        ? [...provider.models]
+        : [`${provider.id}-model`, 'shared-model']
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          provider: provider.id,
+          label: provider.label,
+          url: provider.url,
+          source: provider.source,
+          models,
+          truncated: false
+        }
+      })
+    }
+    if (path === '/api/v2/ai/test' && request.method === 'POST') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      const input = await body(request)
+      const target = input.target === 'model' ? 'model' : 'mcp'
+      if (!aiFeature.enabled) {
+        return send(response, 409, { message: 'The AI assistant is disabled by an administrator.' })
+      }
+      aiTestRequests.push(target)
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          ok: true,
+          target,
+          message: target === 'model' ? 'Model connection succeeded.' : 'MCP connection succeeded.'
+        }
+      })
+    }
     if (path === '/api/v2/system/host') {
       if (sessionUser(request)?.role !== 'admin') hostNonAdminRequests += 1
       const actor = requireAdmin(request, response)
@@ -2154,6 +2626,7 @@ export function startMockServer(port = 8099) {
       const actor = requireAdmin(request, response)
       if (!actor) return
       settings = { ...settings, ...(await body(request)) }
+      systemSettingsPuts += 1
       return send(response, 200, { status: 'success', data: settings })
     }
     if (path === '/api/v2/system/demo/status' && request.method === 'GET') {

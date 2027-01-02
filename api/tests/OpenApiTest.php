@@ -375,8 +375,12 @@ final class OpenApiTest extends TestCase
     {
         $paths = $this->spec['paths'];
         foreach ([
+            '/api/v2/ai/enabled',
             '/api/v2/ai/settings',
             '/api/v2/ai/test',
+            '/api/v2/ai/providers',
+            '/api/v2/ai/providers/{id}',
+            '/api/v2/ai/models',
             '/api/v2/labs/{id}/ai/assistant',
             '/api/v2/labs/{id}/ai/context',
         ] as $path) {
@@ -386,7 +390,81 @@ final class OpenApiTest extends TestCase
         self::assertArrayHasKey('get', $settings);
         self::assertArrayHasKey('put', $settings);
         self::assertStringContainsString('CSRF', (string) $settings['put']['description']);
+        self::assertStringContainsString('cannot', strtolower((string) $settings['put']['description']));
+        $runtime = $paths['/api/v2/ai/enabled']['put'];
+        self::assertStringContainsString('Administrator', (string) $runtime['description']);
+        self::assertStringContainsString('CSRF', (string) $runtime['description']);
+        self::assertStringContainsString('SQLite', (string) $runtime['description']);
+        self::assertStringContainsString('Precedence', (string) $runtime['description']);
+        self::assertStringContainsString('no outbound call', strtolower((string) $runtime['description']));
+        self::assertStringContainsString('zero model/MCP transport', (string) $runtime['description']);
+        $providerCreate = $paths['/api/v2/ai/providers']['post'];
+        self::assertStringContainsString('Administrator', (string) $providerCreate['description']);
+        self::assertStringContainsString('CSRF', (string) $providerCreate['description']);
+        self::assertStringContainsString('No outbound', (string) $providerCreate['description']);
+        self::assertStringContainsString('HTTP and HTTPS', (string) $providerCreate['description']);
+        self::assertStringContainsString('confirm_lan_origin', (string) $providerCreate['description']);
+        self::assertStringContainsString('target-specific approval', (string) $providerCreate['description']);
+        $providerDelete = $paths['/api/v2/ai/providers/{id}']['delete'];
+        self::assertStringContainsString('CSRF', (string) $providerDelete['description']);
+        self::assertStringContainsString('read-only', (string) $providerDelete['description']);
+        $models = $paths['/api/v2/ai/models']['post'];
+        self::assertStringContainsString('CSRF', (string) $models['description']);
+        self::assertStringContainsString('zero outbound', strtolower((string) $models['description']));
+        self::assertStringContainsString('public', strtolower((string) $models['description']));
+        self::assertStringContainsString('http and https', strtolower((string) $models['description']));
+        self::assertStringContainsString('allowlist', strtolower((string) $models['description']));
         $schemas = $this->spec['components']['schemas'];
+        self::assertTrue($schemas['AiModelDiscoveryRequest']['properties']['api_key']['writeOnly']);
+        self::assertArrayHasKey('confirm_lan_origin', $schemas['AiProviderCreate']['properties']);
+        self::assertSame(
+            'AiProviderCreate',
+            $schemas['AiProviderCreate']['additionalProperties'] === false ? 'AiProviderCreate' : ''
+        );
+        self::assertContains('source', $schemas['AiProvider']['required']);
+        self::assertContains('read_only', $schemas['AiProvider']['required']);
+        self::assertSame(200, $schemas['AiModelDiscoveryResult']['properties']['models']['maxItems']);
+        self::assertSame(['enabled'], $schemas['AiRuntimeUpdate']['required']);
+        self::assertSame('boolean', $schemas['AiRuntimeUpdate']['properties']['enabled']['type']);
+        self::assertFalse($schemas['AiRuntimeUpdate']['additionalProperties']);
+        self::assertSame(
+            ['ai_enabled', 'ai_enabled_default', 'ai_enabled_override'],
+            $schemas['AiRuntimeState']['required'],
+        );
+        foreach (['ai_enabled', 'ai_enabled_default', 'ai_enabled_override'] as $field) {
+            self::assertContains($field, $schemas['AiSettingsState']['required']);
+            self::assertArrayHasKey($field, $schemas['AiSettingsState']['properties']);
+        }
+        self::assertContains('mcp_auth', $schemas['AiSettingsState']['required']);
+        self::assertSame(
+            [
+                'builtin_read_only_eligible',
+                'builtin_read_only_automatic',
+                'automatic_read_only_active',
+                'manual_token_configured',
+            ],
+            $schemas['AiSettingsState']['properties']['mcp_auth']['required'],
+        );
+        $mcpAuthProps = $schemas['AiSettingsState']['properties']['mcp_auth']['properties'];
+        self::assertStringContainsString(
+            'independent of AI/MCP enablement',
+            (string) $mcpAuthProps['builtin_read_only_eligible']['description'],
+        );
+        self::assertStringContainsString(
+            'both runtime AI and MCP are enabled',
+            (string) $mcpAuthProps['builtin_read_only_automatic']['description'],
+        );
+        self::assertStringContainsString(
+            'no manual session token',
+            (string) $mcpAuthProps['automatic_read_only_active']['description'],
+        );
+        $settingsDesc = strtolower((string) $settings['get']['description']);
+        self::assertStringContainsString('never returned', $settingsDesc);
+        self::assertStringContainsString('automatic', $settingsDesc);
+        $testDesc = strtolower((string) $paths['/api/v2/ai/test']['post']['description']);
+        self::assertStringContainsString('automatic read-only', $testDesc);
+        self::assertStringContainsString('remote mcp', $testDesc);
+        self::assertStringContainsString('authorization', $testDesc);
         $update = $schemas['AiSettingsUpdate'];
         self::assertTrue($update['properties']['mcp_token']['writeOnly']);
         self::assertTrue($update['properties']['provider_api_key']['writeOnly']);
@@ -406,6 +484,17 @@ final class OpenApiTest extends TestCase
             '#/components/schemas/AiAssistantResponse',
             $assistant['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
         );
+        $assistantResponse = $schemas['AiAssistantResponse']['properties'];
+        self::assertStringContainsString('Markdown', (string) $assistantResponse['answer']['description']);
+        self::assertStringContainsString('truncated', (string) $assistantResponse['answer']['description']);
+        self::assertSame('boolean', $assistantResponse['truncated']['type']);
+        self::assertStringContainsString('finish_reason', (string) $assistantResponse['truncated']['description']);
+        self::assertSame(['string', 'null'], $assistantResponse['truncation_reason']['type']);
+        self::assertSame(
+            ['provider_length', 'server_byte_limit', null],
+            $assistantResponse['truncation_reason']['enum']
+        );
+        self::assertStringContainsString('Markdown', (string) $assistant['description']);
         self::assertSame(
             '#/components/schemas/AiContextResponse',
             $paths['/api/v2/labs/{id}/ai/context']['post']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']

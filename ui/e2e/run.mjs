@@ -202,7 +202,12 @@ try {
   // rail footer, and the footer survives the narrow/collapsed rail.
   const railLinks = (await page.locator('.rail .rail-link').allTextContents()).map((text) => text.trim())
   const railFooter = (await page.locator('.rail-footer').innerText()).replace(/\s+/g, ' ').trim()
-  const topbarVersionBadges = await page.locator('.topbar .badge.version').count()
+  const shellHeaderCount = await page.locator('header, .topbar').count()
+  const railFooterStatusCount = await page.locator('.rail-footer-status, .rail-footer .dot').count()
+  const accountCardCount = await page.locator('.rail-footer .account-card').count()
+  const accountLogoutCount = await page.locator('.rail-footer .account-card button[aria-label="Log out"]').count()
+  const accountUsername = (await page.locator('.rail-footer .account-card .account-username').innerText()).trim()
+  const accountRole = (await page.locator('.rail-footer .account-card .account-role').innerText()).trim()
   const versionBadges = await page.locator('.badge.version').count()
   const workspaceNames = await page.locator('.workspace-name').count()
 
@@ -2052,7 +2057,19 @@ try {
     turnstile: await page.getByLabel('Turnstile secret key').count(),
     sweeper: await page.locator('[data-test="demo-status"]').count()
   }
-  const viewerSettingsFormCount = await page.locator('.settings-panel:not(.demo-panel) form').count()
+  const viewerSettingsFormCount = await page.locator('[data-test="instance-settings-form"]').count()
+  const viewerAiSettingsInSettings = await page.locator('#ai-mcp .ai-settings-form').count()
+  const viewerAiTabCount = await page.getByRole('tab', { name: 'AI & MCP', exact: true }).count()
+  let viewerAiSettingsAvailable = 0
+  let viewerAiMcpHeadingCount = 0
+  let viewerProviderManagerButton = 0
+  if (viewerAiTabCount === 1) {
+    await page.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
+    await page.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    viewerAiSettingsAvailable = await page.locator('#ai-mcp .ai-settings-form').count()
+    viewerAiMcpHeadingCount = await page.getByRole('heading', { name: 'AI & MCP' }).count()
+    viewerProviderManagerButton = await page.locator('[data-test="open-provider-manager"]').count()
+  }
   const viewerRetentionHeadingCount = await page.getByRole('heading', { name: 'Retention and limits' }).count()
   const viewerSessionTtlFields = await page.getByLabel('Session TTL (seconds)').count()
   const viewerMaxUploadFields = await page.getByLabel('Max upload (bytes)').count()
@@ -2560,7 +2577,1178 @@ try {
   }
   await hostContext.close()
 
+  // Browser acceptance for the shell, responsive navigation, account card,
+  // Settings AI & MCP integration, links and session behavior.
+  const acceptanceErrors = []
+  const watchAcceptancePage = (target, label) => {
+    target.on('pageerror', (error) => acceptanceErrors.push(`${label} pageerror: ${error.message}`))
+    target.on('console', (message) => {
+      if (message.type() === 'error' && !message.text().includes('Failed to load resource')) {
+        acceptanceErrors.push(`${label} console: ${message.text()}`)
+      }
+    })
+  }
+  const loginUi = async (target, username, password = `${username}-password`) => {
+    await target.goto(`http://127.0.0.1:${uiPort}/ui/login`)
+    await target.getByLabel('Username').waitFor({ timeout: 15000 })
+    await target.getByLabel('Username').fill(username)
+    await target.getByLabel('Password').fill(password)
+    await target.getByRole('button', { name: 'Sign in' }).click()
+    await target.waitForURL('**/ui/labs')
+  }
+  const readMockState = async () => (await (await fetch(`http://127.0.0.1:${mockPort}/__state`)).json())
+  const waitForMockState = async (predicate, timeout = 8000) => {
+    const deadline = Date.now() + timeout
+    while (Date.now() < deadline) {
+      const state = await readMockState()
+      if (predicate(state)) return state
+      await sleep(100)
+    }
+    throw new Error('timed out waiting for mock state')
+  }
+  const shellRect = async (target, selector) => target.locator(selector).evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom, width: rect.width, height: rect.height }
+  })
+
+  const shellAcceptance = {
+    desktop: {},
+    compact: {},
+    mobile: {},
+    adminSettings: {},
+    viewerSettings: {},
+    editor: {},
+    errors: acceptanceErrors
+  }
+
+  // Desktop layout and scrolling.
+  const shellContext = await browser.newContext()
+  let shellPage
+  try {
+    shellPage = await shellContext.newPage()
+    watchAcceptancePage(shellPage, 'shell')
+    await loginUi(shellPage, 'admin')
+    await shellPage.setViewportSize({ width: 1440, height: 1000 })
+    const routeGeometry = {}
+    for (const [name, path] of [
+      ['labs', '/ui/labs'],
+      ['appliances', '/ui/appliances'],
+      ['system', '/ui/system?tab=Settings']
+    ]) {
+      await shellPage.goto(`http://127.0.0.1:${uiPort}${path}`)
+      await shellPage.waitForSelector('.app-main', { timeout: 15000 })
+      if (name === 'system') await shellPage.waitForSelector('[data-test="instance-settings-form"]', { timeout: 15000 })
+      routeGeometry[name] = await shellPage.evaluate(() => {
+        const rect = (element) => {
+          const box = element.getBoundingClientRect()
+          return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+        }
+        const main = document.querySelector('.app-main')
+        const rail = document.querySelector('.rail')
+        const card = document.querySelector('.account-card')
+        const version = document.querySelector('.rail-footer-version')
+        const header = document.querySelector('header, .topbar')
+        const footer = document.querySelector('.rail-footer')
+        return {
+          header: !!header,
+          main: rect(main),
+          rail: rect(rail),
+          card: rect(card),
+          version: rect(version),
+          footer: rect(footer),
+          statusNodes: document.querySelectorAll('.rail-footer-status, .rail-footer .dot').length,
+          footerText: (footer?.innerText || '').replace(/\s+/g, ' ').trim(),
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth
+        }
+      })
+    }
+    await shellPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await shellPage.waitForSelector('[data-test="instance-settings-form"]', { timeout: 15000 })
+    const desktopBeforeScroll = await shellPage.evaluate(() => {
+      const main = document.querySelector('.app-main')
+      const footer = document.querySelector('.rail-footer')
+      const rect = (element) => {
+        const box = element.getBoundingClientRect()
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+      return {
+        mainScrollTop: main.scrollTop,
+        mainScrollHeight: main.scrollHeight,
+        mainClientHeight: main.clientHeight,
+        windowScrollY: window.scrollY,
+        footer: rect(footer)
+      }
+    })
+    const desktopAfterScroll = await shellPage.evaluate(() => {
+      const main = document.querySelector('.app-main')
+      main.scrollTop = 220
+      const footer = document.querySelector('.rail-footer')
+      const box = footer.getBoundingClientRect()
+      return {
+        mainScrollTop: main.scrollTop,
+        windowScrollY: window.scrollY,
+        footer: { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+    })
+    shellAcceptance.desktop.routeGeometry = routeGeometry
+    shellAcceptance.desktop.scroll = { before: desktopBeforeScroll, after: desktopAfterScroll }
+
+    await shellPage.setViewportSize({ width: 1181, height: 1000 })
+    await shellPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await shellPage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    shellAcceptance.desktop.wideEdge = await shellPage.evaluate(() => {
+      const rect = (element) => {
+        const box = element.getBoundingClientRect()
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+      const rail = document.querySelector('.rail')
+      const main = document.querySelector('.app-main')
+      const card = document.querySelector('.account-card')
+      const version = document.querySelector('.rail-footer-version')
+      const toggle = document.querySelector('.nav-toggle')
+      return {
+        rail: rect(rail),
+        main: rect(main),
+        card: rect(card),
+        version: rect(version),
+        toggleDisplay: toggle ? getComputedStyle(toggle).display : '',
+        brandWordDisplay: getComputedStyle(document.querySelector('.brand-word')).display,
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth
+      }
+    })
+  } finally {
+    await shellContext.close()
+  }
+
+  // Compact rail with a long mixed-case username.
+  const longUsername = 'LongMixedCaseUser'
+  await mockFetch('/__user-fixture', { action: 'remove', username: longUsername })
+  await mockFetch('/__user-fixture', { action: 'add', username: longUsername, role: 'user' })
+  const compactContext = await browser.newContext()
+  try {
+    const compactPage = await compactContext.newPage()
+    watchAcceptancePage(compactPage, 'compact')
+    await loginUi(compactPage, longUsername, 'Synthetic-Long-2026!')
+    const widths = {}
+    for (const width of [1180, 900, 821]) {
+      await compactPage.setViewportSize({ width, height: 900 })
+      await compactPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+      await compactPage.waitForSelector('.rail', { timeout: 15000 })
+      const beforeFocus = await compactPage.evaluate(() => {
+        const rect = (element) => {
+          const box = element.getBoundingClientRect()
+          return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+        }
+        const rail = document.querySelector('.rail')
+        const card = document.querySelector('.account-card')
+        const logout = card?.querySelector('button[aria-label="Log out"]')
+        const version = document.querySelector('.rail-footer-version')
+        const identity = document.querySelector('.account-identity')
+        const toggle = document.querySelector('.nav-toggle')
+        return {
+          rail: rect(rail),
+          card: rect(card),
+          logout: rect(logout),
+          version: rect(version),
+          brandWordDisplay: getComputedStyle(document.querySelector('.brand-word')).display,
+          accountTextDisplay: getComputedStyle(document.querySelector('.account-text')).display,
+          avatarDisplay: getComputedStyle(document.querySelector('.account-avatar')).display,
+          identityTabIndex: identity?.tabIndex,
+          identityLabel: identity?.getAttribute('aria-label') || '',
+          identityTitle: identity?.getAttribute('title') || '',
+          linkLabels: [...document.querySelectorAll('.rail-link')].map((link) => link.getAttribute('aria-label') || ''),
+          toggleDisplay: toggle ? getComputedStyle(toggle).display : '',
+          railScrollWidth: rail?.scrollWidth || 0,
+          railClientWidth: rail?.clientWidth || 0,
+          pageScrollWidth: document.documentElement.scrollWidth,
+          pageClientWidth: document.documentElement.clientWidth
+        }
+      })
+      await compactPage.locator('.rail-link').last().focus()
+      await compactPage.keyboard.press('Tab')
+      const focusEvidence = await compactPage.evaluate(() => {
+        const active = document.activeElement
+        const tooltip = active?.querySelector?.('.account-tooltip')
+        const box = tooltip?.getBoundingClientRect()
+        return {
+          activeClass: active?.className || '',
+          activeLabel: active?.getAttribute('aria-label') || '',
+          tooltipText: (tooltip?.textContent || '').trim(),
+          tooltipDisplay: tooltip ? getComputedStyle(tooltip).display : '',
+          tooltipBox: box ? { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height } : null,
+          viewport: { width: innerWidth, height: innerHeight }
+        }
+      })
+      widths[width] = { beforeFocus, focusEvidence }
+    }
+    shellAcceptance.compact.widths = widths
+    // Logout works from the compact account card via keyboard.
+    await compactPage.locator('.rail-link').last().focus()
+    await compactPage.keyboard.press('Tab')
+    await compactPage.keyboard.press('Tab')
+    const compactLogoutFocus = await compactPage.evaluate(
+      () => document.activeElement?.getAttribute('aria-label') || document.activeElement?.className || ''
+    )
+    await compactPage.keyboard.press('Enter')
+    await compactPage.waitForURL('**/ui/login')
+    shellAcceptance.compact.logout = {
+      focused: compactLogoutFocus,
+      landedOnLogin: new URL(compactPage.url()).pathname === '/ui/login'
+    }
+  } finally {
+    await compactContext.close()
+    await mockFetch('/__user-fixture', { action: 'remove', username: longUsername })
+  }
+
+  // Mobile drawer behavior, resize across the breakpoint and mobile logout.
+  const mobileContext = await browser.newContext()
+  const mobileWidths = {}
+  try {
+    const mobilePage = await mobileContext.newPage()
+    watchAcceptancePage(mobilePage, 'mobile')
+    await loginUi(mobilePage, 'admin')
+    for (const [width, height] of [[820, 900], [768, 900], [390, 844]]) {
+      await mobilePage.setViewportSize({ width, height })
+      await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+      await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+      const closed = await mobilePage.evaluate(() => {
+        const toggle = document.querySelector('.nav-toggle')
+        const rail = document.querySelector('.rail')
+        const box = toggle.getBoundingClientRect()
+        return {
+          toggleVisible: box.width > 0 && box.height > 0 && getComputedStyle(toggle).display !== 'none',
+          toggleLabel: toggle.getAttribute('aria-label'),
+          toggleControls: toggle.getAttribute('aria-controls'),
+          expanded: toggle.getAttribute('aria-expanded'),
+          railVisibility: getComputedStyle(rail).visibility,
+          scrim: document.querySelectorAll('.nav-scrim').length,
+          toggleBox: { left: box.left, top: box.top, right: box.right, bottom: box.bottom }
+        }
+      })
+      await mobilePage.evaluate(() => document.activeElement?.blur?.())
+      const tabTargets = []
+      for (let index = 0; index < 6; index += 1) {
+        await mobilePage.keyboard.press('Tab')
+        tabTargets.push(await mobilePage.evaluate(() => !!document.activeElement?.closest?.('#primary-nav')))
+      }
+      await mobilePage.locator('.nav-toggle').click()
+      await mobilePage.waitForSelector('#primary-nav.rail-open')
+      await mobilePage.waitForFunction(
+        () => Math.abs(document.querySelector('#primary-nav').getBoundingClientRect().left) <= 1,
+        null,
+        { timeout: 3000 }
+      )
+      const opened = await mobilePage.evaluate(() => {
+        const rect = (element) => {
+          const box = element.getBoundingClientRect()
+          return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+        }
+        const rail = document.querySelector('#primary-nav')
+        const scrim = document.querySelector('.nav-scrim')
+        const toggle = document.querySelector('.nav-toggle')
+        const card = document.querySelector('.account-card')
+        const username = document.querySelector('.account-username')
+        const toggleBox = toggle.getBoundingClientRect()
+        return {
+          rail: rect(rail),
+          scrim: rect(scrim),
+          toggleVisible: toggleBox.width > 0 && toggleBox.height > 0 && getComputedStyle(toggle).display !== 'none',
+          card: rect(card),
+          usernameDisplay: getComputedStyle(username).display,
+          username: username.textContent.trim(),
+          activeRole: document.activeElement?.className || '',
+          activeText: (document.activeElement?.textContent || '').trim(),
+          logoutVisible: !!card.querySelector('button[aria-label="Log out"]')?.getClientRects().length
+        }
+      })
+      const firstLinkFocused = await mobilePage.evaluate(
+        () => document.activeElement?.matches?.('#primary-nav .rail-link') === true
+          && (document.activeElement?.textContent || '').trim() === 'Labs'
+      )
+      const waitDrawerClosed = async () => mobilePage.waitForFunction(
+        () => !document.querySelector('#primary-nav.rail-open')
+          && !document.querySelector('.nav-scrim')
+          && document.activeElement?.classList?.contains('nav-toggle') === true,
+        null,
+        { timeout: 5000 }
+      )
+      await mobilePage.keyboard.press('Escape')
+      await waitDrawerClosed()
+      const escapeFocus = await mobilePage.evaluate(
+        () => document.activeElement?.classList?.contains('nav-toggle') === true
+          && document.querySelectorAll('.nav-scrim').length === 0
+      )
+      await mobilePage.locator('.nav-toggle').click()
+      await mobilePage.waitForSelector('#primary-nav.rail-open')
+      await mobilePage.mouse.click(width - 6, height - 6)
+      await waitDrawerClosed()
+      const scrimFocus = await mobilePage.evaluate(
+        () => document.activeElement?.classList?.contains('nav-toggle') === true
+          && document.querySelectorAll('.nav-scrim').length === 0
+      )
+      await mobilePage.locator('.nav-toggle').click()
+      await mobilePage.waitForSelector('#primary-nav.rail-open')
+      await mobilePage.locator('#primary-nav').getByRole('link', { name: 'Appliances', exact: true }).click()
+      await mobilePage.waitForURL('**/ui/appliances')
+      await waitDrawerClosed()
+      const routeFocus = await mobilePage.evaluate(
+        () => document.querySelectorAll('#primary-nav.rail-open, .nav-scrim').length === 0
+          && document.activeElement?.classList?.contains('nav-toggle') === true
+      )
+      mobileWidths[width] = { closed, tabTargets, opened, firstLinkFocused, escapeFocus, scrimFocus, routeFocus }
+    }
+    // Resizing across the mobile breakpoint closes the open drawer and scrim.
+    await mobilePage.setViewportSize({ width: 390, height: 844 })
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await mobilePage.locator('.nav-toggle').click()
+    await mobilePage.waitForSelector('#primary-nav.rail-open')
+    await mobilePage.setViewportSize({ width: 900, height: 900 })
+    await mobilePage.waitForFunction(
+      () => !document.querySelector('#primary-nav.rail-open') && !document.querySelector('.nav-scrim'),
+      null,
+      { timeout: 5000 }
+    )
+    const resizeAcross = await mobilePage.evaluate(() => ({
+      drawerOpen: !!document.querySelector('#primary-nav.rail-open'),
+      scrim: document.querySelectorAll('.nav-scrim').length,
+      toggleDisplay: getComputedStyle(document.querySelector('.nav-toggle')).display,
+      focusedToggle: document.activeElement?.classList?.contains('nav-toggle') === true
+    }))
+    // Short landscape viewport keeps the drawer usable and the footer reachable.
+    await mobilePage.setViewportSize({ width: 768, height: 390 })
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await mobilePage.locator('.nav-toggle').click()
+    await mobilePage.waitForSelector('#primary-nav.rail-open')
+    await mobilePage.waitForFunction(
+      () => Math.abs(document.querySelector('#primary-nav').getBoundingClientRect().left) <= 1,
+      null,
+      { timeout: 3000 }
+    )
+    const landscape = await mobilePage.evaluate(() => {
+      const rail = document.querySelector('#primary-nav')
+      rail.scrollTop = rail.scrollHeight
+      const card = document.querySelector('.account-card')
+      const version = document.querySelector('.rail-footer-version')
+      const logout = card.querySelector('button[aria-label="Log out"]')
+      const rect = (element) => {
+        const box = element.getBoundingClientRect()
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height }
+      }
+      return {
+        railScrollHeight: rail.scrollHeight,
+        railClientHeight: rail.clientHeight,
+        card: rect(card),
+        version: rect(version),
+        logout: rect(logout),
+        viewport: { width: innerWidth, height: innerHeight },
+        pageScrollWidth: document.documentElement.scrollWidth,
+        pageClientWidth: document.documentElement.clientWidth
+      }
+    })
+    await mobilePage.keyboard.press('Escape')
+    // Mobile logout, protected redirect, and bare login/setup shell.
+    await mobilePage.setViewportSize({ width: 390, height: 844 })
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await mobilePage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await mobilePage.locator('.nav-toggle').click()
+    await mobilePage.waitForSelector('#primary-nav.rail-open')
+    await mobilePage.locator('.account-card button[aria-label="Log out"]').click()
+    await mobilePage.waitForURL('**/ui/login')
+    const loginShell = await mobilePage.evaluate(() => ({
+      rail: document.querySelectorAll('.rail').length,
+      toggle: document.querySelectorAll('.nav-toggle').length,
+      card: document.querySelectorAll('.account-card').length
+    }))
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await mobilePage.waitForURL((url) => url.pathname === '/ui/login', { timeout: 10000 })
+    const protectedNext = new URL(mobilePage.url()).searchParams.get('next') || ''
+    await mobilePage.goto(`http://127.0.0.1:${uiPort}/ui/setup`)
+    await mobilePage.waitForSelector('.auth-shell', { timeout: 10000 })
+    const setupShell = await mobilePage.evaluate(() => ({
+      rail: document.querySelectorAll('.rail').length,
+      toggle: document.querySelectorAll('.nav-toggle').length,
+      card: document.querySelectorAll('.account-card').length
+    }))
+    shellAcceptance.mobile = {
+      widths: mobileWidths,
+      resizeAcross,
+      landscape,
+      logout: { loginShell, protectedNext, setupShell }
+    }
+  } finally {
+    await mobileContext.close()
+  }
+
+  // Admin Settings integration, AI save/clear/loading/error/disabled states,
+  // bookmark and named-route handling, generation shortcut and editor dialog.
+  await mockFetch('/__ai', {
+    fail_load: false,
+    ai_enabled: true,
+    mcp_enabled: true,
+    reset_users: true
+  })
+  const adminContext = await browser.newContext()
+  try {
+    const adminPage = await adminContext.newPage()
+    watchAcceptancePage(adminPage, 'admin-ai')
+    await loginUi(adminPage, 'admin')
+    await adminPage.setViewportSize({ width: 1440, height: 1000 })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=Settings`)
+    await adminPage.waitForSelector('[data-test="instance-settings-form"]', { timeout: 15000 })
+    const sectionOrder = await adminPage.evaluate(() => {
+      const panel = document.querySelector('.settings-panel:not(.ai-mcp-panel)')
+      return [...panel.querySelectorAll('.account-block, [data-test="instance-settings-form"]')].map((element) => {
+        if (element.matches('[data-test="instance-settings-form"]')) return 'instance'
+        if (element.classList.contains('maintenance-block')) return 'maintenance'
+        return 'account'
+      })
+    })
+    const separateAi = await adminPage.evaluate(() => ({
+      tabVisible: [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent.trim() === 'AI & MCP'),
+      aiInsideSettings: !!document.querySelector('.settings-panel:not(.ai-mcp-panel) #ai-mcp')
+    }))
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const fieldsetWidths = await adminPage.evaluate(() => {
+      const panel = document.querySelector('.ai-mcp-panel').getBoundingClientRect()
+      return [...document.querySelectorAll('#ai-mcp fieldset')].map((fieldset) => {
+        const box = fieldset.getBoundingClientRect()
+        return { left: box.left, right: box.right, width: box.width, panelRight: panel.right, panelLeft: panel.left }
+      })
+    })
+    const stateBeforeAiSave = await readMockState()
+    const syntheticAiSecret = 'tl_e2e_synthetic_token_123'
+    await adminPage.locator('#ai-mcp input[aria-label="Model"]').fill('e2e-model')
+    await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').fill(syntheticAiSecret)
+    await adminPage.getByRole('button', { name: 'Save AI settings' }).click()
+    await adminPage.waitForFunction(
+      () => /AI settings saved/i.test(document.querySelector('#ai-mcp .ai-settings-panel')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const stateAfterAiSave = await waitForMockState(
+      (state) => state.aiSettingsPuts > stateBeforeAiSave.aiSettingsPuts
+    )
+    const saveEvidence = {
+      tokenCleared: (await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').inputValue()) === '',
+      secretInDom: (await adminPage.content()).includes(syntheticAiSecret),
+      aiSettingsPuts: stateAfterAiSave.aiSettingsPuts - stateBeforeAiSave.aiSettingsPuts,
+      systemSettingsPuts: stateAfterAiSave.systemSettingsPuts - stateBeforeAiSave.systemSettingsPuts
+    }
+    await adminPage.locator('[data-test="test-mcp"]').click()
+    await adminPage.locator('[data-test="test-model"]').click()
+    await adminPage.waitForFunction(
+      () => {
+        const text = document.querySelector('#ai-mcp .ai-test-results')?.textContent || ''
+        return text.includes('MCP: MCP connection succeeded.') && text.includes('Model: Model connection succeeded.')
+      },
+      null,
+      { timeout: 10000 }
+    )
+    const stateAfterTests = await readMockState()
+    saveEvidence.aiTestRequests = stateAfterTests.aiTestRequests
+    saveEvidence.systemSettingsPutsAfterTests = stateAfterTests.systemSettingsPuts - stateBeforeAiSave.systemSettingsPuts
+
+    // Unsaved credentials disappear when leaving and re-entering Settings.
+    const unsavedSecret = 'tl_e2e_unsaved_secret_456'
+    await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').fill(unsavedSecret)
+    await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
+    await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+    const unsavedSecretCleared = {
+      tokenEmpty: (await adminPage.locator('#ai-mcp input[aria-label="MCP API token"]').inputValue()) === '',
+      secretInDom: (await adminPage.content()).includes(unsavedSecret),
+      hashCleared: new URL(adminPage.url()).hash === ''
+    }
+
+    // Direct bookmark redirect, refresh, visible focused heading and tab change.
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/ai-settings?from=bookmark&tab=Host`)
+    await adminPage.waitForURL((url) => url.pathname === '/ui/system'
+      && url.searchParams.get('tab') === 'AI & MCP'
+      && url.searchParams.get('from') === 'bookmark'
+      && url.hash === '', { timeout: 10000 })
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const headingFocused = async () => adminPage.waitForFunction(
+      () => {
+        const heading = document.querySelector('#ai-mcp h2')
+        if (!heading || document.activeElement !== heading) return false
+        const box = heading.getBoundingClientRect()
+        return box.width > 0 && box.height > 0 && box.top >= 0 && box.left >= 0
+          && box.top < window.innerHeight && box.bottom <= window.innerHeight + 1
+      },
+      null,
+      { timeout: 8000 }
+    )
+    await headingFocused()
+    const redirectUrl = adminPage.url()
+    await sleep(400)
+    const redirectStable = adminPage.url() === redirectUrl
+    await adminPage.reload()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await headingFocused()
+    const refreshedHeading = await adminPage.evaluate(() => ({
+      hash: location.hash,
+      tab: new URL(location.href).searchParams.get('tab'),
+      focusedId: document.activeElement?.id || ''
+    }))
+    await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
+    await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+    const ordinarySettings = await adminPage.evaluate(() => ({
+      hash: location.hash,
+      tab: new URL(location.href).searchParams.get('tab'),
+      focusedHeading: document.activeElement?.id === 'ai-mcp-title'
+    }))
+
+    // Failed AI load leaves the rest of Settings usable and retry recovers.
+    await mockFetch('/__ai', { fail_load: true })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
+    await adminPage.waitForFunction(
+      () => /AI settings are temporarily unavailable/.test(document.querySelector('#ai-mcp [role="alert"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const failedLoad = await adminPage.evaluate(() => ({
+      alert: document.querySelector('#ai-mcp [role="alert"]')?.textContent || '',
+      account: !!document.querySelector('.account-block h2')?.textContent.includes('Account'),
+      instanceForm: !!document.querySelector('[data-test="instance-settings-form"]'),
+      passwordButton: !!document.querySelector('.account-block button'),
+      retryButton: [...document.querySelectorAll('#ai-mcp button')].some((button) => button.textContent.trim() === 'Retry')
+    }))
+    await mockFetch('/__ai', { fail_load: false })
+    await adminPage.locator('#ai-mcp').getByRole('button', { name: 'Retry' }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+
+    // Disabled feature messages remain clear and the admin runtime switch
+    // updates the effective state without a config edit or service reload.
+    await mockFetch('/__ai', { ai_enabled: false, mcp_enabled: false })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
+    await adminPage.waitForFunction(
+      () => {
+        const text = document.querySelector('#ai-mcp')?.textContent || ''
+        return text.includes('The AI assistant is disabled')
+          && text.includes('MCP is disabled on this server')
+      },
+      null,
+      { timeout: 10000 }
+    )
+    const disabledMessages = (await adminPage.locator('#ai-mcp').innerText()).replace(/\s+/g, ' ').trim()
+    const runtimePanelVisible = await adminPage.locator('[data-test="ai-runtime-panel"]').isVisible()
+    const runtimeStateBefore = (await adminPage.locator('[data-test="ai-runtime-state"]').innerText()).trim()
+    const runtimeToggle = adminPage.locator('[data-test="ai-runtime-toggle"]')
+    const runtimeCheckedBefore = await runtimeToggle.isChecked()
+    const runtimeStateBeforeToggle = await readMockState()
+    await mockFetch('/__ai', { ai_runtime_fail: true })
+    await runtimeToggle.click()
+    await adminPage.waitForFunction(
+      () => /AI runtime update failed/i.test(document.querySelector('[data-test="ai-runtime-error"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const runtimeError = (await adminPage.locator('[data-test="ai-runtime-error"]').innerText()).trim()
+    const runtimeStateAfterError = (await adminPage.locator('[data-test="ai-runtime-state"]').innerText()).trim()
+    const runtimeCheckedAfterError = await runtimeToggle.isChecked()
+    const runtimeStateAfterErrorMock = await readMockState()
+    await mockFetch('/__ai', { ai_runtime_fail: false })
+    await runtimeToggle.click()
+    await adminPage.waitForFunction(
+      () => document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() === 'On',
+      null,
+      { timeout: 10000 }
+    )
+    const runtimeStateAfterToggle = (await adminPage.locator('[data-test="ai-runtime-state"]').innerText()).trim()
+    const runtimeCheckedAfterToggle = await runtimeToggle.isChecked()
+    const runtimeStateAfterToggleMock = await readMockState()
+    const runtimeEvidence = {
+      panelVisible: runtimePanelVisible,
+      stateBefore: runtimeStateBefore,
+      checkedBefore: runtimeCheckedBefore,
+      error: runtimeError,
+      stateAfterError: runtimeStateAfterError,
+      checkedAfterError: runtimeCheckedAfterError,
+      noUpdateOnError: runtimeStateAfterErrorMock.aiRuntimeUpdates === runtimeStateBeforeToggle.aiRuntimeUpdates,
+      stateAfterToggle: runtimeStateAfterToggle,
+      checkedAfterToggle: runtimeCheckedAfterToggle,
+      updates: runtimeStateAfterToggleMock.aiRuntimeUpdates - runtimeStateBeforeToggle.aiRuntimeUpdates,
+      lastRuntime: runtimeStateAfterToggleMock.aiLastRuntime
+    }
+
+    // Built-in automatic readiness reflects both effective AI and MCP gates
+    // and updates in-place in both directions without discarding drafts.
+    await mockFetch('/__ai', { ai_enabled: false, mcp_enabled: true, reset_users: true })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await adminPage.waitForFunction(
+      () => /unavailable while the AI assistant is disabled/i.test(
+        document.querySelector('[data-test="mcp-automatic-status"]')?.textContent || ''
+      ),
+      null,
+      { timeout: 10000 }
+    )
+    const automaticGateBefore = await adminPage.evaluate(() => ({
+      runtime: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      credential: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      badgeLive: document.querySelector('[data-test="mcp-credential-status"] .badge')?.classList.contains('live') === true,
+      automatic: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || ''
+    }))
+    await adminPage.locator('#ai-mcp input[aria-label="Model"]').fill('draft-e2e-model')
+    await adminPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill('sk_e2e_draft_guard')
+    await adminPage.locator('[data-test="ai-runtime-toggle"]').click()
+    await adminPage.waitForFunction(
+      () => document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() === 'On'
+        && /without creating a token/i.test(document.querySelector('[data-test="mcp-automatic-status"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const automaticGateOn = await adminPage.evaluate(() => ({
+      runtime: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      credential: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      badgeLive: document.querySelector('[data-test="mcp-credential-status"] .badge')?.classList.contains('live') === true,
+      automatic: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || '',
+      model: document.querySelector('#ai-mcp input[aria-label="Model"]')?.value || '',
+      key: document.querySelector('#ai-mcp input[aria-label="Provider API key"]')?.value || ''
+    }))
+    await adminPage.locator('[data-test="ai-runtime-toggle"]').click()
+    await adminPage.waitForFunction(
+      () => document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() === 'Off'
+        && /unavailable while the AI assistant is disabled/i.test(
+          document.querySelector('[data-test="mcp-automatic-status"]')?.textContent || ''
+        ),
+      null,
+      { timeout: 10000 }
+    )
+    const automaticGateAfter = await adminPage.evaluate(() => ({
+      runtime: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      credential: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      badgeLive: document.querySelector('[data-test="mcp-credential-status"] .badge')?.classList.contains('live') === true,
+      automatic: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || '',
+      model: document.querySelector('#ai-mcp input[aria-label="Model"]')?.value || '',
+      key: document.querySelector('#ai-mcp input[aria-label="Provider API key"]')?.value || ''
+    }))
+    const automaticGateEvidence = {
+      before: automaticGateBefore,
+      on: automaticGateOn,
+      after: automaticGateAfter
+    }
+
+    // Generation setup failure links to the same Settings section; tabs still work.
+    await mockFetch('/__ai', { ai_enabled: true, mcp_enabled: true, reset_users: true })
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/labs`)
+    await adminPage.waitForSelector('.lab-table tbody tr', { timeout: 15000 })
+    await adminPage.locator('[data-test="open-generate-lab"]').click()
+    await adminPage.waitForSelector('[data-test="generate-lab-dialog"]', { timeout: 10000 })
+    await adminPage.waitForSelector('[data-test="generate-open-settings"]', { timeout: 10000 })
+    await adminPage.locator('[data-test="generate-open-settings"]').click()
+    await adminPage.waitForURL((url) => url.pathname === '/ui/system'
+      && url.searchParams.get('tab') === 'AI & MCP'
+      && url.hash === '', { timeout: 10000 })
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    await headingFocused()
+    const shortcut = {
+      dialogClosed: (await adminPage.locator('[data-test="generate-lab-dialog"]').count()) === 0,
+      url: adminPage.url()
+    }
+    await adminPage.getByRole('tab', { name: 'Host', exact: true }).click()
+    await adminPage.waitForFunction(() => !location.hash && new URL(location.href).searchParams.get('tab') === 'Host')
+    await adminPage.getByRole('tab', { name: 'AI & MCP', exact: true }).click()
+    await adminPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 10000 })
+    shortcut.tabsAfter = await adminPage.evaluate(() => ({
+      tab: new URL(location.href).searchParams.get('tab'),
+      hash: location.hash
+    }))
+
+    // Editor remains bare and its in-place AI settings dialog still works.
+    await adminPage.goto(`http://127.0.0.1:${uiPort}/ui/labs/lab1`)
+    await adminPage.waitForSelector('.ed-topbar', { timeout: 15000 })
+    await adminPage.waitForSelector('[data-test="open-assistant"]', { timeout: 15000 })
+    const editorBare = await adminPage.evaluate(() => ({
+      rail: document.querySelectorAll('.rail').length,
+      toggle: document.querySelectorAll('.nav-toggle').length,
+      card: document.querySelectorAll('.account-card').length,
+      topbar: document.querySelectorAll('.ed-topbar').length
+    }))
+    await adminPage.locator('[data-test="open-assistant"]').click()
+    await adminPage.waitForSelector('#ai-assistant-drawer', { timeout: 10000 })
+    await adminPage.locator('[data-test="assistant-open-settings"]').click()
+    await adminPage.waitForSelector('.ai-settings-dialog', { timeout: 10000 })
+    await adminPage.waitForSelector('.ai-settings-dialog .ai-settings-form', { timeout: 10000 })
+    const editorDialog = await adminPage.evaluate(() => ({
+      path: location.pathname,
+      dialogOpen: !!document.querySelector('.ai-settings-dialog'),
+      form: !!document.querySelector('.ai-settings-dialog .ai-settings-form'),
+      manageButton: !!document.querySelector('.ai-settings-dialog [data-test="open-provider-manager"]')
+    }))
+    await adminPage.keyboard.press('Escape')
+    await adminPage.waitForFunction(() => !document.querySelector('.ai-settings-dialog'), null, { timeout: 5000 })
+    editorDialog.dialogClosed = (await adminPage.locator('.ai-settings-dialog').count()) === 0
+    editorDialog.drawerKept = (await adminPage.locator('#ai-assistant-drawer').count()) === 1
+
+    // Assistant answers render as safe Markdown with plain user text,
+    // truthful truncation notes and a >=1/3 viewport drawer on desktop/wide
+    // viewports (near-full width on mobile) without horizontal overflow.
+    const assistantMarkdown = [
+      '## Topology summary',
+      '',
+      'R1 is **connected** to `Net-1` at saved revision 3.',
+      '',
+      '- Observation: one link',
+      '- Suggestion: inspect redundancy',
+      '',
+      '1. First step',
+      '2. Second step',
+      '',
+      '```text',
+      'R1 eth0 -> Net-1',
+      '```',
+      '',
+      'Literal <script>alert(1)</script> and ![remote image](https://images.example.test/pic.png) and [unsafe](javascript:alert(1)) stay text.',
+      '',
+      'See [TeraLab docs](https://example.test/docs).'
+    ].join('\n')
+    await mockFetch('/__ai', {
+      assistant_answer: assistantMarkdown,
+      assistant_truncated: true,
+      assistant_truncation_reason: 'provider_length'
+    })
+    const assistantUserText = 'Show **plain** [user](https://example.test) text'
+    await adminPage.locator('textarea[aria-label="Follow-up question"]').fill(assistantUserText)
+    await adminPage.locator('.ai-followup button[type="submit"]').click()
+    await adminPage.waitForSelector('.ai-message.assistant [data-test="assistant-markdown"]', { timeout: 10000 })
+    await adminPage.waitForSelector('[data-test="assistant-truncated-note"]', { timeout: 10000 })
+    const assistantRendered = await adminPage.evaluate(() => {
+      const markdown = document.querySelector('.ai-message.assistant [data-test="assistant-markdown"]')
+      const user = document.querySelector('.ai-message.user .ai-message-text')
+      const note = document.querySelector('[data-test="assistant-truncated-note"]')
+      return {
+        headingText: markdown?.querySelector('h4')?.textContent?.trim() || '',
+        strongText: markdown?.querySelector('strong')?.textContent?.trim() || '',
+        inlineCode: markdown?.querySelector('code.ai-md-inline-code')?.textContent?.trim() || '',
+        codeBlock: markdown?.querySelector('pre.ai-md-code code')?.textContent?.trim() || '',
+        unorderedCount: markdown?.querySelectorAll('ul.ai-md-list li').length || 0,
+        orderedCount: markdown?.querySelectorAll('ol.ai-md-list li').length || 0,
+        linkHref: markdown?.querySelector('a')?.getAttribute('href') || '',
+        linkRel: markdown?.querySelector('a')?.getAttribute('rel') || '',
+        scriptCount: document.querySelectorAll('.ai-message.assistant script').length,
+        imageCount: document.querySelectorAll('.ai-message.assistant img').length,
+        unsafeLinkCount: [...(markdown?.querySelectorAll('a') || [])]
+          .filter((anchor) => !/^https?:\/\//i.test(anchor.getAttribute('href') || '')).length,
+        assistantText: markdown?.textContent || '',
+        userText: user?.textContent?.trim() || '',
+        userMarkupCount: user?.querySelectorAll('strong, a, code').length || 0,
+        noteText: note?.textContent?.trim() || '',
+        noteReason: note?.getAttribute('data-reason') || '',
+        assistantMessageCount: document.querySelectorAll('.ai-message.assistant').length,
+        userMessageCount: document.querySelectorAll('.ai-message.user').length
+      }
+    })
+    const measureAssistantDrawer = () => adminPage.evaluate(() => {
+      const drawer = document.querySelector('#ai-assistant-drawer')
+      const rect = drawer?.getBoundingClientRect()
+      const root = document.documentElement
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        width: rect?.width || 0,
+        left: rect?.left || 0,
+        right: rect?.right || 0,
+        top: rect?.top || 0,
+        bottom: rect?.bottom || 0,
+        pageScrollWidth: root.scrollWidth,
+        pageClientWidth: root.clientWidth,
+        editorPresent: Boolean(document.querySelector('.editor')),
+        topbarPresent: Boolean(document.querySelector('.ed-topbar'))
+      }
+    })
+    const assistantDrawerDesktop = await measureAssistantDrawer()
+    await adminPage.setViewportSize({ width: 2560, height: 1440 })
+    await adminPage.waitForFunction(() => window.innerWidth === 2560 && document.querySelector('#ai-assistant-drawer'), null, { timeout: 10000 })
+    const assistantDrawerWide = await measureAssistantDrawer()
+    await adminPage.setViewportSize({ width: 390, height: 844 })
+    await adminPage.waitForFunction(() => window.innerWidth === 390 && document.querySelector('#ai-assistant-drawer'), null, { timeout: 10000 })
+    const assistantDrawerMobile = await measureAssistantDrawer()
+    await adminPage.setViewportSize({ width: 1440, height: 1000 })
+    await adminPage.waitForFunction(() => window.innerWidth === 1440 && document.querySelector('#ai-assistant-drawer'), null, { timeout: 10000 })
+    const assistantMockState = await readMockState()
+    const editorAssistant = {
+      rendered: assistantRendered,
+      expectedUserText: assistantUserText,
+      drawer: {
+        desktop: assistantDrawerDesktop,
+        wide: assistantDrawerWide,
+        mobile: assistantDrawerMobile
+      },
+      requests: assistantMockState.aiAssistantRequests || []
+    }
+
+    shellAcceptance.adminSettings = {
+      sectionOrder,
+      separateAi,
+      fieldsetWidths,
+      save: saveEvidence,
+      unsavedSecretCleared,
+      redirectUrl,
+      redirectStable,
+      refreshedHeading,
+      ordinarySettings,
+      failedLoad,
+      disabledMessages: disabledMessages.slice(0, 1200),
+      runtime: runtimeEvidence,
+      automaticGate: automaticGateEvidence,
+      shortcut
+    }
+    shellAcceptance.editor = { bare: editorBare, dialog: editorDialog, assistant: editorAssistant }
+  } finally {
+    await adminContext.close()
+  }
+
+  // Administrator shared-provider setup: add -> load -> select -> save -> test,
+  // manual fallback on failure, switching/stale suppression and safe removal.
+  await mockFetch('/__ai', {
+    fail_load: false,
+    ai_enabled: true,
+    mcp_enabled: true,
+    reset_users: true,
+    discover_fail: false,
+    discover_empty: false,
+    discover_delay_scenario: 'none'
+  })
+  const providerContext = await browser.newContext()
+  try {
+    const providerPage = await providerContext.newPage()
+    watchAcceptancePage(providerPage, 'provider-ai')
+    await loginUi(providerPage, 'admin')
+    await providerPage.setViewportSize({ width: 1440, height: 1000 })
+    await providerPage.goto(`http://127.0.0.1:${uiPort}/ui/system?tab=AI%20%26%20MCP`)
+    await providerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const tokenShortcutHref = await providerPage.locator('#ai-mcp [data-test="mcp-token-shortcut"]').getAttribute('href')
+    const managerButton = providerPage.locator('[data-test="open-provider-manager"]')
+    const managerVisible = await managerButton.isVisible()
+    await managerButton.click()
+    await providerPage.waitForSelector('[data-test="open-add-provider"]', { timeout: 10000 })
+    const dialog = providerPage.locator('[data-test="provider-manager-dialog"]')
+    const modalFocused = await providerPage.evaluate(() => document.activeElement?.id === 'ai-provider-manager-title')
+    // Real keyboard focus trap: Shift+Tab from the initially focused heading
+    // wraps to the last control, Tab wraps back to first, Escape closes and
+    // restores focus to the Manage providers trigger.
+    await providerPage.keyboard.press('Shift+Tab')
+    const shiftTabWrapped = await providerPage.evaluate(() => {
+      const modal = document.querySelector('[data-test="provider-manager-dialog"]')
+      const items = modal ? [...modal.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      )] : []
+      return { inside: !!modal?.contains(document.activeElement), last: document.activeElement === items.at(-1) }
+    })
+    await providerPage.keyboard.press('Tab')
+    const tabWrapped = await providerPage.evaluate(() => {
+      const modal = document.querySelector('[data-test="provider-manager-dialog"]')
+      const items = modal ? [...modal.querySelectorAll(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+      )] : []
+      return { inside: !!modal?.contains(document.activeElement), first: document.activeElement === items[0] }
+    })
+    await providerPage.keyboard.press('Escape')
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
+    const escapeRestoredFocus = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('data-test') === 'open-provider-manager'
+    )
+    const keyboardTrap = { modalFocused, shiftTabWrapped, tabWrapped, escapeRestoredFocus }
+    await managerButton.click()
+    await providerPage.waitForSelector('[data-test="open-add-provider"]', { timeout: 10000 })
+    const configProviderText = await dialog.locator('.ai-provider-item')
+      .filter({ hasText: 'Local approved model' }).innerText()
+    const addFormHiddenInitially = (await dialog.locator('[data-test="provider-manager-add-form"]').count()) === 0
+    const addButton = dialog.locator('[data-test="open-add-provider"]')
+    const addButtonLabel = (await addButton.innerText()).trim()
+    await addButton.focus()
+    await providerPage.keyboard.press('Space')
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 5000 })
+    const addUrlFocusedOnReveal = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('aria-label') === 'New provider URL'
+    )
+    await dialog.locator('input[aria-label="New provider URL"]').fill('http://192.168.1.99:1234/v1')
+    await dialog.locator('[data-test="cancel-add-provider"]').click()
+    await providerPage.waitForFunction(
+      () => !document.querySelector('[data-test="provider-manager-add-form"]'),
+      null,
+      { timeout: 5000 }
+    )
+    const cancelFocusReturned = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('data-test') === 'open-add-provider'
+    )
+    await addButton.focus()
+    await providerPage.keyboard.press('Enter')
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 5000 })
+    const addDraftCleared = (await dialog.locator('input[aria-label="New provider URL"]').inputValue()) === ''
+    const addUrlFocusedOnEnterReveal = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('aria-label') === 'New provider URL'
+    )
+
+    await dialog.locator('input[aria-label="New provider URL"]').fill('http://192.168.1.29:14444/v1')
+    const addHttpWarning = (await dialog.locator('[data-test="add-http-warning"]').innerText()).replace(/\s+/g, ' ').trim()
+    const lanConfirmation = (await dialog.locator('[data-test="lan-origin-confirmation"]').innerText()).replace(/\s+/g, ' ').trim()
+    const addDisabledBeforeConfirm = await dialog.locator('[data-test="provider-manager-add-form"] button[type="submit"]').isDisabled()
+    await dialog.locator('[data-test="confirm-lan-origin-checkbox"]').check()
+    await dialog.locator('input[aria-label="New provider label"]').fill('E2E provider')
+    await dialog.locator('[data-test="provider-manager-add-form"] button[type="submit"]').click()
+    await providerPage.waitForFunction(
+      () => /Added/i.test(document.querySelector('[data-test="provider-manager-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const addFormHiddenAfterAdd = (await dialog.locator('[data-test="provider-manager-add-form"]').count()) === 0
+    const addButtonAfterAdd = (await dialog.locator('[data-test="open-add-provider"]').innerText()).trim()
+    const providerListAfterAdd = (await dialog.locator('.ai-provider-item').allTextContents()).join(' | ')
+    await dialog.locator('[data-test="close-provider-manager"]').click()
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
+    const focusRestored = await providerPage.evaluate(
+      () => document.activeElement?.getAttribute('data-test') === 'open-provider-manager'
+    )
+    const selectedAfterAdd = await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').inputValue()
+    const selectedHttpWarning = (await providerPage.locator('[data-test="http-provider-warning"]').innerText()).replace(/\s+/g, ' ').trim()
+    const transientSecret = 'sk_e2e_transient_provider_secret'
+    await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill(transientSecret)
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.waitForFunction(
+      () => /Loaded/i.test(document.querySelector('[data-test="discovery-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await providerPage.waitForSelector('#ai-model-listbox [role="option"]', { timeout: 5000 })
+    const loadedOptions = await providerPage.locator('#ai-model-listbox [role="option"]').allTextContents()
+    await providerPage.locator('#ai-model-listbox [role="option"]')
+      .filter({ hasText: 'custom-1-model' }).click()
+    const selectedModel = await providerPage.locator('#ai-mcp input[aria-label="Model"]').inputValue()
+    await providerPage.getByRole('button', { name: 'Save AI settings' }).click()
+    await providerPage.waitForFunction(
+      () => /AI settings saved/i.test(document.querySelector('#ai-mcp .ai-settings-panel')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const afterWorkflowSave = await waitForMockState(
+      (state) => state.aiLastSave?.model === 'custom-1-model'
+    )
+    await providerPage.locator('[data-test="test-model"]').click()
+    await providerPage.waitForFunction(
+      () => /Model: Model connection succeeded/.test(document.querySelector('#ai-mcp .ai-test-results')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const afterWorkflowTest = await readMockState()
+    const workflow = {
+      managerVisible,
+      modalFocused,
+      keyboardTrap,
+      addFormHiddenInitially,
+      addButtonLabel,
+      addUrlFocusedOnReveal,
+      cancelFocusReturned,
+      addDraftCleared,
+      addUrlFocusedOnEnterReveal,
+      addFormHiddenAfterAdd,
+      addButtonAfterAdd,
+      configReadOnly: /config\/env · read-only/i.test(configProviderText),
+      tokenShortcutHref,
+      addHttpWarning,
+      lanConfirmation,
+      addDisabledBeforeConfirm,
+      addState: afterWorkflowSave.aiLastProviderAdd,
+      providerListAfterAdd,
+      focusRestored,
+      selectedAfterAdd,
+      selectedHttpWarning,
+      loadedOptions,
+      selectedModel,
+      providerCreates: afterWorkflowSave.aiProviderCreates,
+      lastSave: afterWorkflowSave.aiLastSave,
+      keyClearedAfterSave: (await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').inputValue()) === '',
+      secretInDom: (await providerPage.content()).includes(transientSecret),
+      modelTestRecorded: afterWorkflowTest.aiTestRequests.includes('model')
+    }
+
+    // Manual entry remains available when discovery fails.
+    await mockFetch('/__ai', { discover_fail: true })
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.waitForSelector('[data-test="discovery-error"]', { timeout: 10000 })
+    const discoveryError = await providerPage.locator('[data-test="discovery-error"]').innerText()
+    const manualEnabled = await providerPage.locator('#ai-mcp input[aria-label="Model"]').isEnabled()
+    await providerPage.locator('#ai-mcp input[aria-label="Model"]').fill('manual-e2e-model')
+    await providerPage.getByRole('button', { name: 'Save AI settings' }).click()
+    const afterManualSave = await waitForMockState(
+      (state) => state.aiLastSave?.model === 'manual-e2e-model'
+    )
+    const manual = {
+      discoveryError: discoveryError.slice(0, 160),
+      manualEnabled,
+      savedModel: afterManualSave.aiLastSave.model
+    }
+
+    // Switching provider clears the unsaved key and suppresses the stale response.
+    await mockFetch('/__ai', { discover_fail: false, discover_delay_scenario: 'none' })
+    await providerPage.locator('[data-test="open-provider-manager"]').click()
+    await providerPage.waitForSelector('[data-test="open-add-provider"]', { timeout: 10000 })
+    const secondDialog = providerPage.locator('[data-test="provider-manager-dialog"]')
+    await secondDialog.locator('[data-test="open-add-provider"]').click()
+    await providerPage.waitForSelector('[data-test="provider-manager-add-form"]', { timeout: 5000 })
+    await secondDialog.locator('input[aria-label="New provider URL"]').fill('https://second.example/v1')
+    await secondDialog.locator('input[aria-label="New provider label"]').fill('E2E second')
+    await secondDialog.locator('[data-test="provider-manager-add-form"] button[type="submit"]').click()
+    await providerPage.waitForFunction(
+      () => /Added/i.test(document.querySelector('[data-test="provider-manager-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await secondDialog.locator('[data-test="close-provider-manager"]').click()
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
+    await providerPage.waitForFunction(
+      () => document.querySelector('#ai-mcp select[aria-label="Model provider"]')?.value === 'custom-2',
+      null,
+      { timeout: 10000 }
+    )
+    await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').fill('sk_e2e_switch_key')
+    await mockFetch('/__ai', { discover_delay_scenario: 'slow' })
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').selectOption('custom-1')
+    const keyClearedOnSwitch = (await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').inputValue()) === ''
+    await mockFetch('/__ai', { discover_delay_scenario: 'none' })
+    const discoveryCountBefore = (await readMockState()).aiModelDiscoveries.length
+    await providerPage.locator('[data-test="load-models"]').click()
+    await providerPage.waitForFunction(
+      () => /Loaded/i.test(document.querySelector('[data-test="discovery-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await sleep(1200)
+    const staleOptions = await providerPage.locator('#ai-model-listbox [role="option"]').allTextContents()
+    const afterSwitchState = await readMockState()
+    const staleDiscoveries = afterSwitchState.aiModelDiscoveries.slice(discoveryCountBefore)
+    const stale = {
+      keyClearedOnSwitch,
+      staleOptions,
+      staleResponseNotShown: !(await providerPage.content()).includes('custom-2-model'),
+      currentRequestKeyless: staleDiscoveries[0]?.provider === 'custom-1' && staleDiscoveries[0]?.has_api_key === false,
+      message: (await providerPage.locator('[data-test="discovery-message"]').innerText()).slice(0, 120)
+    }
+
+    // Removing the saved selected provider is confirmed inline and clears the selection.
+    await providerPage.locator('[data-test="open-provider-manager"]').click()
+    await providerPage.waitForSelector('[data-test="provider-manager-dialog"]', { timeout: 10000 })
+    await providerPage.waitForFunction(
+      () => /E2E provider/.test(document.querySelector('[data-test="provider-manager-dialog"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const removeDialog = providerPage.locator('[data-test="provider-manager-dialog"]')
+    const savedItem = removeDialog.locator('.ai-provider-item').filter({ hasText: 'E2E provider' })
+    await savedItem.locator('[data-test="remove-provider"]').click()
+    const removeNeedsConfirm = (await readMockState()).aiProviderDeletes === 0
+    await savedItem.locator('[data-test="confirm-remove-provider"]').click()
+    await providerPage.waitForFunction(
+      () => /Removed "E2E provider"/.test(document.querySelector('[data-test="provider-manager-message"]')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await removeDialog.locator('[data-test="close-provider-manager"]').click()
+    await providerPage.waitForFunction(() => !document.querySelector('[data-test="provider-manager-dialog"]'), null, { timeout: 5000 })
+    const removal = {
+      removeNeedsConfirm,
+      selectionCleared: (await providerPage.locator('#ai-mcp select[aria-label="Model provider"]').inputValue()) === '',
+      keyCleared: (await providerPage.locator('#ai-mcp input[aria-label="Provider API key"]').inputValue()) === '',
+      warningShown: /selected model endpoint is no longer approved/.test(
+        await providerPage.locator('#ai-mcp').innerText()
+      ),
+      providerDeletes: (await readMockState()).aiProviderDeletes
+    }
+    shellAcceptance.aiProviderSetup = { workflow, manual, stale, removal }
+  } finally {
+    await providerContext.close()
+  }
+
+  // Per-user AI settings for a regular signed-in user.
+  await mockFetch('/__ai', { fail_load: false, ai_enabled: true, mcp_enabled: true, reset_users: true })
+  const viewerContext = await browser.newContext()
+  try {
+    const viewerPage = await viewerContext.newPage()
+    watchAcceptancePage(viewerPage, 'viewer-ai')
+    await loginUi(viewerPage, 'viewer')
+    await viewerPage.goto(`http://127.0.0.1:${uiPort}/ui/ai-settings`)
+    await viewerPage.waitForURL((url) => url.pathname === '/ui/system'
+      && url.searchParams.get('tab') === 'AI & MCP'
+      && url.hash === '', { timeout: 10000 })
+    await viewerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const beforeViewerSave = await readMockState()
+    const viewerAccess = await viewerPage.evaluate(() => ({
+      instanceForm: !!document.querySelector('[data-test="instance-settings-form"]'),
+      maintenance: !!document.querySelector('.maintenance-block'),
+      passwordButton: [...document.querySelectorAll('.account-block button')].some((button) => button.textContent.includes('Change password')),
+      tabs: [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent.trim()),
+      aiForm: !!document.querySelector('#ai-mcp .ai-settings-form'),
+      providerManagerButton: !!document.querySelector('[data-test="open-provider-manager"]'),
+      providerManagerDialog: !!document.querySelector('[data-test="provider-manager-dialog"]'),
+      removeProviderButtons: document.querySelectorAll('[data-test="remove-provider"]').length,
+      tokenShortcutHref: document.querySelector('[data-test="mcp-token-shortcut"]')?.getAttribute('href') || '',
+      runtimePanel: !!document.querySelector('[data-test="ai-runtime-panel"]'),
+      runtimeState: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      runtimeToggle: !!document.querySelector('[data-test="ai-runtime-toggle"]'),
+      mcpAutomaticStatus: document.querySelector('[data-test="mcp-automatic-status"]')?.textContent?.trim() || '',
+      mcpCredentialStatus: document.querySelector('[data-test="mcp-credential-status"]')?.textContent?.trim() || '',
+      manualTokenHint: document.querySelector('[data-test="mcp-token-shortcut"]')?.parentElement?.textContent?.trim() || '',
+      providerKeylessWarning: document.querySelector('[data-test="provider-keyless-warning"]')?.textContent?.trim() || '',
+      mcpTokenInputEmpty: (document.querySelector('#ai-mcp input[aria-label="MCP API token"]')?.value || '') === '',
+      mcpTokenPlaceholder: document.querySelector('#ai-mcp input[aria-label="MCP API token"]')?.getAttribute('placeholder') || ''
+    }))
+    const providerKeyInput = viewerPage.locator('#ai-mcp input[aria-label="Provider API key"]')
+    await providerKeyInput.fill('sk_e2e_transient_keyless_check')
+    const keylessWarningHiddenWithKey = (await viewerPage.locator('[data-test="provider-keyless-warning"]').count()) === 0
+    await providerKeyInput.fill('')
+    const keylessWarningRestoredWithoutKey = (await viewerPage.locator('[data-test="provider-keyless-warning"]').count()) === 1
+    await viewerPage.locator('[data-test="test-mcp"]').click()
+    await viewerPage.waitForFunction(
+      () => /MCP: MCP connection succeeded/.test(document.querySelector('#ai-mcp .ai-test-results')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    await viewerPage.locator('#ai-mcp input[aria-label="Model"]').fill('viewer-model')
+    await viewerPage.getByRole('button', { name: 'Save AI settings' }).click()
+    await viewerPage.waitForFunction(
+      () => /AI settings saved/i.test(document.querySelector('#ai-mcp .ai-settings-panel')?.textContent || ''),
+      null,
+      { timeout: 10000 }
+    )
+    const afterViewerSave = await waitForMockState(
+      (state) => state.aiSettingsPuts > beforeViewerSave.aiSettingsPuts
+    )
+    const viewerKeylessWarning = {
+      hiddenWithTypedKey: keylessWarningHiddenWithKey,
+      restoredWithoutKey: keylessWarningRestoredWithoutKey,
+      mcpTestWithoutManualToken: afterViewerSave.aiTestRequests.includes('mcp')
+    }
+    await mockFetch('/__ai', { ai_enabled: false })
+    await viewerPage.reload()
+    await viewerPage.waitForSelector('#ai-mcp .ai-settings-form', { timeout: 15000 })
+    const viewerDisabled = await viewerPage.evaluate(() => ({
+      state: document.querySelector('[data-test="ai-runtime-state"]')?.textContent?.trim() || '',
+      toggle: !!document.querySelector('[data-test="ai-runtime-toggle"]'),
+      message: document.querySelector('[data-test="ai-runtime-disabled-message"]')?.textContent || ''
+    }))
+    await mockFetch('/__ai', { ai_enabled: true })
+    shellAcceptance.viewerSettings = {
+      access: viewerAccess,
+      keylessWarning: viewerKeylessWarning,
+      disabled: viewerDisabled,
+      aiSettingsPuts: afterViewerSave.aiSettingsPuts - beforeViewerSave.aiSettingsPuts,
+      systemSettingsPuts: afterViewerSave.systemSettingsPuts - beforeViewerSave.systemSettingsPuts
+    }
+  } finally {
+    await viewerContext.close()
+  }
+
   const result = {
+    shellAcceptance,
     hostNetwork: hostEvidence,
     loginMs,
     configuredSetupLinkCount,
@@ -2631,7 +3819,12 @@ try {
     stopButtonsAfter,
     railLinks,
     railFooter,
-    topbarVersionBadges,
+    shellHeaderCount,
+    railFooterStatusCount,
+    accountCardCount,
+    accountLogoutCount,
+    accountUsername,
+    accountRole,
     versionBadges,
     workspaceNames,
     narrowRailVisible,
@@ -2854,6 +4047,11 @@ try {
     viewerAdminPanelCounts,
     viewerTabNames,
     viewerSettingsFormCount,
+    viewerAiSettingsInSettings,
+    viewerAiTabCount,
+    viewerAiSettingsAvailable,
+    viewerAiMcpHeadingCount,
+    viewerProviderManagerButton,
     viewerRetentionHeadingCount,
     viewerSessionTtlFields,
     viewerMaxUploadFields,
@@ -2909,7 +4107,15 @@ try {
   if (normalizedRailLinks.length !== 3 || normalizedRailLinks.join(',') !== 'LABS,APPLIANCES,SYSTEM') {
     throw new Error(`rail should list exactly Labs/Appliances/System: ${JSON.stringify(railLinks)}`)
   }
-  if (topbarVersionBadges !== 0 || versionBadges !== 0) throw new Error(`version badge still rendered outside the rail footer: ${topbarVersionBadges}/${versionBadges}`)
+  if (shellHeaderCount !== 0) throw new Error(`application shell still renders a top header: ${shellHeaderCount}`)
+  if (railFooterStatusCount !== 0) throw new Error(`rail footer still renders the System online status/dot: ${railFooterStatusCount}`)
+  if (accountCardCount !== 1 || accountLogoutCount !== 1) {
+    throw new Error(`rail account card/logout missing: ${accountCardCount}/${accountLogoutCount}`)
+  }
+  if (accountUsername !== 'admin' || accountRole !== 'admin') {
+    throw new Error(`rail account identity is wrong: ${accountUsername}/${accountRole}`)
+  }
+  if (versionBadges !== 0) throw new Error(`version badge still rendered outside the rail footer: ${versionBadges}`)
   if (workspaceNames !== 0) throw new Error('workspace name chrome is still rendered')
   if (!expectedVersionPattern.test(railFooter)) throw new Error(`rail footer is missing the version: ${railFooter}`)
   if (!narrowRailVisible || !narrowFooterVisible) throw new Error('collapsed rail hides its footer')
@@ -3456,10 +4662,15 @@ try {
   if (viewerHasDemoTab !== 0) throw new Error('non-admin still sees the Demo tab')
   if (viewerHasLogsTab !== 0) throw new Error('non-admin still sees the admin-only Logs tab')
   if (viewerHasBackupTab !== 0) throw new Error('non-admin still sees the admin-only Backup tab')
-  if (viewerTabNames.join(',') !== 'Settings,Tokens,About') {
+  if (viewerTabNames.join(',') !== 'Settings,AI & MCP,Tokens,About') {
     throw new Error(`non-admin System tabs are wrong: ${JSON.stringify(viewerTabNames)}`)
   }
   if (viewerSettingsFormCount !== 0) throw new Error('non-admin still sees the instance settings form')
+  if (viewerAiSettingsInSettings !== 0) throw new Error('AI & MCP panel is still nested in Settings')
+  if (viewerAiTabCount !== 1 || viewerAiSettingsAvailable !== 1 || viewerAiMcpHeadingCount !== 1) {
+    throw new Error(`non-admin cannot use dedicated AI & MCP tab: ${viewerAiTabCount}/${viewerAiSettingsAvailable}/${viewerAiMcpHeadingCount}`)
+  }
+  if (viewerProviderManagerButton !== 0) throw new Error('non-admin can see the provider manager control')
   if (viewerRetentionHeadingCount !== 0) throw new Error('non-admin still sees the Retention and limits section')
   if (viewerSessionTtlFields !== 0) throw new Error('non-admin still sees the Session TTL field')
   if (viewerMaxUploadFields !== 0) throw new Error('non-admin still sees the Max upload field')
@@ -3574,6 +4785,338 @@ try {
     if (denied.status !== 403) throw new Error(`editor ${label} was accepted by the API: ${JSON.stringify(denied)}`)
   }
   if (host.pageErrors.length) throw new Error(`host network page errors: ${host.pageErrors.join('; ')}`)
+
+  const shell = shellAcceptance
+  for (const [name, geometry] of Object.entries(shell.desktop.routeGeometry)) {
+    if (geometry.header || geometry.statusNodes !== 0 || /system online/i.test(geometry.footerText)) {
+      throw new Error(`${name} shell still renders a header or online status: ${JSON.stringify(geometry)}`)
+    }
+    if (Math.abs(geometry.rail.top) > 1 || Math.abs(geometry.main.top) > 1) {
+      throw new Error(`${name} main pane does not begin at the viewport top: ${JSON.stringify(geometry)}`)
+    }
+    if (!(geometry.card.bottom <= geometry.version.top + 1) || !(geometry.version.bottom <= 1000 + 1)) {
+      throw new Error(`${name} account card is not above the visible version: ${JSON.stringify(geometry)}`)
+    }
+    if (!(geometry.card.left >= geometry.rail.left - 1) || !(geometry.card.right <= geometry.rail.right + 1)
+      || !(geometry.version.right <= geometry.rail.right + 1)
+      || geometry.scrollWidth > geometry.clientWidth + 1) {
+      throw new Error(`${name} shell layout overflows or clips the account/version: ${JSON.stringify(geometry)}`)
+    }
+  }
+  const desktopScroll = shell.desktop.scroll
+  if (!(desktopScroll.before.mainScrollHeight > desktopScroll.before.mainClientHeight)
+    || !(desktopScroll.after.mainScrollTop > desktopScroll.before.mainScrollTop)
+    || desktopScroll.before.windowScrollY !== 0 || desktopScroll.after.windowScrollY !== 0
+    || Math.abs(desktopScroll.after.footer.top - desktopScroll.before.footer.top) > 1) {
+    throw new Error(`only the main pane should scroll on long pages: ${JSON.stringify(desktopScroll)}`)
+  }
+  const wideEdge = shell.desktop.wideEdge
+  if (!(wideEdge.rail.width > 150) || Math.abs(wideEdge.main.top) > 1
+    || !(wideEdge.card.bottom <= wideEdge.version.top + 1)
+    || wideEdge.toggleDisplay !== 'none' || wideEdge.brandWordDisplay === 'none'
+    || wideEdge.scrollWidth > wideEdge.clientWidth + 1) {
+    throw new Error(`1181px full sidebar layout is wrong: ${JSON.stringify(wideEdge)}`)
+  }
+
+  for (const [width, evidence] of Object.entries(shell.compact.widths)) {
+    const layout = evidence.beforeFocus
+    if (!(layout.rail.width <= 61) || layout.brandWordDisplay !== 'none'
+      || layout.accountTextDisplay !== 'none' || layout.avatarDisplay === 'none'
+      || !(layout.identityTabIndex >= 0)
+      || !layout.identityLabel.includes('LongMixedCaseUser') || !layout.identityLabel.includes('user')
+      || !layout.identityTitle.includes('LongMixedCaseUser') || !layout.identityTitle.includes('user')
+      || JSON.stringify(layout.linkLabels) !== JSON.stringify(['Labs', 'Appliances', 'System'])
+      || layout.toggleDisplay !== 'none'
+      || layout.railScrollWidth > layout.railClientWidth + 1
+      || layout.pageScrollWidth > layout.pageClientWidth + 1
+      || !(layout.logout.left >= layout.rail.left - 1)
+      || !(layout.logout.right <= layout.rail.right + 1)
+      || !(layout.version.left >= layout.rail.left - 1)
+      || !(layout.version.right <= layout.rail.right + 1)) {
+      throw new Error(`compact rail layout failed at ${width}px: ${JSON.stringify(layout)}`)
+    }
+    const focus = evidence.focusEvidence
+    if (!String(focus.activeClass).includes('account-identity')
+      || !focus.activeLabel.includes('LongMixedCaseUser') || !focus.activeLabel.includes('user')
+      || !focus.tooltipText.includes('LongMixedCaseUser') || !focus.tooltipText.includes('user')
+      || focus.tooltipDisplay === 'none' || !focus.tooltipBox
+      || !(focus.tooltipBox.width > 0) || focus.tooltipBox.left < 0
+      || focus.tooltipBox.top < 0
+      || focus.tooltipBox.right > focus.viewport.width + 1
+      || focus.tooltipBox.bottom > focus.viewport.height + 1) {
+      throw new Error(`compact identity is not keyboard discoverable at ${width}px: ${JSON.stringify(focus)}`)
+    }
+  }
+  if (shell.compact.logout.focused !== 'Log out' || !shell.compact.logout.landedOnLogin) {
+    throw new Error(`compact logout failed: ${JSON.stringify(shell.compact.logout)}`)
+  }
+
+  for (const [width, evidence] of Object.entries(shell.mobile.widths)) {
+    if (!evidence.closed.toggleVisible || evidence.closed.toggleLabel !== 'Open navigation'
+      || evidence.closed.toggleControls !== 'primary-nav' || evidence.closed.expanded !== 'false'
+      || evidence.closed.railVisibility !== 'hidden' || evidence.closed.scrim !== 0
+      || evidence.tabTargets.some((inside) => inside)) {
+      throw new Error(`mobile navigation closed state failed at ${width}px: ${JSON.stringify(evidence)}`)
+    }
+    if (!evidence.firstLinkFocused || !evidence.escapeFocus || !evidence.scrimFocus || !evidence.routeFocus) {
+      throw new Error(`mobile drawer interactions failed at ${width}px: ${JSON.stringify(evidence)}`)
+    }
+    const opened = evidence.opened
+    const widthNumber = Number(width)
+    if (Math.abs(opened.rail.top) > 1 || Math.abs(opened.scrim.top) > 1
+      || opened.scrim.left > 1 || opened.scrim.right < widthNumber - 1
+      || opened.scrim.bottom < (widthNumber === 390 ? 844 : 900) - 1
+      || !opened.toggleVisible || !(opened.card.width > 0)
+      || opened.usernameDisplay === 'none' || opened.username !== 'admin'
+      || !opened.logoutVisible) {
+      throw new Error(`mobile drawer layout failed at ${width}px: ${JSON.stringify(opened)}`)
+    }
+  }
+  if (shell.mobile.resizeAcross.drawerOpen || shell.mobile.resizeAcross.scrim !== 0
+    || shell.mobile.resizeAcross.toggleDisplay !== 'none' || shell.mobile.resizeAcross.focusedToggle) {
+    throw new Error(`resizing across the mobile breakpoint left a stale drawer/scrim/focus: ${JSON.stringify(shell.mobile.resizeAcross)}`)
+  }
+  const landscape = shell.mobile.landscape
+  if (!(landscape.logout.width > 0) || landscape.logout.top < 0
+    || landscape.logout.bottom > landscape.viewport.height + 1
+    || landscape.version.bottom > landscape.viewport.height + 1
+    || landscape.pageScrollWidth > landscape.pageClientWidth + 1) {
+    throw new Error(`short landscape drawer footer is unreachable: ${JSON.stringify(landscape)}`)
+  }
+  const mobileLogout = shell.mobile.logout
+  if (Object.values(mobileLogout.loginShell).some((count) => count !== 0)
+    || Object.values(mobileLogout.setupShell).some((count) => count !== 0)
+    || mobileLogout.protectedNext !== '/system?tab=Settings') {
+    throw new Error(`mobile logout or bare shell check failed: ${JSON.stringify(mobileLogout)}`)
+  }
+
+  const adminSettings = shell.adminSettings
+  if (JSON.stringify(adminSettings.sectionOrder) !== JSON.stringify(['account', 'instance', 'maintenance'])) {
+    throw new Error(`admin Settings section order is wrong: ${JSON.stringify(adminSettings.sectionOrder)}`)
+  }
+  if (!adminSettings.separateAi?.tabVisible || adminSettings.separateAi?.aiInsideSettings) {
+    throw new Error(`AI & MCP is not a dedicated System tab: ${JSON.stringify(adminSettings.separateAi)}`)
+  }
+  if (!adminSettings.fieldsetWidths.length || adminSettings.fieldsetWidths.some((fieldset) => (
+    !(fieldset.width > 0) || fieldset.left < fieldset.panelLeft - 1 || fieldset.right > fieldset.panelRight + 1
+  ))) {
+    throw new Error(`AI settings fieldsets overflow the Settings container: ${JSON.stringify(adminSettings.fieldsetWidths)}`)
+  }
+  const aiSave = adminSettings.save
+  if (!aiSave.tokenCleared || aiSave.secretInDom || aiSave.aiSettingsPuts !== 1
+    || aiSave.systemSettingsPuts !== 0 || !aiSave.aiTestRequests.includes('mcp')
+    || !aiSave.aiTestRequests.includes('model') || aiSave.systemSettingsPutsAfterTests !== 0) {
+    throw new Error(`AI save/test mutated or leaked across forms: ${JSON.stringify(aiSave)}`)
+  }
+  if (!adminSettings.unsavedSecretCleared.tokenEmpty || adminSettings.unsavedSecretCleared.secretInDom
+    || !adminSettings.unsavedSecretCleared.hashCleared) {
+    throw new Error(`unsaved AI credentials or fragment survived a tab change: ${JSON.stringify(adminSettings.unsavedSecretCleared)}`)
+  }
+  const redirectTarget = new URL(adminSettings.redirectUrl)
+  if (redirectTarget.pathname !== '/ui/system'
+    || redirectTarget.searchParams.get('tab') !== 'AI & MCP'
+    || redirectTarget.searchParams.get('from') !== 'bookmark'
+    || redirectTarget.hash !== '' || !adminSettings.redirectStable
+    || adminSettings.refreshedHeading.hash !== ''
+    || adminSettings.refreshedHeading.tab !== 'AI & MCP'
+    || adminSettings.refreshedHeading.focusedId !== 'ai-mcp-title'
+    || adminSettings.ordinarySettings.hash !== ''
+    || adminSettings.ordinarySettings.tab !== 'AI & MCP'
+    || adminSettings.ordinarySettings.focusedHeading) {
+    throw new Error(`AI & MCP redirect/focus/tab behavior failed: ${JSON.stringify(adminSettings)}`)
+  }
+  if (!/temporarily unavailable/i.test(adminSettings.failedLoad.alert)
+    || !adminSettings.failedLoad.account || !adminSettings.failedLoad.instanceForm
+    || !adminSettings.failedLoad.passwordButton || !adminSettings.failedLoad.retryButton) {
+    throw new Error(`failed AI load broke Settings usability: ${JSON.stringify(adminSettings.failedLoad)}`)
+  }
+  if (!/AI assistant is disabled/i.test(adminSettings.disabledMessages)
+    || !/MCP is disabled/i.test(adminSettings.disabledMessages)) {
+    throw new Error(`disabled AI/MCP messages missing: ${adminSettings.disabledMessages}`)
+  }
+  const runtime = adminSettings.runtime
+  if (!runtime?.panelVisible || runtime.stateBefore !== 'Off' || runtime.checkedBefore
+    || !/AI runtime update failed/i.test(runtime.error)
+    || runtime.stateAfterError !== 'Off' || runtime.checkedAfterError || !runtime.noUpdateOnError
+    || runtime.stateAfterToggle !== 'On' || !runtime.checkedAfterToggle
+    || runtime.updates !== 1 || runtime.lastRuntime?.enabled !== true) {
+    throw new Error(`AI runtime toggle behavior failed: ${JSON.stringify(runtime)}`)
+  }
+  const gate = adminSettings.automaticGate
+  if (!gate || gate.before.runtime !== 'Off'
+    || !/Unavailable/i.test(gate.before.credential) || gate.before.badgeLive
+    || !/unavailable while the AI assistant is disabled/i.test(gate.before.automatic)
+    || /guest sessions/i.test(gate.before.automatic)
+    || /without creating a token/i.test(gate.before.automatic)
+    || gate.on.runtime !== 'On'
+    || !/Automatic read-only/i.test(gate.on.credential) || !gate.on.badgeLive
+    || !/without creating a token/i.test(gate.on.automatic)
+    || gate.on.model !== 'draft-e2e-model' || gate.on.key !== 'sk_e2e_draft_guard'
+    || gate.after.runtime !== 'Off'
+    || !/Unavailable/i.test(gate.after.credential) || gate.after.badgeLive
+    || !/unavailable while the AI assistant is disabled/i.test(gate.after.automatic)
+    || /guest sessions/i.test(gate.after.automatic)
+    || /without creating a token/i.test(gate.after.automatic)
+    || gate.after.model !== 'draft-e2e-model' || gate.after.key !== 'sk_e2e_draft_guard') {
+    throw new Error(`automatic MCP readiness gate behavior failed: ${JSON.stringify(gate)}`)
+  }
+  const shortcutUrl = new URL(adminSettings.shortcut.url)
+  if (!adminSettings.shortcut.dialogClosed || shortcutUrl.pathname !== '/ui/system'
+    || shortcutUrl.searchParams.get('tab') !== 'AI & MCP' || shortcutUrl.hash !== ''
+    || adminSettings.shortcut.tabsAfter.tab !== 'AI & MCP' || adminSettings.shortcut.tabsAfter.hash !== '') {
+    throw new Error(`generation shortcut to AI & MCP tab failed: ${JSON.stringify(adminSettings.shortcut)}`)
+  }
+  const editorEvidence = shell.editor
+  if (Object.values(editorEvidence.bare).some((value, index) => (
+    index === 3 ? value !== 1 : value !== 0
+  ))) {
+    throw new Error(`editor is not bare: ${JSON.stringify(editorEvidence.bare)}`)
+  }
+  if (editorEvidence.dialog.path !== '/ui/labs/lab1' || !editorEvidence.dialog.dialogOpen
+    || !editorEvidence.dialog.form || editorEvidence.dialog.manageButton
+    || !editorEvidence.dialog.dialogClosed || !editorEvidence.dialog.drawerKept) {
+    throw new Error(`editor AI settings dialog regressed: ${JSON.stringify(editorEvidence.dialog)}`)
+  }
+  const editorAssistant = editorEvidence.assistant
+  const renderedAssistant = editorAssistant?.rendered
+  if (!renderedAssistant || renderedAssistant.headingText !== 'Topology summary'
+    || renderedAssistant.strongText !== 'connected'
+    || renderedAssistant.inlineCode !== 'Net-1'
+    || renderedAssistant.codeBlock !== 'R1 eth0 -> Net-1'
+    || renderedAssistant.unorderedCount !== 2 || renderedAssistant.orderedCount !== 2
+    || renderedAssistant.linkHref !== 'https://example.test/docs'
+    || renderedAssistant.linkRel !== 'noopener noreferrer nofollow'
+    || renderedAssistant.scriptCount !== 0 || renderedAssistant.imageCount !== 0
+    || renderedAssistant.unsafeLinkCount !== 0
+    || !renderedAssistant.assistantText.includes('<script>alert(1)</script>')
+    || !renderedAssistant.assistantText.includes('![remote image](https://images.example.test/pic.png)')
+    || !renderedAssistant.assistantText.includes('[unsafe](javascript:alert(1))')
+    || renderedAssistant.userText !== editorAssistant.expectedUserText
+    || renderedAssistant.userMarkupCount !== 0
+    || renderedAssistant.noteReason !== 'provider_length'
+    || !/output length limit/i.test(renderedAssistant.noteText)
+    || !/may be incomplete/i.test(renderedAssistant.noteText)
+    || /\bthe answer is complete\b/i.test(renderedAssistant.noteText)
+    || renderedAssistant.assistantMessageCount !== 1 || renderedAssistant.userMessageCount !== 1) {
+    throw new Error(`assistant Markdown/truncation rendering failed: ${JSON.stringify(renderedAssistant)}`)
+  }
+  const drawerGeometry = editorAssistant?.drawer
+  const geometryFailures = []
+  for (const key of ['desktop', 'wide', 'mobile']) {
+    const box = drawerGeometry?.[key]
+    if (!box || !box.editorPresent || !box.topbarPresent || !(box.width > 0)
+      || box.left < -1 || box.right > box.viewport.width + 1
+      || box.top < -1 || box.bottom > box.viewport.height + 1
+      || box.pageScrollWidth > box.pageClientWidth + 1) {
+      geometryFailures.push(`${key}:bounds=${JSON.stringify(box)}`)
+      continue
+    }
+    if (key === 'mobile') {
+      if (box.width < box.viewport.width * 0.9
+        || box.left > 20 || box.right < box.viewport.width - 20) {
+        geometryFailures.push(`${key}:narrow=${JSON.stringify(box)}`)
+      }
+    } else if (box.width + 0.5 < box.viewport.width / 3) {
+      geometryFailures.push(`${key}:one-third=${JSON.stringify(box)}`)
+    }
+  }
+  if (geometryFailures.length) {
+    throw new Error(`assistant drawer geometry failed: ${geometryFailures.join('; ')}`)
+  }
+  const assistantRequests = editorAssistant?.requests || []
+  if (assistantRequests.length !== 1
+    || assistantRequests[0].action !== 'followup'
+    || assistantRequests[0].message !== editorAssistant.expectedUserText) {
+    throw new Error(`assistant mock request evidence is wrong: ${JSON.stringify(assistantRequests)}`)
+  }
+  const viewerSettings = shell.viewerSettings
+  if (viewerSettings.access.instanceForm || viewerSettings.access.maintenance
+    || !viewerSettings.access.passwordButton || !viewerSettings.access.aiForm
+    || viewerSettings.access.providerManagerButton || viewerSettings.access.providerManagerDialog
+    || viewerSettings.access.removeProviderButtons !== 0
+    || viewerSettings.access.tokenShortcutHref !== '/ui/system?tab=Tokens'
+    || !viewerSettings.access.runtimePanel || viewerSettings.access.runtimeState !== 'On'
+    || viewerSettings.access.runtimeToggle
+    || !/Automatic read-only/i.test(viewerSettings.access.mcpAutomaticStatus)
+    || !/without creating a token/i.test(viewerSettings.access.mcpAutomaticStatus)
+    || !/Automatic read-only/i.test(viewerSettings.access.mcpCredentialStatus)
+    || !/Generate a Lab/.test(viewerSettings.access.manualTokenHint)
+    || !/read\+write/i.test(viewerSettings.access.manualTokenHint)
+    || !/No API key will be sent/i.test(viewerSettings.access.providerKeylessWarning)
+    || !/keyless self-hosted/i.test(viewerSettings.access.providerKeylessWarning)
+    || !/authenticated providers will require an API key/i.test(viewerSettings.access.providerKeylessWarning)
+    || !viewerSettings.access.mcpTokenInputEmpty
+    || !/read\+write/i.test(viewerSettings.access.mcpTokenPlaceholder)
+    || !viewerSettings.keylessWarning?.hiddenWithTypedKey
+    || !viewerSettings.keylessWarning?.restoredWithoutKey
+    || !viewerSettings.keylessWarning?.mcpTestWithoutManualToken
+    || viewerSettings.disabled?.state !== 'Off' || viewerSettings.disabled?.toggle
+    || !/Ask an administrator/i.test(viewerSettings.disabled?.message || '')
+    || JSON.stringify(viewerSettings.access.tabs) !== JSON.stringify(['Settings', 'AI & MCP', 'Tokens', 'About'])
+    || viewerSettings.aiSettingsPuts !== 1 || viewerSettings.systemSettingsPuts !== 0) {
+    throw new Error(`viewer AI settings access/save is wrong: ${JSON.stringify(viewerSettings)}`)
+  }
+  const providerSetup = shellAcceptance.aiProviderSetup
+  if (!providerSetup || !providerSetup.workflow.managerVisible
+    || !providerSetup.workflow.modalFocused
+    || !providerSetup.workflow.addFormHiddenInitially
+    || providerSetup.workflow.addButtonLabel !== 'Add a Provider'
+    || !providerSetup.workflow.addUrlFocusedOnReveal
+    || !providerSetup.workflow.cancelFocusReturned
+    || !providerSetup.workflow.addDraftCleared
+    || !providerSetup.workflow.addUrlFocusedOnEnterReveal
+    || !providerSetup.workflow.addFormHiddenAfterAdd
+    || providerSetup.workflow.addButtonAfterAdd !== 'Add a Provider'
+    || !providerSetup.workflow.keyboardTrap?.modalFocused
+    || providerSetup.workflow.keyboardTrap?.shiftTabWrapped?.inside !== true
+    || providerSetup.workflow.keyboardTrap?.shiftTabWrapped?.last !== true
+    || providerSetup.workflow.keyboardTrap?.tabWrapped?.inside !== true
+    || providerSetup.workflow.keyboardTrap?.tabWrapped?.first !== true
+    || providerSetup.workflow.keyboardTrap?.escapeRestoredFocus !== true
+    || !providerSetup.workflow.configReadOnly
+    || providerSetup.workflow.tokenShortcutHref !== '/ui/system?tab=Tokens'
+    || !providerSetup.workflow.addDisabledBeforeConfirm
+    || !providerSetup.workflow.lanConfirmation.includes('http://192.168.1.29:14444')
+    || providerSetup.workflow.addState?.has_lan_confirmation !== true
+    || providerSetup.workflow.addState?.confirm_lan_origin !== 'http://192.168.1.29:14444'
+    || !/E2E provider/.test(providerSetup.workflow.providerListAfterAdd)
+    || !providerSetup.workflow.providerListAfterAdd.includes('http://192.168.1.29:14444/v1')
+    || !providerSetup.workflow.focusRestored
+    || !/Unencrypted HTTP provider/i.test(providerSetup.workflow.addHttpWarning)
+    || !/model provider API keys/i.test(providerSetup.workflow.addHttpWarning)
+    || !/lab context/i.test(providerSetup.workflow.addHttpWarning)
+    || !/Unencrypted HTTP provider selected/i.test(providerSetup.workflow.selectedHttpWarning)
+    || !/model provider API key/i.test(providerSetup.workflow.selectedHttpWarning)
+    || !/lab context/i.test(providerSetup.workflow.selectedHttpWarning)
+    || providerSetup.workflow.selectedAfterAdd !== 'custom-1'
+    || !providerSetup.workflow.loadedOptions.includes('custom-1-model')
+    || providerSetup.workflow.selectedModel !== 'custom-1-model'
+    || providerSetup.workflow.providerCreates !== 1
+    || providerSetup.workflow.lastSave?.provider !== 'custom-1'
+    || providerSetup.workflow.lastSave?.endpoint !== 'http://192.168.1.29:14444/v1'
+    || providerSetup.workflow.lastSave?.model !== 'custom-1-model'
+    || providerSetup.workflow.lastSave?.has_provider_api_key !== true
+    || !providerSetup.workflow.keyClearedAfterSave
+    || providerSetup.workflow.secretInDom
+    || !providerSetup.workflow.modelTestRecorded
+    || !providerSetup.manual.manualEnabled
+    || !/failed/i.test(providerSetup.manual.discoveryError)
+    || providerSetup.manual.savedModel !== 'manual-e2e-model'
+    || !providerSetup.stale.keyClearedOnSwitch
+    || !providerSetup.stale.staleResponseNotShown
+    || providerSetup.stale.staleOptions.some((option) => option.includes('custom-2-model'))
+    || !providerSetup.stale.currentRequestKeyless
+    || !/Loaded/i.test(providerSetup.stale.message)
+    || !providerSetup.removal.removeNeedsConfirm
+    || !providerSetup.removal.selectionCleared
+    || !providerSetup.removal.keyCleared
+    || !providerSetup.removal.warningShown
+    || providerSetup.removal.providerDeletes !== 1) {
+    throw new Error(`AI provider setup workflow failed: ${JSON.stringify(providerSetup)}`)
+  }
+  if (acceptanceErrors.length) {
+    throw new Error(`shell/AI acceptance page errors: ${acceptanceErrors.join('; ')}`)
+  }
   console.log('UI_E2E_OK')
 } finally {
   clearTimeout(watchdog)
