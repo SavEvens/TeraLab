@@ -2801,7 +2801,7 @@ function keydown(event) {
     closeContextMenu({ restoreFocus: true })
     return
   }
-  if (event.key === 'Escape' && assistantOpen.value) {
+  if (event.key === 'Escape' && isAssistantVisible.value) {
     closeAssistant({ restoreFocus: true })
     return
   }

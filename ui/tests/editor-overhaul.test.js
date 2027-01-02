@@ -1123,4 +1123,64 @@ describe('Editor correction regressions', () => {
     expect(wrapper.get('[data-test="conflict-banner"]').exists()).toBe(true)
     wrapper.unmount()
   })
+  it('keeps hidden AI conversations on Escape from Inspector or canvas and closes visible AI with focus restoration', async () => {
+    const { wrapper } = await mountEditorWithRouter()
+    const aiButton = wrapper.get('[data-test="open-assistant"]')
+    await aiButton.trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-test="assistant-action-explain_topology"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-test="assistant-messages"]').text()).toContain('OK')
+    const settingsCalls = api.aiSettings.mock.calls.length
+
+    await selectNode(wrapper, '1')
+    const inspectorInput = wrapper.get('.floating-inspector:not(.network-inspector) input')
+    inspectorInput.element.focus()
+    correctionKeydown(inspectorInput.element, 'Escape')
+    await flushPromises()
+    expect(wrapper.find('#ai-assistant-drawer').exists()).toBe(true)
+    expect(wrapper.get('#right-panel-ai').isVisible()).toBe(false)
+    expect(document.activeElement).toBe(inspectorInput.element)
+    expect(api.aiSettings.mock.calls.length).toBe(settingsCalls)
+
+    // A bubbling canvas Escape while AI is hidden must not dismiss or refocus.
+    correctionKeydown(wrapper.get('.canvas').element, 'Escape')
+    await flushPromises()
+    expect(wrapper.find('#ai-assistant-drawer').exists()).toBe(true)
+    expect(wrapper.get('#right-panel-ai').isVisible()).toBe(false)
+    expect(document.activeElement).toBe(inspectorInput.element)
+
+    // Reveal the preserved session, then close it from the visible AI panel.
+    await aiButton.trigger('click')
+    await flushPromises()
+    expect(aiButton.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('#right-panel-ai').isVisible()).toBe(true)
+    expect(wrapper.get('[data-test="assistant-messages"]').text()).toContain('OK')
+    const followup = wrapper.get('textarea[aria-label="Follow-up question"]')
+    followup.element.focus()
+    correctionKeydown(followup.element, 'Escape')
+    await flushPromises()
+    expect(wrapper.find('#ai-assistant-drawer').exists()).toBe(false)
+    expect(aiButton.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(wrapper.get('[data-test="right-tab-inspector"]').element)
+    wrapper.unmount()
+
+    // Visible Escape when AI is the only panel restores focus to its toolbar trigger.
+    const second = await mountEditorWithRouter()
+    try {
+      const secondButton = second.wrapper.get('[data-test="open-assistant"]')
+      await secondButton.trigger('click')
+      await flushPromises()
+      const secondFollowup = second.wrapper.get('textarea[aria-label="Follow-up question"]')
+      secondFollowup.element.focus()
+      correctionKeydown(secondFollowup.element, 'Escape')
+      await flushPromises()
+      expect(second.wrapper.find('#ai-assistant-drawer').exists()).toBe(false)
+      expect(secondButton.attributes('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(secondButton.element)
+    } finally {
+      second.wrapper.unmount()
+    }
+  })
+
 })
