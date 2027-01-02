@@ -410,6 +410,8 @@ final class AuthService
 
             $tokens = $this->pdo->prepare('DELETE FROM api_tokens WHERE user_id = :user_id');
             $tokens->execute([':user_id' => $userId]);
+            $internal = $this->pdo->prepare('DELETE FROM ai_builtin_mcp_tokens WHERE user_id = :user_id');
+            $internal->execute([':user_id' => $userId]);
         });
         $this->audit->log($userId, $ip, 'auth.password', null, 'success');
     }
@@ -450,6 +452,7 @@ final class AuthService
             return;
         }
         $statement = $this->pdo->prepare('DELETE FROM sessions WHERE id_hash = :id_hash');
+        $internal = $this->pdo->prepare('DELETE FROM ai_builtin_mcp_tokens WHERE session_id_hash = :hash');
         $seen = [];
         foreach ($sessionIds as $sessionId) {
             if ($sessionId === '') {
@@ -460,7 +463,8 @@ final class AuthService
                 continue;
             }
             $seen[$hash] = true;
-            BusyRetry::retry(static function () use ($statement, $hash): void {
+            BusyRetry::retry(static function () use ($statement, $internal, $hash): void {
+                $internal->execute([':hash' => $hash]);
                 $statement->execute([':id_hash' => $hash]);
             });
         }

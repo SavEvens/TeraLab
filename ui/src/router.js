@@ -25,7 +25,7 @@ const routes = [
   {
     path: '/ai-settings',
     name: 'ai-settings',
-    redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'Settings' }, hash: '#ai-mcp' })
+    redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'AI & MCP' }, hash: '#ai-mcp' })
   },
   {
     path: '/about',

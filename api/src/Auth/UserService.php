@@ -236,6 +236,8 @@ final class UserService
             // bearer tokens minted before the reset.
             $tokens = $this->pdo->prepare('DELETE FROM api_tokens WHERE user_id = :user_id');
             $tokens->execute([':user_id' => $targetId]);
+            $internal = $this->pdo->prepare('DELETE FROM ai_builtin_mcp_tokens WHERE user_id = :user_id');
+            $internal->execute([':user_id' => $targetId]);
         });
 
         $this->audit->log($actorId, $ip, 'user.password.reset', (string) $target['id'], 'success', [
@@ -248,6 +250,8 @@ final class UserService
     public function revokeSessions(string $targetId, string $actorId, string $ip): int
     {
         $target = $this->findRow($targetId);
+        $internal = $this->pdo->prepare('DELETE FROM ai_builtin_mcp_tokens WHERE user_id = :user_id');
+        $internal->execute([':user_id' => $targetId]);
         $statement = $this->pdo->prepare('DELETE FROM sessions WHERE user_id = :user_id');
         $statement->execute([':user_id' => $targetId]);
         $revoked = $statement->rowCount();
@@ -305,6 +309,7 @@ final class UserService
 
             $session = $this->pdo->prepare('DELETE FROM sessions WHERE user_id = :user_id');
             $token = $this->pdo->prepare('DELETE FROM api_tokens WHERE user_id = :user_id');
+            $internal = $this->pdo->prepare('DELETE FROM ai_builtin_mcp_tokens WHERE user_id = :user_id');
             $clear = $this->pdo->prepare(
                 'UPDATE users SET legacy_password_hash = NULL, updated_at = :updated_at WHERE id = :id'
             );
@@ -316,6 +321,7 @@ final class UserService
                 $sessions += $session->rowCount();
                 $token->execute([':user_id' => $id]);
                 $tokens += $token->rowCount();
+                $internal->execute([':user_id' => $id]);
                 $clear->execute([':updated_at' => time(), ':id' => $id]);
                 $cleared += $clear->rowCount();
             }
@@ -376,7 +382,7 @@ final class UserService
             }
             // Foreign keys cascade, but removing the rows explicitly keeps the
             // behavior independent of the connection's foreign_keys pragma.
-            foreach (['api_tokens', 'permissions', 'lab_locks', 'sessions'] as $table) {
+            foreach (['ai_builtin_mcp_tokens', 'api_tokens', 'permissions', 'lab_locks', 'sessions'] as $table) {
                 $statement = $this->pdo->prepare('DELETE FROM ' . $table . ' WHERE user_id = :user_id');
                 $statement->execute([':user_id' => $targetId]);
             }

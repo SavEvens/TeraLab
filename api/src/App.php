@@ -15,6 +15,9 @@ use Slim\App as SlimApp;
 use Slim\Factory\AppFactory;
 use TeraLab\Api\Agent\AgentClient;
 use TeraLab\Api\Ai\AiHttpClient;
+use TeraLab\Api\Ai\AiModelDiscoveryService;
+use TeraLab\Api\Ai\AiProviderRegistry;
+use TeraLab\Api\Ai\AiRuntimeService;
 use TeraLab\Api\Ai\AiSettingsService;
 use TeraLab\Api\Ai\AssistantService;
 use TeraLab\Api\Ai\FaultRecipeEngine;
@@ -106,6 +109,10 @@ final class App
         $container = new Container();
         $container->set(Config::class, $config);
         $container->set(PDO::class, static fn (Config $config): PDO => (new Database($config))->pdo());
+        $container->set(
+            TokenService::class,
+            static fn (PDO $pdo, Config $config): TokenService => new TokenService($pdo, $config)
+        );
         $container->set(
             LoggerInterface::class,
             static function (Config $config): LoggerInterface {
@@ -217,18 +224,43 @@ final class App
             static fn (): AiHttpClient => $aiHttp ?? new AiHttpClient(),
         );
         $container->set(
+            AiProviderRegistry::class,
+            static fn (PDO $pdo, Config $config): AiProviderRegistry => new AiProviderRegistry($config, $pdo),
+        );
+        $container->set(
+            AiRuntimeService::class,
+            static fn (PDO $pdo, Config $config): AiRuntimeService => new AiRuntimeService($pdo, $config),
+        );
+        $container->set(
             AiSettingsService::class,
             static fn (
                 PDO $pdo,
                 Config $config,
                 TokenService $tokens,
-            ): AiSettingsService => new AiSettingsService($pdo, $config, $tokens),
+                AiProviderRegistry $registry,
+                AiRuntimeService $runtime,
+            ): AiSettingsService => new AiSettingsService($pdo, $config, $tokens, null, $registry, $runtime),
+        );
+        $container->set(
+            AiModelDiscoveryService::class,
+            static fn (
+                Config $config,
+                AiProviderRegistry $registry,
+                AiSettingsService $settings,
+                AiHttpClient $http,
+                AuditLogger $audit,
+            ): AiModelDiscoveryService => new AiModelDiscoveryService($config, $registry, $settings, $http, $audit),
         );
         $container->set(
             OpenAiCompatibleChatClient::class,
-            static fn (Config $config, AiHttpClient $http): OpenAiCompatibleChatClient => new OpenAiCompatibleChatClient(
+            static fn (
+                Config $config,
+                AiHttpClient $http,
+                AiProviderRegistry $registry,
+            ): OpenAiCompatibleChatClient => new OpenAiCompatibleChatClient(
                 $config,
                 $http,
+                $registry,
             ),
         );
         $container->set(
@@ -412,7 +444,25 @@ final class App
         $app->put('/api/v2/ai/settings', fn ($request, $response) => $ai->updateSettings($request, $response))
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
+        $app->put('/api/v2/ai/enabled', fn ($request, $response) => $ai->updateEnabled($request, $response))
+            ->add($adminRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
         $app->post('/api/v2/ai/test', fn ($request, $response) => $ai->test($request, $response))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/providers', fn ($request, $response) => $ai->createProvider($request, $response))
+            ->add($adminRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->delete('/api/v2/ai/providers/{id}', fn ($request, $response, array $args) => $ai->removeProvider($request, $response, $args))
+            ->add($adminRole())
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/models', fn ($request, $response) => $ai->discoverModels($request, $response))
+            ->add($container->get(CsrfMiddleware::class))
+            ->add($container->get(AuthMiddleware::class));
+        $app->post('/api/v2/ai/providers/{id}/models', fn ($request, $response, array $args) => $ai->discoverProviderModels($request, $response, $args))
             ->add($container->get(CsrfMiddleware::class))
             ->add($container->get(AuthMiddleware::class));
         $app->post('/api/v2/labs/{id}/ai/assistant', fn ($request, $response, array $args) => $ai->assistant($request, $response, $args))

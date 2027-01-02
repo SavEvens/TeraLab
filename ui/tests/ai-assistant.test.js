@@ -76,6 +76,9 @@ vi.mock('../src/api', () => ({
     aiSettings: vi.fn(),
     saveAiSettings: vi.fn(),
     aiTest: vi.fn(),
+    createAiProvider: vi.fn(),
+    deleteAiProvider: vi.fn(),
+    discoverAiModels: vi.fn(),
     aiAssistant: vi.fn(),
     aiContext: vi.fn()
   },
@@ -433,16 +436,117 @@ describe('AI assistant drawer component', () => {
     wrapper.unmount()
   })
 
-  it('has narrow-width drawer styling in the shared stylesheet', async () => {
+  it('gives the desktop drawer at least one third viewport width and full narrow-width styling', async () => {
     const { readFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
     const css = readFileSync(resolve(process.cwd(), 'src/style.css'), 'utf8')
     expect(css).toContain('.ai-drawer')
+    const ruleStart = css.indexOf('.ai-drawer {')
+    const desktopRule = css.slice(ruleStart, css.indexOf('}', ruleStart))
+    expect(desktopRule).toContain('width: max(390px, calc(100vw / 3))')
+    expect(desktopRule).toContain('max-width: calc(100vw - 24px)')
+    expect(desktopRule).not.toMatch(/max-width:\s*390px/)
     const media = css.slice(css.indexOf('@media (max-width: 640px)', css.indexOf('.ai-drawer')))
     expect(media).toContain('.ai-drawer')
     expect(media).toContain('left: 12px')
+    expect(media).toContain('right: 12px')
+    expect(media).toContain('width: auto')
     expect(media).toContain('max-height: 60vh')
     expect(media).toContain('.ai-starters { flex-direction: column; }')
+  })
+
+  it('renders assistant Markdown, keeps user Markdown plain and reports truncation reasons', async () => {
+    const answer = [
+      '## Summary',
+      '',
+      '**R1** is linked to `Net-1`. See [details](https://example.test/lab).',
+      '',
+      '- observation',
+      '',
+      '```text',
+      'R1 eth0 -> Net-1',
+      '```',
+      '',
+      'Literal <script>alert(1)</script> and [unsafe](javascript:alert(1)) stay text.'
+    ].join('\n')
+    api.aiAssistant.mockResolvedValueOnce({
+      data: {
+        ...assistantResponse().data,
+        answer,
+        truncated: true,
+        truncation_reason: 'provider_length'
+      }
+    })
+    api.aiAssistant.mockResolvedValueOnce({
+      data: {
+        ...assistantResponse('followup').data,
+        answer: 'Second answer',
+        truncated: true,
+        truncation_reason: 'server_byte_limit'
+      }
+    })
+    const wrapper = mount(AiAssistantDrawer, {
+      props: { labId: 'lab1', labName: 'Assistant Lab', revision: 3, dirty: false, saving: false }
+    })
+    await flushPromises()
+
+    await wrapper.get('textarea[aria-label="Follow-up question"]').setValue('Keep **user** [plain](https://example.test)')
+    await wrapper.get('.ai-followup').trigger('submit')
+    await flushPromises()
+
+    const assistantMessages = wrapper.findAll('.ai-message.assistant')
+    expect(assistantMessages).toHaveLength(1)
+    const rendered = assistantMessages[0]
+    expect(rendered.get('[data-test="assistant-markdown"]').exists()).toBe(true)
+    expect(rendered.get('h4').text()).toBe('Summary')
+    expect(rendered.get('.ai-message-markdown strong').text()).toBe('R1')
+    expect(rendered.get('code.ai-md-inline-code').text()).toBe('Net-1')
+    expect(rendered.get('pre.ai-md-code code').text()).toBe('R1 eth0 -> Net-1')
+    expect(rendered.get('a').attributes('href')).toBe('https://example.test/lab')
+    expect(rendered.find('script').exists()).toBe(false)
+    expect(rendered.text()).toContain('Literal <script>alert(1)</script>')
+    expect(rendered.text()).toContain('[unsafe](javascript:alert(1))')
+    const note = rendered.get('[data-test="assistant-truncated-note"]')
+    expect(note.attributes('data-reason')).toBe('provider_length')
+    expect(note.text()).toContain('output length limit')
+    expect(note.text()).toContain('may be incomplete')
+    expect(note.text()).not.toMatch(/\bthe answer is complete\b/i)
+
+    const userMessage = wrapper.get('.ai-message.user')
+    expect(userMessage.get('.ai-message-text').text()).toBe('Keep **user** [plain](https://example.test)')
+    expect(userMessage.find('[data-test="assistant-markdown"]').exists()).toBe(false)
+    expect(userMessage.get('.ai-message-text').findAll('strong, a, code')).toHaveLength(0)
+
+    await wrapper.get('textarea[aria-label="Follow-up question"]').setValue('Second question')
+    await wrapper.get('.ai-followup').trigger('submit')
+    await flushPromises()
+    const second = wrapper.findAll('.ai-message.assistant')[1]
+    const secondNote = second.get('[data-test="assistant-truncated-note"]')
+    expect(secondNote.attributes('data-reason')).toBe('server_byte_limit')
+    expect(secondNote.text()).toContain('server byte limit')
+    expect(secondNote.text()).toContain('may be incomplete')
+    expect(secondNote.text()).not.toMatch(/\bthe answer is complete\b/i)
+    wrapper.unmount()
+  })
+
+  it('does not show a truncation note for complete assistant answers', async () => {
+    api.aiAssistant.mockResolvedValueOnce({
+      data: {
+        ...assistantResponse().data,
+        answer: 'Complete **answer**.',
+        truncated: false,
+        truncation_reason: null
+      }
+    })
+    const wrapper = mount(AiAssistantDrawer, {
+      props: { labId: 'lab1', labName: 'Assistant Lab', revision: 3, dirty: false, saving: false }
+    })
+    await flushPromises()
+    await wrapper.get('[data-test="assistant-action-explain_topology"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.ai-message.assistant .ai-message-markdown strong').text()).toBe('answer')
+    expect(wrapper.find('[data-test="assistant-truncated-note"]').exists()).toBe(false)
+    wrapper.unmount()
   })
 })
 
@@ -578,7 +682,7 @@ describe('AI & MCP settings in System Settings', () => {
     {
       path: '/ai-settings',
       name: 'ai-settings',
-      redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'Settings' }, hash: '#ai-mcp' })
+      redirect: (to) => ({ name: 'system', query: { ...to.query, tab: 'AI & MCP' }, hash: '#ai-mcp' })
     }
   ]
 
@@ -604,12 +708,12 @@ describe('AI & MCP settings in System Settings', () => {
     await flushPromises()
   }
 
-  it('renders the embedded panel in Settings, saves through its own handler, and drops secrets when leaving the tab', async () => {
+  it('renders the embedded panel in the dedicated AI & MCP tab, saves through its own handler, and drops secrets when leaving the tab', async () => {
     const { wrapper } = await mountSettings('/system?tab=About')
     expect(api.aiSettings).not.toHaveBeenCalled()
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
 
-    await clickTab(wrapper, 'Settings')
+    await clickTab(wrapper, 'AI & MCP')
     expect(api.aiSettings).toHaveBeenCalledTimes(1)
     const section = wrapper.get('#ai-mcp')
     expect(section.get('h2').text()).toBe('AI & MCP')
@@ -632,19 +736,19 @@ describe('AI & MCP settings in System Settings', () => {
     await section.get('input[aria-label="MCP API token"]').setValue('tl_unsaved_ui_secret')
     await clickTab(wrapper, 'About')
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
-    await clickTab(wrapper, 'Settings')
+    await clickTab(wrapper, 'AI & MCP')
     expect(api.aiSettings).toHaveBeenCalledTimes(2)
     expect(wrapper.get('input[aria-label="MCP API token"]').element.value).toBe('')
     expect(wrapper.html()).not.toContain('tl_unsaved_ui_secret')
     wrapper.unmount()
   })
 
-  it('reaches Settings AI & MCP from the legacy and named routes', async () => {
+  it('reaches the dedicated AI & MCP tab from the legacy and named routes', async () => {
     const { wrapper, router } = await mountSettings('/ai-settings?from=bookmark&tab=Host')
     expect(router.currentRoute.value.name).toBe('system')
-    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.tab).toBe('AI & MCP')
     expect(router.currentRoute.value.query.from).toBe('bookmark')
-    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+    expect(router.currentRoute.value.hash).toBe('')
     expect(wrapper.get('#ai-mcp h2').text()).toBe('AI & MCP')
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
 
@@ -653,9 +757,9 @@ describe('AI & MCP settings in System Settings', () => {
     await router.push({ name: 'ai-settings', query: { from: 'nav', tab: 'Tokens' } })
     await flushPromises()
     expect(router.currentRoute.value.name).toBe('system')
-    expect(router.currentRoute.value.query.tab).toBe('Settings')
+    expect(router.currentRoute.value.query.tab).toBe('AI & MCP')
     expect(router.currentRoute.value.query.from).toBe('nav')
-    expect(router.currentRoute.value.hash).toBe('#ai-mcp')
+    expect(router.currentRoute.value.hash).toBe('')
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
     wrapper.unmount()
   })

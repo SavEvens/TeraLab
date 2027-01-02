@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace TeraLab\Api;
 
+use TeraLab\Api\Ai\AiProviderPolicy;
 use TeraLab\Api\Http\RequestIp;
 
 final class Config
@@ -62,11 +63,12 @@ final class Config
         public readonly int $mcpRateLimitWindow = 60,
         public readonly bool $aiEnabled = false,
         mixed $aiProviders = [],
+        mixed $aiProviderLanOrigins = [],
         mixed $aiMcpServers = [],
         public readonly int $aiRequestTimeout = 30,
         public readonly int $aiMaxContextBytes = 65536,
         public readonly int $aiMaxMessageBytes = 4096,
-        public readonly int $aiMaxOutputTokens = 1024,
+        public readonly int $aiMaxOutputTokens = 4096,
         public readonly int $aiGenerateMaxFiles = 16,
         public readonly int $aiGenerateMaxFileBytes = 16384,
         public readonly int $aiGenerateMaxTotalBytes = 32768,
@@ -76,9 +78,10 @@ final class Config
     ) {
         $this->projectStagingDir = $projectStagingDir ?? $dataDir . '/project-uploads';
         $this->projectStoreDir = $projectStoreDir ?? $dataDir . '/projects';
-        $this->aiProviders = self::normalizeServiceEntries($aiProviders);
+        $this->aiProviders = self::normalizeServiceEntries($aiProviders, true);
+        $this->aiProviderLanOrigins = AiProviderPolicy::normalizeLanOrigins($aiProviderLanOrigins);
         $this->aiMcpServers = array_values(array_filter(
-            self::normalizeServiceEntries($aiMcpServers),
+            self::normalizeServiceEntries($aiMcpServers, false),
             static fn (array $entry): bool => $entry['id'] !== 'builtin',
         ));
     }
@@ -87,6 +90,8 @@ final class Config
     public readonly string $projectStoreDir;
     /** @var list<array{id: string, label: string, url: string, models: list<string>}> */
     public readonly array $aiProviders;
+    /** @var list<string> Canonical exact operator-approved LAN provider origins. */
+    public readonly array $aiProviderLanOrigins;
     /** @var list<array{id: string, label: string, url: string, models: list<string>}> */
     public readonly array $aiMcpServers;
 
@@ -251,6 +256,11 @@ final class Config
                 self::boolValue($values, 'ai_enabled', false),
             ),
             aiProviders: self::serviceEntriesFrom($values, 'ai_providers', 'TERALAB_AI_PROVIDERS'),
+            aiProviderLanOrigins: self::serviceEntriesFrom(
+                $values,
+                'ai_provider_lan_origins',
+                'TERALAB_AI_PROVIDER_LAN_ORIGINS',
+            ),
             aiMcpServers: self::serviceEntriesFrom($values, 'ai_mcp_servers', 'TERALAB_AI_MCP_SERVERS'),
             aiRequestTimeout: self::intEnv(
                 'TERALAB_AI_REQUEST_TIMEOUT',
@@ -266,7 +276,7 @@ final class Config
             ),
             aiMaxOutputTokens: self::intEnv(
                 'TERALAB_AI_MAX_OUTPUT_TOKENS',
-                self::intValue($values, 'ai_max_output_tokens', 1024),
+                self::intValue($values, 'ai_max_output_tokens', 4096),
             ),
             aiGenerateMaxFiles: self::intEnv(
                 'TERALAB_AI_GENERATE_MAX_FILES',
@@ -320,6 +330,7 @@ final class Config
         ?int $mcpRateLimitWindow = null,
         ?bool $aiEnabled = null,
         mixed $aiProviders = [],
+        mixed $aiProviderLanOrigins = [],
         mixed $aiMcpServers = [],
         ?int $aiRequestTimeout = null,
         ?int $aiMaxContextBytes = null,
@@ -361,11 +372,12 @@ final class Config
             mcpRateLimitWindow: $mcpRateLimitWindow ?? 60,
             aiEnabled: $aiEnabled ?? false,
             aiProviders: $aiProviders,
+            aiProviderLanOrigins: $aiProviderLanOrigins,
             aiMcpServers: $aiMcpServers,
             aiRequestTimeout: $aiRequestTimeout ?? 30,
             aiMaxContextBytes: $aiMaxContextBytes ?? 65536,
             aiMaxMessageBytes: $aiMaxMessageBytes ?? 4096,
-            aiMaxOutputTokens: $aiMaxOutputTokens ?? 1024,
+            aiMaxOutputTokens: $aiMaxOutputTokens ?? 4096,
             aiGenerateMaxFiles: $aiGenerateMaxFiles ?? 16,
             aiGenerateMaxFileBytes: $aiGenerateMaxFileBytes ?? 16384,
             aiGenerateMaxTotalBytes: $aiGenerateMaxTotalBytes ?? 32768,
@@ -511,7 +523,7 @@ final class Config
      *
      * @return list<array{id: string, label: string, url: string, models: list<string>}>
      */
-    private static function normalizeServiceEntries(mixed $raw): array
+    private static function normalizeServiceEntries(mixed $raw, bool $allowHttpAnyHost = false): array
     {
         $items = [];
         if (is_string($raw)) {
@@ -547,7 +559,7 @@ final class Config
         $seenIds = [];
         $seenUrls = [];
         foreach ($items as $item) {
-            $url = self::normalizeServiceUrl($item['url'] ?? null);
+            $url = self::normalizeServiceUrl($item['url'] ?? null, $allowHttpAnyHost);
             if ($url === null) {
                 continue;
             }
@@ -600,7 +612,7 @@ final class Config
         return $entries;
     }
 
-    private static function normalizeServiceUrl(mixed $value): ?string
+    private static function normalizeServiceUrl(mixed $value, bool $allowHttpAnyHost = false): ?string
     {
         if (!is_string($value)) {
             return null;
@@ -622,7 +634,9 @@ final class Config
         ) {
             return null;
         }
-        if ($scheme === 'http' && !in_array($host, ['localhost', '127.0.0.1', '[::1]', '::1'], true)) {
+        if (!$allowHttpAnyHost && $scheme === 'http'
+            && !in_array($host, ['localhost', '127.0.0.1', '[::1]', '::1'], true)
+        ) {
             return null;
         }
         $port = isset($parts['port']) ? (int) $parts['port'] : null;

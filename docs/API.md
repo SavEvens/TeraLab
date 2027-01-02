@@ -24,12 +24,46 @@ charset=utf-8` and the envelope
 
 ## AI assistant and AI & MCP settings
 
-The optional read-only editor assistant is disabled by default. See
+The optional read-only editor assistant is disabled by default. Its interactive
+answers default to 4096 output tokens (explicit `ai_max_output_tokens` /
+`TERALAB_AI_MAX_OUTPUT_TOKENS` overrides remain honored; model probes stay at 16
+tokens and generation/fault keep separate budgets), are requested in Markdown
+and rendered as escaped safe Vue nodes (no raw HTML, images or unsafe links).
+Provider length finish_reason or the 64 KiB server cap is reported truthfully
+through additive `truncated`/`truncation_reason` response metadata and a UI
+incomplete-answer note; complete answers stay `truncated: false`. See
 [AI-ASSISTANT.md](AI-ASSISTANT.md) for administrator-approved model/MCP
-configuration, write-only session-scoped credentials, exact saved-revision
-pinning, read-only MCP tool boundaries, context exclusions and the API routes
-`/api/v2/ai/settings`, `/api/v2/ai/test`,
+configuration, the shared admin provider registry
+(`/api/v2/ai/providers`, `/api/v2/ai/models` on-demand model discovery and
+strict per-request egress for HTTP/HTTPS public endpoints or admin-confirmed
+target-specific RFC1918/IPv6 ULA literal origins persisted in SQLite), the
+dedicated **System → AI & MCP** tab with the admin **Manage providers** modal,
+write-only session-scoped credentials, exact
+saved-revision pinning, read-only MCP tool boundaries, context exclusions and
+the API routes `/api/v2/ai/settings`, `/api/v2/ai/enabled`, `/api/v2/ai/test`,
 `/api/v2/labs/{id}/ai/assistant` and `/api/v2/labs/{id}/ai/context`.
+The server-wide AI runtime switch is the admin session+CSRF route
+`PUT /api/v2/ai/enabled` (strict boolean `{"enabled": true|false}`, stored in
+SQLite, no config/environment edit or reload, no outbound call). A saved
+override always wins over the `TERALAB_AI_ENABLED`/`ai_enabled` default,
+including a saved `false` overriding a true default; with no override the
+existing default applies. Disabling leaves settings/provider management
+available but makes every AI operation fail closed with 409 and zero transport,
+without changing MCP enablement, credentials or outbound target policy.
+Model-provider API keys are optional for keyless self-hosted endpoints: absent
+or explicitly cleared keys omit the `Authorization` header entirely, while
+blank input keeps an existing target-bound key until clear or target switch.
+The built-in MCP server grants signed-in non-guest browser sessions a lazy
+automatic read-only session credential for basic assistant/Test MCP without a
+manual token; it is used through the real in-process MCP and REST RBAC path,
+never listed/returned, never accepted by public `/mcp` or ordinary bearer REST,
+never used for remote MCP or Generate a Lab / Inject a Fault write workflows,
+and stops on logout/session revocation/password change/inactivity. Manual
+built-in tokens remain honored and invalid manual tokens are never bypassed.
+`mcp_auth.builtin_read_only_eligible` records stable built-in/non-guest
+identity eligibility, while `builtin_read_only_automatic` and
+`automatic_read_only_active` are true only when both effective runtime AI and
+MCP are enabled; disabled features report unavailability and issue no token.
 
 The Labs list **Generate a Lab** workflow uses the same foundation with a
 write-capable token and editor role: `/api/v2/ai/generate/chat`, proposal

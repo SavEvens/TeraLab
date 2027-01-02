@@ -1152,9 +1152,20 @@ components:
             labs_trashed: { type: integer, minimum: 0 }
     AiProvider:
       type: object
-      required: [id, label, url, models]
+      required: [id, label, url, models, source, read_only]
       additionalProperties: false
-      description: Administrator-approved OpenAI-compatible base endpoint from config/env.
+      description: |
+        Approved OpenAI-compatible base endpoint from the single shared
+        registry. `source: config` entries come from config/environment and are
+        read-only with their legacy IDs/URLs preserved. `source: database`
+        entries were created by an administrator through the System AI & MCP
+        Manage providers modal/API; they use stable non-reused IDs and strict
+        managed egress validation (HTTP or HTTPS public destinations, plus
+        target-specific admin-confirmed RFC1918/IPv6 ULA literal approvals
+        persisted in SQLite; optional legacy operator allowlist/loopback
+        compatibility). Discovery
+        never persists a provider's model suggestions; `models` contains only
+        static configuration suggestions (empty for database records).
       properties:
         id: { type: string }
         label: { type: string }
@@ -1162,7 +1173,95 @@ components:
         models:
           type: array
           items: { type: string }
-          description: Optional suggested model names; model entry remains a bounded free-form choice.
+          description: Optional static suggested model names; model entry remains a bounded free-form choice.
+        source: { type: string, enum: [config, database] }
+        read_only:
+          type: boolean
+          description: "True only for config/environment entries; these cannot be removed through the API."
+    AiProviderCreate:
+      type: object
+      required: [url]
+      additionalProperties: false
+      description: |
+        Administrator-created shared provider record. The URL may use HTTP or
+        HTTPS. Public hostnames/public IP literals are accepted. RFC1918 and
+        IPv6 ULA literal origins are self-approved by the administrator via
+        `confirm_lan_origin`, which must exactly equal the canonical
+        `scheme://IP-literal:port` origin (default ports normalized, IPv6
+        compressed); the approval is persisted atomically per managed provider
+        ID in `ai_provider_lan_approvals` and needs no config-file edit or
+        operator allowlist. Missing/mismatched confirmation returns 422.
+        Loopback literals are not self-approved in the GUI (operator allowlist
+        or config/environment only), and the legacy operator allowlist remains
+        compatible for pre-migration rows without auto-grandfathering them.
+        Link-local, metadata (including IPv4 169.254.169.254 and the AWS IPv6
+        ULA block fd00:ec2::/32), multicast, reserved, CGNAT, mapped, ambiguous
+        and private-hostname hosts, wildcard/CIDR approval and embedded
+        credentials/query/fragments are rejected with 422 without any outbound
+        DNS/HTTP call; the shared denial also blocks trusted/non-strict
+        transports before any network call. Host-only URLs canonicalize to `/v1`; explicit prefixes
+        are preserved; a legacy `/chat/completions` suffix is normalized to
+        the same base path. HTTP is unencrypted and the UI warns that model
+        provider API keys and lab context are sent without transport
+        encryption. Labels default to the hostname and must not collide
+        (case-insensitively) with another provider label; URLs must not
+        collide with any registry URL.
+      properties:
+        url:
+          type: string
+          format: uri
+          maxLength: 512
+          description: HTTP or HTTPS OpenAI-compatible base URL (public destination or admin-confirmed exact RFC1918/IPv6 ULA literal origin).
+        label:
+          type: string
+          maxLength: 120
+          description: Optional unique display label; defaults to the hostname.
+        confirm_lan_origin:
+          type: string
+          maxLength: 512
+          description: Explicit administrator confirmation of the exact canonical private origin (`scheme://IP-literal:port`); required for RFC1918/IPv6 ULA literals and never accepted for loopback self-approval.
+    AiProviderCreateResponse:
+      type: object
+      required: [provider]
+      properties:
+        provider: { $ref: '#/components/schemas/AiProvider' }
+    AiModelDiscoveryRequest:
+      type: object
+      required: [provider]
+      additionalProperties: false
+      description: |
+        Explicit on-demand model discovery by approved provider ID. Works
+        before any model/settings save and sends no lab context. A non-empty
+        transient `api_key` overrides an exactly target-bound stored session
+        key for this request only; otherwise a key bound to that exact
+        provider record is used, or the GET is keyless. Nothing (models,
+        settings, key) is persisted by discovery.
+      properties:
+        provider:
+          type: string
+          description: Approved provider ID from the shared registry (`AiProvider.id`), including config/env URL-shaped IDs.
+        api_key:
+          type: string
+          writeOnly: true
+          maxLength: 2048
+          description: Optional transient write-only key; never persisted, echoed, logged or audited.
+    AiModelDiscoveryResult:
+      type: object
+      required: [provider, label, url, source, models, truncated]
+      additionalProperties: false
+      properties:
+        provider: { type: string }
+        label: { type: string }
+        url: { type: string, format: uri }
+        source: { type: string, enum: [config, database] }
+        models:
+          type: array
+          maxItems: 200
+          items: { type: string, maxLength: 128 }
+          description: Validated, trimmed, deduplicated model IDs from `data[].id`, capped at 200.
+        truncated:
+          type: boolean
+          description: True when valid unique entries exceeded the 200-model cap.
     AiMcpServer:
       type: object
       required: [id, label, url, builtin]
@@ -1172,6 +1271,27 @@ components:
         label: { type: string }
         url: { type: string, description: "Connection info: `/mcp` for builtin, or the approved remote MCP endpoint URL." }
         builtin: { type: boolean }
+    AiRuntimeUpdate:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled:
+          type: boolean
+          description: Strict JSON boolean; strings, integers, null and extra fields answer 422.
+    AiRuntimeState:
+      type: object
+      required: [ai_enabled, ai_enabled_default, ai_enabled_override]
+      properties:
+        ai_enabled:
+          type: boolean
+          description: Effective runtime value used by all AI/assistant routes and UI state.
+        ai_enabled_default:
+          type: boolean
+          description: Config/environment/default value used when no saved override exists.
+        ai_enabled_override:
+          type: [boolean, "null"]
+          description: Saved server-wide administrator override from SQLite settings, or null when unset.
     AiSettingsState:
       type: object
       required:
@@ -1180,6 +1300,9 @@ components:
         - mcp_servers
         - configured
         - ai_enabled
+        - ai_enabled_default
+        - ai_enabled_override
+        - mcp_auth
         - mcp_enabled
         - starter_actions
         - context_notice
@@ -1212,7 +1335,44 @@ components:
             provider_api_key:
               type: boolean
               description: "Write-only session credential present and bound to the currently selected provider endpoint; never returned."
-        ai_enabled: { type: boolean }
+        ai_enabled:
+          type: boolean
+          description: Effective runtime value (saved server-wide override, else config/environment default).
+        ai_enabled_default:
+          type: boolean
+          description: Config/environment/default value used only when no saved runtime override exists.
+        ai_enabled_override:
+          type: [boolean, "null"]
+          description: Saved SQLite administrator runtime override, or null when unset.
+        mcp_auth:
+          type: object
+          required: [builtin_read_only_eligible, builtin_read_only_automatic, automatic_read_only_active, manual_token_configured]
+          description: |
+            Metadata for the selected MCP credential mode. It never carries
+            token material and GET does not issue automatic credentials.
+            `builtin_read_only_eligible` is the stable selection/identity
+            eligibility (built-in selected and non-guest signed-in user),
+            independent of the AI/MCP enabled gates. The effective
+            `builtin_read_only_automatic` and `automatic_read_only_active`
+            fields are true only when BOTH effective runtime `ai_enabled` and
+            `mcp_enabled` are true; they are false while either feature is
+            disabled so clients never advertise a ready/no-token-use state
+            that cannot be used. Inline runtime AI toggles can recompute
+            effective readiness from the stable eligibility field without
+            refetching or losing drafts.
+          properties:
+            builtin_read_only_eligible:
+              type: boolean
+              description: Stable true when the built-in server is selected and the signed-in user is not a guest; independent of AI/MCP enablement gates.
+            builtin_read_only_automatic:
+              type: boolean
+              description: Effective availability of the automatic built-in read-only credential; true only when eligibility is true and both runtime AI and MCP are enabled.
+            automatic_read_only_active:
+              type: boolean
+              description: True only when effective automatic availability is true and no manual session token is configured.
+            manual_token_configured:
+              type: boolean
+              description: True when a manual write-only session token is stored for the selected MCP target (used first; clearing it falls back to automatic read-only on built-in only).
         mcp_enabled: { type: boolean }
         starter_actions:
           type: array
@@ -1310,7 +1470,14 @@ components:
         action: { type: string, enum: [explain_topology, suggest_improvements, troubleshoot_topology, followup] }
         answer:
           type: string
-          description: "Model answer; over-cap prose answers are truncated on a UTF-8 character boundary with the ellipsis counted in the byte budget."
+          description: "Model answer in Markdown (rendered safely by the editor drawer). Over-cap prose answers are truncated on a UTF-8 character boundary with the ellipsis counted in the byte budget; use the additive truncated/truncation_reason fields to distinguish complete, provider-length and server-cap answers."
+        truncated:
+          type: boolean
+          description: "Additive answer metadata; true when the provider reported a length finish_reason (length/max_tokens/max_output_tokens) or the server byte cap shortened the answer, false for a complete response within the cap. Older responses may omit it."
+        truncation_reason:
+          type: [string, "null"]
+          enum: [provider_length, server_byte_limit, null]
+          description: "Additive reason paired with truncated: provider_length for a provider length finish_reason and server_byte_limit when the server shortened over-cap prose. Null/absent for a complete answer; unsupported finish_reason metadata is ignored safely."
         model: { type: string }
         provider: { type: string }
         provider_label: { type: string }
@@ -2112,17 +2279,241 @@ paths:
                   revoked: { type: integer, minimum: 0 }
         '401': { description: Authentication required }
         '403': { description: Invalid CSRF token }
+  /api/v2/ai/providers:
+    post:
+      tags: [ai]
+      summary: Create a shared administrator-managed model provider
+      description: |
+        Administrator browser session and CSRF required. Creates a shared
+        OpenAI-compatible provider record with a stable non-reused ID and
+        nonsecret SQLite fields only. No outbound HTTP or DNS request is made
+        on add. HTTP and HTTPS are accepted for public destinations. RFC1918
+        and IPv6 ULA private literals require explicit administrator
+        confirmation of the exact canonical origin via `confirm_lan_origin`;
+        the target-specific approval is persisted atomically with the provider
+        row (no config-file change or operator allowlist needed). Loopback
+        literals are not self-approved (operator allowlist/config/environment
+        only). Wildcards/CIDRs/hostnames are never approved; link-local/
+        metadata/multicast/reserved/CGNAT/mapped/ambiguous forms and URL
+        credentials/query/fragments are rejected. Config/environment providers
+        stay read-only legacy entries; URL and label collisions are rejected
+        deterministically. HTTP is unencrypted and the UI warns about exposed
+        model keys/lab context. Creation is audited with safe metadata (no
+        credentials).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiProviderCreate' }
+      responses:
+        '201':
+          description: Provider created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiProviderCreateResponse' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token or administrator role required }
+        '422': { description: "Invalid/unsafe URL, label collision, or URL/read-only collision" }
+  /api/v2/ai/providers/{id}:
+    delete:
+      tags: [ai]
+      summary: Remove an administrator-created shared model provider
+      description: |
+        Administrator browser session and CSRF required. Removes only
+        database-created provider records; config/environment entries answer
+        409 and are read-only. Removal immediately revokes future discovery,
+        test and inference calls for that record. Existing per-user selections
+        are left unapproved rather than silently retargeted, and stored session
+        keys bound to the removed record's immutable identity cannot bind to a
+        recreated endpoint. Removal is audited with safe metadata.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Provider removed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data:
+                    type: object
+                    required: [removed]
+                    properties:
+                      removed: { type: string }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token or administrator role required }
+        '404': { description: Model provider not found }
+        '409': { description: Configuration-defined model provider is read-only }
+  /api/v2/ai/models:
+    post:
+      tags: [ai]
+      summary: Discover model suggestions for one approved provider on demand
+      description: |
+        Browser session and CSRF required (available to signed-in non-admin
+        users too). Performs a bounded GET `<canonical OpenAI base>/models`
+        using the shared registry; host-only URLs canonicalize to `/v1`,
+        explicit prefixes are preserved, and legacy `/chat/completions`
+        configuration URLs derive their models path without retargeting chat
+        or saved credentials. Works before a first save and is independent of
+        any saved model. A transient `api_key` overrides an exactly
+        target-bound stored session key; otherwise the stored key is used only
+        when bound to that exact provider identity, or the request is keyless
+        (an absent/cleared key omits the `Authorization` header entirely; an
+        empty `Bearer` header is never sent).
+        No lab context, settings, model list or credential is persisted; audit
+        rows and errors never include secrets, headers or response bodies.
+        Browser-created providers enforce strict managed egress at the actual
+        transport on every request for HTTP and HTTPS: public DNS answers must
+        all be public (never followed into the LAN) and are pinned at cURL;
+        private literals are allowed only while the currently resolved exact
+        managed provider ID/URL/scheme/origin has its persisted target-specific
+        approval (or, for pre-migration/loopback compatibility, the current
+        operator allowlist); another row does not inherit approval. Proxies
+        and redirects are disabled; HTTPS keeps TLS verification; link-local/
+        metadata/multicast/reserved/mapped/ambiguous destinations and unsafe
+        transport fallbacks fail closed. Removing a managed provider deletes
+        its approval and blocks discovery/chat/probe immediately; removing a
+        legacy allowlist origin disables legacy rows with no bypass. Trusted
+        config/env provider entries accept HTTP/HTTPS (including private
+        hostnames and loopback/keyless) under the existing bounded rules;
+        remote MCP keeps its unchanged HTTPS policy. Returns 409 with zero outbound
+        transport when AI is disabled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiModelDiscoveryRequest' }
+      responses:
+        '200':
+          description: Discovered model suggestions (not persisted)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiModelDiscoveryResult' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token }
+        '409': { description: AI feature disabled (no outbound call) }
+        '422': { description: Missing/unapproved provider or invalid request field/key shape }
+        '502': { description: "Provider rejected/failed discovery, invalid response, policy-blocked destination, or transport policy unavailable" }
+        '504': { description: Model provider timed out }
+  /api/v2/ai/providers/{id}/models:
+    post:
+      tags: [ai]
+      summary: Discover model suggestions for one approved provider ID (path form)
+      description: |
+        Path-ID spelling of `POST /api/v2/ai/models` with the same session+CSRF,
+        bounded GET, transient/target-bound key, no-persistence, no-lab-context,
+        sanitized-error and strict per-request HTTP/HTTPS target-approval/legacy
+        LAN allowlist egress rules. Use the body form for
+        URL-shaped config/env provider IDs that contain slashes.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiModelDiscoveryRequest' }
+      responses:
+        '200':
+          description: Discovered model suggestions (not persisted)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiModelDiscoveryResult' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token }
+        '409': { description: AI feature disabled (no outbound call) }
+        '422': { description: "Missing/unapproved provider, mismatched provider, or invalid request field/key shape" }
+        '502': { description: "Provider rejected/failed discovery, invalid response, policy-blocked destination, or transport policy unavailable" }
+        '504': { description: Model provider timed out }
+  /api/v2/ai/enabled:
+    put:
+      tags: [ai]
+      summary: Set the server-wide AI assistant runtime override
+      description: |
+        Administrator browser session and CSRF required. Accepts only the
+        strict boolean field `enabled`; strings, integers, null and unknown
+        fields answer 422. The saved choice is stored server-side in the
+        existing SQLite settings table (no config file or environment edit,
+        no service reload and no outbound call). Precedence: a saved override
+        always wins, including a saved `false` over a true config/environment
+        default and a saved `true` over a false/default-disabled config;
+        with no saved override the existing `TERALAB_AI_ENABLED`/`ai_enabled`
+        default applies (false when unset). The effective value is read per
+        request across browser sessions and worker restarts, and is used by
+        assistant/context, model discovery, connection tests, generation and
+        fault routes plus the UI status/switch. Disabling keeps settings and
+        provider-management access but makes every AI operation fail closed
+        with 409 and zero model/MCP transport. The toggle is audited with only
+        the safe resulting `ai_enabled` boolean and never changes MCP
+        enablement, provider approvals, saved preferences/credentials or
+        outbound target policy.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AiRuntimeUpdate' }
+      responses:
+        '200':
+          description: Effective AI runtime state snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, data]
+                properties:
+                  status: { type: string, enum: [success] }
+                  data: { $ref: '#/components/schemas/AiRuntimeState' }
+        '401': { description: Authentication required or not a browser session }
+        '403': { description: Invalid CSRF token or administrator role required }
+        '422': { description: "Body must contain only a strict boolean enabled field" }
   /api/v2/ai/settings:
     get:
       tags: [ai]
       summary: Read per-user AI preferences and session setup status
       description: |
         Requires a browser session cookie. Returns the caller's persisted
-        nonsecret AI/MCP preferences, administrator-approved provider and MCP
-        server lists, session credential presence flags, feature flags, starter
-        actions and the context notice. Write-only MCP tokens and provider API
-        keys are never returned. Preferences persist per user; credentials are
-        session-scoped and are removed when the session logs out or is revoked.
+        nonsecret AI/MCP preferences, the shared approved provider and MCP
+        server lists (config/env entries read-only plus administrator-created
+        records), session credential presence flags, effective and default
+        runtime AI feature flags (`ai_enabled`, `ai_enabled_default`,
+        `ai_enabled_override`), MCP credential mode metadata (`mcp_auth`),
+        MCP feature flag, starter actions and the context notice. Write-only
+        MCP tokens, automatic internal credentials and provider API keys are
+        never returned. `mcp_auth.builtin_read_only_eligible` is the stable
+        built-in/non-guest identity eligibility; effective
+        `mcp_auth.builtin_read_only_automatic` and
+        `mcp_auth.automatic_read_only_active` are true only while BOTH effective
+        runtime AI and MCP are enabled, and advertise the ready mode before
+        first use without creating a credential during GET. Disabled AI/MCP
+        metadata never reports the automatic credential as available/active.
+        Logged-in non-guest users can use basic assistant/MCP test without a
+        manual token while enabled, while manual tokens remain honored and
+        Generate a Lab / Inject a Fault require a manual read+write token.
+        Preferences persist per user; manual credentials are session-scoped and
+        are removed when the session logs out or is revoked.
       responses:
         '200':
           description: AI settings state
@@ -2140,7 +2531,10 @@ paths:
       description: |
         Browser session and CSRF required. Nonsecret preferences are validated
         against administrator-approved provider endpoints and MCP servers;
-        unapproved endpoints/servers answer 422. `mcp_token` and
+        unapproved endpoints/servers answer 422. This per-user endpoint cannot
+        change the server-wide runtime AI switch (`ai_enabled` is rejected as
+        an unsupported field; use `PUT /api/v2/ai/enabled` as an administrator).
+        `mcp_token` and
         `provider_api_key` are write-only and session-scoped: they are stored
         encrypted server-side and bound to the selected MCP server / provider
         endpoint target, never echoed, never placed in browser storage, chat,
@@ -2152,7 +2546,11 @@ paths:
         credential unless a new credential is supplied in the same request;
         mismatched/unbound stored credentials are never decrypted or sent.
         Empty token/key fields keep the current session value only while its
-        binding matches; use the clear flags to remove them.
+        binding matches; use the clear flags to remove them. Clearing a
+        provider key makes model calls keyless (no Authorization header);
+        clearing or omitting a built-in MCP token falls back to the automatic
+        read-only session credential, while remote MCP still requires a manual
+        token. Explicit invalid built-in tokens are rejected and never bypassed.
       requestBody:
         required: true
         content:
@@ -2177,16 +2575,23 @@ paths:
       tags: [ai]
       summary: Test the MCP or model connection independently
       description: |
-        Browser session and CSRF required. `target: mcp` verifies the stored
-        MCP token (for builtin `/mcp` ownership and read scope) and performs a
-        read-scoped `list_labs` MCP call without contacting the model provider.
-        `target: model` sends a tiny bounded probe to the selected
-        administrator-approved OpenAI-compatible endpoint without using MCP.
-        When the AI feature is disabled (or MCP is disabled for its target),
-        both targets fail with 409 before any outbound model or MCP call; the
-        failure audit records `http_409`. Secrets are never returned or logged;
-        connection failures answer 502 or 504 and setup/token issues fail
-        clearly with 409/422.
+        Browser session and CSRF required. `target: mcp` verifies an explicitly
+        stored built-in MCP token (for builtin `/mcp` ownership and read scope)
+        and performs a read-scoped `list_labs` MCP call without contacting the
+        model provider. When the built-in target has no manual token, a
+        signed-in non-guest browser session uses a lazy automatic read-only
+        in-process credential (never for guests, remote MCP servers,
+        generation/fault write flows, disabled features or public bearer
+        access); explicit invalid/revoked manual tokens are rejected rather
+        than bypassed. Remote MCP servers always require their own manually
+        supplied token. `target: model` sends a tiny bounded probe to the
+        selected administrator-approved OpenAI-compatible endpoint without
+        using MCP; a keyless provider sends no `Authorization` header at all
+        (never an empty `Bearer`). When the AI feature is disabled (or MCP is
+        disabled for its target), both targets fail with 409 before any
+        outbound model or MCP call; the failure audit records `http_409`.
+        Secrets are never returned or logged; connection failures answer 502 or
+        504 and setup/token issues fail clearly with 409/422.
       requestBody:
         required: true
         content:
@@ -2225,9 +2630,18 @@ paths:
         is bounded on UTF-8 character boundaries (the ellipsis/truncation marker
         counts toward the byte budget) and separated from system instructions as
         untrusted data; over-cap prose answers are truncated at a UTF-8 boundary
-        instead of failing. Model output is not authority for mutations and no
-        write tool is available. Secrets, prompts and answers are never logged
-        or audited.
+        instead of failing. The assistant system prompt requests clear Markdown
+        (headings, paragraphs, lists, emphasis, inline/fenced code and safe
+        links); the UI renders it as escaped text/Vue nodes without raw HTML,
+        external images or unsafe link schemes. The interactive answer token
+        budget defaults to 4096 tokens (explicit `ai_max_output_tokens` /
+        `TERALAB_AI_MAX_OUTPUT_TOKENS` overrides are honored; model probes stay
+        at 16 tokens and generation/fault budgets use their own config keys).
+        Provider length finish_reason and the server byte cap are reported
+        truthfully through additive `truncated`/`truncation_reason` metadata and
+        a UI note without making extra provider calls. Model output is not
+        authority for mutations and no write tool is available. Secrets, prompts
+        and answers are never logged or audited.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:

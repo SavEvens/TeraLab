@@ -103,7 +103,15 @@
             <strong>{{ message.role === 'user' ? 'You' : 'Assistant' }}</strong>
             <span v-if="message.revision" class="badge">rev {{ message.revision }}</span>
           </header>
-          <p class="ai-message-text">{{ message.text }}</p>
+          <AiMarkdown v-if="message.role === 'assistant'" :source="message.text" />
+          <p v-else class="ai-message-text">{{ message.text }}</p>
+          <p
+            v-if="message.role === 'assistant' && message.truncated"
+            class="warn ai-message-truncated-note"
+            role="status"
+            data-test="assistant-truncated-note"
+            :data-reason="message.truncationReason || 'unknown'"
+          >{{ truncationNote(message) }}</p>
           <div v-if="message.evidence?.length" class="ai-evidence" data-test="assistant-evidence">
             <h3>Source &amp; evidence</h3>
             <ul>
@@ -142,6 +150,8 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { api } from '../api'
+import { session } from '../stores/session'
+import AiMarkdown from './AiMarkdown.vue'
 
 const props = defineProps({
   labId: { type: String, required: true },
@@ -171,13 +181,27 @@ const refreshNotice = ref('')
 const actions = computed(() => settingsState.value?.starter_actions?.length
   ? settingsState.value.starter_actions
   : DEFAULT_ACTIONS)
+const mcpCredentialAvailable = computed(() => {
+  const state = settingsState.value
+  if (!state) return false
+  if (state.configured?.mcp_token === true) return true
+  const auth = state.mcp_auth
+  let eligible = state.settings?.mcp_server === 'builtin' && session.user?.guest !== true
+  if (auth && typeof auth.builtin_read_only_eligible === 'boolean') {
+    eligible = auth.builtin_read_only_eligible
+  } else if (auth && typeof auth.builtin_read_only_automatic === 'boolean') {
+    eligible = auth.builtin_read_only_automatic
+  }
+  return eligible && state.mcp_enabled === true && state.ai_enabled === true
+})
+
 const setupWarnings = computed(() => {
   const state = settingsState.value
   if (!state) return []
   const warnings = []
   if (!state.ai_enabled) warnings.push('AI assistant is disabled by an administrator.')
   if (!state.mcp_enabled) warnings.push('MCP is disabled on this server.')
-  if (!state.configured?.mcp_token) warnings.push('No MCP API token is configured for this session.')
+  if (!mcpCredentialAvailable.value) warnings.push('No MCP API token is configured for this session.')
   if (!state.configured?.provider_api_key && !state.settings?.endpoint) {
     warnings.push('Select an approved model provider and model in AI & MCP settings.')
   }
@@ -225,6 +249,16 @@ function pushMessage(role, text, extra = {}) {
   messages.value.push({ id: nextMessageId++, role, text, ...extra })
 }
 
+function truncationNote(message) {
+  if (message.truncationReason === 'provider_length') {
+    return 'The model stopped at its output length limit; the answer may be incomplete.'
+  }
+  if (message.truncationReason === 'server_byte_limit') {
+    return 'The answer was shortened to the server byte limit and may be incomplete.'
+  }
+  return 'The answer may be truncated and incomplete.'
+}
+
 async function sendRequest(payload, userText) {
   if (props.dirty || sending.value) return
   error.value = ''
@@ -235,6 +269,8 @@ async function sendRequest(payload, userText) {
     pushMessage('assistant', data.answer, {
       revision: data.revision,
       evidence: data.evidence || [],
+      truncated: data.truncated === true,
+      truncationReason: typeof data.truncation_reason === 'string' ? data.truncation_reason : '',
       meta: `Source: saved revision ${data.revision} · ${data.provider_label || data.provider} · ${data.model}`
     })
   } catch (exception) {

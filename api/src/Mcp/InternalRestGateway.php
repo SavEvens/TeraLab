@@ -110,7 +110,8 @@ final class InternalRestGateway implements TeraLabGateway
         $request = $request
             ->withHeader('Authorization', 'Bearer ' . $this->bearer)
             ->withHeader('Accept', 'application/json')
-            ->withAttribute('teralab.client_ip', $this->clientIp);
+            ->withAttribute('teralab.client_ip', $this->clientIp)
+            ->withAttribute('teralab.internal_mcp_gateway', true);
 
         foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);

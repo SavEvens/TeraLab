@@ -47,6 +47,9 @@ vi.mock('../src/api', () => ({
     aiSettings: vi.fn(),
     saveAiSettings: vi.fn(),
     aiTest: vi.fn(),
+    createAiProvider: vi.fn(),
+    deleteAiProvider: vi.fn(),
+    discoverAiModels: vi.fn(),
     demoStatus: vi.fn(),
     demoSweep: vi.fn(),
     maintenance: vi.fn(),
@@ -2445,7 +2448,7 @@ describe('SystemView account settings', () => {
     expect(account.text()).toContain('Account')
     expect(account.text()).toContain('Change the password for your own account.')
     expect(wrapper.find('[data-test="instance-settings-form"]').exists()).toBe(false)
-    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
 
     const changePassword = account.findAll('button').find((button) => button.text() === 'Change password')
     expect(changePassword).toBeTruthy()
@@ -2458,16 +2461,19 @@ describe('SystemView account settings', () => {
     wrapper.unmount()
   })
 
-  it('shows regular users Account and AI & MCP without the privileged instance form', async () => {
+  it('shows regular users Account in Settings and AI & MCP in its own tab without the privileged instance form', async () => {
     session.user = { id: 'user3', username: 'viewer', role: 'user' }
     const wrapper = await mountSystemApp()
     await openSystemTab(wrapper, 'Settings')
 
     expect(wrapper.find('.account-block').exists()).toBe(true)
     expect(wrapper.find('[data-test="instance-settings-form"]').exists()).toBe(false)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
     const aiSection = wrapper.get('#ai-mcp')
     expect(aiSection.get('h2').text()).toBe('AI & MCP')
     expect(aiSection.find('.ai-settings-form').exists()).toBe(true)
+    expect(aiSection.find('[data-test="open-provider-manager"]').exists()).toBe(false)
     expect(wrapper.find('.settings-panel:not(.demo-panel)').text()).not.toContain('Retention and limits')
     expect(wrapper.text()).not.toContain('Session TTL (seconds)')
     expect(wrapper.text()).not.toContain('Max upload (bytes)')
@@ -2487,7 +2493,10 @@ describe('SystemView account settings', () => {
     expect(account.exists()).toBe(true)
     expect(account.findAll('button').some((button) => button.text() === 'Change password')).toBe(true)
     expect(wrapper.find('[data-test="instance-settings-form"] button[type="submit"]').element.disabled).toBe(false)
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
     expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(true)
+    expect(wrapper.find('[data-test="open-provider-manager"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
@@ -2504,7 +2513,9 @@ describe('SystemView account settings', () => {
         if (element.classList.contains('maintenance-block')) return 'maintenance'
         return 'account'
       })
-    expect(order).toEqual(['account', 'instance', 'ai', 'maintenance'])
+    expect(order).toEqual(['account', 'instance', 'maintenance'])
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
     expect(wrapper.get('#ai-mcp h2').text()).toBe('AI & MCP')
     expect(wrapper.get('#ai-mcp').element.closest('form')).toBe(null)
     expect(wrapper.findAll('form').every((form) => form.element.querySelector('form') === null)).toBe(true)
@@ -2523,12 +2534,14 @@ describe('SystemView account settings', () => {
     expect(api.saveSettings).not.toHaveBeenCalled()
     expect(api.maintenance).not.toHaveBeenCalled()
 
+    await openSystemTab(wrapper, 'Settings')
     await wrapper.get('[data-test="instance-settings-form"]').trigger('submit')
     await flushPromises()
     expect(api.saveSettings).toHaveBeenCalledTimes(1)
     expect(api.saveAiSettings).toHaveBeenCalledTimes(1)
     expect(api.maintenance).not.toHaveBeenCalled()
 
+    await openSystemTab(wrapper, 'AI & MCP')
     await wrapper.get('[data-test="test-mcp"]').trigger('click')
     await wrapper.get('[data-test="test-model"]').trigger('click')
     await flushPromises()
@@ -2544,6 +2557,8 @@ describe('SystemView account settings', () => {
     api.aiSettings.mockResolvedValue({ data: { ...aiSettingsFixture(), configured: { mcp_token: true, provider_api_key: true } } })
     const wrapper = await mountSystemApp()
     await openSystemTab(wrapper, 'Settings')
+    expect(wrapper.find('#ai-mcp .ai-settings-form').exists()).toBe(false)
+    await openSystemTab(wrapper, 'AI & MCP')
 
     await wrapper.get('#ai-mcp input[aria-label="Clear MCP API token"]').setValue(true)
     await wrapper.get('#ai-mcp input[aria-label="Clear provider API key"]').setValue(true)
