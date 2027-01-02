@@ -60,12 +60,17 @@ final class LegacyAuthTest extends TestCase
             ':now' => time(),
         ]);
 
+        // Explicit synthetic pre-cutoff timestamp keeps this one-time
+        // acceptance/rehash contract covered after the production retirement
+        // date; the production cutoff itself is not weakened.
         $auth = new AuthService(
             $this->pdo,
             new PasswordPolicy(),
             new RateLimiter($this->pdo),
             new AuditLogger($this->pdo),
             $this->config,
+            null,
+            time() + 3600,
         );
 
         $session = $auth->login('legacyadmin', $legacyPassword, '127.0.0.1', 'phpunit');
@@ -83,6 +88,7 @@ final class LegacyAuthTest extends TestCase
 
     public function testLegacyLoginAfterTheCutoffRequiresAnAdministratorReset(): void
     {
+        self::assertSame(1798761600, AuthService::LEGACY_HASH_CUTOFF);
         $legacyPassword = 'Legacy-Pass-2026!';
         $this->insertLegacyUser($legacyPassword);
 
