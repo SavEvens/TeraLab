@@ -100,7 +100,7 @@ A complete copyable example is in
 | `TERALAB_AI_REQUEST_TIMEOUT` | `ai_request_timeout_seconds` | `30` | Bounded outbound model/MCP timeout |
 | `TERALAB_AI_MAX_CONTEXT_BYTES` | `ai_max_context_bytes` | `65536` | Maximum bounded lab context sent to the model |
 | `TERALAB_AI_MAX_MESSAGE_BYTES` | `ai_max_message_bytes` | `4096` | Maximum free-form follow-up length |
-| `TERALAB_AI_MAX_OUTPUT_TOKENS` | `ai_max_output_tokens` | `1024` | Maximum model completion tokens |
+| `TERALAB_AI_MAX_OUTPUT_TOKENS` | `ai_max_output_tokens` | `4096` | Maximum interactive assistant answer completion tokens (explicit values are honored; model connection probes stay capped at 16 tokens; generation/fault use their separate limits below) |
 
 Model-provider URLs in config/env accept HTTP and HTTPS, including private
 hostnames and loopback. Remote MCP URLs keep the existing policy: HTTPS except
@@ -369,7 +369,14 @@ and saved revision. Starter actions are:
 - **Troubleshoot the topology** (adds `get_node_status` for running nodes)
 
 A free-form follow-up uses the same bounded read-only evidence. Context preview
-shows the exact bounded context and exclusions before sending.
+shows the exact bounded context and exclusions before sending. The assistant
+system prompt asks for clear Markdown (short headings, paragraphs, ordered or
+unordered lists, emphasis, inline/fenced code and safe http(s) links). Assistant
+answers render through a dependency-free, escaped Vue node renderer: raw HTML,
+images, scripts and unsafe link schemes (such as `javascript:`/`data:`) stay
+literal text, while user messages remain plain text. The drawer is at least one
+third of the viewport width on desktop/wide screens and expands to nearly full
+width on narrow/mobile screens without horizontal overflow.
 
 If there are unsaved canvas edits, the drawer disables sends and offers **Save
 and refresh context**. Saving updates the pinned revision and reports the
@@ -382,9 +389,18 @@ evidence, applies the configured byte limit with explicit truncation markers,
 and treats model text as non-authoritative. Bounded context fields, audit/
 diagnostic text and assistant answers are truncated on UTF-8 character
 boundaries; the `…` suffix counts toward the byte budget, so context preview
-stays valid JSON and answers remain within their byte cap. Only read-only MCP
-tools are available; write/lifecycle tools are never invoked or offered to the
-model.
+stays valid JSON and answers remain within their byte cap. The interactive
+answer token budget defaults to `4096`; an explicit `ai_max_output_tokens` /
+`TERALAB_AI_MAX_OUTPUT_TOKENS` value is still honored, tiny model connection
+probes stay capped at 16 tokens, and generation/fault retain their independent
+`ai_generate_max_output_tokens` budgets. A provider `finish_reason` of `length`
+(also `max_tokens`/`max_output_tokens`) or the 64 KiB server answer cap sets the
+additive response fields `truncated: true` and `truncation_reason`
+(`provider_length` or `server_byte_limit`), and the UI shows a truthful
+incomplete-answer note; complete responses leave `truncated: false` and
+`truncation_reason: null`. No extra provider calls are made to extend an
+already-truncated answer. Only read-only MCP tools are available; write/
+lifecycle tools are never invoked or offered to the model.
 
 ## Inject a Fault (editor practice challenges)
 
@@ -490,12 +506,15 @@ Clear errors are returned without secrets, tool payloads or model bodies:
   Fault preview) → 502 `The model provider answer exceeded the maximum size
   limit.`, with a failure audit row (`http_502`); structured JSON is never
   truncated or reported as a generic invalid-JSON error. Assistant prose
-  answers over their cap are truncated at a UTF-8 boundary instead (200).
+  answers over their 64 KiB cap are truncated at a UTF-8 boundary instead (200,
+  `truncated: true`, `truncation_reason: server_byte_limit`); a provider length
+  finish_reason similarly returns the partial answer with `truncated: true`,
+  `truncation_reason: provider_length`.
 - Model/MCP connection rejection or timeout → 502/504 without credentials.
 
 Local audit rows record action, lab id, revision, tool names, model/provider id,
-outcome, safe error code and duration only; prompts, answers, lab evidence,
-tokens and keys are never logged.
+outcome, safe error code, duration and safe answer/context truncation booleans
+only; prompts, answers, lab evidence, tokens and keys are never logged.
 
 ## API summary
 
@@ -506,7 +525,7 @@ tokens and keys are never logged.
 - `DELETE /api/v2/ai/providers/{id}` — administrator session+CSRF remove a created provider and its LAN approval atomically (config/env entries are read-only `409`); revokes new calls and never retargets keys or selections.
 - `POST /api/v2/ai/models` — session+CSRF explicit on-demand discovery by approved provider ID with optional transient write-only key; no persistence, no lab context, keyless requests omit `Authorization`, strict per-request egress for created providers (HTTP/HTTPS public DNS pinned, exact allowlisted LAN literals, proxies/redirects off, TLS verified for HTTPS, fail-closed transport), `409` with zero outbound when AI is disabled.
 - `POST /api/v2/ai/test` — independent `{target: "mcp"|"model"}` connection test (CSRF); built-in MCP uses a manual token if stored (even invalid is rejected) else lazy automatic read-only session credential for non-guests; remote MCP requires manual token; keyless model sends no Authorization; `409` when AI is disabled with no outbound call.
-- `POST /api/v2/labs/{id}/ai/assistant` — pinned-revision read-only answer (CSRF).
+- `POST /api/v2/labs/{id}/ai/assistant` — pinned-revision read-only Markdown answer with evidence, context and additive `truncated`/`truncation_reason` metadata (CSRF).
 - `POST /api/v2/labs/{id}/ai/context` — bounded context preview without model call (CSRF).
 - `POST /api/v2/ai/generate/chat` — generate conversation/clarification/proposal (editor + write token).
 - `GET /api/v2/ai/generate/proposals/{id}` — owned active/imported proposal preview.

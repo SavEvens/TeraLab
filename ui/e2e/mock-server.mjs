@@ -465,6 +465,10 @@ export function startMockServer(port = 8099) {
   let aiRuntimeUpdates = 0
   let aiLastRuntime = null
   let aiRuntimeFail = false
+  let aiAssistantAnswer = ''
+  let aiAssistantTruncated = false
+  let aiAssistantTruncationReason = null
+  const aiAssistantRequests = []
   const aiFeature = { enabled: true, defaultEnabled: true, override: null, mcpEnabled: true }
   const aiConfigProviders = [
     {
@@ -662,6 +666,7 @@ export function startMockServer(port = 8099) {
         aiLastProviderAdd,
         aiRuntimeUpdates,
         aiLastRuntime,
+        aiAssistantRequests: [...aiAssistantRequests],
         labPutCount: lab1PutCount,
         lab2: {
           name: lab2.name,
@@ -828,6 +833,13 @@ export function startMockServer(port = 8099) {
       if (input.discover_empty !== undefined) aiDiscoverEmpty = input.discover_empty === true
       if (input.discover_delay_ms !== undefined) {
         aiDiscoverDelayMs = Math.max(0, Math.min(5000, Number(input.discover_delay_ms) || 0))
+      }
+      if (typeof input.assistant_answer === 'string') aiAssistantAnswer = input.assistant_answer
+      if (input.assistant_truncated !== undefined) aiAssistantTruncated = input.assistant_truncated === true
+      if (input.assistant_truncation_reason !== undefined) {
+        aiAssistantTruncationReason = typeof input.assistant_truncation_reason === 'string'
+          ? input.assistant_truncation_reason
+          : null
       }
       if (input.reset_users === true) {
         aiSettingsByUser.clear()
@@ -2288,6 +2300,54 @@ export function startMockServer(port = 8099) {
           stream_path: '/capture/stream',
           stream_header: 'X-TeraLab-Capture-Token',
           limits: { max_packets: 100000, max_bytes: 16777216, max_seconds: 300, snaplen: 0 }
+        }
+      })
+    }
+    const assistantMatch = /^\/api\/v2\/labs\/([^/]+)\/ai\/assistant$/.exec(path)
+    if (assistantMatch && request.method === 'POST') {
+      const actor = sessionUser(request)
+      if (!actor) return send(response, 401, { message: 'Authentication required.' })
+      if (!aiFeature.enabled) {
+        return send(response, 409, { message: 'The AI assistant is disabled by an administrator.' })
+      }
+      const input = await body(request)
+      const labId = decodeURIComponent(assistantMatch[1])
+      const action = typeof input.action === 'string' && input.action !== '' ? input.action : 'followup'
+      const revision = Number.isInteger(input.revision) ? input.revision : 1
+      aiAssistantRequests.push({
+        lab_id: labId,
+        action,
+        revision,
+        message: typeof input.message === 'string' ? input.message : ''
+      })
+      return send(response, 200, {
+        status: 'success',
+        data: {
+          lab_id: labId,
+          revision,
+          action,
+          answer: aiAssistantAnswer || 'R1 is connected to Net-1 at the saved revision.',
+          truncated: aiAssistantTruncated,
+          truncation_reason: aiAssistantTruncated ? aiAssistantTruncationReason : null,
+          model: 'test-model',
+          provider: 'local',
+          provider_label: 'Local approved model',
+          evidence: [
+            {
+              tool: 'get_lab_topology',
+              summary: 'Topology: 1 node, 1 network',
+              revision,
+              counts: { nodes: 1, networks: 1, links: 1 }
+            }
+          ],
+          warnings: [],
+          context: {
+            bytes: 420,
+            truncated: false,
+            includes_node_configs: false,
+            includes_console_output: false,
+            sent_to_external_model: true
+          }
         }
       })
     }

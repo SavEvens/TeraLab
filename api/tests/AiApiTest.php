@@ -155,7 +155,7 @@ final class AiApiTest extends TestCase
         array $mcpServers = [],
         int $aiMaxContextBytes = 65536,
         int $aiMaxMessageBytes = 1024,
-        int $aiMaxOutputTokens = 256,
+        ?int $aiMaxOutputTokens = 256,
     ): Config {
         if ($providers === []) {
             $providers = [
@@ -549,6 +549,8 @@ final class AiApiTest extends TestCase
         self::assertSame('system', $payload['messages'][0]['role']);
         self::assertSame('user', $payload['messages'][1]['role']);
         self::assertStringContainsString('untrusted data', $payload['messages'][0]['content']);
+        self::assertStringContainsString('Markdown', $payload['messages'][0]['content']);
+        self::assertStringContainsString('raw HTML', $payload['messages'][0]['content']);
         self::assertStringContainsString('untrusted lab data', $payload['messages'][1]['content']);
         self::assertStringContainsString('Saved lab revision: ' . $revision, $payload['messages'][1]['content']);
         self::assertStringNotContainsString('super-secret-config-marker', $modelRequest['body']);
@@ -699,6 +701,140 @@ final class AiApiTest extends TestCase
         self::assertStringEndsWith('…', $previewedDescription);
     }
 
+    public function testAssistantBudgetDefaultsOverridesProbeAndTruncationMetadata(): void
+    {
+        $lab = $this->createLab('Budget Lab', []);
+        $labId = (string) $lab['id'];
+        $revision = (int) $lab['revision'];
+        [$readToken] = $this->createToken('assistant-read', ['read']);
+        $save = $this->adminRequest('PUT', '/api/v2/ai/settings', [
+            'mcp_server' => 'builtin',
+            'provider' => 'local',
+            'endpoint' => self::PROVIDER_URL,
+            'model' => 'test-model',
+            'mcp_token' => $readToken,
+        ]);
+        self::assertSame(200, $save->getStatusCode(), (string) $save->getBody());
+
+        // Omitting the interactive budget uses the new 4096 default; generation
+        // and fault budgets keep their independent configured keys.
+        $this->switchApp($this->testConfig(aiMaxOutputTokens: null));
+        $this->httpRequests = [];
+        $defaultChat = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/assistant', [
+            'action' => 'explain_topology',
+            'revision' => $revision,
+        ]);
+        self::assertSame(200, $defaultChat->getStatusCode(), (string) $defaultChat->getBody());
+        $defaultData = $this->json($defaultChat)['data'];
+        self::assertFalse($defaultData['truncated']);
+        self::assertNull($defaultData['truncation_reason']);
+        self::assertCount(1, $this->httpRequests);
+        $defaultPayload = json_decode($this->httpRequest(0)['body'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(4096, $defaultPayload['max_tokens']);
+
+        // An explicitly configured limit is still honored.
+        $this->switchApp($this->testConfig(aiMaxOutputTokens: 128));
+        $this->httpRequests = [];
+        $overrideChat = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/assistant', [
+            'action' => 'explain_topology',
+            'revision' => $revision,
+        ]);
+        self::assertSame(200, $overrideChat->getStatusCode(), (string) $overrideChat->getBody());
+        $overridePayload = json_decode($this->httpRequest(0)['body'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(128, $overridePayload['max_tokens']);
+
+        // Tiny model connection probes stay tiny regardless of the answer budget.
+        $this->httpRequests = [];
+        $probe = $this->adminRequest('POST', '/api/v2/ai/test', ['target' => 'model']);
+        self::assertSame(200, $probe->getStatusCode(), (string) $probe->getBody());
+        self::assertCount(1, $this->httpRequests);
+        $probePayload = json_decode($this->httpRequest(0)['body'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame(16, $probePayload['max_tokens']);
+
+        // Provider length finish_reason is reported truthfully without extra calls.
+        $this->httpHandler = function (
+            string $method,
+            string $url,
+            array $headers,
+            string $body,
+            int $timeout,
+            int $maxBytes,
+        ): array {
+            $this->httpRequests[] = [
+                'method' => $method,
+                'url' => $url,
+                'headers' => $headers,
+                'body' => $body,
+            ];
+
+            return [
+                'status' => 200,
+                'body' => json_encode([
+                    'choices' => [[
+                        'index' => 0,
+                        'message' => ['role' => 'assistant', 'content' => 'Partial **answer**'],
+                        'finish_reason' => 'length',
+                    ]],
+                ], JSON_THROW_ON_ERROR),
+            ];
+        };
+        $this->httpRequests = [];
+        $length = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/assistant', [
+            'action' => 'explain_topology',
+            'revision' => $revision,
+        ]);
+        self::assertSame(200, $length->getStatusCode(), (string) $length->getBody());
+        $lengthData = $this->json($length)['data'];
+        self::assertSame('Partial **answer**', $lengthData['answer']);
+        self::assertTrue($lengthData['truncated']);
+        self::assertSame('provider_length', $lengthData['truncation_reason']);
+        self::assertCount(1, $this->httpRequests, 'length truncation must not trigger extra provider calls');
+
+        // Non-string or unsupported finish_reason metadata is ignored safely.
+        foreach ([
+            ['data'],
+            ['finish_reason' => ['unexpected']],
+            ['finish_reason' => 42],
+            [],
+        ] as $finishCase) {
+            $this->httpHandler = function (
+                string $method,
+                string $url,
+                array $headers,
+                string $body,
+                int $timeout,
+                int $maxBytes,
+            ) use ($finishCase): array {
+                $this->httpRequests[] = [
+                    'method' => $method,
+                    'url' => $url,
+                    'headers' => $headers,
+                    'body' => $body,
+                ];
+                $choice = [
+                    'index' => 0,
+                    'message' => ['role' => 'assistant', 'content' => 'Complete answer.'],
+                ] + $finishCase;
+
+                return [
+                    'status' => 200,
+                    'body' => json_encode(['choices' => [$choice]], JSON_THROW_ON_ERROR),
+                ];
+            };
+            $this->httpRequests = [];
+            $complete = $this->adminRequest('POST', '/api/v2/labs/' . $labId . '/ai/assistant', [
+                'action' => 'explain_topology',
+                'revision' => $revision,
+            ]);
+            self::assertSame(200, $complete->getStatusCode(), (string) $complete->getBody());
+            $completeData = $this->json($complete)['data'];
+            self::assertSame('Complete answer.', $completeData['answer']);
+            self::assertFalse($completeData['truncated']);
+            self::assertNull($completeData['truncation_reason']);
+            self::assertCount(1, $this->httpRequests);
+        }
+    }
+
     public function testAssistantTruncatesOverCapAnswerAtUtf8BoundaryWithAccurateAudit(): void
     {
         $lab = $this->createLab('Over-cap Answer Lab', []);
@@ -754,6 +890,8 @@ final class AiApiTest extends TestCase
         $answer = $decoded['data']['answer'] ?? null;
         self::assertIsString($answer);
         self::assertSame(str_repeat('a', 65533) . '…', $answer);
+        self::assertTrue($decoded['data']['truncated']);
+        self::assertSame('server_byte_limit', $decoded['data']['truncation_reason']);
         self::assertSame(1, preg_match('//u', $answer));
         self::assertLessThanOrEqual(65536, strlen($answer));
 
@@ -763,6 +901,7 @@ final class AiApiTest extends TestCase
         self::assertSame('success', (string) $rows[0]['result']);
         $details = json_decode((string) $rows[0]['details_json'], true, 512, JSON_THROW_ON_ERROR);
         self::assertSame('success', $details['outcome']);
+        self::assertTrue($details['truncated']);
     }
 
     public function testContextIsBoundedAndConfiguredExclusionsHold(): void

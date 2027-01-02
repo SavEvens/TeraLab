@@ -24,7 +24,14 @@ charset=utf-8` and the envelope
 
 ## AI assistant and AI & MCP settings
 
-The optional read-only editor assistant is disabled by default. See
+The optional read-only editor assistant is disabled by default. Its interactive
+answers default to 4096 output tokens (explicit `ai_max_output_tokens` /
+`TERALAB_AI_MAX_OUTPUT_TOKENS` overrides remain honored; model probes stay at 16
+tokens and generation/fault keep separate budgets), are requested in Markdown
+and rendered as escaped safe Vue nodes (no raw HTML, images or unsafe links).
+Provider length finish_reason or the 64 KiB server cap is reported truthfully
+through additive `truncated`/`truncation_reason` response metadata and a UI
+incomplete-answer note; complete answers stay `truncated: false`. See
 [AI-ASSISTANT.md](AI-ASSISTANT.md) for administrator-approved model/MCP
 configuration, the shared admin provider registry
 (`/api/v2/ai/providers`, `/api/v2/ai/models` on-demand model discovery and

@@ -1470,7 +1470,14 @@ components:
         action: { type: string, enum: [explain_topology, suggest_improvements, troubleshoot_topology, followup] }
         answer:
           type: string
-          description: "Model answer; over-cap prose answers are truncated on a UTF-8 character boundary with the ellipsis counted in the byte budget."
+          description: "Model answer in Markdown (rendered safely by the editor drawer). Over-cap prose answers are truncated on a UTF-8 character boundary with the ellipsis counted in the byte budget; use the additive truncated/truncation_reason fields to distinguish complete, provider-length and server-cap answers."
+        truncated:
+          type: boolean
+          description: "Additive answer metadata; true when the provider reported a length finish_reason (length/max_tokens/max_output_tokens) or the server byte cap shortened the answer, false for a complete response within the cap. Older responses may omit it."
+        truncation_reason:
+          type: [string, "null"]
+          enum: [provider_length, server_byte_limit, null]
+          description: "Additive reason paired with truncated: provider_length for a provider length finish_reason and server_byte_limit when the server shortened over-cap prose. Null/absent for a complete answer; unsupported finish_reason metadata is ignored safely."
         model: { type: string }
         provider: { type: string }
         provider_label: { type: string }
@@ -2623,9 +2630,18 @@ paths:
         is bounded on UTF-8 character boundaries (the ellipsis/truncation marker
         counts toward the byte budget) and separated from system instructions as
         untrusted data; over-cap prose answers are truncated at a UTF-8 boundary
-        instead of failing. Model output is not authority for mutations and no
-        write tool is available. Secrets, prompts and answers are never logged
-        or audited.
+        instead of failing. The assistant system prompt requests clear Markdown
+        (headings, paragraphs, lists, emphasis, inline/fenced code and safe
+        links); the UI renders it as escaped text/Vue nodes without raw HTML,
+        external images or unsafe link schemes. The interactive answer token
+        budget defaults to 4096 tokens (explicit `ai_max_output_tokens` /
+        `TERALAB_AI_MAX_OUTPUT_TOKENS` overrides are honored; model probes stay
+        at 16 tokens and generation/fault budgets use their own config keys).
+        Provider length finish_reason and the server byte cap are reported
+        truthfully through additive `truncated`/`truncation_reason` metadata and
+        a UI note without making extra provider calls. Model output is not
+        authority for mutations and no write tool is available. Secrets, prompts
+        and answers are never logged or audited.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
       requestBody:

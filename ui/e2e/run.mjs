@@ -3289,6 +3289,102 @@ try {
     editorDialog.dialogClosed = (await adminPage.locator('.ai-settings-dialog').count()) === 0
     editorDialog.drawerKept = (await adminPage.locator('#ai-assistant-drawer').count()) === 1
 
+    // Assistant answers render as safe Markdown with plain user text,
+    // truthful truncation notes and a >=1/3 viewport drawer on desktop/wide
+    // viewports (near-full width on mobile) without horizontal overflow.
+    const assistantMarkdown = [
+      '## Topology summary',
+      '',
+      'R1 is **connected** to `Net-1` at saved revision 3.',
+      '',
+      '- Observation: one link',
+      '- Suggestion: inspect redundancy',
+      '',
+      '1. First step',
+      '2. Second step',
+      '',
+      '```text',
+      'R1 eth0 -> Net-1',
+      '```',
+      '',
+      'Literal <script>alert(1)</script> and ![remote image](https://images.example.test/pic.png) and [unsafe](javascript:alert(1)) stay text.',
+      '',
+      'See [TeraLab docs](https://example.test/docs).'
+    ].join('\n')
+    await mockFetch('/__ai', {
+      assistant_answer: assistantMarkdown,
+      assistant_truncated: true,
+      assistant_truncation_reason: 'provider_length'
+    })
+    const assistantUserText = 'Show **plain** [user](https://example.test) text'
+    await adminPage.locator('textarea[aria-label="Follow-up question"]').fill(assistantUserText)
+    await adminPage.locator('.ai-followup button[type="submit"]').click()
+    await adminPage.waitForSelector('.ai-message.assistant [data-test="assistant-markdown"]', { timeout: 10000 })
+    await adminPage.waitForSelector('[data-test="assistant-truncated-note"]', { timeout: 10000 })
+    const assistantRendered = await adminPage.evaluate(() => {
+      const markdown = document.querySelector('.ai-message.assistant [data-test="assistant-markdown"]')
+      const user = document.querySelector('.ai-message.user .ai-message-text')
+      const note = document.querySelector('[data-test="assistant-truncated-note"]')
+      return {
+        headingText: markdown?.querySelector('h4')?.textContent?.trim() || '',
+        strongText: markdown?.querySelector('strong')?.textContent?.trim() || '',
+        inlineCode: markdown?.querySelector('code.ai-md-inline-code')?.textContent?.trim() || '',
+        codeBlock: markdown?.querySelector('pre.ai-md-code code')?.textContent?.trim() || '',
+        unorderedCount: markdown?.querySelectorAll('ul.ai-md-list li').length || 0,
+        orderedCount: markdown?.querySelectorAll('ol.ai-md-list li').length || 0,
+        linkHref: markdown?.querySelector('a')?.getAttribute('href') || '',
+        linkRel: markdown?.querySelector('a')?.getAttribute('rel') || '',
+        scriptCount: document.querySelectorAll('.ai-message.assistant script').length,
+        imageCount: document.querySelectorAll('.ai-message.assistant img').length,
+        unsafeLinkCount: [...(markdown?.querySelectorAll('a') || [])]
+          .filter((anchor) => !/^https?:\/\//i.test(anchor.getAttribute('href') || '')).length,
+        assistantText: markdown?.textContent || '',
+        userText: user?.textContent?.trim() || '',
+        userMarkupCount: user?.querySelectorAll('strong, a, code').length || 0,
+        noteText: note?.textContent?.trim() || '',
+        noteReason: note?.getAttribute('data-reason') || '',
+        assistantMessageCount: document.querySelectorAll('.ai-message.assistant').length,
+        userMessageCount: document.querySelectorAll('.ai-message.user').length
+      }
+    })
+    const measureAssistantDrawer = () => adminPage.evaluate(() => {
+      const drawer = document.querySelector('#ai-assistant-drawer')
+      const rect = drawer?.getBoundingClientRect()
+      const root = document.documentElement
+      return {
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        width: rect?.width || 0,
+        left: rect?.left || 0,
+        right: rect?.right || 0,
+        top: rect?.top || 0,
+        bottom: rect?.bottom || 0,
+        pageScrollWidth: root.scrollWidth,
+        pageClientWidth: root.clientWidth,
+        editorPresent: Boolean(document.querySelector('.editor')),
+        topbarPresent: Boolean(document.querySelector('.ed-topbar'))
+      }
+    })
+    const assistantDrawerDesktop = await measureAssistantDrawer()
+    await adminPage.setViewportSize({ width: 2560, height: 1440 })
+    await adminPage.waitForFunction(() => window.innerWidth === 2560 && document.querySelector('#ai-assistant-drawer'), null, { timeout: 10000 })
+    const assistantDrawerWide = await measureAssistantDrawer()
+    await adminPage.setViewportSize({ width: 390, height: 844 })
+    await adminPage.waitForFunction(() => window.innerWidth === 390 && document.querySelector('#ai-assistant-drawer'), null, { timeout: 10000 })
+    const assistantDrawerMobile = await measureAssistantDrawer()
+    await adminPage.setViewportSize({ width: 1440, height: 1000 })
+    await adminPage.waitForFunction(() => window.innerWidth === 1440 && document.querySelector('#ai-assistant-drawer'), null, { timeout: 10000 })
+    const assistantMockState = await readMockState()
+    const editorAssistant = {
+      rendered: assistantRendered,
+      expectedUserText: assistantUserText,
+      drawer: {
+        desktop: assistantDrawerDesktop,
+        wide: assistantDrawerWide,
+        mobile: assistantDrawerMobile
+      },
+      requests: assistantMockState.aiAssistantRequests || []
+    }
+
     shellAcceptance.adminSettings = {
       sectionOrder,
       separateAi,
@@ -3305,7 +3401,7 @@ try {
       automaticGate: automaticGateEvidence,
       shortcut
     }
-    shellAcceptance.editor = { bare: editorBare, dialog: editorDialog }
+    shellAcceptance.editor = { bare: editorBare, dialog: editorDialog, assistant: editorAssistant }
   } finally {
     await adminContext.close()
   }
@@ -4880,6 +4976,58 @@ try {
     || !editorEvidence.dialog.form || editorEvidence.dialog.manageButton
     || !editorEvidence.dialog.dialogClosed || !editorEvidence.dialog.drawerKept) {
     throw new Error(`editor AI settings dialog regressed: ${JSON.stringify(editorEvidence.dialog)}`)
+  }
+  const editorAssistant = editorEvidence.assistant
+  const renderedAssistant = editorAssistant?.rendered
+  if (!renderedAssistant || renderedAssistant.headingText !== 'Topology summary'
+    || renderedAssistant.strongText !== 'connected'
+    || renderedAssistant.inlineCode !== 'Net-1'
+    || renderedAssistant.codeBlock !== 'R1 eth0 -> Net-1'
+    || renderedAssistant.unorderedCount !== 2 || renderedAssistant.orderedCount !== 2
+    || renderedAssistant.linkHref !== 'https://example.test/docs'
+    || renderedAssistant.linkRel !== 'noopener noreferrer nofollow'
+    || renderedAssistant.scriptCount !== 0 || renderedAssistant.imageCount !== 0
+    || renderedAssistant.unsafeLinkCount !== 0
+    || !renderedAssistant.assistantText.includes('<script>alert(1)</script>')
+    || !renderedAssistant.assistantText.includes('![remote image](https://images.example.test/pic.png)')
+    || !renderedAssistant.assistantText.includes('[unsafe](javascript:alert(1))')
+    || renderedAssistant.userText !== editorAssistant.expectedUserText
+    || renderedAssistant.userMarkupCount !== 0
+    || renderedAssistant.noteReason !== 'provider_length'
+    || !/output length limit/i.test(renderedAssistant.noteText)
+    || !/may be incomplete/i.test(renderedAssistant.noteText)
+    || /\bthe answer is complete\b/i.test(renderedAssistant.noteText)
+    || renderedAssistant.assistantMessageCount !== 1 || renderedAssistant.userMessageCount !== 1) {
+    throw new Error(`assistant Markdown/truncation rendering failed: ${JSON.stringify(renderedAssistant)}`)
+  }
+  const drawerGeometry = editorAssistant?.drawer
+  const geometryFailures = []
+  for (const key of ['desktop', 'wide', 'mobile']) {
+    const box = drawerGeometry?.[key]
+    if (!box || !box.editorPresent || !box.topbarPresent || !(box.width > 0)
+      || box.left < -1 || box.right > box.viewport.width + 1
+      || box.top < -1 || box.bottom > box.viewport.height + 1
+      || box.pageScrollWidth > box.pageClientWidth + 1) {
+      geometryFailures.push(`${key}:bounds=${JSON.stringify(box)}`)
+      continue
+    }
+    if (key === 'mobile') {
+      if (box.width < box.viewport.width * 0.9
+        || box.left > 20 || box.right < box.viewport.width - 20) {
+        geometryFailures.push(`${key}:narrow=${JSON.stringify(box)}`)
+      }
+    } else if (box.width + 0.5 < box.viewport.width / 3) {
+      geometryFailures.push(`${key}:one-third=${JSON.stringify(box)}`)
+    }
+  }
+  if (geometryFailures.length) {
+    throw new Error(`assistant drawer geometry failed: ${geometryFailures.join('; ')}`)
+  }
+  const assistantRequests = editorAssistant?.requests || []
+  if (assistantRequests.length !== 1
+    || assistantRequests[0].action !== 'followup'
+    || assistantRequests[0].message !== editorAssistant.expectedUserText) {
+    throw new Error(`assistant mock request evidence is wrong: ${JSON.stringify(assistantRequests)}`)
   }
   const viewerSettings = shell.viewerSettings
   if (viewerSettings.access.instanceForm || viewerSettings.access.maintenance

@@ -68,7 +68,7 @@ final class Config
         public readonly int $aiRequestTimeout = 30,
         public readonly int $aiMaxContextBytes = 65536,
         public readonly int $aiMaxMessageBytes = 4096,
-        public readonly int $aiMaxOutputTokens = 1024,
+        public readonly int $aiMaxOutputTokens = 4096,
         public readonly int $aiGenerateMaxFiles = 16,
         public readonly int $aiGenerateMaxFileBytes = 16384,
         public readonly int $aiGenerateMaxTotalBytes = 32768,
@@ -276,7 +276,7 @@ final class Config
             ),
             aiMaxOutputTokens: self::intEnv(
                 'TERALAB_AI_MAX_OUTPUT_TOKENS',
-                self::intValue($values, 'ai_max_output_tokens', 1024),
+                self::intValue($values, 'ai_max_output_tokens', 4096),
             ),
             aiGenerateMaxFiles: self::intEnv(
                 'TERALAB_AI_GENERATE_MAX_FILES',
@@ -377,7 +377,7 @@ final class Config
             aiRequestTimeout: $aiRequestTimeout ?? 30,
             aiMaxContextBytes: $aiMaxContextBytes ?? 65536,
             aiMaxMessageBytes: $aiMaxMessageBytes ?? 4096,
-            aiMaxOutputTokens: $aiMaxOutputTokens ?? 1024,
+            aiMaxOutputTokens: $aiMaxOutputTokens ?? 4096,
             aiGenerateMaxFiles: $aiGenerateMaxFiles ?? 16,
             aiGenerateMaxFileBytes: $aiGenerateMaxFileBytes ?? 16384,
             aiGenerateMaxTotalBytes: $aiGenerateMaxTotalBytes ?? 32768,

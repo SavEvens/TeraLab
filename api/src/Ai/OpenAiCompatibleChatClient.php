@@ -20,6 +20,9 @@ final class OpenAiCompatibleChatClient
 {
     public const MAX_ANSWER_BYTES = 65536;
 
+    /** Provider finish_reason values that truthfully mean a length cutoff. */
+    private const LENGTH_FINISH_REASONS = ['length', 'max_tokens', 'max_output_tokens'];
+
     private readonly AiProviderRegistry $registry;
 
     public function __construct(
@@ -31,7 +34,7 @@ final class OpenAiCompatibleChatClient
     }
 
     /**
-     * @return array{content: string, model: string}
+     * @return array{content: string, model: string, truncated: bool, truncation_reason: ?string}
      */
     public function chat(
         string $endpoint,
@@ -48,16 +51,26 @@ final class OpenAiCompatibleChatClient
             ['role' => 'system', 'content' => $systemPrompt],
             ['role' => 'user', 'content' => $userPrompt],
         ];
-        $content = $this->complete($endpoint, $model, $apiKey, $messages, $maxTokens);
+        $completed = $this->complete($endpoint, $model, $apiKey, $messages, $maxTokens);
+        $content = $completed['content'];
         $maxAnswer = $maxAnswerBytes === null ? self::MAX_ANSWER_BYTES : max(1024, min(262144, $maxAnswerBytes));
+        $truncationReason = null;
         if (strlen($content) > $maxAnswer) {
             if ($maxAnswerBytes !== null) {
                 throw new HttpException(502, 'The model provider answer exceeded the maximum size limit.');
             }
             $content = TextTruncator::truncate($content, $maxAnswer);
+            $truncationReason = 'server_byte_limit';
+        } elseif ($this->isLengthFinishReason($completed['finish_reason'])) {
+            $truncationReason = 'provider_length';
         }
 
-        return ['content' => $content, 'model' => $model];
+        return [
+            'content' => $content,
+            'model' => $model,
+            'truncated' => $truncationReason !== null,
+            'truncation_reason' => $truncationReason,
+        ];
     }
 
     public function probe(string $endpoint, string $model, ?string $apiKey): void
@@ -74,8 +87,14 @@ final class OpenAiCompatibleChatClient
         );
     }
 
+    private function isLengthFinishReason(?string $finishReason): bool
+    {
+        return $finishReason !== null && in_array($finishReason, self::LENGTH_FINISH_REASONS, true);
+    }
+
     /**
      * @param list<array{role: string, content: string}> $messages
+     * @return array{content: string, finish_reason: ?string}
      */
     private function complete(
         string $endpoint,
@@ -83,7 +102,7 @@ final class OpenAiCompatibleChatClient
         ?string $apiKey,
         array $messages,
         int $maxTokens,
-    ): string {
+    ): array {
         $provider = $this->approvedProvider($endpoint);
         $endpoint = $provider['url'];
         $model = trim($model);
@@ -156,8 +175,16 @@ final class OpenAiCompatibleChatClient
         if (!is_string($content) || trim($content) === '') {
             throw new HttpException(502, 'The model provider returned an empty answer.');
         }
+        $finishReason = null;
+        $rawFinishReason = $first['finish_reason'] ?? null;
+        if (is_string($rawFinishReason)) {
+            $candidate = strtolower(trim($rawFinishReason));
+            if ($candidate !== '') {
+                $finishReason = $candidate;
+            }
+        }
 
-        return $content;
+        return ['content' => $content, 'finish_reason' => $finishReason];
     }
 
     /**

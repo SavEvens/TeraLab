@@ -484,6 +484,17 @@ final class OpenApiTest extends TestCase
             '#/components/schemas/AiAssistantResponse',
             $assistant['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
         );
+        $assistantResponse = $schemas['AiAssistantResponse']['properties'];
+        self::assertStringContainsString('Markdown', (string) $assistantResponse['answer']['description']);
+        self::assertStringContainsString('truncated', (string) $assistantResponse['answer']['description']);
+        self::assertSame('boolean', $assistantResponse['truncated']['type']);
+        self::assertStringContainsString('finish_reason', (string) $assistantResponse['truncated']['description']);
+        self::assertSame(['string', 'null'], $assistantResponse['truncation_reason']['type']);
+        self::assertSame(
+            ['provider_length', 'server_byte_limit', null],
+            $assistantResponse['truncation_reason']['enum']
+        );
+        self::assertStringContainsString('Markdown', (string) $assistant['description']);
         self::assertSame(
             '#/components/schemas/AiContextResponse',
             $paths['/api/v2/labs/{id}/ai/context']['post']['responses']['200']['content']['application/json']['schema']['properties']['data']['$ref']
